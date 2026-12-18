@@ -61,6 +61,10 @@ export const ServiceCenter = ({ user }: { user: PanelUser }) => {
   const [discovering, setDiscovering] = useState(false);
   const [credentialService, setCredentialService] = useState<ServiceRecord | null>(null);
   const [credentialJson, setCredentialJson] = useState('{}');
+  const [detailsService, setDetailsService] = useState<ServiceRecord | null>(null);
+  const [serviceData, setServiceData] = useState<any>(null);
+  const [loadingDetails, setLoadingDetails] = useState(false);
+  const [detailsError, setDetailsError] = useState('');
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -148,6 +152,22 @@ export const ServiceCenter = ({ user }: { user: PanelUser }) => {
       setError(e instanceof Error ? e.message : '检测服务失败');
     } finally {
       setTesting(null);
+    }
+  };
+  const openDetails = async (service: ServiceRecord, refresh = false) => {
+    setDetailsService(service);
+    setServiceData(null);
+    setDetailsError('');
+    setLoadingDetails(true);
+    try {
+      const result = await api<{ data: any }>(
+        '/api/services/' + encodeURIComponent(service.id) + '/data' + (refresh ? '?refresh=1' : ''),
+      );
+      setServiceData(result.data);
+    } catch (e) {
+      setDetailsError(e instanceof Error ? e.message : '读取服务数据失败');
+    } finally {
+      setLoadingDetails(false);
     }
   };
   const openCredentials = (service: ServiceRecord) => {
@@ -247,32 +267,39 @@ export const ServiceCenter = ({ user }: { user: PanelUser }) => {
                     {isAdmin ? visibilityLabel(service.visibility) : '已授权服务'}
                     {service.health?.checked_at ? ' · ' + new Date(service.health.checked_at * 1000).toLocaleString() : ''}
                   </span>
-                  {isAdmin && (
-                    <div className="flex shrink-0 items-center gap-1">
-                      {(service.credential_mode === 'per-user' || isAdmin) && (
-                        <button type="button" title="配置当前账号的服务凭据" aria-label={'配置账号 ' + service.name}
-                          onClick={() => openCredentials(service)}
-                          className="focus-ring grid h-8 w-8 place-items-center rounded-lg text-slate-400 hover:bg-slate-800 hover:text-slate-200">
-                          <Icon name="key-round" className="h-4 w-4" />
-                        </button>
-                      )}
-                      <button type="button" title="检测连通性" aria-label={'检测 ' + service.name}
-                        onClick={() => void test(service)} disabled={testing === service.id}
-                        className="focus-ring grid h-8 w-8 place-items-center rounded-lg text-slate-400 hover:bg-slate-800 hover:text-slate-200 disabled:opacity-40">
-                        <Icon name="activity" className="h-4 w-4" />
-                      </button>
-                      <button type="button" title="编辑服务" aria-label={'编辑 ' + service.name}
-                        onClick={() => openEdit(service)}
+                  <div className="flex shrink-0 items-center gap-1">
+                    <button type="button" title="查看服务数据" aria-label={'查看 ' + service.name + ' 数据'}
+                      onClick={() => void openDetails(service)}
+                      className="focus-ring grid h-8 w-8 place-items-center rounded-lg text-slate-400 hover:bg-slate-800 hover:text-slate-200">
+                      <Icon name="chart-no-axes-column" className="h-4 w-4" />
+                    </button>
+                    {(service.credential_mode === 'per-user' || isAdmin) && (
+                      <button type="button" title="配置当前账号的服务凭据" aria-label={'配置账号 ' + service.name}
+                        onClick={() => openCredentials(service)}
                         className="focus-ring grid h-8 w-8 place-items-center rounded-lg text-slate-400 hover:bg-slate-800 hover:text-slate-200">
-                        <Icon name="edit" className="h-4 w-4" />
+                        <Icon name="key-round" className="h-4 w-4" />
                       </button>
-                      <button type="button" title="删除服务" aria-label={'删除 ' + service.name}
-                        onClick={() => void remove(service)} disabled={deleting === service.id}
-                        className="focus-ring grid h-8 w-8 place-items-center rounded-lg text-slate-400 hover:bg-rose-500/10 hover:text-rose-300 disabled:opacity-40">
-                        <Icon name="trash" className="h-4 w-4" />
-                      </button>
-                    </div>
-                  )}
+                    )}
+                    {isAdmin && (
+                      <>
+                        <button type="button" title="检测连通性" aria-label={'检测 ' + service.name}
+                          onClick={() => void test(service)} disabled={testing === service.id}
+                          className="focus-ring grid h-8 w-8 place-items-center rounded-lg text-slate-400 hover:bg-slate-800 hover:text-slate-200 disabled:opacity-40">
+                          <Icon name="activity" className="h-4 w-4" />
+                        </button>
+                        <button type="button" title="编辑服务" aria-label={'编辑 ' + service.name}
+                          onClick={() => openEdit(service)}
+                          className="focus-ring grid h-8 w-8 place-items-center rounded-lg text-slate-400 hover:bg-slate-800 hover:text-slate-200">
+                          <Icon name="edit" className="h-4 w-4" />
+                        </button>
+                        <button type="button" title="删除服务" aria-label={'删除 ' + service.name}
+                          onClick={() => void remove(service)} disabled={deleting === service.id}
+                          className="focus-ring grid h-8 w-8 place-items-center rounded-lg text-slate-400 hover:bg-rose-500/10 hover:text-rose-300 disabled:opacity-40">
+                          <Icon name="trash" className="h-4 w-4" />
+                        </button>
+                      </>
+                    )}
+                  </div>
                 </div>
               </article>
             );
@@ -286,6 +313,105 @@ export const ServiceCenter = ({ user }: { user: PanelUser }) => {
         </div>
       )}
 
+      {detailsService && (
+        <div className="fixed inset-0 z-[55] flex items-end justify-center bg-black/70 p-0 backdrop-blur-sm sm:items-center sm:p-4"
+          onMouseDown={(event) => { if (event.target === event.currentTarget) setDetailsService(null); }}>
+          <section role="dialog" aria-modal="true" aria-label="服务数据摘要"
+            className="flex max-h-[88vh] w-full max-w-2xl flex-col overflow-hidden rounded-t-2xl border border-slate-700 bg-slate-900 shadow-2xl sm:rounded-2xl">
+            <header className="flex items-center gap-2 border-b border-slate-800 px-5 py-4">
+              <Icon name="chart-no-axes-column" className="h-4 w-4 text-accent" />
+              <h2 className="text-[14px] font-medium text-slate-100">{detailsService.name} · 数据摘要</h2>
+              <button type="button" onClick={() => void openDetails(detailsService, true)} disabled={loadingDetails}
+                title="刷新数据" className="focus-ring ml-auto grid h-7 w-7 place-items-center rounded-lg text-slate-500 hover:bg-slate-800 hover:text-slate-200 disabled:opacity-40">
+                <Icon name="refresh-cw" className={'h-4 w-4 ' + (loadingDetails ? 'animate-spin' : '')} />
+              </button>
+              <button type="button" onClick={() => setDetailsService(null)} aria-label="关闭"
+                className="focus-ring grid h-7 w-7 place-items-center rounded-lg text-slate-500 hover:bg-slate-800 hover:text-slate-200">
+                <Icon name="x" className="h-4 w-4" />
+              </button>
+            </header>
+            <div className="space-y-4 overflow-y-auto p-5">
+              {loadingDetails && <p className="text-[12px] text-slate-500">正在读取服务数据…</p>}
+              {detailsError && <p role="alert" className="rounded-lg bg-rose-500/10 p-3 text-[12px] text-rose-200">{detailsError}</p>}
+              {serviceData && (
+                <>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className={'rounded-full border px-2.5 py-1 text-[11px] ' + healthTone(serviceData.state === 'healthy' ? 'healthy' : serviceData.state === 'unhealthy' || serviceData.state === 'unreachable' || serviceData.state === 'invalid_credentials' ? 'unhealthy' : 'unknown')}>
+                      {serviceData.state === 'healthy' ? '服务正常' :
+                        serviceData.state === 'credentials_required' ? '需要配置账号' :
+                        serviceData.state === 'invalid_credentials' ? '账号验证失败' :
+                        serviceData.state === 'manifest_only' ? '尚无运行时采集器' : '状态未知'}
+                    </span>
+                    <span className="text-[10px] text-slate-600">{integrationMap.get(detailsService.adapter_id)?.name || detailsService.adapter_id}</span>
+                  </div>
+                  {serviceData.server && (
+                    <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+                      {Object.entries(serviceData.server).map(([key, value]) => (
+                        <div key={key} className="rounded-xl border border-slate-800 bg-slate-950/50 p-3">
+                          <div className="text-[10px] text-slate-500">{({
+                            name: '服务器名称', version: '版本', product: '产品',
+                            download_speed: '下载速度 (B/s)', upload_speed: '上传速度 (B/s)', free_space: '剩余空间 (B)',
+                          } as Record<string, string>)[key] || key}</div>
+                          <div className="mt-1 break-all text-[13px] font-medium text-slate-200">{String(value)}</div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                  {serviceData.library && (
+                    <div className="rounded-xl border border-slate-800 bg-slate-950/50 p-3">
+                      <div className="text-[11px] text-slate-500">片库媒体数量</div>
+                      <div className="mt-1 text-2xl font-semibold text-slate-100">{serviceData.library.media_items}</div>
+                      {serviceData.account?.name && <div className="mt-1 text-[10px] text-slate-500">当前服务账号：{serviceData.account.name}</div>}
+                    </div>
+                  )}
+                  {serviceData.counts && (
+                    <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+                      {Object.entries(serviceData.counts).map(([key, value]) => (
+                        <div key={key} className="rounded-xl border border-slate-800 bg-slate-950/50 p-3">
+                          <div className="text-[10px] text-slate-500">{({
+                            visible_torrents: '可见任务', downloading: '下载中', seeding: '做种中',
+                            completed: '已完成', recent_albums: '最近专辑', now_playing: '正在播放',
+                          } as Record<string, string>)[key] || key}</div>
+                          <div className="mt-1 text-xl font-semibold tabular-nums text-slate-100">{String(value)}</div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                  {(serviceData.now || serviceData.recent || serviceData.recent_albums) && (
+                    <div className="space-y-2">
+                      <h3 className="text-[11px] font-medium text-slate-400">最近内容</h3>
+                      {(serviceData.now || serviceData.recent || serviceData.recent_albums || []).map((item: any, index: number) => (
+                        <div key={index} className="flex items-center justify-between gap-3 rounded-lg border border-slate-800 px-3 py-2">
+                          <div className="min-w-0">
+                            <div className="truncate text-[12px] text-slate-200">{item.name || item.title || '—'}</div>
+                            {item.artist && <div className="truncate text-[10px] text-slate-500">{item.artist}</div>}
+                          </div>
+                          {item.progress !== undefined && <span className="shrink-0 text-[11px] tabular-nums text-accent">{item.progress}%</span>}
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                  {serviceData.containers && (
+                    <div className="space-y-2">
+                      <h3 className="text-[11px] font-medium text-slate-400">容器</h3>
+                      {serviceData.containers.map((item: any) => (
+                        <div key={item.id} className="flex items-center justify-between gap-3 rounded-lg border border-slate-800 px-3 py-2">
+                          <span className="truncate text-[12px] text-slate-200">{item.name}</span>
+                          <span className="shrink-0 text-[10px] text-slate-500">{item.state}</span>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </>
+              )}
+            </div>
+            <footer className="flex justify-end border-t border-slate-800 px-5 py-3">
+              <button type="button" onClick={() => setDetailsService(null)}
+                className="focus-ring h-9 rounded-lg border border-slate-700 px-3.5 text-[12px] text-slate-300 hover:bg-slate-800">关闭</button>
+            </footer>
+          </section>
+        </div>
+      )}
       {credentialService && (user.role === 'admin' || credentialService.credential_mode === 'per-user') && (
         <div className="fixed inset-0 z-[60] flex items-end justify-center bg-black/70 p-0 backdrop-blur-sm sm:items-center sm:p-4"
           onMouseDown={(event) => { if (event.target === event.currentTarget) setCredentialService(null); }}>
