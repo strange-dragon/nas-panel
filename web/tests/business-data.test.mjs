@@ -19,5 +19,8 @@ test('selected business instance is always one of the current authorized instanc
     assert.equal(businessEmpty(partial, '没有播放记录', 'auth_required'), '服务需要认证');
     assert.equal(businessEmpty(partial, '没有播放记录'), '部分数据获取失败');
     assert.equal(businessEmpty(null, 'empty', 'ready'), '没有已授权或已配置的服务');
+    assert.equal(businessEmpty(a, '没有专辑', 'manifest_only'), '当前集成尚未提供此能力');
+    assert.equal(businessEmpty(a, '没有专辑', 'unavailable'), '数据暂不可用');
+    assert.equal(businessEmpty(partial, '没有专辑', 'ready'), '没有专辑');
   } finally { await server.close(); }
 });

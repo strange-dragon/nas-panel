@@ -5,6 +5,7 @@ from pathlib import Path
 from typing import Any
 from cryptography.fernet import Fernet, InvalidToken
 from .. import config
+from .adapter_settings import validate_settings
 from .detector import normalize_service_url
 from .registry import get_manifest
 
@@ -232,7 +233,7 @@ def create_service(data: dict[str, Any], actor_id: str) -> dict[str, Any]:
         raise ValueError("allowed_groups 必须是最多 64 个非空组名")
     groups = sorted(set(x.strip() for x in groups))
     if visibility == "groups" and not groups: raise ValueError("visibility=groups 时必须配置 allowed_groups")
-    settings = _safe_settings(data.get("settings"))
+    settings = validate_settings(adapter_id, _safe_settings(data.get("settings")))
     identifier = uuid.uuid4().hex; slug = _slug(name, identifier); now = int(time.time())
     with _connect() as db:
         if db.execute("SELECT 1 FROM services WHERE slug=?", (slug,)).fetchone(): slug += "-" + identifier[:6]
@@ -318,7 +319,11 @@ def update_service(service_id: str, data: dict[str, Any], actor_id: str) -> dict
         raise ValueError("allowed_groups 格式无效")
     groups = sorted(set(x.strip() for x in groups))
     if visibility == "groups" and not groups: raise ValueError("visibility=groups 时必须配置 allowed_groups")
-    settings = _safe_settings(merged["settings"]); now = int(time.time())
+    settings = _safe_settings(merged["settings"])
+    # A metadata-only edit should not force older settings through a new schema.
+    if "settings" in data or merged["adapter_id"] != current["adapter_id"]:
+        settings = validate_settings(str(merged["adapter_id"]), settings)
+    now = int(time.time())
     reset = (base_url != current["base_url"] or merged["adapter_id"] != current["adapter_id"]
              or credential_mode != current["credential_mode"])
     if reset and data.get("confirm_credentials_reset") is not True:

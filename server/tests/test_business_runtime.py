@@ -116,6 +116,71 @@ class BusinessRuntimeTests(unittest.IsolatedAsyncioTestCase):
             self.assertIsNone(await runtime.jellyfin_artwork(SERVICE, {"id":"user","role":"member"}, "../bad"))
         self.assertEqual(seen, ["/Users/Me", f"/Users/{USER}/Items/{ITEM}"])
 
+    async def test_opensubsonic_empty_album_envelope_is_not_a_malformed_payload(self):
+        seen = []
+        fixture = {}
+        def handler(req):
+            method = req.url.path.rsplit("/", 1)[-1]
+            seen.append(method)
+            body = {"status": "ok"}
+            if method == "getAlbumList2.view":
+                body.update(fixture)
+            return httpx.Response(200, json={"subsonic-response": body})
+
+        async def client(*args, **kwargs):
+            return httpx.AsyncClient(transport=httpx.MockTransport(handler))
+
+        with patch.object(runtime, "upstream_client", side_effect=client):
+            for payload, state in (({"albumList2": {}}, "ready"), ({"albumList2": {"album": []}}, "ready"),
+                                   ({}, "unavailable"), ({"albumList2": {"album": "broken"}}, "unavailable"),
+                                   ({"albumList2": {"album": [{}]}}, "partial")):
+                with self.subTest(payload=payload):
+                    fixture = payload
+                    seen.clear()
+                    result = await runtime._opensubsonic(SERVICE, "user", {"api_key": "synthetic"})
+                    self.assertEqual(seen, ["ping.view", "getAlbumList2.view"])
+                    self.assertEqual(result["albums_state"], state)
+                    self.assertEqual(result["recent_albums"], [])
+                    self.assertEqual(result["counts"], {"recent_albums": 0} if state == "ready" else {})
+                    self.assertEqual(result["now_state"], "unavailable")
+
+    async def test_opensubsonic_single_endpoint_failure_preserves_other_authorized_section(self):
+        fail = ""
+        seen = []
+        def handler(req):
+            method = req.url.path.rsplit("/", 1)[-1]
+            seen.append(method)
+            if method == fail:
+                raise httpx.ReadTimeout("synthetic timeout", request=req)
+            body = {"status": "ok"}
+            if method == "getAlbumList2.view":
+                body["albumList2"] = {"album": [{"name": "Album", "artist": "Artist", "path": "/not-returned"}]}
+            if method == "getNowPlaying.view":
+                body["nowPlaying"] = {"entry": [{"username":"family", "title":"Mine"},
+                                                {"username":"other", "title":"Not mine"}]}
+            return httpx.Response(200, json={"subsonic-response": body})
+
+        async def client(*args, **kwargs):
+            return httpx.AsyncClient(transport=httpx.MockTransport(handler))
+
+        with patch.object(runtime, "upstream_client", side_effect=client):
+            for failure in ("getNowPlaying.view", "getAlbumList2.view"):
+                with self.subTest(failure=failure):
+                    fail = failure
+                    seen.clear()
+                    result = await runtime._opensubsonic(SERVICE, "user", {"username": "family", "password": "fixture"})
+                    self.assertEqual(seen, ["ping.view", "getAlbumList2.view", "getNowPlaying.view"])
+                    if fail == "getNowPlaying.view":
+                        self.assertEqual(result["albums_state"], "ready")
+                        self.assertEqual(result["recent_albums"], [{"title": "Album", "artist": "Artist"}])
+                        self.assertEqual(result["now_state"], "unavailable")
+                        self.assertNotIn("now_playing", result["counts"])
+                    else:
+                        self.assertEqual(result["albums_state"], "unreachable")
+                        self.assertNotIn("recent_albums", result["counts"])
+                        self.assertEqual(result["now_state"], "ready")
+                        self.assertEqual(result["now"], [{"title": "Mine", "artist": ""}])
+
     async def test_music_filters_other_users_and_key_mode_does_not_request_global_sessions(self):
         seen = []
         async def handler(req):

@@ -37,6 +37,8 @@ const PanelApp = ({ user, onLogout }: { user: PanelUser; onLogout: () => Promise
   const [edit, setEdit] = useState(false);
   const [dialog, setDialog] = useState(null);
   const renaming = dialog?.mode === 'rename';
+  const layoutDialogOpen = Boolean(dialog);
+  const finishEditRef = useRef<HTMLButtonElement>(null);
   const [carry, setCarry] = useState(null);       // 搬运模式：{ id, zone, index, name }
   const carryRef = useRef(null);
   carryRef.current = carry;
@@ -150,10 +152,10 @@ const PanelApp = ({ user, onLogout }: { user: PanelUser; onLogout: () => Promise
       if (help) { setHelp(false); return; }
       if (edit) { setEdit(false); }
     },
-    onSearch: () => { if (!renaming) setSearch((v) => !v); },
-    onHelp: () => { if (!renaming) setHelp((v) => !v); },
+    onSearch: () => { if (!layoutDialogOpen) setSearch((v) => !v); },
+    onHelp: () => { if (!layoutDialogOpen) setHelp((v) => !v); },
     onPage: (d) => {
-      if (renaming) return;
+      if (layoutDialogOpen) return;
       const i = CONFIG.nav.findIndex((n) => n.id === view);
       const next = CONFIG.nav[(i + d + CONFIG.nav.length) % CONFIG.nav.length];
       if (next) setView(next.id);
@@ -162,11 +164,11 @@ const PanelApp = ({ user, onLogout }: { user: PanelUser; onLogout: () => Promise
 
   useEffect(() => {
     const onKey = (e) => {
-      if (!renaming && (e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') { e.preventDefault(); setSearch((v) => !v); }
+      if (!layoutDialogOpen && (e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') { e.preventDefault(); setSearch((v) => !v); }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [renaming]);
+  }, [layoutDialogOpen]);
 
   const ctx = useMemo(() => ({
     ...layout,
@@ -174,7 +176,7 @@ const PanelApp = ({ user, onLogout }: { user: PanelUser; onLogout: () => Promise
     setEdit,
     view,
     carryId: carry && carry.id,
-    openAdd: (zone) => setDialog({ mode: 'widget', zone }),
+    openAdd: (zone, trigger: HTMLElement) => setDialog({ mode: 'widget', zone, trigger }),
     openRename: (group: Group, trigger: HTMLElement) =>
       setDialog({ mode: 'rename', groupId: group.id, title: group.name || '', trigger }),
     canManageServices: user.role === 'admin',
@@ -224,7 +226,7 @@ const PanelApp = ({ user, onLogout }: { user: PanelUser; onLogout: () => Promise
                           layout.isDefault ? 'cursor-not-allowed text-slate-700' : 'text-slate-400 hover:bg-slate-800 hover:text-slate-200'}`}>
                         <Icon name="trash" className="h-3.5 w-3.5" />恢复默认
                       </button>
-                      <button type="button" onClick={() => setEdit(false)}
+                      <button type="button" ref={finishEditRef} onClick={() => setEdit(false)}
                         className="focus-ring h-8 rounded-lg bg-accent px-3 text-[12px] font-medium text-slate-950 transition-colors hover:bg-accent/85">
                         完成
                       </button>
@@ -249,7 +251,7 @@ const PanelApp = ({ user, onLogout }: { user: PanelUser; onLogout: () => Promise
           trigger={dialog.trigger}
           onClose={() => setDialog(null)}
           onRename={(name) => layout.patchGroup(dialog.groupId, { name })} />
-          : dialog && <AddCardDialog state={dialog} onClose={() => setDialog(null)} />}
+          : dialog && <AddCardDialog state={dialog} fallbackFocus={finishEditRef} onClose={() => setDialog(null)} />}
         <HelpOverlay open={help} onClose={() => setHelp(false)} inputMode={inputMode} />
         {carry && (
           <MoveHint name={carry.name} onDone={() => endCarry(true)} onCancel={() => endCarry(false)} />

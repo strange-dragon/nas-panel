@@ -188,6 +188,8 @@ class DashboardACLTests(unittest.TestCase):
             self.login(self.member)
             result = self.client.get("/api/panel").json()
             self.assertEqual(result["music"]["instances"][0]["now"]["title"],"Member song")
+            self.assertEqual(result["music"]["instances"][0]["albums_state"], "manifest_only")
+            self.assertEqual(result["music"]["instances"][0]["albums"], [])
             self.assertNotIn(aria["id"], str(result))
             self.assertNotIn("member-music", str(result))
             self.assertEqual(self.client.get(f"/api/services/{aria['id']}/data").status_code,404)

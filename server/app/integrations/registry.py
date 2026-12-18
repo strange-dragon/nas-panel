@@ -4,6 +4,8 @@ from __future__ import annotations
 from copy import deepcopy
 from typing import Any
 
+from .adapter_settings import settings_schema
+
 
 _MANIFESTS: tuple[dict[str, Any], ...] = (
     {
@@ -213,6 +215,9 @@ def _public_manifest(item: dict[str, Any]) -> dict[str, Any]:
     result["credential_fields"] = deepcopy(_CREDENTIAL_FIELDS.get(item["id"], []))
     result["data_fields"] = list(_DATA_FIELDS[item["id"]])
     result["planned_widgets"] = list(result.get("planned_widgets", []))
+    schema = settings_schema(item["id"])
+    if schema is not None:
+        result["settings_schema"] = schema
     return result
 
 

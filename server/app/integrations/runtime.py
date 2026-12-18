@@ -285,35 +285,62 @@ async def _opensubsonic(service: dict[str, Any], user_id: str, credentials: dict
             response = await client.post(base + "/" + method + ".view", data={**params, **(extra or {})})
             if response.status_code != 200:
                 return None
-            body = response.json().get("subsonic-response") or {}
-            return body if body.get("status") == "ok" else None
+            payload = response.json()
+            body = payload.get("subsonic-response") if isinstance(payload, dict) else None
+            return body if isinstance(body, dict) and body.get("status") == "ok" else None
         try:
             ping = await call("ping")
             if ping is None:
                 if use_saved_credentials:
                     subsonic_covers.clear_scope(service, user_id)
                 return {"adapter": "opensubsonic", "state": "invalid_credentials"}
-            albums = await call("getAlbumList2", {"type": "recent", "size": 8})
-            # getNowPlaying can return other users' sessions. Only select the authenticated
-            # username in salted-token mode; API keys do not establish a username here.
+            album_rows = []
+            try:
+                albums = await call("getAlbumList2", {"type": "recent", "size": 8})
+                document = albums.get("albumList2") if albums is not None else None
+                # The envelope is required; inside it the optional album array may be absent.
+                rows = document.get("album", []) if isinstance(document, dict) else None
+                albums_state = "unavailable"
+                if isinstance(rows, list):
+                    candidates = rows[:8]
+                    album_rows = [
+                        {"name": row["name"].strip(), "coverArt": row.get("coverArt"),
+                         "artist": row["artist"] if isinstance(row.get("artist"), str) else ""}
+                        for row in candidates if isinstance(row, dict) and isinstance(row.get("name"), str)
+                        and row["name"].strip()
+                    ]
+                    albums_state = "ready" if len(album_rows) == len(candidates) else "partial"
+            except httpx.HTTPError:
+                albums_state = "unreachable"
+            except (ValueError, TypeError):
+                albums_state = "unavailable"
+
+            # getNowPlaying can return other users' sessions; a key is not a username.
             username = params.get("u")
-            now = await call("getNowPlaying") if username else None
-            album_rows = ((albums or {}).get("albumList2") or {}).get("album") or []
-            if not isinstance(album_rows, list):
-                album_rows = []
+            now = None
+            if username:
+                try:
+                    now = await call("getNowPlaying")
+                except (httpx.HTTPError, ValueError, TypeError):
+                    pass
+            playing = now.get("nowPlaying") if now is not None else None
+            entries = playing.get("entry", []) if isinstance(playing, dict) else None
+            current = ([item for item in entries if isinstance(item, dict) and item.get("username") == username]
+                       if isinstance(entries, list) else [])
             issue_covers = use_saved_credentials and ("apiKey" in params or "t" in params)
             if use_saved_credentials and not issue_covers:
                 subsonic_covers.clear_scope(service, user_id)
-            current = ((now or {}).get("nowPlaying") or {}).get("entry") or []
-            current = [item for item in current if isinstance(item, dict) and username
-                       and item.get("username") == username]
-            data_state = "ready" if albums is not None else "partial"
+            # On a malformed/failed album read the empty projection removes only this account's old grants.
             return {
                 "adapter": "opensubsonic",
                 "state": "healthy",
-                "account_state": data_state,
-                "now_state": "ready" if now is not None else "unavailable",
-                "counts": {"recent_albums": len(album_rows), "now_playing": len(current)},
+                "account_state": "ready" if albums_state == "ready" else "partial",
+                "albums_state": albums_state,
+                "now_state": "ready" if isinstance(entries, list) else "unavailable",
+                "counts": {
+                    **({"recent_albums": len(album_rows)} if albums_state == "ready" else {}),
+                    **({"now_playing": len(current)} if isinstance(entries, list) else {}),
+                },
                 "now": [
                     {"title": str(item.get("title") or "")[:120], "artist": str(item.get("artist") or "")[:100]}
                     for item in current[:5]

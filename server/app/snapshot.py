@@ -157,10 +157,13 @@ async def snapshot(force: bool = False, *, user: dict[str, Any]) -> dict[str, An
                                     "continue_state": data.get("continue_state"),
                                     "library": data.get("library")})
         elif adapter in {"opensubsonic", "webmusic"}:
+            supports_albums = "album-grid" in manifest.get("default_widgets", [])
+            albums = (data.get("recent_albums") or []) if supports_albums else []
             music_instances.append({**summary, "now_state": data.get("now_state", "unavailable"),
                                     "now": (data.get("now") or [None])[0],
+                                    "albums_state": data.get("albums_state") if supports_albums else "manifest_only",
                                     "albums": [{**album, "id": f"{sid}:{i}"}
-                                               for i, album in enumerate(data.get("recent_albums") or [])]})
+                                               for i, album in enumerate(albums)]})
         elif adapter == "es-de":
             def game_row(row):
                 if not row:

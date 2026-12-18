@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef, useMemo, memo } from 'react';
+import React, { useState, useEffect, useId, useLayoutEffect, useRef, useMemo, memo } from 'react';
 import { CONFIG } from './config';
 import { useLive } from './store';
 import { WIDGET_META, ICON_PICKER, ZONES } from './meta';
@@ -265,7 +265,7 @@ const GroupEditBar = ({ group, index, total }) => {
 const AddCardTile = ({ zone, label = '添加卡片', span }: { zone: string; label?: string; span?: string }) => {
   const panel = usePanel();
   return (
-    <button type="button" onClick={() => panel.openAdd(zone)}
+    <button type="button" onClick={(event) => panel.openAdd(zone, event.currentTarget)}
       className={`focus-ring flex w-full items-center justify-center gap-2 rounded-3xl border border-dashed border-slate-700/70 px-5 py-6 text-[13px] text-slate-500 transition-colors hover:border-accent/50 hover:bg-slate-900/50 hover:text-slate-200 ${span === 'full' ? 'sm:col-span-2 lg:col-span-4' : ''}`}>
       <Icon name="plus" className="h-4 w-4" />{label}
     </button>
@@ -395,8 +395,18 @@ const Segmented = ({ value, onChange, options }) => (
   </div>
 );
 
-const AddCardDialog = ({ state, onClose }) => {
+type AddCardDialogProps = {
+  state: { mode: string; zone?: string; presetType?: string; groupId?: string; trigger?: HTMLElement };
+  fallbackFocus?: React.RefObject<HTMLButtonElement>;
+  onClose: () => void;
+};
+
+const AddCardDialog = ({ state, fallbackFocus, onClose }: AddCardDialogProps) => {
   const panel = usePanel();
+  const modal = useRef<HTMLDialogElement>(null);
+  const lastType = useRef(state.presetType || '');
+  const composing = useRef(false);
+  const headingId = useId();
   const isService = state.mode === 'service';
   const [type, setType] = useState(state.presetType || '');
   const [name, setName] = useState('');
@@ -412,6 +422,7 @@ const AddCardDialog = ({ state, onClose }) => {
   const meta = type ? WIDGET_META[type] : null;
 
   const pick = (t) => {
+    lastType.current = t;
     const m = WIDGET_META[t];
     const z = (m.zones && m.zones[0]) || 'primary';
     setType(t);
@@ -437,31 +448,59 @@ const AddCardDialog = ({ state, onClose }) => {
     onClose();
   };
 
-  useEffect(() => {
-    const onKey = (e) => { if (e.key === 'Escape') onClose(); };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, [onClose]);
+  useLayoutEffect(() => {
+    const dialog = modal.current;
+    if (!dialog) return;
+    if (!dialog.open) dialog.showModal();
+    return () => {
+      if (dialog.open) dialog.close();
+      // Check after React has replaced the add button when the first full-width card is saved.
+      queueMicrotask(() => {
+        if (document.querySelector('dialog:modal')) return;
+        const trigger = state.trigger;
+        const restore = trigger?.isConnected && trigger.getClientRects().length ? trigger : fallbackFocus?.current;
+        restore?.focus({ preventScroll: true });
+      });
+    };
+  }, [state.trigger, fallbackFocus]);
+
+  useLayoutEffect(() => {
+    modal.current?.querySelector<HTMLElement>('[data-add-card-focus]')?.focus();
+  }, [type, isService]);
 
   const types = Object.keys(WIDGET_META).filter((k) => WIDGETS[k]);
+  const title = isService ? '添加服务入口' : '添加卡片';
 
   return (
-    <div className="fade fixed inset-0 z-50 flex items-end justify-center bg-[#0a0f18]/75 backdrop-blur-sm sm:items-center sm:px-4"
-      onClick={onClose}>
-      <div className="flex max-h-[88vh] w-full max-w-lg flex-col overflow-hidden rounded-t-2xl border border-slate-700/80 bg-slate-900 shadow-2xl shadow-black/60 sm:rounded-2xl"
-        onClick={(e) => e.stopPropagation()} role="dialog" aria-modal="true"
-        aria-label={isService ? '添加服务入口' : '添加卡片'}>
-
-        <div className="flex items-center gap-2 border-b border-slate-800 px-5 py-3.5">
+    <dialog ref={modal} role="dialog" aria-modal="true" aria-labelledby={headingId}
+      className="fade m-0 mt-auto max-h-[88dvh] w-full max-w-none overflow-hidden rounded-t-2xl border border-slate-700/80 bg-slate-900 p-0 text-slate-100 shadow-2xl shadow-black/60 backdrop:bg-[#0a0f18]/75 backdrop:backdrop-blur-sm sm:m-auto sm:w-[calc(100%_-_2rem)] sm:max-w-lg sm:rounded-2xl"
+      onCancel={(event) => {
+        event.preventDefault();
+        if (!composing.current) onClose();
+      }}
+      onCompositionStart={() => { composing.current = true; }}
+      onCompositionEnd={() => { composing.current = false; }}
+      onKeyDown={(event) => {
+        if (event.key === 'Escape' || event.key === 'Backspace' ||
+            event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) event.stopPropagation();
+      }}
+      onClick={(event) => {
+        if (event.target !== event.currentTarget) return;
+        const rect = event.currentTarget.getBoundingClientRect();
+        if (event.clientX < rect.left || event.clientX > rect.right ||
+            event.clientY < rect.top || event.clientY > rect.bottom) onClose();
+      }}>
+      <div className="flex max-h-[87dvh] w-full flex-col overflow-hidden">
+        <div className="flex shrink-0 items-center gap-2 border-b border-slate-800 px-5 py-3.5">
           <Icon name={isService ? 'grid' : 'plus'} className="h-4 w-4 text-accent" />
-          <span className="text-[14px] font-medium text-slate-100">{isService ? '添加服务入口' : '添加卡片'}</span>
+          <h2 id={headingId} className="text-[14px] font-medium text-slate-100">{title}</h2>
           <button type="button" onClick={onClose} aria-label="关闭"
             className="focus-ring ml-auto grid h-7 w-7 place-items-center rounded-lg text-slate-500 hover:bg-slate-800 hover:text-slate-300">
             <Icon name="x" className="h-4 w-4" />
           </button>
         </div>
 
-        <div className="flex-1 overflow-y-auto scroll-thin px-5 py-4">
+        <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain scroll-thin px-5 py-4">
           {/* 服务入口表单 */}
           {isService && (
             <div className="space-y-4">
@@ -473,7 +512,7 @@ const AddCardDialog = ({ state, onClose }) => {
                 </select>
               </Field>
               <Field label="名称">
-                <input className={inputCls} value={svc.name} autoFocus placeholder="例如 Immich"
+                <input className={inputCls} value={svc.name} data-add-card-focus="" placeholder="例如 Immich"
                   onChange={(e) => setSvc({ ...svc, name: e.target.value })} />
               </Field>
               <Field label="地址" hint="支持 http(s)，也支持 #hash 跳站内页">
@@ -501,6 +540,7 @@ const AddCardDialog = ({ state, onClose }) => {
                 const m = WIDGET_META[t];
                 return (
                   <button key={t} type="button" onClick={() => pick(t)}
+                    data-add-card-focus={t === (lastType.current || types[0]) ? '' : undefined}
                     className="focus-ring flex items-start gap-3 rounded-xl border border-slate-800 bg-slate-900/60 px-3 py-3 text-left transition-colors hover:border-slate-700 hover:bg-slate-800/50">
                     <span className="grid h-8 w-8 shrink-0 place-items-center rounded-lg bg-slate-800/80 text-slate-300">
                       <Icon name={m.icon} className="h-4 w-4" strokeWidth={1.8} />
@@ -524,7 +564,7 @@ const AddCardDialog = ({ state, onClose }) => {
                 <button type="button" onClick={() => setType('')} className="focus-ring ml-auto rounded px-1.5 text-[11px] text-slate-500 hover:text-slate-300">更换类型</button>
               </div>
               <Field label="卡片标题">
-                <input className={inputCls} value={name} autoFocus onChange={(e) => setName(e.target.value)} />
+                <input className={inputCls} value={name} data-add-card-focus="" onChange={(e) => setName(e.target.value)} />
               </Field>
               <Field label="摆放位置">
                 <Segmented value={zone} onChange={(z) => { setZone(z); if (z === 'side') setSpan(1); }} options={ZONES.filter(([z]) => meta.zones.includes(z))} />
@@ -552,7 +592,7 @@ const AddCardDialog = ({ state, onClose }) => {
           )}
         </div>
 
-        <div className="flex items-center gap-2 border-t border-slate-800 px-5 py-3">
+        <div className="flex shrink-0 items-center gap-2 border-t border-slate-800 px-5 pt-3 pb-[max(0.75rem,env(safe-area-inset-bottom))]">
           <span className="text-[11px] text-slate-500">
             {isService ? '加进该分组的入口网格' : `添加到「${CONFIG.nav.find((n) => n.id === panel.view)?.name || '首页'}」`}
           </span>
@@ -567,7 +607,7 @@ const AddCardDialog = ({ state, onClose }) => {
           </div>
         </div>
       </div>
-    </div>
+    </dialog>
   );
 };
 
