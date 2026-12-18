@@ -1,6 +1,6 @@
 # Authelia for NAS Panel
 
-这是 NAS Panel 的独立 Authelia OIDC Provider 部署模板。生成配置和密钥时不需要 NAS Panel、Caddy、DNS 或 Authelia 服务在线。
+这是 NAS Panel 的独立 Authelia OIDC Provider 部署模板。生成配置和密钥时不需要 NAS Panel、HAProxy、DNS 或 Authelia 服务在线。
 
 ## 设计
 
