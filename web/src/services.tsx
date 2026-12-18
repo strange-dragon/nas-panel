@@ -238,6 +238,7 @@ export const ServiceCenter = ({ user }: { user: PanelUser }) => {
   const openDetails = async (service: ServiceRecord, refresh = false) => {
     setDetailsService(service);
     setServiceData(null);
+    setProvisionPreview(null);
     setDetailsError('');
     setLoadingDetails(true);
     try {
@@ -441,7 +442,7 @@ export const ServiceCenter = ({ user }: { user: PanelUser }) => {
                     <span className="text-[10px] text-slate-600">{integrationMap.get(detailsService.adapter_id)?.name || detailsService.adapter_id}</span>
                   </div>
                   <ManifestWidgetRenderer widgets={integrationMap.get(detailsService.adapter_id)?.default_widgets || []} data={serviceData} />
-                  {isAdmin && (
+                  {isAdmin && detailsService.adapter_id !== 'docker' && (
                     <section className="space-y-3 rounded-xl border border-slate-800 bg-slate-950/40 p-3">
                       <div className="flex flex-wrap items-center gap-2">
                         <span className="mr-auto text-[11px] font-medium text-slate-300">认证与反向代理配置</span>
