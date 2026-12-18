@@ -107,6 +107,8 @@ def validate_draft_credentials(adapter_id: str, credentials: Any) -> dict[str, s
         valid = keys in ({"token"}, {"api_key"})
     elif adapter_id == "qbittorrent":
         valid = keys == {"username", "password"}
+    elif adapter_id in {"aria2", "webmusic"}:
+        valid = keys == {"token"} and bool(clean["token"].strip()) and (adapter_id != "aria2" or not clean["token"].startswith("token:"))
     elif adapter_id == "opensubsonic":
         valid = keys in ({"token"}, {"api_key"}, {"username", "password"})
     else:

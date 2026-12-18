@@ -109,7 +109,7 @@ async def _read_limited(client: httpx.AsyncClient, url: str, params: dict[str, s
 
 
 _VERSION = re.compile(r"v?\d+\.\d+(?:\.\d+){0,2}(?:[-+~][A-Za-z0-9.+~-]+)?", re.ASCII)
-_HTTP_ADAPTERS = ("jellyfin", "qbittorrent", "opensubsonic", "generic-http")
+_HTTP_ADAPTERS = ("jellyfin", "qbittorrent", "opensubsonic", "webmusic", "aria2", "generic-http")
 
 
 def fingerprint(candidate: str, status: int, content_type: str, body: str) -> tuple[bool, str | None, str]:
@@ -136,6 +136,26 @@ def fingerprint(candidate: str, status: int, content_type: str, body: str) -> tu
                     code = error.get("code") if isinstance(error, dict) else None
                     state = "healthy" if info["status"] == "ok" else "auth_required" if str(code) in {"10", "40", "41", "50"} else "unhealthy"
                     return True, str(info.get("serverVersion") or info["version"])[:80], state
+    if candidate in {"aria2", "webmusic"} and content_type == "application/json":
+        try:
+            payload = json.loads(body)
+        except ValueError:
+            payload = None
+        if isinstance(payload, dict):
+            if candidate == "webmusic" and status == 200:
+                repo, version = payload.get("repo"), payload.get("version")
+                if (isinstance(repo, str) and repo.rstrip("/").lower() == "https://github.com/strange-dragon/webmusic"
+                        and isinstance(version, str) and version.endswith("-web") and _VERSION.fullmatch(version)
+                        and payload.get("server") == version):
+                    return True, version[:80], "healthy"
+            if candidate == "aria2" and payload.get("jsonrpc") == "2.0" and payload.get("id") == "nas-panel-probe":
+                info = payload.get("result")
+                if status == 200 and isinstance(info, dict) and isinstance(info.get("version"), str) and _VERSION.fullmatch(info["version"]) and isinstance(info.get("enabledFeatures"), list):
+                    return True, info["version"][:80], "healthy"
+                error = payload.get("error")
+                if isinstance(error, dict) and error.get("message") == "Unauthorized":
+                    # Generic RPC auth error is not proof of product identity.
+                    return False, None, "auth_required"
     if status in (401, 403):
         return False, None, "auth_required"
     if 300 <= status < 400:
@@ -152,7 +172,7 @@ async def probe_service(value: Any, adapter_hint: str | None = None, *, verify_s
     base = normalize_service_url(value)
     if adapter_hint and adapter_hint not in _HTTP_ADAPTERS:
         raise ValueError("该适配器不是 HTTP 服务，请使用对应的专用检测")
-    candidates = (adapter_hint or "generic-http",) if verify_selected else _HTTP_ADAPTERS
+    candidates = (adapter_hint or "generic-http",) if verify_selected else tuple(candidate for candidate in _HTTP_ADAPTERS if candidate != "aria2" or adapter_hint == "aria2")
     result: dict[str, Any] = {
         "url": base, "reachable": False, "status_code": None, "adapter_id": "generic-http",
         "confidence": 0.0, "matched": False, "requires_confirmation": True,
@@ -167,7 +187,12 @@ async def probe_service(value: Any, adapter_hint: str | None = None, *, verify_s
             path = get_manifest(candidate)["health_check"]["path"]
             params = {"u": "nas-panel", "v": "1.16.1", "c": "nas-panel", "f": "json"} if candidate == "opensubsonic" else None
             try:
-                status, content_type, body = await _read_limited(client, base + path, params)
+                if candidate == "aria2":
+                    endpoint = base if base.endswith("/jsonrpc") else base + path
+                    response = await client.post(endpoint, json={"jsonrpc": "2.0", "id": "nas-panel-probe", "method": "aria2.getVersion", "params": []})
+                    status, content_type, body = response.status_code, response.headers.get("content-type", "").split(";")[0].lower(), response.text
+                else:
+                    status, content_type, body = await _read_limited(client, base + path, params)
             except (httpx.HTTPError, OSError):
                 result["checked_paths"].append({"path": path, "status_code": None})
                 continue

@@ -71,7 +71,7 @@ const ManifestWidgetRenderer = ({ widgets, data }: ManifestWidgetRendererProps) 
             <div className={showImages ? "p-2" : "min-w-0"}>
               <div className="truncate text-[12px] text-slate-200">{item.title || item.name || '—'}</div>
               <div className="mt-1 truncate text-[10px] text-slate-500">
-                {[item.system, item.artist, item.playcount !== undefined ? item.playcount + ' 次游玩' : ''].filter(Boolean).join(' · ')}
+                {[item.system, item.artist, ({active: '活动', waiting: '等待', paused: '暂停', error: '失败', complete: '完成', removed: '移除'} as Record<string, string>)[item.status], item.playcount !== undefined ? item.playcount + ' 次游玩' : ''].filter(Boolean).join(' · ')}
               </div>
             </div>
             {!showImages && item.progress !== undefined && <span className="shrink-0 text-[11px] tabular-nums text-accent">{item.progress}%</span>}
@@ -89,7 +89,7 @@ const ManifestWidgetRenderer = ({ widgets, data }: ManifestWidgetRendererProps) 
               <div className="text-[10px] text-slate-500">{({
                 download_speed: '下载速度 (B/s)', upload_speed: '上传速度 (B/s)',
                 free_space: '剩余空间 (B)', visible_torrents: '可见任务',
-                downloading: '下载中', seeding: '做种中', completed: '已完成',
+                downloading: '活动任务', seeding: '做种中', completed: '已完成', waiting: '等待/暂停', stopped: '已停止', queue_length: '队列曲目数',
                 recent_albums: '最近专辑', now_playing: '正在播放',
                 games: '游戏数量', played: '累计游玩次数', media_items: '片库媒体数量',
               } as Record<string, string>)[key] || key}</div>
@@ -100,11 +100,13 @@ const ManifestWidgetRenderer = ({ widgets, data }: ManifestWidgetRendererProps) 
       )}
       {has('game-library') && Array.isArray(data.games) && renderCollection(data.games, '游戏库', true)}
       {has('media-grid') && Array.isArray(data.recent) && renderCollection(data.recent, '媒体库', true)}
+      {data.scope === 'shared_instance' && <p className="text-xs text-slate-400">共享下载实例；任务不按 NAS 用户隔离。</p>}
+      {has('now-playing') && (data.now_state === 'ready' ? renderCollection(data.now || [], '当前曲目', false) || <p className="text-xs text-slate-400">当前没有曲目。</p> : <p className="text-xs text-slate-400">播放状态不可用；请保持当前账号的 webMusic 页面在线。</p>)}
       {has('album-grid') && Array.isArray(data.recent_albums) && renderCollection(data.recent_albums, '最近专辑', false)}
       {has('continue-watching') && data.continue && renderCollection([data.continue], '继续观看', true)}
       {has('transfer-list') && Array.isArray(data.recent) && renderCollection(data.recent, '传输任务', false)}
       {has('container-list') && Array.isArray(data.containers) && renderCollection(data.containers, '容器', false)}
-      {!['game-library', 'media-grid', 'album-grid', 'continue-watching', 'transfer-list', 'container-list'].some(has)
+      {!['game-library', 'media-grid', 'album-grid', 'continue-watching', 'transfer-list', 'container-list', 'now-playing'].some(has)
         && rows.length > 0 && renderCollection(rows, '最近内容', false)}
       {data.server?.name && <div className="text-[11px] text-slate-500">{data.server.name} {data.server.version || ''}</div>}
       {data.library && (
@@ -677,7 +679,7 @@ export const ServiceCenter = ({ user }: { user: PanelUser }) => {
                     <span className="text-[10px] text-slate-600">{integrationMap.get(detailsService.adapter_id)?.name || detailsService.adapter_id}</span>
                   </div>
                   <ManifestWidgetRenderer widgets={integrationMap.get(detailsService.adapter_id)?.default_widgets || []} data={serviceData} />
-                  {isAdmin && !['docker', 'es-de'].includes(detailsService.adapter_id) && (
+                  {isAdmin && !['docker', 'es-de', 'aria2'].includes(detailsService.adapter_id) && (
                     <section className="space-y-3 rounded-xl border border-slate-800 bg-slate-950/40 p-3">
                       <div className="flex flex-wrap items-center gap-2">
                         <span className="mr-auto text-[11px] font-medium text-slate-300">认证与反向代理配置</span>
@@ -862,6 +864,8 @@ export const ServiceCenter = ({ user }: { user: PanelUser }) => {
               </label>
               </>}
               {(editingId || step === 1) && <>
+              {form.adapter_id === 'aria2' && <p className="text-xs text-amber-400">RPC Secret 可访问整个 Aria2 实例。仅向允许查看全部任务的成员授权；浏览器打开地址请填写现有下载 WebUI，不要公开 RPC 端口。</p>}
+              {form.adapter_id === 'webmusic' && <p className="text-xs text-slate-400">在 webMusic 的设置 → MCP Server 启用并复制当前账号 Token；浏览器在线时读取播放状态。</p>}
               <label className="block">
                 <span className="mb-1.5 block text-[11px] text-slate-400">浏览器打开地址（可选）</span>
                 <input value={form.public_url} onChange={(e) => updateForm('public_url', e.target.value)} type="url"

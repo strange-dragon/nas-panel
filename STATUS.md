@@ -162,9 +162,13 @@
   - [x] R19.b：业务页多实例选择、隔离和权限变化回退，现有 qBittorrent/Docker 卡片区分空/失败/未授权；本地 mock 及回归通过。
   - [ ] R19.c：真实 Jellyfin/OpenSubsonic/ES-DE 环境验收、音乐封面代理/实际播放控制、真实用户的 webMusic 与 Aria2 接入（R20）；真实 Firefox 和九尺寸布局验收。
 
-- [ ] **R20｜实际自有 NAS 服务适配**（待确认具体服务/接口）  
+- [ ] **R20｜实际自有 NAS 服务适配**（只读接入已实现，待真实环境验收）  
   Aria2 与用户自己的 webMusic/YesPlayMusic 业务接口目前未见实现；不要假定它们有 OIDC 或兼容 OpenSubsonic。先核对用户已在运行的版本、接口、授权能力及是否需要双向操作；再分别实现只读摘要、链接及可选控制，暂不安装任何新服务，不默认引入其他音乐服务器。  
   验收：针对用户真实版本的 mock/本地验证，以及登录/播放/下载数据权限；需真正部署/新增依赖前另行确认。
+
+  - [x] R20.a：Aria2 1.37 JSON-RPC 只读任务、全局速度/计数、受限任务清单；共享实例默认管理员可见，明确授权才共享，凭据加密验证，禁用 RPC 代理生成。
+  - [x] R20.b：根据 strange-dragon/webMusic main 源码实现产品识别、按用户 MCP Bearer Token 验证、当前曲目/播放或暂停状态、队列数量摘要；浏览器离线独立于 Token 验证，关闭 MCP 会话，不调用控制工具。
+  - [ ] R20.c：真实部署版本、账号与浏览器桥接验收；队列详情、持久播放会话及双向控制待确认需求后开发，不声称已有 SSO。后续自有服务（如 Dockcg、metaX）先读用户仓库，保持已有服务，不擅自引入替代服务。
 
 - [ ] **R21｜代理配置事务化应用**（待确认管理通道，依赖 R04/R05/R08/R09）  
   现有 preview 明确 applied=false。先完善确定性多实例配置渲染、域名冲突检查、OIDC callback 与 secret/hash 生命周期（已有 create-oidc-client.sh 只做人工准备），再设计管理员确认 diff、临时文件、合并校验、原子替换、受控 reload、健康自检和自动回滚。禁止让公开 Panel 任意执行命令/写宿主机配置；如需新增独立 helper/管理服务先确认。  
@@ -396,3 +400,11 @@
 - 本地 Node v24.24.0：typecheck、Vite 6.4.6 生产构建、5/5 前端测试通过（新增编辑栏渲染与 Tile 交互语义回归）。Python 3.12：compileall、90/90 后端 unittest 通过（FastAPI 0.141.1 / httpx 0.28.1 / PyJWT 2.13.0 / psutil 7.2.2，非全部锁定版本；测试中有 TLS 连接重置日志但无失败）。
 - 既有 strict=false/noImplicitAny=false 保持不变，本次并非全项目严格模式迁移。真实 Firefox、移动端、遥控器/手柄及 NAS/代理环境仍待验收。GitHub Actions：[运行 50298353446](https://github.com/strange-dragon/nas-panel/actions/runs/50298353446)（提交 56424c1）：backend、frontend（含 5 项前端测试和强制 typecheck）、authelia-config 三项全部通过。
 - 下一阶段：R20 实际服务接口核对，或后续 R17.b 严格类型与 API 契约；新增/替换服务或关键依赖须先确认。
+
+## R20 自有服务接入批次（2026-12-18）
+
+- 依据：[Aria2 官方 1.37 RPC 手册](https://aria2.github.io/manual/en/html/aria2c.html#rpc-interface)；[webMusic MCP 文档](https://github.com/strange-dragon/webMusic/blob/4e19095524084005396ce37e55f87bebb36086c9/docs/mcp.zh-CN.md)、同提交的 `server/lib/src/{system_routes,mcp_routes,playback_routes}.dart`、`lib/mcp/{resources,tools_core}.dart`。仓库源码参考版本为 webMusic 3.1.1-web，MCP 握手标识 yesplaymusic 3.0.0-web；并非已确认用户当前运行镜像。用户说明服务在 GitHub，后续优先直接检查其仓库（已确认 dockcg、metaX、metaX-jellyfin 等），不要求重复提供已公开的接口。
+- Aria2 只发 getVersion/getGlobalStat/tellActive/tellWaiting/tellStopped，最大每种返回 8 项；只输出任务名、状态、进度、速度和大小等字段，不返回下载 URL、完整路径、RPC secret。影视下载卡片复用现有布局和数据契约，显示实际活动数量/全局速度。RPC secret 属于整个实例，不提供上游用户级隔离；仅允许 shared 模式，默认 admin；不生成 RPC 反代配置。已启用 secret 的服务未授权探测可能无法确认类型，手动选 Aria2 再验证。
+- webMusic 仅 per-user 模式。按其 MCP 实现执行 initialize → initialized → resources/read (ypm://now-playing) → DELETE，会话标识不进入前端；验证 Token 只需握手，浏览器无需在线；实时曲目读取最多 5 秒，失败明确 unavailable，缓存 30 秒避免反复唤醒离线桥接。禁止共享 Token、播放控制、收藏修改，不返回原始 MCP 数据。复用服务 ACL、加密存储、DNS pinning、响应体上限、实例版本检查；未调整现有 HAProxy/Authelia。
+- 本地：Python 3.12 compileall + 97/97 unittest 通过（FastAPI 0.141.1 / httpx 0.28.1 / PyJWT 2.13.0 / psutil 7.2.2，非全部锁定版本；既有 TLS 测试连接重置日志无失败）；Node v24.24.0 typecheck、Vite 6.4.6 build、5/5 前端测试通过。新增 7 项后端回归覆盖 RPC 白名单、secret 失败、MCP 握手/关闭、离线、身份与 ACL、多用户真实凭据存储隔离及识别；扩展前端凭据校验。GitHub Actions 待本次提交。未新增服务或依赖。
+- R20.c 待真实环境验收；下一步可以按源码继续 Dockcg 管理端只读接入及其他既有服务的接口研究，或优先清理其余 P0/P1 项。任何控制能力/新服务选型另行确认。

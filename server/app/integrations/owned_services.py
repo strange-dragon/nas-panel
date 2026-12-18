@@ -1,0 +1,207 @@
+"""Read-only Aria2 JSON-RPC and webMusic MCP integration.
+
+Only fixed methods/resources are sent; no upstream path, credentials or raw payload
+is exposed. Aria2 is a shared RPC instance, while webMusic uses per-user tokens.
+"""
+from __future__ import annotations
+
+import asyncio
+import json
+import re
+from typing import Any
+
+import httpx
+
+from .upstream import upstream_client
+
+_TIMEOUT = httpx.Timeout(5.0, connect=3.0)
+
+
+class RpcError(Exception):
+    def __init__(self, state: str):
+        self.state = state
+
+
+def _result(response: httpx.Response, request_id: str) -> Any:
+    if response.status_code in (401, 403):
+        raise RpcError("invalid_credentials")
+    payload = response.json()
+    if not isinstance(payload, dict) or payload.get("jsonrpc") != "2.0" or payload.get("id") != request_id:
+        raise RpcError("unhealthy")
+    if "error" in payload:
+        error = payload["error"]
+        if isinstance(error, dict) and error.get("message") == "Unauthorized":
+            raise RpcError("invalid_credentials")
+        raise RpcError("unhealthy")
+    if response.status_code != 200 or "result" not in payload:
+        raise RpcError("unhealthy")
+    return payload["result"]
+
+
+def _int(value: Any) -> int:
+    if isinstance(value, bool) or not re.fullmatch(r"[0-9]{1,20}", str(value)):
+        raise RpcError("unhealthy")
+    return int(value)
+
+
+def _text(value: Any, length: int) -> str:
+    return value[:length] if isinstance(value, str) else ""
+
+
+def _task(row: dict) -> dict:
+    gid = row.get("gid")
+    if not isinstance(gid, str) or not re.fullmatch(r"[a-fA-F0-9]{16}", gid):
+        raise RpcError("unhealthy")
+    total, done = _int(row.get("totalLength")), _int(row.get("completedLength"))
+    status = row.get("status")
+    if status not in {"active", "waiting", "paused", "error", "complete", "removed"}:
+        raise RpcError("unhealthy")
+    torrent = row.get("bittorrent")
+    info = torrent.get("info") if isinstance(torrent, dict) else None
+    name = _text(info.get("name"), 512) if isinstance(info, dict) else ""
+    files = row.get("files")
+    if not name and isinstance(files, list) and files and isinstance(files[0], dict):
+        name = _text(files[0].get("path"), 4096)
+    # Never reveal directories or download URLs (including URI authentication).
+    name = re.split(r"[/\\]", name)[-1][:120] if name else "下载任务"
+    return {"id": gid, "name": name or "下载任务", "status": status,
+            "progress": round(min(100, done * 100 / total)) if total else 0,
+            "speed": round(_int(row.get("downloadSpeed")) / (1024 * 1024), 2),
+            "size": f"{total / 1e9:.1f} GB", "active": status == "active"}
+
+
+async def aria2_data(service: dict, credentials: dict, *, verify_only: bool = False) -> dict:
+    result = {"adapter": "aria2", "state": "credentials_required"}
+    token = credentials.get("token")
+    if not token:
+        return result
+    base = service["base_url"].rstrip("/")
+    endpoint = base if base.endswith("/jsonrpc") else base + "/jsonrpc"
+    try:
+        async with await upstream_client(base, timeout=_TIMEOUT, credentials=True) as client:
+            async def call(method, params=()):
+                response = await client.post(endpoint, json={
+                    "jsonrpc": "2.0", "id": method, "method": "aria2." + method,
+                    "params": ["token:" + token, *params]})
+                return _result(response, method)
+
+            version = await call("getVersion")
+            if not isinstance(version, dict) or not re.fullmatch(r"\d+\.\d+(?:\.\d+)?", _text(version.get("version"), 80)) or not isinstance(version.get("enabledFeatures"), list):
+                raise RpcError("unhealthy")
+            stat = await call("getGlobalStat")
+            if not isinstance(stat, dict):
+                raise RpcError("unhealthy")
+            server = {"version": version["version"], "download_speed": _int(stat.get("downloadSpeed")),
+                      "upload_speed": _int(stat.get("uploadSpeed"))}
+            counts = {"downloading": _int(stat.get("numActive")), "waiting": _int(stat.get("numWaiting")),
+                      "stopped": _int(stat.get("numStopped"))}
+            if verify_only:
+                return {**result, "state": "healthy", "account_state": "ready"}
+            keys = ["gid", "status", "totalLength", "completedLength", "downloadSpeed", "files", "bittorrent"]
+            active, waiting, stopped = await asyncio.gather(
+                call("tellActive", [keys]), call("tellWaiting", [0, 8, keys]), call("tellStopped", [-1, 8, keys]))
+            if not all(isinstance(rows, list) for rows in (active, waiting, stopped)):
+                raise RpcError("unhealthy")
+            rows = []
+            seen = set()
+            for group in (active, waiting, stopped):
+                for item in group[:8]:
+                    if not isinstance(item, dict):
+                        raise RpcError("unhealthy")
+                    row = _task(item)
+                    if row["id"] not in seen:
+                        rows.append(row)
+                        seen.add(row["id"])
+            return {**result, "state": "healthy", "server": server, "counts": counts,
+                    "recent": rows, "scope": "shared_instance"}
+    except RpcError as exc:
+        return {**result, "state": exc.state}
+    except (httpx.HTTPError, TimeoutError):
+        return {**result, "state": "unreachable"}
+    except (ValueError, TypeError, AttributeError):
+        return {**result, "state": "unhealthy"}
+
+
+_MCP_VERSION = "2025-03-26"
+_NOW = "ypm://now-playing"
+
+
+def _now_summary(resource: Any) -> tuple[list[dict], int]:
+    contents = resource.get("contents") if isinstance(resource, dict) else None
+    if not isinstance(contents, list) or len(contents) != 1:
+        raise RpcError("unhealthy")
+    entry = contents[0]
+    if not isinstance(entry, dict) or entry.get("uri") != _NOW or entry.get("mimeType") != "application/json":
+        raise RpcError("unhealthy")
+    body = json.loads(entry["text"])
+    if not isinstance(body, dict) or not isinstance(body.get("hasQueue"), bool) or not isinstance(body.get("playing"), bool):
+        raise RpcError("unhealthy")
+    count = _int(body.get("queueLength"))
+    if not body["hasQueue"]:
+        return [], count
+    track = body.get("track")
+    if not isinstance(track, dict) or not _text(track.get("title"), 120):
+        raise RpcError("unhealthy")
+    rows = [{"title": _text(track["title"], 120), "artist": _text(track.get("artist"), 100),
+             "album": _text(track.get("album"), 120), "playing": body["playing"]}]
+    return rows, count
+
+
+async def webmusic_data(service: dict, credentials: dict, *, verify_only: bool = False) -> dict:
+    result = {"adapter": "webmusic", "state": "credentials_required", "now_state": "unavailable"}
+    token = credentials.get("token")
+    if not token:
+        return result
+    # No shared MCP-token mode: bridge runs against the authenticated upstream user.
+    if service.get("credential_mode") != "per-user":
+        return {**result, "state": "unhealthy"}
+    base = service["base_url"].rstrip("/")
+    endpoint = base + "/mcp"
+    headers = {"Authorization": "Bearer " + token, "Accept": "application/json, text/event-stream"}
+    authenticated = False
+    try:
+        async with await upstream_client(base, timeout=_TIMEOUT, limit=512 * 1024, credentials=True) as client:
+            async def call(method, parameters):
+                return await client.post(endpoint, headers=headers, json={
+                    "jsonrpc": "2.0", "id": method, "method": method, "params": parameters})
+            try:
+                response = await call("initialize", {"protocolVersion": _MCP_VERSION,
+                    "capabilities": {}, "clientInfo": {"name": "nas-panel", "version": "1.0"}})
+                initialized = _result(response, "initialize")
+                session = response.headers.get("mcp-session-id", "")
+                if not isinstance(initialized, dict) or not re.fullmatch(r"[A-Za-z0-9._~-]{1,256}", session):
+                    raise RpcError("unhealthy")
+                version = initialized.get("protocolVersion")
+                if version not in (_MCP_VERSION, "2024-11-05"):
+                    raise RpcError("unhealthy")
+                # Close even if the server identity or subsequent handshake is invalid.
+                headers.update({"Mcp-Session-Id": session, "MCP-Protocol-Version": version})
+                info = initialized.get("serverInfo")
+                if not isinstance(info, dict) or info.get("name") != "yesplaymusic" or not _text(info.get("version"), 80).endswith("-web"):
+                    raise RpcError("unhealthy")
+                initialized_response = await client.post(endpoint, headers=headers, json={
+                    "jsonrpc": "2.0", "method": "notifications/initialized"})
+                if initialized_response.status_code != 202:
+                    raise RpcError("unhealthy")
+                authenticated = True
+                result.update(state="healthy", account_state="ready")
+                if not verify_only:
+                    # Browser may be offline; bound the wait and close the MCP session.
+                    async with asyncio.timeout(5):
+                        payload = _result(await call("resources/read", {"uri": _NOW}), "resources/read")
+                        rows, count = _now_summary(payload)
+                        result.update(now=rows, now_state="ready", counts={"queue_length": count})
+                return result
+            finally:
+                if "Mcp-Session-Id" in headers:
+                    try:
+                        async with asyncio.timeout(2):
+                            await client.delete(endpoint, headers=headers)
+                    except (httpx.HTTPError, TimeoutError):
+                        pass
+    except (RpcError, httpx.HTTPError, TimeoutError, ValueError, TypeError, AttributeError, KeyError) as exc:
+        if authenticated:
+            # Authentication succeeded independently of the browser bridge.
+            return result
+        state = exc.state if isinstance(exc, RpcError) else "unreachable" if isinstance(exc, (httpx.HTTPError, TimeoutError)) else "unhealthy"
+        return {**result, "state": state}

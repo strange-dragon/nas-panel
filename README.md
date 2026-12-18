@@ -129,7 +129,15 @@ Authelia 当前的 Discovery 文档没有发布 `end_session_endpoint`。NAS Pan
 - 布局和紫微个人资料按用户分开存储；旧版全局 `profile.json` 不会自动分配给某个家庭成员，避免把原有个人资料泄露给其他账号。
 - 旧版共享 LocalStorage 布局不会自动导入新用户空间；原键保留在浏览器中，可在确认归属后手工导出迁移。
 - 图片代理、HTTP API、SSE 和 WebSocket 都要求登录；WebSocket 使用同源 Cookie，校验 Origin。
-- 服务中心的集成凭据默认按 NAS Panel 用户独立保存，并以 SERVICE_ENCRYPTION_KEY 加密；集成 Manifest 允许时，管理员也可明确选择 NAS 共享账号。Docker 服务发现仅扫描明确设置 nas-panel.enable=true 与 nas-panel.port 标签的容器；Manifest Widget Renderer 根据适配器声明展示对应数据。Jellyfin、qBittorrent、OpenSubsonic、Docker 与 ES-DE 已接入实例级只读数据；ES-DE 图片由服务 ACL 保护的同源代理提供。旧版首页采集器的环境变量配置仍保留，不代表已全部迁移为服务实例。
+- 服务中心的集成凭据默认按 NAS Panel 用户独立保存，并以 SERVICE_ENCRYPTION_KEY 加密；集成 Manifest 允许时，管理员也可明确选择 NAS 共享账号。Docker 服务发现仅扫描明确设置 nas-panel.enable=true 与 nas-panel.port 标签的容器；Manifest Widget Renderer 根据适配器声明展示对应数据。Jellyfin、qBittorrent、Aria2、webMusic、OpenSubsonic、Docker 与 ES-DE 已接入实例级只读数据；ES-DE 图片由服务 ACL 保护的同源代理提供。旧版首页采集器的环境变量配置仍保留，不代表已全部迁移为服务实例。
+
+### 已有 Aria2 / webMusic 接入
+
+从服务中心关联已运行服务，不需要新增容器或修改现有服务代码：
+
+- **Aria2**：选择 Aria2，服务端地址填 RPC 服务的 HTTP(S) 基础地址（常见端口 6800，也接受以 /jsonrpc 结尾的地址）；浏览器打开地址填已有下载 WebUI，不能把 RPC 作为公开 WebUI。选择共享凭据，填已有 RPC Secret 原文（不含 `token:` 前缀）并验证。默认仅管理员可见；如果授权成员，成员可查看整个实例的下载任务，不存在真正的个人任务隔离。影视下载卡片显示活动任务，服务详情包含等待/暂停/已停止摘要。本集成不生成 RPC 反代、不允许控制或新增下载。启用了 Secret 时无凭据探测可能无法自动识别，手动选择即可。
+- **webMusic**（[用户仓库](https://github.com/strange-dragon/webMusic)）：选择 webMusic，填现有服务基础地址（默认 7654）；已有 HTTPS 反代地址优先。每位用户在自己 webMusic 的「设置 → MCP Server」启用 MCP 并复制 Bearer Token，分别在 Panel 保存并验证。Token 验证可在浏览器离线时完成；播放摘要需要对应 webMusic 用户页面保持在线，离线显示不可用而不是空播放历史。音乐页面支持当前曲目、播放/暂停状态，服务详情支持队列数量；暂不执行播放控制、不共享账号、不假定 OIDC。
+- 上游凭据默认只允许 HTTPS；确需受信内网 HTTP 时使用现有 `UPSTREAM_ALLOW_HTTP_CREDENTIALS` 与明确限定的 `UPSTREAM_ALLOWED_CIDRS` 配置，避免公开 RPC 端口。无需修改已确认的 HAProxy/Authelia 方案。
 
 ## 动态服务中心
 
@@ -179,7 +187,7 @@ python -m unittest discover -s tests -v
 - 影视：最近入库、继续观看和受认证保护的海报，不直接把上游 Token 发给浏览器。
 - 游戏：共享游戏库、最近游玩、按日稳定推荐；不提供远程启动。
 - 音乐：当前账号的最近专辑、可确认身份的播放摘要；尚不提供音乐封面代理和控制，API Key 模式不查询全局播放状态。
-- 不自动安装任何服务；webMusic/YesPlayMusic、Aria2 的实际业务接口仍待专项适配。
+- 不自动安装任何服务；Aria2 和 webMusic 只读摘要已实现，真实部署环境和控制能力仍待验收。
 
 ### 注册后的服务配置向导
 

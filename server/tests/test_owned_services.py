@@ -1,0 +1,139 @@
+"""Protocol fixtures based on Aria2 1.37 and strange-dragon/webMusic source."""
+import json
+import unittest
+from unittest.mock import patch, AsyncMock
+
+import httpx
+from app.integrations import owned_services as owned, detector, runtime, registry, store
+
+ARIA = {"id": "a", "base_url": "https://aria.test", "adapter_id": "aria2", "credential_mode": "shared", "revision": 1}
+MUSIC = {"id": "m", "base_url": "https://music.test", "adapter_id": "webmusic", "credential_mode": "per-user", "revision": 1}
+
+def client(handler):
+    return httpx.AsyncClient(transport=httpx.MockTransport(handler))
+
+def rpc(body, value, **kwargs):
+    return httpx.Response(200, json={"jsonrpc": "2.0", "id": body["id"], "result": value}, **kwargs)
+
+class OwnedServiceTests(unittest.IsolatedAsyncioTestCase):
+    async def test_aria2_readonly_and_sanitized(self):
+        seen = []
+        task = {"gid": "a"*16, "status": "active", "totalLength": "200", "completedLength": "100",
+                "downloadSpeed": "1048576", "files": [{"path": "/private/folder/movie.mkv", "uris": [{"uri": "https://secret.test"}]}]}
+        def handler(req):
+            self.assertEqual(req.url.path, "/jsonrpc")
+            body = json.loads(req.content)
+            self.assertEqual(body["params"][0], "token:rpc-secret")
+            seen.append(body["method"])
+            values = {"aria2.getVersion": {"version": "1.37.0", "enabledFeatures": []},
+                      "aria2.getGlobalStat": {"downloadSpeed": "1048576", "uploadSpeed": "0",
+                          "numActive": "1", "numWaiting": "0", "numStopped": "0"},
+                      "aria2.tellActive": [task], "aria2.tellWaiting": [], "aria2.tellStopped": []}
+            return rpc(body, values[body["method"]])
+        with patch.object(owned, "upstream_client", new=AsyncMock(return_value=client(handler))):
+            result = await owned.aria2_data(ARIA, {"token":"rpc-secret"})
+        self.assertEqual(result["state"], "healthy")
+        self.assertEqual(result["scope"], "shared_instance")
+        self.assertEqual(result["recent"][0]["name"], "movie.mkv")
+        self.assertEqual(result["recent"][0]["progress"], 50)
+        self.assertEqual(result["recent"][0]["speed"], 1)
+        self.assertNotIn("private/", str(result))
+        self.assertNotIn("secret", str(result))
+        self.assertEqual(set(seen), {"aria2.getVersion", "aria2.getGlobalStat", "aria2.tellActive", "aria2.tellWaiting", "aria2.tellStopped"})
+
+    async def test_aria2_missing_and_wrong_token(self):
+        with patch.object(owned, "upstream_client", new=AsyncMock()) as call:
+            self.assertEqual((await owned.aria2_data(ARIA, {}))["state"], "credentials_required")
+            call.assert_not_awaited()
+        def handler(req):
+            body = json.loads(req.content)
+            return httpx.Response(400, json={"jsonrpc":"2.0","id":body["id"],"error":{"code":1,"message":"Unauthorized"}})
+        with patch.object(owned, "upstream_client", new=AsyncMock(return_value=client(handler))):
+            self.assertEqual((await owned.aria2_data(ARIA, {"token":"wrong"}))["state"], "invalid_credentials")
+
+    async def test_webmusic_mcp_account_and_browser_states(self):
+        for offline in (False, True):
+            seen = []
+            def handler(req):
+                self.assertEqual(req.url.path, "/mcp")
+                self.assertEqual(req.headers["Authorization"], "Bearer user-token")
+                if req.method == "DELETE":
+                    self.assertEqual(req.headers["Mcp-Session-Id"], "session-1")
+                    self.assertEqual(req.headers["MCP-Protocol-Version"], "2025-03-26")
+                    seen.append("delete")
+                    return httpx.Response(200)
+                body = json.loads(req.content)
+                method = body["method"]
+                seen.append(method)
+                if method == "initialize":
+                    return rpc(body, {"protocolVersion":"2025-03-26","serverInfo":{"name":"yesplaymusic","version":"3.0.0-web"}}, headers={"Mcp-Session-Id":"session-1"})
+                self.assertEqual(req.headers["Mcp-Session-Id"], "session-1")
+                if method == "notifications/initialized":
+                    return httpx.Response(202)
+                self.assertEqual(method, "resources/read")
+                self.assertEqual(body["params"], {"uri":"ypm://now-playing"})
+                if offline:
+                    return httpx.Response(504)
+                result = {"hasQueue":True,"playing":False,"queueLength":2,"track":{"title":"Mine","artist":"Artist","album":"Album","private":"secret"}}
+                return rpc(body, {"contents":[{"uri":"ypm://now-playing","mimeType":"application/json","text":json.dumps(result)}]})
+            with patch.object(owned, "upstream_client", new=AsyncMock(return_value=client(handler))):
+                result = await owned.webmusic_data(MUSIC, {"token":"user-token"})
+            self.assertEqual(result["account_state"], "ready")
+            self.assertEqual(result["now_state"], "unavailable" if offline else "ready")
+            self.assertEqual(seen, ["initialize","notifications/initialized","resources/read","delete"])
+            if not offline:
+                self.assertEqual(result["now"], [{"title":"Mine","artist":"Artist","album":"Album","playing":False}])
+                self.assertNotIn("secret", str(result))
+            else:
+                self.assertNotIn("now", result)
+
+    async def test_webmusic_verify_without_browser_and_no_shared_token(self):
+        seen = []
+        def handler(req):
+            if req.method == "DELETE":
+                return httpx.Response(200)
+            body = json.loads(req.content)
+            seen.append(body["method"])
+            if body["method"] == "initialize":
+                return rpc(body, {"protocolVersion":"2025-03-26","serverInfo":{"name":"yesplaymusic","version":"3.0.0-web"}}, headers={"Mcp-Session-Id":"s"})
+            self.assertEqual(body["method"],"notifications/initialized")
+            return httpx.Response(202)
+        with patch.object(owned, "upstream_client", new=AsyncMock(return_value=client(handler))):
+            self.assertEqual((await owned.webmusic_data(MUSIC, {"token":"draft"}, verify_only=True))["account_state"], "ready")
+        self.assertEqual(seen, ["initialize", "notifications/initialized"])
+        with patch.object(owned, "upstream_client", new=AsyncMock()) as call:
+            result = await owned.webmusic_data({**MUSIC,"credential_mode":"shared"}, {"token":"draft"})
+            self.assertEqual(result["state"],"unhealthy")
+            call.assert_not_awaited()
+
+    async def test_manifest_and_detection(self):
+        self.assertEqual(registry.get_manifest("aria2")["credential_modes"], ["shared"])
+        self.assertEqual(registry.get_manifest("webmusic")["credential_modes"], ["per-user"])
+        with self.assertRaises(ValueError):
+            store.validate_draft_credentials("aria2", {"token":"token:bad"})
+        self.assertEqual(store.validate_draft_credentials("webmusic", {"token":"draft"}), {"token":"draft"})
+        def handler(req):
+            if req.url.path == "/api/version":
+                return httpx.Response(200,json={"version":"3.1.1-web","server":"3.1.1-web","repo":"https://github.com/strange-dragon/webMusic"})
+            return httpx.Response(404)
+        with patch("app.integrations.upstream.upstream_client", new=AsyncMock(return_value=client(handler))):
+            result = await detector.probe_service("https://music.test")
+        self.assertEqual(result["adapter_id"], "webmusic")
+        def aria(req):
+            self.assertEqual(req.url.path,"/jsonrpc")
+            body = json.loads(req.content)
+            self.assertEqual(body["method"],"aria2.getVersion")
+            return rpc(body, {"version":"1.37.0","enabledFeatures":[]})
+        with patch("app.integrations.upstream.upstream_client", new=AsyncMock(return_value=client(aria))):
+            result = await detector.probe_service("https://aria.test/jsonrpc", "aria2", verify_selected=True)
+        self.assertEqual(result["adapter_id"], "aria2")
+        self.assertTrue(result["matched"])
+
+    async def test_runtime_draft_acl_and_no_credential_fallback(self):
+        user = {"id":"u","role":"member"}
+        with patch.object(runtime.store,"can_access", return_value=False), patch.object(runtime, "webmusic_data",new_callable=AsyncMock) as call:
+            self.assertEqual(await runtime.verify_draft_credentials(MUSIC,user,{"token":"draft"}),"unavailable")
+            call.assert_not_awaited()
+        with patch.object(runtime.store,"can_access", return_value=True), patch.object(runtime.store,"load_credentials",side_effect=AssertionError("no fallback")), patch.object(runtime,"webmusic_data",new_callable=AsyncMock,return_value={"account_state":"ready"}) as call:
+            self.assertEqual(await runtime.verify_draft_credentials(MUSIC,user,{"token":"draft"}),"verified")
+            call.assert_awaited_once_with(MUSIC,{"token":"draft"},verify_only=True)

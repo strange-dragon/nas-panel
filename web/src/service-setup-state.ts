@@ -11,15 +11,18 @@ export const verificationLabel: Record<SetupVerification, string> = {
 };
 
 export function credentialProblem(adapter: string, values: Record<string, string>): string {
+  if (adapter === 'aria2' && values.token?.startsWith('token:')) return '请输入 RPC Secret 原文，不要加 token: 前缀。';
   const keys = Object.keys(values).filter(key => values[key].length > 0).sort().join(',');
   const combinations: Record<string, string[]> = {
     jellyfin: ['api_key', 'token'],
     qbittorrent: ['password,username'],
+    aria2: ['token'],
+    webmusic: ['token'],
     opensubsonic: ['api_key', 'token', 'password,username'],
   };
   return combinations[adapter]?.includes(keys) ? '' : '请选择一种完整的账号凭据组合，不要混用 Token 和账号密码。';
 }
 export function routeModes(adapter: string, modes: string[]): string[] {
-  return adapter === 'docker' || adapter === 'es-de' ? [] :
+  return adapter === 'docker' || adapter === 'es-de' || adapter === 'aria2' ? [] :
     modes.filter(mode => ['forward_auth', 'oidc', 'trusted_proxy', 'local'].includes(mode));
 }

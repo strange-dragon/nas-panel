@@ -92,7 +92,7 @@ async def snapshot(force: bool = False, *, user: dict[str, Any]) -> dict[str, An
             return None
         adapter = service["adapter_id"]
         data = {}
-        if adapter in {"docker", "qbittorrent", "es-de", "jellyfin", "opensubsonic"}:
+        if adapter in {"docker", "qbittorrent", "es-de", "jellyfin", "opensubsonic", "aria2", "webmusic"}:
             try:
                 async with slots:
                     data = await asyncio.wait_for(runtime.collect_service_data(service, user, refresh=force), 15)
@@ -131,7 +131,7 @@ async def snapshot(force: bool = False, *, user: dict[str, Any]) -> dict[str, An
             media_instances.append({**summary, "recent": recent,
                                     "featured": recent[:3], "continue": data.get("continue"),
                                     "library": data.get("library")})
-        elif adapter == "opensubsonic":
+        elif adapter in {"opensubsonic", "webmusic"}:
             music_instances.append({**summary, "now_state": data.get("now_state", "unavailable"),
                                     "now": (data.get("now") or [None])[0],
                                     "albums": [{**album, "id": f"{sid}:{i}"}
@@ -149,9 +149,11 @@ async def snapshot(force: bool = False, *, user: dict[str, Any]) -> dict[str, An
             continue
         if adapter == "docker":
             docker.extend({**row, "id": sid + ":" + str(row["id"])} for row in data.get("containers", []))
-        elif adapter == "qbittorrent":
-            clients.append({"id": sid, "name": entry["name"], "tone": "info",
-                            "items": [{**row, "id": sid + ":" + str(i)}
+        elif adapter in {"qbittorrent", "aria2"}:
+            clients.append({"id": sid, "name": entry["name"], "tone": "info", "scope": data.get("scope"),
+                            **({"active_count": (data.get("counts") or {}).get("downloading"),
+                                "download_speed": (data.get("server") or {}).get("download_speed")} if adapter == "aria2" else {}),
+                            "items": [{**row, "id": sid + ":" + str(row.get("id") or i)}
                                       for i, row in enumerate(data.get("recent", []))
                                       if row.get("active")]})
         elif adapter == "es-de":

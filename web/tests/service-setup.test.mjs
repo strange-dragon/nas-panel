@@ -12,6 +12,11 @@ test('setup validation rejects incomplete or ambiguous credentials and non-HTTP 
     assert.equal(credentialProblem('qbittorrent',{username:'a',password:'b'}),'');
     assert.equal(credentialProblem('opensubsonic',{api_key:'draft'}),'');
     assert.notEqual(credentialProblem('opensubsonic',{api_key:'draft',username:'a',password:'b'}),'');
+    assert.equal(credentialProblem('aria2',{token:'secret'}),'');
+    assert.notEqual(credentialProblem('aria2',{token:'token:secret'}),'');
+    assert.equal(credentialProblem('webmusic',{token:'draft'}),'');
+    assert.notEqual(credentialProblem('webmusic',{token:'draft',password:'other'}),'');
+    assert.deepEqual(routeModes('aria2',['local','forward_auth']),[]);
     assert.deepEqual(routeModes('docker',['local','forward_auth']),[]);
     assert.deepEqual(routeModes('jellyfin',['oidc','none','local']),['oidc','local']);
     assert.match(verificationLabel.invalid_credentials,/未保存/);

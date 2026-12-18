@@ -121,6 +121,31 @@ class DashboardACLTests(unittest.TestCase):
             self.assertEqual(payload["media"]["instances"][0]["recent"][0]["title"], self.other["id"])
             self.assertNotIn(self.member["id"], str(payload))
 
+    def test_owned_services_use_instance_acl_and_per_user_music_credentials(self):
+        aria = store.create_service({"name":"Downloads","base_url":"https://aria.internal",
+            "adapter_id":"aria2"}, self.admin["id"])
+        music = store.create_service({"name":"Music","base_url":"https://music.internal",
+            "public_url":"https://music.example.com","adapter_id":"webmusic","visibility":"members"}, self.admin["id"])
+        with self.assertRaises(ValueError):
+            store.update_service(music["id"], {"credential_mode":"shared","confirm_credentials_reset":True}, self.admin["id"])
+        store.save_credentials(music["id"], self.member["id"], {"token":"member-music"}, self.member["id"])
+        store.save_credentials(music["id"], self.other["id"], {"token":"other-music"}, self.other["id"])
+        async def music_data(service, credentials, **kwargs):
+            return {"adapter":"webmusic","state":"healthy","account_state":"ready","now_state":"ready",
+                    "now":[{"title": "Member song" if credentials["token"] == "member-music" else "Other song"}]}
+        with patch.object(runtime,"webmusic_data",side_effect=music_data) as collector:
+            self.login(self.member)
+            result = self.client.get("/api/panel").json()
+            self.assertEqual(result["music"]["instances"][0]["now"]["title"],"Member song")
+            self.assertNotIn(aria["id"], str(result))
+            self.assertNotIn("member-music", str(result))
+            self.assertEqual(self.client.get(f"/api/services/{aria['id']}/data").status_code,404)
+            self.login(self.other)
+            result = self.client.get("/api/panel").json()
+            self.assertEqual(result["music"]["instances"][0]["now"]["title"],"Other song")
+            self.assertNotIn("Member song",str(result))
+            self.assertEqual(collector.await_count,2)
+
     def test_business_failure_does_not_remove_authorized_instance_or_healthy_sibling(self):
         first = store.create_service({"name":"Film A", "base_url":"https://a.internal",
             "public_url":"https://a.example.com", "adapter_id":"jellyfin", "visibility":"members"}, self.admin["id"])

@@ -542,11 +542,10 @@ const DockerPanel = ({ group }) => {
 const TransferPanel = ({ group }) => {
   const d = useLive(group?.dataKey || 'transfers') || { clients: [] };
   const clients = d.clients || [];
-  const sources = (useLive('services') || []).filter(s => s.adapter_id === 'qbittorrent');
+  const sources = (useLive('services') || []).filter(s => ['qbittorrent', 'aria2'].includes(s.adapter_id));
   // 总览由明细派生，不另存一份数字
-  const all = clients.flatMap((c) => c.items);
-  const active = all.length;
-  const down = clients.reduce((n, c) => n + c.items.reduce((m, t) => m + t.speed, 0), 0);
+  const active = clients.reduce((n, c) => n + (c.active_count ?? c.items.length), 0);
+  const down = clients.reduce((n, c) => n + (c.download_speed != null ? c.download_speed / (1024 * 1024) : c.items.reduce((m, t) => m + t.speed, 0)), 0);
 
   if (!active) {
     return <div className="px-5 pb-5"><Empty title={sources.some(s => s.data_state === 'healthy') || CONFIG.live.mode === 'mock' ? "当前没有活动下载任务" : sources.length ? "下载数据暂不可用" : "没有已授权的下载实例"} desc={sources.some(s => s.data_state === 'credentials_required') ? "请先在服务中心配置凭据。" : "关联已有支持的下载服务后显示任务进度。"} /></div>;
@@ -565,9 +564,9 @@ const TransferPanel = ({ group }) => {
             <div className="mb-3 flex items-center justify-between">
               <span className="flex items-center gap-2 text-[12px] font-medium text-slate-300">
                 <span className={`h-1.5 w-1.5 rounded-full ${c.tone === 'ok' ? 'bg-emerald-400' : 'bg-sky-400'}`} />
-                {c.name}
+                {c.name}{c.scope === 'shared_instance' && <span className="text-[10px] text-slate-500">共享</span>}
               </span>
-              <span className="font-mono text-[10px] text-slate-500">{c.items.length}</span>
+              <span className="font-mono text-[10px] text-slate-500">{c.active_count ?? c.items.length}</span>
             </div>
             {/* 条与条 16 > 行与行 8：进度条收尾之后要能读出「这是下一条」，不能贴成一段 */}
             <div className="space-y-4">
@@ -836,7 +835,7 @@ const MusicPlayer = ({ group }) => {
   useEffect(() => { if (n && typeof n.liked === 'boolean') setLiked(n.liked); }, [n && n.liked]);
 
   if (CONFIG.live.mode !== 'mock') return <div className="flex flex-1 flex-col justify-center gap-4 p-5">
-    {n ? <><span className="text-xs text-accent">当前服务正在播放</span><h3 className="text-xl font-semibold text-slate-100">{n.title}</h3><p className="text-sm text-slate-400">{n.artist}</p></>
+    {n ? <><span className="text-xs text-accent">{n.playing === false ? "当前曲目 · 已暂停" : "当前服务正在播放"}</span><h3 className="text-xl font-semibold text-slate-100">{n.title}</h3><p className="text-sm text-slate-400">{n.artist}</p></>
       : <Empty title={businessEmpty(d, d?.now_state === 'unavailable' ? "当前账号的播放状态不可用" : "没有播放记录")} desc="仅展示能够确认属于此账号的会话。" hint={null} />}
     {d?.url && <a href={d.url} target="_blank" rel="noopener noreferrer" className="focus-ring w-max rounded-xl bg-accent px-4 py-2 text-xs font-semibold text-slate-950">打开音乐服务</a>}
   </div>;

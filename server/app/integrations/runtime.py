@@ -16,6 +16,7 @@ from ..collectors import docker as docker_collector
 from . import detector
 from . import store
 from .upstream import upstream_client
+from .owned_services import aria2_data, webmusic_data
 
 _TIMEOUT = httpx.Timeout(5.0, connect=3.0)
 _CACHE: dict[tuple[str, str], tuple[float, int, dict[str, Any]]] = {}
@@ -28,7 +29,7 @@ def _base(service: dict[str, Any]) -> str:
 
 def _cached(service_id: str, user_id: str, revision: int) -> dict[str, Any] | None:
     value = _CACHE.get((service_id, user_id))
-    if value and value[1] == revision and time.monotonic() - value[0] < _CACHE_TTL:
+    if value and value[1] == revision and time.monotonic() - value[0] < (30 if value[2].get("adapter") == "webmusic" and value[2].get("now_state") == "unavailable" else _CACHE_TTL):
         return dict(value[2])
     return None
 
@@ -305,6 +306,16 @@ async def verify_draft_credentials(service: dict[str, Any], user: dict[str, Any]
     """Read-only upstream validation; never persist, cache or expose draft credentials/data."""
     adapter = service["adapter_id"]
     methods = {"jellyfin": _jellyfin, "qbittorrent": _qbittorrent, "opensubsonic": _opensubsonic}
+    if adapter in {"aria2", "webmusic"}:
+        if not store.can_access(service, user):
+            return "unavailable"
+        try:
+            collector = aria2_data if adapter == "aria2" else webmusic_data
+            data = await asyncio.wait_for(collector(service, credentials, verify_only=True), 15)
+        except (ValueError, TypeError, AttributeError, httpx.HTTPError, TimeoutError):
+            return "unavailable"
+        state = data.get("account_state") or data.get("state")
+        return "verified" if state == "ready" else state if state in {"invalid_credentials", "credentials_required", "unhealthy", "unreachable"} else "unavailable"
     if adapter not in methods:
         return "unsupported"
     if not store.can_access(service, user):
@@ -341,6 +352,10 @@ async def collect_service_data(service: dict[str, Any], user: dict[str, Any], re
         result = await _qbittorrent(service, user_id)
     elif adapter == "opensubsonic":
         result = await _opensubsonic(service, user_id)
+    elif adapter in {"aria2", "webmusic"}:
+        credentials = store.load_credentials(service_id, user_id, expected_revision=revision)
+        collector = aria2_data if adapter == "aria2" else webmusic_data
+        result = await collector(service, credentials)
     elif adapter == "es-de":
         from . import esde
         result = await asyncio.to_thread(esde.read_library, service.get("settings") or {}, service_id)
