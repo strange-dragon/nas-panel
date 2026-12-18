@@ -1,0 +1,112 @@
+"""Deterministic, review-only Caddy and Authelia provisioning previews.
+
+No live configuration is modified here. Authelia manages OIDC clients from its
+static configuration file; the generated fragments must be reviewed and merged
+by an administrator. The module deliberately never invents callback URLs or
+client-secret hashes.
+"""
+from __future__ import annotations
+
+from typing import Any
+from urllib.parse import urlsplit
+
+from .detector import normalize_service_url
+
+_AUTH_MODES = {"oidc", "trusted_proxy", "forward_auth", "local"}
+
+
+def _host_label(url: str) -> tuple[str, str]:
+    normalized = normalize_service_url(url)
+    parsed = urlsplit(normalized)
+    if parsed.path not in ("", "/"):
+        raise ValueError("反向代理公开地址暂不支持路径前缀，请使用独立子域名")
+    host = parsed.hostname or ""
+    if ":" in host:
+        host = f"[{host}]"
+    port = parsed.port
+    site = host if port in (None, 443 if parsed.scheme == "https" else 80) else f"{host}:{port}"
+    return site, host
+
+
+def build_preview(service: dict[str, Any], auth_mode: str = "forward_auth") -> dict[str, Any]:
+    if auth_mode not in _AUTH_MODES:
+        raise ValueError("auth_mode 必须是 oidc、trusted_proxy、forward_auth 或 local")
+    if service.get("adapter_id") == "docker":
+        raise ValueError("Docker Socket 集成本身不是 HTTP 服务，不能生成反向代理路由")
+    public_url = str(service.get("public_url") or "").strip()
+    if not public_url:
+        raise ValueError("生成代理配置前必须先设置 public_url")
+    upstream = normalize_service_url(service.get("base_url"))
+    if urlsplit(upstream).path not in ("", "/"):
+        raise ValueError("当前模板要求服务端地址不带路径前缀")
+    site, host = _host_label(public_url)
+    lines = [f"{site} {{", "    encode zstd gzip"]
+    if auth_mode in {"trusted_proxy", "forward_auth", "local"}:
+        lines.extend([
+            "    forward_auth authelia:9091 {",
+            "        uri /api/authz/forward-auth",
+            "        copy_headers Remote-User Remote-Groups Remote-Name Remote-Email",
+            "    }",
+        ])
+    lines.extend([f"    reverse_proxy {upstream}", "}"])
+    warnings: list[str] = []
+    if auth_mode == "forward_auth":
+        warnings.append("Forward Auth 只保护代理入口；应用自身可能仍要求登录。")
+    elif auth_mode == "local":
+        warnings.append("统一认证后仍保留应用原生账号登录，可能出现二次登录。")
+    elif auth_mode == "trusted_proxy":
+        warnings.append("应用必须只信任来自 Caddy 的身份头，并禁止绕过代理直接访问上游端口。")
+    else:
+        warnings.append("OIDC Client 片段含回调地址和 Secret Hash 占位符，必须按应用文档填写后再合并。")
+
+    settings = service.get("settings") if isinstance(service.get("settings"), dict) else {}
+    if service.get("visibility") == "admin":
+        groups = ["nas-admins"]
+    elif service.get("visibility") == "groups":
+        groups = list(service.get("allowed_groups") or [])
+    else:
+        groups = settings.get("authelia_groups") or []
+    access_fragment = ""
+    if groups:
+        quoted = ", ".join(f'"group:{str(group)}"' for group in groups)
+        access_fragment = (
+            "access_control:\n"
+            "  rules:\n"
+            f"    - domain: {host}\n"
+            "      policy: two_factor\n"
+            f"      subject: [{quoted}]\n"
+        )
+    else:
+        warnings.append("NAS Panel 的成员 ACL 尚未映射到 Authelia 用户组；请配置 settings.authelia_groups 后再应用访问规则。")
+
+    oidc_fragment = ""
+    if auth_mode == "oidc":
+        slug = str(service.get("slug") or "service")
+        client_id = "nas-panel-" + slug
+        oidc_fragment = (
+            "identity_providers:\n"
+            "  oidc:\n"
+            "    clients:\n"
+            f"      - client_id: {client_id}\n"
+            f"        client_name: {str(service.get('name') or 'NAS Service')}\n"
+            "        client_secret: '$pbkdf2-sha512$REPLACE_WITH_AUTHELIA_CLI_HASH'\n"
+            "        public: false\n"
+            "        authorization_policy: two_factor\n"
+            "        require_pkce: true\n"
+            "        redirect_uris:\n"
+            "          - 'REPLACE_WITH_APPLICATION_CALLBACK_URI'\n"
+            "        scopes: [openid, profile, email, groups]\n"
+            "        grant_types: [authorization_code]\n"
+            "        response_types: [code]\n"
+            "        token_endpoint_auth_method: client_secret_basic\n"
+        )
+    return {
+        "service_id": str(service.get("id") or ""),
+        "auth_mode": auth_mode,
+        "caddyfile": "\n".join(lines) + "\n",
+        "authelia_access_control": access_fragment,
+        "authelia_oidc_client": oidc_fragment,
+        "requires_manual_merge": True,
+        "applied": False,
+        "warnings": warnings,
+    }
