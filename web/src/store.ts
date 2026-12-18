@@ -10,7 +10,7 @@ function createLiveStore(cfg) {
   let flushTimer = null, ws = null, pollTimer = null, mockTimer = null, retry = 0;
   let visible = true, started = false, generation = 0;
   let pollController: AbortController | null = null;
-  const listeners = new Set();
+  const listeners = new Set<() => void>();
   let currentMode = cfg.mode;
 
   const notifyMode = () => listeners.forEach((fn) => fn());
@@ -199,7 +199,7 @@ function createLiveStore(cfg) {
     notifyMode();
   }
 
-  return { start, stop, push, get, subscribe, onMode: (fn) => { listeners.add(fn); return () => listeners.delete(fn); },
+  return { start, stop, push, get, subscribe, onMode: (fn: () => void) => { listeners.add(fn); return () => { listeners.delete(fn); }; },
            get mode() { return currentMode; } };
 }
 

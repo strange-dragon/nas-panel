@@ -2,7 +2,7 @@ import React, { useState, useEffect, useRef, useMemo, memo } from 'react';
 import { CONFIG } from './config';
 import { useLive } from './store';
 import { WIDGET_META, ICON_PICKER, ZONES } from './meta';
-import { spanCapped, rowsCapped, SPAN_CLS, ROWS_CLS } from './layout';
+import { spanCapped, rowsCapped, spanMaxOf, rowsMaxOf, spanOf, rowsOf, SPAN_CLS, ROWS_CLS } from './layout';
 import { Icon, Panel, Tile, GroupHead, Empty } from './primitives';
 import { usePanel, useSort } from './sort';
 import { INPUT_MODE_LABEL, INPUT_MODE_ICON, setInputMode, useInputMode } from './input';
@@ -185,7 +185,7 @@ const CommandPalette = ({ open, onClose, onView }) => {
   );
 };
 
-const EditIconBtn = ({ icon, label, onClick, disabled, danger }) => (
+const EditIconBtn = ({ icon, label, onClick, disabled = false, danger = false }: { icon: string; label: string; onClick: () => void; disabled?: boolean; danger?: boolean }) => (
   <button type="button" title={label} aria-label={label} onClick={onClick} disabled={disabled}
     className={`focus-ring grid h-6 w-6 place-items-center rounded-md border border-slate-700/70 bg-slate-900/80 transition-colors
       ${disabled ? 'cursor-not-allowed text-slate-700' : danger
@@ -264,7 +264,7 @@ const GroupEditBar = ({ group, index, total }) => {
   );
 };
 
-const AddCardTile = ({ zone, label = '添加卡片', span }) => {
+const AddCardTile = ({ zone, label = '添加卡片', span }: { zone: string; label?: string; span?: string }) => {
   const panel = usePanel();
   return (
     <button type="button" onClick={() => panel.openAdd(zone)}
@@ -379,7 +379,7 @@ const Workspace = ({ view }) => {
 /* ---------- 添加卡片面板 ---------- */
 const inputCls = "h-9 w-full rounded-lg border border-slate-700 bg-slate-950/60 px-3 text-[13px] text-slate-100 outline-none transition-colors placeholder:text-slate-600 focus:border-accent/70 focus:ring-2 focus:ring-accent/15";
 
-const Field = ({ label, hint, children }) => (
+const Field = ({ label, hint, children }: { label: React.ReactNode; hint?: React.ReactNode; children: React.ReactNode }) => (
   <label className="block">
     <span className="mb-1.5 block text-[12px] text-slate-400">{label}</span>
     {children}

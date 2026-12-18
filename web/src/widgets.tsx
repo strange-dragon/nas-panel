@@ -305,7 +305,7 @@ const ZiweiPanel = ({ group }) => {
         <div className="flex items-center gap-2">
           <span className="truncate font-serif text-[10px] tracking-[0.24em] text-amber-700/60">{isDaily ? z.date : z.day}</span>
           <button onClick={() => setShowBirth(true)} className="nas-z-set" title="设置我的生辰" aria-label="设置我的生辰">
-            <Icon name="settings" size={13} />
+            <Icon name="settings" />
           </button>
         </div>
       </div>

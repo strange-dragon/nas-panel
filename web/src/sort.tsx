@@ -47,14 +47,17 @@ function dropIndexOf(zoneEl, x, y, skipId) {
   return best + (after ? 1 : 0);
 }
 
-function useDragSort(layout, opts) {
+type DropTarget = { zone: string; index: number };
+type DragSortOptions = { blocked?: () => boolean; onDrop?: (id: string | null, target: DropTarget | null) => void };
+
+function useDragSort(layout, opts: DragSortOptions = {}) {
   const [drag, setDrag] = useState(null);    // { id, height } —— 原位置改画虚线框
   const [drop, setDrop] = useState(null);    // { zone, index } —— 落点
   const [moved, setMoved] = useState(null);  // 刚落位的卡片，闪一下
   const ghostRef = useRef(null);
   const dropRef = useRef(null);
   const layRef = useRef(layout);
-  const cbRef = useRef({});
+  const cbRef = useRef<DragSortOptions>({});
   layRef.current = layout;
   cbRef.current = opts || {};
   dropRef.current = drop;

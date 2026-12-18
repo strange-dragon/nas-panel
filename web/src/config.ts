@@ -1,6 +1,6 @@
 import type { Config, PanelData } from './types';
 
-const CONFIG = {
+const CONFIG: Config = {
   meta: {
     name: 'NAS Panel',
     host: 'DS923+',

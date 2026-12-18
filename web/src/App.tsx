@@ -48,9 +48,9 @@ const PanelApp = ({ user, onLogout }: { user: PanelUser; onLogout: () => Promise
   // 搬运中不让鼠标再起拖拽，否则两套逻辑会互相踩
   const dragSort = useDragSort(layout, { blocked: () => !!carryRef.current });
 
-  const focusCard = useCallback((id, reveal) => {
+  const focusCard = useCallback((id: string, reveal = false) => {
     requestAnimationFrame(() => requestAnimationFrame(() => {
-      const el = document.querySelector(`[data-group-id="${id}"]`);
+      const el = Array.from(document.querySelectorAll<HTMLElement>('[data-group-id]')).find((card) => card.dataset.groupId === id);
       if (!el) return;
       el.focus({ preventScroll: true });
       if (reveal) el.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
@@ -60,8 +60,8 @@ const PanelApp = ({ user, onLogout }: { user: PanelUser; onLogout: () => Promise
   // 焦点正好落在卡片本身时，确认键进入搬运；落在卡内按钮/链接上则让它正常点
   const startCarry = () => {
     const el = document.activeElement;
-    if (!el || el === document.body || !el.closest) return false;
-    const card = el.closest('[data-group-id]');
+    if (!(el instanceof HTMLElement) || el === document.body) return false;
+    const card = el.closest<HTMLElement>('[data-group-id]');
     if (!card || card !== el) return false;
     const info = layout.info(card.dataset.groupId);
     if (!info) return false;

@@ -5,12 +5,22 @@ const NAV_SEL = 'a[href],button:not([disabled]),input:not([disabled]),select:not
 // 有弹窗时把导航限制在弹窗内（同时天然形成焦点陷阱）
 const navRoot = () => document.querySelector('[role="dialog"]') || document.getElementById('root');
 
-function navList() {
+type Direction = 'up' | 'down' | 'left' | 'right';
+type InputHandlers = {
+  onMove?: (direction: Direction) => boolean | void;
+  onEnter?: () => boolean | void;
+  onBack?: () => void;
+  onSearch?: () => void;
+  onHelp?: () => void;
+  onPage?: (step: number) => void;
+};
+
+function navList(): HTMLElement[] {
   const root = navRoot();
   if (!root) return [];
-  const out = [];
+  const out: HTMLElement[] = [];
   for (const el of root.querySelectorAll(NAV_SEL)) {
-    if (el.disabled || el.getAttribute('tabindex') === '-1') continue;
+    if (!(el instanceof HTMLElement) || el.matches(':disabled') || el.getAttribute('tabindex') === '-1') continue;
     if (el.checkVisibility && !el.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true })) continue;
     const r = el.getBoundingClientRect();
     if (r.width < 6 || r.height < 6) continue;
@@ -44,7 +54,7 @@ function navNearest(from, dir) {
   return best;
 }
 
-function navFocus(el, smooth) {
+function navFocus(el: HTMLElement | null, smooth = false) {
   if (!el) return false;
   el.focus({ preventScroll: true });
   const r = el.getBoundingClientRect();
@@ -60,7 +70,7 @@ const navMove = (dir) => {
   const list = navList();
   if (!list.length) return;
   const cur = document.activeElement;
-  if (!cur || !list.includes(cur)) {
+  if (!(cur instanceof HTMLElement) || !list.includes(cur)) {
     navFocus(dir === 'up' || dir === 'left' ? list[list.length - 1] : list[0]);
     return;
   }
@@ -69,7 +79,7 @@ const navMove = (dir) => {
 
 const navEnter = () => {
   const el = document.activeElement;
-  if (!el || el === document.body) { navMove('down'); return; }
+  if (!(el instanceof HTMLElement) || el === document.body) { navMove('down'); return; }
   el.click();
 };
 
@@ -92,8 +102,8 @@ function useInputMode() {
   return m;
 }
 
-function useInput(handlers) {
-  const cb = useRef({});
+function useInput(handlers: InputHandlers = {}) {
+  const cb = useRef<InputHandlers>({});
   cb.current = handlers || {};
 
   useEffect(() => {
@@ -149,7 +159,7 @@ function useInput(handlers) {
     };
 
     /* ---- 手柄：rAF 轮询，十字键优先，其次左摇杆（死区 0.55） ---- */
-    const DIR_BTN = { 12: 'up', 13: 'down', 14: 'left', 15: 'right' };
+    const DIR_BTN: Record<number, Direction> = { 12: 'up', 13: 'down', 14: 'left', 15: 'right' };
     const ACT_BTN = { 0: 'enter', 1: 'back', 3: 'search', 8: 'help', 9: 'help', 4: 'prev', 6: 'prev', 5: 'next', 7: 'next' };
     let raf = 0, dir = null, holdAt = 0, repAt = 0;
     const prev = {};

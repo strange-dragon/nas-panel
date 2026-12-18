@@ -145,6 +145,9 @@
   改动：维持 FastAPI/React，不整体重写；按 auth/services/provisioning/media/collector router 与领域模块拆分，使用已有 Pydantic 定义请求、响应和长度/枚举/嵌套上限，统一 4xx/5xx、超时与日志脱敏；逐步严格 TS、可维护组件与 API client。  
   验收：异常 JSON、非预期上游 payload、超限、并发、状态码与 types 回归；新增接口契约和 typecheck，现有视觉不退化。
 
+  - [x] R17.a：清理当前 70 条 TypeScript 诊断，补齐配置、DOM、组件 props、输入/拖拽回调与订阅清理类型，修复卡片编辑栏缺失布局函数导入；构建强制 typecheck，新增前端回归。
+  - [ ] R17.b：逐步 strict/noImplicitAny、API 契约与后端领域模块拆分；真实浏览器视觉与输入交互验收。
+
 - [ ] **R18｜本地优先测试 + CI 成本治理**  
   证据：已有 45 单测主要为 store/helper/配置字符串，无真实代理配置校验、API 权限矩阵、WS/SSE 撤销或前端端到端测试；`.github/workflows/phase1-auth.yml:3-13,19-68` 仍含已删除功能分支触发约束，每次 push 和周计划跑多个 job；旧分支删除 workflow 已无当前用途。  
   改动：先建立本地统一验收命令（编译、单测、前端 typecheck/build、配置校验和关键 API/WS 测试），锁定依赖版本按实际安装验证；必要集成测试可配置运行，文档提交避免非必要 job，保留 latest 上游兼容检查与真实版本记录；是否修改 CI 调度按用户额度偏好在实施时确认。  
@@ -385,3 +388,11 @@
 - 本地：Python 90 项测试通过（FastAPI 0.141.1 / httpx 0.28.1 / PyJWT 2.13.0 / psutil 7.2.2），Node v24.24.0 的 4 项前端测试通过，Vite 生产构建通过；TypeScript 历史 70 项错误未全量清理，未新增依赖或常驻服务。实际 NAS 账号、Firefox/移动端交互仍待验证。
 - GitHub Actions：[运行 50264843404](https://github.com/strange-dragon/nas-panel/actions/runs/50264843404)（提交 a7f7517）：backend、frontend、authelia-config 三项全部通过。
 - 下一阶段 R20：核对用户运行的 Aria2 / webMusic（YesPlayMusic）具体版本及账号/API 能力；优先只读摘要，不引入替代服务，禁止假设 SSO 与播放控制。
+
+## 类型修复批次（2026-12-18）
+
+- R17.a / R18：TypeScript 当前配置下 70 条诊断清零，不放宽 tsconfig，不添加类型忽略；沿用既有 React/TypeScript 及运行时依赖。补齐卡片编辑栏四个布局函数导入，修正焦点 DOM 元素、配置、可选组件属性、交互回调及订阅清理类型；保留卡片的链接、按钮与编辑态不跳转行为。
+- 新增 `npm run typecheck`，`npm run build` 必须先通过类型检查；既有 frontend CI job 运行全部前端测试（不修改触发条件或增加 job）。
+- 本地 Node v24.24.0：typecheck、Vite 6.4.6 生产构建、5/5 前端测试通过（新增编辑栏渲染与 Tile 交互语义回归）。Python 3.12：compileall、90/90 后端 unittest 通过（FastAPI 0.141.1 / httpx 0.28.1 / PyJWT 2.13.0 / psutil 7.2.2，非全部锁定版本；测试中有 TLS 连接重置日志但无失败）。
+- 既有 strict=false/noImplicitAny=false 保持不变，本次并非全项目严格模式迁移。真实 Firefox、移动端、遥控器/手柄及 NAS/代理环境仍待验收。GitHub Actions 待本次提交结果。
+- 下一阶段：R20 实际服务接口核对，或后续 R17.b 严格类型与 API 契约；新增/替换服务或关键依赖须先确认。

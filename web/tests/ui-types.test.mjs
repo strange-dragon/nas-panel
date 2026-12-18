@@ -1,0 +1,29 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import React from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
+import { createServer } from 'vite';
+
+test('card edit controls render and tile keeps link/button/inert semantics', async () => {
+  const server = await createServer({ server: { middlewareMode: true }, appType: 'custom' });
+  try {
+    const { GroupEditBar } = await server.ssrLoadModule('/src/shell.tsx');
+    const { PanelCtx } = await server.ssrLoadModule('/src/sort.tsx');
+    const { CONFIG } = await server.ssrLoadModule('/src/config.ts');
+    const { Tile } = await server.ssrLoadModule('/src/primitives.tsx');
+    const group = CONFIG.groups.find(item => item.zone === 'primary');
+    assert.ok(group);
+    const markup = renderToStaticMarkup(React.createElement(PanelCtx.Provider, { value: {} },
+      React.createElement(GroupEditBar, { group, index: 0, total: 2 })));
+    assert.match(markup, /aria-label="重命名"/);
+    assert.match(markup, /aria-label="上移"/);
+    assert.match(markup, /aria-label="删除卡片"/);
+    assert.match(markup, /aria-label="1 行 1 轨"/);
+    const tile = props => renderToStaticMarkup(React.createElement(Tile, props, '服务'));
+    assert.match(tile({ href: 'https://example.test' }), /<a href="https:\/\/example.test" target="_blank" rel="noopener noreferrer"/);
+    assert.match(tile({ onClick() {} }), /<button type="button"/);
+    assert.match(tile({ href: 'https://example.test', inert: true }), /^<div /);
+  } finally {
+    await server.close();
+  }
+});

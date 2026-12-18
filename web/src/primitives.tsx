@@ -89,7 +89,12 @@ const useCardSize = () => {
   return [ref, size];
 };
 
-const Panel = ({ className = '', children, focusable, label, groupId, zone, moving, auto, rows = 1 }) => {
+type PanelProps = {
+  className?: string; children: React.ReactNode; focusable?: boolean; label?: string;
+  groupId?: string; zone?: string; moving?: boolean; auto?: boolean; rows?: number;
+};
+
+const Panel = ({ className = '', children, focusable, label, groupId, zone, moving, auto, rows = 1 }: PanelProps) => {
   const [ref, size] = useCardSize();
   return (
     <section ref={ref} tabIndex={focusable ? 0 : undefined} aria-label={label}
@@ -105,26 +110,28 @@ const Panel = ({ className = '', children, focusable, label, groupId, zone, movi
   );
 };
 
-const Tile = ({ href = '#', onClick, className = '', children, label, inert }) => {
+type TileProps = {
+  href?: string; onClick?: React.MouseEventHandler<HTMLButtonElement>; className?: string;
+  children: React.ReactNode; label?: string; inert?: boolean;
+};
+
+const Tile = ({ href = '#', onClick, className = '', children, label, inert }: TileProps) => {
   const base = `group flex min-w-0 items-center gap-2.5 rounded-2xl border border-slate-800/80 bg-slate-900/60
                 px-3 py-3 text-left transition duration-300 ease-out ${className}`;
   // 编辑态下不跳转，避免误点离开面板
   if (inert) return <div className={base}>{children}</div>;
-  const Tag = onClick ? 'button' : 'a';
-  const props = onClick
-    ? { type: 'button', onClick }
-    : { href, target: href.startsWith('http') ? '_blank' : undefined, rel: 'noopener noreferrer' };
-  return (
-    <Tag {...props} aria-label={label}
-      className={`focus-ring ${base} hover:-translate-y-0.5 hover:border-slate-700 hover:bg-slate-800/60
-                  hover:shadow-lg hover:shadow-cyan-950/40`}>
-      {children}
-    </Tag>
-  );
+  const interactiveClass = `focus-ring ${base} hover:-translate-y-0.5 hover:border-slate-700 hover:bg-slate-800/60
+                  hover:shadow-lg hover:shadow-cyan-950/40`;
+  return onClick
+    ? <button type="button" onClick={onClick} aria-label={label} className={interactiveClass}>{children}</button>
+    : <a href={href} target={href.startsWith('http') ? '_blank' : undefined}
+        rel="noopener noreferrer" aria-label={label} className={interactiveClass}>{children}</a>;
 };
 
 // 标题区固定 --head-h（24px）+ 下方 16px 间距，卡片高度才能按「标题 60 + 内容」算准
-const GroupHead = ({ icon, title, action, meta }) => (
+const GroupHead = ({ icon, title, action, meta }: {
+  icon?: string; title: React.ReactNode; action?: { label: React.ReactNode; href?: string }; meta?: React.ReactNode;
+}) => (
   <div className="mb-4 flex h-6 items-center justify-between gap-3">
     <h2 className="flex min-w-0 items-center gap-2 text-[15px] font-semibold leading-6 text-slate-100">
       {icon && <Icon name={icon} className="h-4 w-4 shrink-0 text-accent" />}
@@ -173,7 +180,7 @@ const Chip = ({ children, tone = 'ok' }) => (
     : 'bg-slate-700/40 text-slate-300'}`}>{children}</span>
 );
 
-const Spark = memo(function Spark({ values = [], color = 'var(--accent)', height = 56, label }) {
+const Spark = memo(function Spark({ values = [], color = 'var(--accent)', height = 56, label }: { values?: number[]; color?: string; height?: number | string; label?: string }) {
   const gid = `sg-${label || 'x'}`;
   // viewBox 宽高必须等于实际渲染宽高：否则 preserveAspectRatio="none" 会把曲线
   // 按「容器宽 / 100」横向抻长（2K 下 13 倍），波峰被压平、图形变形。
@@ -221,7 +228,7 @@ const Spark = memo(function Spark({ values = [], color = 'var(--accent)', height
   );
 });
 
-const Empty = ({ icon = 'box', title, desc, hint }) => (
+const Empty = ({ icon = 'box', title, desc, hint }: { icon?: string; title: React.ReactNode; desc: React.ReactNode; hint?: React.ReactNode }) => (
   <div className="flex flex-col items-center justify-center px-6 py-10 text-center">
     <Icon name={icon} className="h-8 w-8 text-slate-600" strokeWidth={1.5} />
     <div className="mt-3 text-sm font-medium text-slate-300">{title}</div>
