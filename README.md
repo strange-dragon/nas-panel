@@ -1,6 +1,8 @@
 # NAS Panel · 前后端工程
 
-Vite + React 18 + TypeScript 前端 + FastAPI 后端。前端由 3668 行单文件按模块拆分而来，版式/CSS/逻辑逐字保留；后端由已验证的 BFF 移植，数据契约不变。
+> Vite + React 18 + TypeScript 前端 + FastAPI 后端。前端由 3668 行单文件按模块拆分而来，版式/CSS/逻辑逐字保留；后端由已验证的 BFF 移植，数据契约不变。
+>
+> **目标架构升级**：本项目后续将演进为自动化服务集成平台，支持服务识别、适配器驱动 UI、统一身份认证和多用户隔离。设计基线见 [SERVICE-INTEGRATION-PLATFORM.md](SERVICE-INTEGRATION-PLATFORM.md)。注意：该文档描述目标，不代表这些能力已在当前代码中实现。
 
 ## 目录
 
@@ -32,7 +34,7 @@ server/       后端工程（FastAPI）
 
 ## 本地启动
 
-```bash
+```
 # 后端（需 Python 3.11+）
 cd server
 python3 -m venv .venv
@@ -79,7 +81,7 @@ WS 地址留空时按页面协议自动推导同源地址（https→wss）；也
 **实时服务**（需填地址/key 才出真数据）：
 
 - **Docker Engine API** — `/containers/json` + `/containers/{id}/stats?stream=false`，CPU 按官方公式。配置 `DOCKER_SOCK`（Linux 通常 `/var/run/docker.sock`）。
-- **qBittorrent WebUI API** — `POST /api/v2/auth/login` 取 SID，`GET /api/v2/torrents/info`。配置 `QBIT_URL/USER/NHOYWORD`。
+- **qBittorrent WebUI API** — `POST /api/v2/auth/login` 取 SID，`GET /api/v2/torrents/info`。配置 `QBIT_URL/USER/PASSWORD`。
 - **Jellyfin API** — `X-Emby-Token` 鉴权，`/Items` 取最近 + 续播。配置 `JELLYFIN_URL/KEY`。
 - **紫微斗数** — 转调本机已做好的只读 API（`2026-11-03-18-49-04/work/server.js` 的 `/api/divine`），iztro 2.6.4 真排盘 + 第二引擎核对。配置 `ZIWEI_API`（如 `http://127.0.0.1:3011`）+ `ZIWEI_DATE/HOUR/GENDER/SIHUA` 生辰。目标机需先起该服务：`PORT=3011 node server.js`。API 强制的 limitations 前端不可剔除。
 - **天气** — Open-Meteo 免 key，当前值 + 7 天预报。配置 `WEATHER_LAT/LON/CITY`（默认深圳），`WEATHER_ENABLE=0` 可关。
