@@ -50,20 +50,29 @@ async def test_service(service_id: str, request: Request):
             healthy = data["state"] in {"healthy", "empty"}
             result = {"reachable": healthy, "health_state": "healthy" if healthy else "unhealthy",
                       "library_state": data["state"], "counts": data.get("counts")}
-        except ValueError as exc:
-            result = {"reachable": False, "health_state": "unhealthy", "error": str(exc)}
+        except ValueError:
+            result = {"reachable": False, "health_state": "unhealthy", "library_state": "unavailable"}
     else:
         try:
             result = await service_detector.probe_service(service["base_url"], adapter, verify_selected=True)
-        except ValueError as exc:
-            return JSONResponse({"error": "unsafe_or_invalid_service_url", "message": str(exc)}, status_code=400)
+        except ValueError:
+            return JSONResponse({"error": "unsafe_or_invalid_service_url"}, status_code=400)
     if auth.session_user(request.cookies.get(auth.SESSION_COOKIE)) != user:
         return JSONResponse({"error": "unauthorized"}, status_code=401)
-    if not isinstance(result, dict) or type(result.get("reachable")) is not bool or not valid_state(result.get("health_state")):
+    if not isinstance(result, dict) or type(result.get("reachable")) is not bool:
         return JSONResponse({"error": "invalid_service_health_response"}, status_code=502)
-    if not service_store.record_health(service_id, result, expected_revision=service["revision"]):
+    state = result.get("health_state")
+    if not isinstance(state, str) or state not in service_store.HEALTH_STATES or (state == "healthy" and not result["reachable"]):
+        return JSONResponse({"error": "invalid_service_health_response"}, status_code=502)
+    health = service_store.record_health(service_id, result, expected_revision=service["revision"])
+    if health is None:
         return JSONResponse({"error": "service_changed"}, status_code=409)
-    return JSONResponse({"ok": result.get("health_state") == "healthy", "result": result})
+    summary = {"reachable": result["reachable"], "health_state": state, "status_code": health["status_code"]}
+    if health["error"] is not None:
+        summary["error"] = health["error"]
+    if adapter == "es-de" and result.get("library_state") in ("healthy", "empty", "unavailable"):
+        summary["library_state"] = result["library_state"]
+    return JSONResponse({"ok": state == "healthy", "result": summary, "health": health})
 
 
 @router.get("/api/services/{service_id}/data")

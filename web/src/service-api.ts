@@ -12,7 +12,8 @@ export interface ServiceRecord {
   allowed_groups?: string[];
   credential_mode: 'per-user' | 'shared';
   credentials_configured: boolean;
-  health: { state: string; status_code: number | null; checked_at: number | null; error: string | null };
+  health: { state: string; status_code: number | null; checked_at: number | null;
+    last_success_at?: number | null; error: string | null };
   settings?: Record<string, unknown>;
 }
 
@@ -68,7 +69,8 @@ export function isService(value: unknown): value is ServiceRecord {
     && (value.allowed_groups === undefined || allStrings(value.allowed_groups))
     && (value.settings === undefined || object(value.settings))
     && typeof health.state === 'string' && numberOrNull(health.status_code)
-    && numberOrNull(health.checked_at) && stringOrNull(health.error);
+    && numberOrNull(health.checked_at) && stringOrNull(health.error)
+    && (health.last_success_at === undefined || numberOrNull(health.last_success_at));
 }
 function isDockerCandidate(value: unknown): value is DockerCandidate {
   return object(value) && typeof value.container_id === 'string' && typeof value.name === 'string'

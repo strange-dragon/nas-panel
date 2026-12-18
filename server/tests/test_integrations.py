@@ -47,7 +47,7 @@ class ServiceStoreTests(unittest.TestCase):
                                    expected_revision=current["revision"])
         with self.assertRaises(store.ServiceChanged):
             store.load_credentials(sid, self.admin["id"], expected_revision=current["revision"])
-        self.assertFalse(store.record_health(sid, {"reachable": True}, expected_revision=current["revision"]))
+        self.assertFalse(store.record_health(sid, {"reachable": True, "health_state": "healthy"}, expected_revision=current["revision"]))
 
     def test_adapter_change_clears_shared_credentials(self):
         service = store.create_service({"name": "Media", "base_url": "https://old.internal",

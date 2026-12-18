@@ -1,6 +1,7 @@
 """Actual service-route boundaries with local sessions and mock adapter work."""
 from pathlib import Path
 from tempfile import TemporaryDirectory
+import time
 import unittest
 from unittest.mock import AsyncMock, patch
 
@@ -14,7 +15,8 @@ class ServiceRuntimeRoutes(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         root = Path(self.enterContext(TemporaryDirectory()))
         self.enterContext(patch.multiple(config, AUTH_DB_PATH=root / "auth.db",
-                                         SESSION_SECRET="x" * 40, PANEL_PUBLIC_ORIGIN="https://panel.test"))
+                                         SESSION_SECRET="x" * 40, SERVICE_ENCRYPTION_KEY="y" * 40,
+                                         PANEL_PUBLIC_ORIGIN="https://panel.test"))
         self.enterContext(patch.object(auth, "is_configured", return_value=True))
         await main.startup()
         self.users = [
@@ -64,10 +66,84 @@ class ServiceRuntimeRoutes(unittest.IsolatedAsyncioTestCase):
             r = await self.client.post(self.url + "/test", headers=self.headers[0])
             self.assertEqual((r.status_code, r.json()["error"]), (502, "invalid_service_health_response"))
             self.assertEqual(store.get_service(self.service["id"])["health"]["state"], "unknown")
-            probe.return_value = {"reachable": True, "health_state": "healthy", "status_code": 200}
+            probe.return_value = {"reachable": True, "health_state": "healthy", "status_code": 200,
+                                  "url": "https://internal-fixture.test", "title": "private-fixture-title",
+                                  "checked_paths": [{"path": "/fixture-path"}]}
             r = await self.client.post(self.url + "/test", headers=self.headers[0])
-            self.assertEqual(r.json(), {"ok": True, "result": probe.return_value})
+            self.assertEqual(r.status_code, 200)
+            self.assertEqual(r.json()["result"], {"reachable": True, "health_state": "healthy", "status_code": 200})
+            self.assertTrue(r.json()["ok"])
+            self.assertNotIn("fixture", r.text)
             self.assertEqual(store.get_service(self.service["id"])["health"]["state"], "healthy")
+
+    async def test_manual_health_reports_latest_attempt_and_preserves_same_revision_success(self):
+        now = int(time.time())
+        path = self.url + "/test"
+        with patch.object(routes.service_detector, "probe_service", new_callable=AsyncMock) as probe:
+            first = await self.client.get(self.url, headers=self.headers[1])
+            self.assertIsNone(first.json()["service"]["health"]["last_success_at"])
+            self.assertEqual((await self.client.get(self.url, headers=self.headers[2])).status_code, 404)
+            probe.assert_not_awaited()
+            for at, state, status, success_at in [
+                (now, "auth_required", 401, None),
+                (now + 1, "healthy", 200, now + 1),
+                (now + 2, "unhealthy", 503, now + 1),
+                (now + 3, "redirect", 302, now + 1),
+                (now + 4, "healthy", 200, now + 4),
+            ]:
+                with self.subTest(state=state), patch.object(store.time, "time", return_value=at):
+                    probe.return_value = {"reachable": True, "health_state": state, "status_code": status,
+                                          "error": "fixture-unfiltered-error"}
+                    r = await self.client.post(path, headers=self.headers[0])
+                    self.assertEqual(r.status_code, 200)
+                    self.assertEqual(r.json()["ok"], state == "healthy")
+                    self.assertNotIn("fixture", r.text)
+                    health = r.json()["health"]
+                    self.assertEqual((health["checked_at"], health["last_success_at"]), (at, success_at))
+                    registered = await self.client.get(self.url, headers=self.headers[1])
+                    self.assertEqual(registered.json()["service"]["health"], health)
+            self.assertEqual(probe.await_count, 5)
+            for call in probe.await_args_list:
+                self.assertEqual(call.kwargs, {"verify_selected": True})
+                self.assertEqual(len(call.args), 2)  # No saved credential argument.
+
+    async def test_health_is_not_reused_after_revision_changes_or_a_stale_completion(self):
+        uid, sid = self.users[0]["id"], self.service["id"]
+        path = self.url + "/test"
+        success = {"reachable": True, "health_state": "healthy", "status_code": 200}
+        with patch.object(routes.service_detector, "probe_service", new_callable=AsyncMock, return_value=success) as probe:
+            self.assertIsInstance((await self.client.post(path, headers=self.headers[0])).json()["health"]["last_success_at"], int)
+            updated = store.update_service(sid, {"settings": {"fixture": True}}, uid)
+            self.assertIsNone(updated["health"]["last_success_at"])
+            self.assertIsNone(updated["health"]["checked_at"])
+            self.assertEqual(updated["health"]["state"], "unknown")
+            self.assertEqual((await self.client.post(path, headers=self.headers[0])).status_code, 200)
+            store.save_credentials(sid, uid, {"token": "synthetic-test-secret"}, uid)
+            self.assertIsNone(store.get_service(sid)["health"]["last_success_at"])
+
+            async def finish_after_edit(*args, **kwargs):
+                store.update_service(sid, {"visibility": "admin"}, uid)
+                return success
+
+            probe.side_effect = finish_after_edit
+            r = await self.client.post(path, headers=self.headers[0])
+            self.assertEqual((r.status_code, r.json()["error"]), (409, "service_changed"))
+            self.assertIsNone(store.get_service(sid)["health"]["last_success_at"])
+            self.assertEqual((await self.client.get(self.url, headers=self.headers[1])).status_code, 404)
+
+    async def test_legacy_health_migration_starts_unknown_and_keeps_service_configuration(self):
+        sid = self.service["id"]
+        with store._connect() as db:
+            db.execute("ALTER TABLE services DROP COLUMN health_last_success_at")
+            db.execute("""UPDATE services SET health_state='unhealthy', health_checked_at=777, health_status_code=503,
+                         health_error='fixture-legacy-private-error' WHERE id=?""", (sid,))
+        store.initialize_store()
+        store.initialize_store()  # Idempotent with the new column already present.
+        after = store.get_service(sid)
+        self.assertEqual(after["base_url"], self.service["base_url"])
+        self.assertEqual(after["revision"], self.service["revision"])
+        self.assertEqual(after["health"], {"state": "unknown", "status_code": None, "error": None,
+                                           "checked_at": None, "last_success_at": None})
 
     async def test_image_has_no_cache_and_only_supported_media_type(self):
         with patch.object(routes.integration_runtime, "jellyfin_artwork", new_callable=AsyncMock) as artwork:

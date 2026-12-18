@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Icon } from './primitives';
 import { categoryLabels, filterServices } from './service-view';
 import { credentialProblem, routeModes, verificationLabel, type SetupVerification } from './service-setup-state';
@@ -146,10 +146,15 @@ const ProvisionFragments = ({ preview }: { preview: ProvisionPreview }) => (
 const setupButton = 'focus-ring rounded-lg border border-slate-700 px-3 py-2 text-xs text-slate-300 hover:bg-slate-800 disabled:opacity-40';
 const setupPrimary = 'focus-ring rounded-lg bg-accent px-4 py-2 text-xs font-semibold text-slate-950 disabled:opacity-40';
 
-function ServiceSetup({ initial, integration, user, onClose, onChanged }: {
+export function ServiceSetup({ initial, integration, user, trigger, fallbackFocus, onClose, onChanged }: {
   initial: ServiceRecord; integration?: Integration; user: PanelUser;
+  trigger: HTMLElement | null; fallbackFocus: React.RefObject<HTMLButtonElement>;
   onClose: () => void; onChanged: () => void;
 }) {
+  const modal = useRef<HTMLDialogElement>(null);
+  const activeStep = useRef<HTMLLIElement>(null);
+  const content = useRef<HTMLDivElement>(null);
+  const composing = useRef(false);
   const [service, setService] = useState(initial);
   const [step, setStep] = useState(0);
   const [busy, setBusy] = useState(false);
@@ -161,6 +166,29 @@ function ServiceSetup({ initial, integration, user, onClose, onChanged }: {
   const modes = routeModes(service.adapter_id, integration?.auth.modes || []);
   const [mode, setMode] = useState(modes.includes('forward_auth') ? 'forward_auth' : modes[0] || '');
   const [preview, setPreview] = useState<ProvisionPreview | null>(null);
+  useLayoutEffect(() => {
+    const dialog = modal.current;
+    if (!dialog) return;
+    if (!dialog.open) dialog.showModal();
+    return () => {
+      if (dialog.open) dialog.close();
+      queueMicrotask(() => {
+        if (document.querySelector('dialog:modal')) return;
+        // A reload of the registered service list can replace the original opener.
+        (trigger?.isConnected ? trigger : fallbackFocus.current)?.focus({ preventScroll: true });
+      });
+    };
+  }, [trigger, fallbackFocus]);
+
+  useLayoutEffect(() => {
+    if (content.current) content.current.scrollTop = 0;
+    activeStep.current?.focus({ preventScroll: true });
+  }, [step]);
+
+  useLayoutEffect(() => {
+    if (!modal.current?.contains(document.activeElement)) activeStep.current?.focus({ preventScroll: true });
+  }, [busy]);
+
   const run = async (action: () => Promise<void>) => {
     setBusy(true); setError('');
     try { await action(); } catch (e) { setError(e instanceof Error ? e.message : '操作失败'); }
@@ -189,22 +217,34 @@ function ServiceSetup({ initial, integration, user, onClose, onChanged }: {
     setPreview(await previewServiceConfig(user.id, service, mode));
   });
   const move = (next: number) => { setError(''); setStep(next); };
-  const close = () => { setValues({}); onClose(); };
+  const close = () => { if (!busy) { setValues({}); onClose(); } };
   const stateText = verification ? verificationLabel[verification] : service.credentials_configured ? '已保存凭据（本次未验证）' : '未配置凭据';
   return (
-    <div className="fixed inset-0 z-50 flex items-end justify-center bg-black/70 p-0 backdrop-blur-sm sm:items-center sm:p-4">
-      <section role="dialog" aria-modal="true" aria-label={'服务配置向导 · ' + service.name}
-        className="flex max-h-[92vh] w-full max-w-xl flex-col overflow-hidden rounded-t-2xl border border-slate-700 bg-slate-900 shadow-2xl sm:rounded-2xl">
-        <header className="flex items-center gap-2 border-b border-slate-800 px-5 py-4">
+    <dialog ref={modal} role="dialog" aria-modal="true" aria-label={'服务配置向导 · ' + service.name}
+      className="m-0 mt-auto max-h-[92dvh] w-full max-w-none overflow-hidden rounded-t-2xl border border-slate-700 bg-slate-900 p-0 text-slate-100 shadow-2xl backdrop:bg-black/70 backdrop:backdrop-blur-sm sm:m-auto sm:w-[calc(100%_-_2rem)] sm:max-w-xl sm:rounded-2xl"
+      onCancel={event => { event.preventDefault(); if (!composing.current) close(); }}
+      onCompositionStart={() => { composing.current = true; }}
+      onCompositionEnd={() => { composing.current = false; }}
+      onKeyDown={event => {
+        const { key } = event;
+        const nativePicker = event.target instanceof HTMLSelectElement
+          && (key.startsWith('Arrow') || key === 'Enter' || key === ' ' || key === 'Home' || key === 'End');
+        const panelShortcut = ['PageUp', 'PageDown', '/', '?', 'Escape', 'Backspace'].includes(key)
+          || ((event.metaKey || event.ctrlKey) && key.toLowerCase() === 'k');
+        if (nativePicker || panelShortcut || event.nativeEvent.isComposing) event.stopPropagation();
+      }}>
+      <div className="flex max-h-[calc(92dvh_-_2px)] w-full flex-col overflow-hidden">
+        <header className="flex shrink-0 items-center gap-2 border-b border-slate-800 px-5 py-4">
           <Icon name="check" className="h-4 w-4 text-accent" />
           <h2 className="min-w-0 flex-1 truncate text-sm font-medium text-slate-100">服务已注册 · {service.name}</h2>
           <button type="button" aria-label="关闭配置向导" disabled={busy} onClick={close} className={setupButton}><Icon name="x" className="h-4 w-4" /></button>
         </header>
-        <ol className="grid grid-cols-3 gap-2 border-b border-slate-800 px-5 py-3 text-[11px]">
+        <ol className="grid shrink-0 grid-cols-3 gap-2 border-b border-slate-800 px-5 py-3 text-[11px]">
           {['连接检测', '账号验证', '认证路由'].map((label, i) => <li key={label} aria-current={step === i ? 'step' : undefined}
-            className={step === i ? 'font-semibold text-accent' : 'text-slate-500'}>{i + 1}. {label}</li>)}
+            tabIndex={step === i ? -1 : undefined} ref={step === i ? activeStep : undefined}
+            className={step === i ? 'focus-ring font-semibold text-accent' : 'text-slate-500'}>{i + 1}. {label}</li>)}
         </ol>
-        <div className="flex-1 space-y-4 overflow-y-auto p-5 text-xs text-slate-300">
+        <div ref={content} className="min-h-0 flex-1 space-y-4 overflow-y-auto overscroll-contain p-5 text-xs text-slate-300">
           {error && <p role="alert" className="rounded-lg bg-rose-500/10 p-3 text-rose-200">{error}</p>}
           {step === 0 && <>
             <p className="break-all text-slate-400">{service.base_url}</p>
@@ -244,14 +284,14 @@ function ServiceSetup({ initial, integration, user, onClose, onChanged }: {
             </>}
           </>}
         </div>
-        <footer className="flex flex-wrap items-center justify-end gap-2 border-t border-slate-800 px-5 py-3">
+        <footer className="flex shrink-0 flex-wrap items-center justify-end gap-2 border-t border-slate-800 px-5 pt-3 pb-[max(0.75rem,env(safe-area-inset-bottom))]">
           <button type="button" disabled={busy} onClick={close} className={setupButton}>稍后配置</button>
           {step > 0 && <button type="button" disabled={busy} onClick={() => move(step - 1)} className={setupButton}>上一步</button>}
           {step < 2 ? <button type="button" disabled={busy} onClick={() => move(step + 1)} className={setupPrimary}>下一步</button> :
             <button type="button" disabled={busy} onClick={close} className={setupPrimary}>完成注册</button>}
         </footer>
-      </section>
-    </div>
+      </div>
+    </dialog>
   );
 }
 
@@ -273,6 +313,8 @@ export const ServiceCenter = ({ user }: { user: PanelUser }) => {
   const [deleting, setDeleting] = useState<string | null>(null);
   const [formOpen, setFormOpen] = useState(false);
   const [setupService, setSetupService] = useState<ServiceRecord | null>(null);
+  const setupTrigger = useRef<HTMLElement | null>(null);
+  const addServiceTrigger = useRef<HTMLButtonElement>(null);
   const [editingRecord, setEditingRecord] = useState<ServiceRecord | null>(null);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [form, setForm] = useState<ServiceForm>(emptyForm);
@@ -424,7 +466,10 @@ export const ServiceCenter = ({ user }: { user: PanelUser }) => {
         ...(editingRecord ? { revision: editingRecord.revision, confirm_credentials_reset: reset } : {}),
       };
       const service = await saveRegisteredService(user.id, editingId, payload);
-      if (!editingId) setSetupService(service);
+      if (!editingId) {
+        setupTrigger.current = null; // The registration form will be removed.
+        setSetupService(service);
+      }
       setFormOpen(false); setEditingId(null); await load();
     } catch (e) {
       setFormError(e instanceof Error ? e.message : '保存服务失败');
@@ -543,7 +588,7 @@ export const ServiceCenter = ({ user }: { user: PanelUser }) => {
             <Icon name="refresh-cw" className="h-3.5 w-3.5" />刷新
           </button>
           {isAdmin && (
-            <button type="button" onClick={openCreate}
+            <button ref={addServiceTrigger} type="button" onClick={openCreate}
               className="focus-ring flex h-9 items-center gap-2 rounded-xl bg-accent px-3.5 text-[12px] font-semibold text-slate-950 hover:bg-accent/85">
               <Icon name="plus" className="h-3.5 w-3.5" />添加服务
             </button>
@@ -609,12 +654,20 @@ export const ServiceCenter = ({ user }: { user: PanelUser }) => {
                     <Icon name="star" className="h-4 w-4" />
                   </button>
                 </div>
-                {isAdmin && <button type="button" onClick={() => setSetupService(service)} className="focus-ring mt-2 text-xs text-accent hover:underline">配置向导</button>}
+                {isAdmin && <button type="button" onClick={event => {
+                  setupTrigger.current = event.currentTarget;
+                  setSetupService(service);
+                }} className="focus-ring mt-2 text-xs text-accent hover:underline">配置向导</button>}
                 <div className="mt-4 flex items-center justify-between gap-2 border-t border-slate-800 pt-3">
-                  <span className="truncate text-[10px] text-slate-600">
-                    {isAdmin ? visibilityLabel(service.visibility) : '已授权服务'}
-                    {service.health?.checked_at ? ' · ' + new Date(service.health.checked_at * 1000).toLocaleString() : ''}
-                  </span>
+                  <div className="min-w-0 text-[10px] text-slate-600">
+                    <div>{isAdmin ? visibilityLabel(service.visibility) : '已授权服务'}</div>
+                    {service.health?.checked_at != null && (
+                      <div>最近检测 · {new Date(service.health.checked_at * 1000).toLocaleString()}</div>
+                    )}
+                    {service.health?.last_success_at != null && (
+                      <div>最近检测成功 · {new Date(service.health.last_success_at * 1000).toLocaleString()}</div>
+                    )}
+                  </div>
                   <div className="flex shrink-0 items-center gap-1">
                     <button type="button" title="查看服务数据" aria-label={'查看 ' + service.name + ' 数据'}
                       onClick={() => void openDetails(service)}
@@ -773,6 +826,7 @@ export const ServiceCenter = ({ user }: { user: PanelUser }) => {
       )}
       {isAdmin && setupService && <ServiceSetup key={setupService.id} initial={setupService}
         integration={integrationMap.get(setupService.adapter_id)} user={user}
+        trigger={setupTrigger.current} fallbackFocus={addServiceTrigger}
         onClose={() => setSetupService(null)} onChanged={() => { void load(); }} />}
       {isAdmin && formOpen && (
         <div className="fixed inset-0 z-50 flex items-end justify-center bg-black/70 p-0 backdrop-blur-sm sm:items-center sm:p-4"

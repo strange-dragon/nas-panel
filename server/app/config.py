@@ -68,11 +68,6 @@ SESSION_COOKIE_SECURE = (
 
 _sock = os.getenv("DOCKER_SOCK", "/var/run/docker.sock").strip()
 DOCKER_SOCK = "" if _sock.lower() in ("", "none", "0") else _sock
-QBIT_URL = os.getenv("QBIT_URL", "").strip().rstrip("/")
-QBIT_USER = os.getenv("QBIT_USER", "").strip()
-QBIT_PASSWORD = os.getenv("QBIT_PASSWORD", "").strip()
-JELLYFIN_URL = os.getenv("JELLYFIN_URL", "").strip().rstrip("/")
-JELLYFIN_KEY = os.getenv("JELLYFIN_KEY", "").strip()
 
 NET_CAP = _float("NET_CAP", 125.0)
 NET_INTERFACES = tuple(dict.fromkeys(name.strip() for name in os.getenv("NET_INTERFACES", "").split(",") if name.strip()))
@@ -100,9 +95,6 @@ WEATHER_CITY = os.getenv("WEATHER_CITY", "Shenzhen, CN").strip()
 WEATHER_ENABLE = os.getenv("WEATHER_ENABLE", "1").strip().lower() not in ("0", "false", "no")
 UPDATES_ENABLE = os.getenv("UPDATES_ENABLE", "1").strip().lower() not in ("0", "false", "no")
 
-MUSIC_API = os.getenv("MUSIC_API", "").strip().rstrip("/")
-MUSIC_USER = os.getenv("MUSIC_USER", "").strip()
-MUSIC_KEY = os.getenv("MUSIC_KEY", "").strip()
 ESDE_ROOT = os.getenv("ESDE_ROOT", "").strip()
 
 DATA_DIR = BASE_DIR / "data"

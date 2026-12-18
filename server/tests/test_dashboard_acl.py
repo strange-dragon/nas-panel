@@ -94,6 +94,34 @@ class DashboardACLTests(unittest.TestCase):
             self.assertEqual(response.json()["transfers"]["clients"], [])
             self.assertEqual(collect.await_count, 1)
 
+    def test_legacy_global_business_settings_never_supply_missing_instance_credentials(self):
+        music = store.create_service({
+            "name": "Family music", "adapter_id": "opensubsonic", "base_url": "https://account-music.test",
+            "public_url": "https://music.example.com", "visibility": "groups", "allowed_groups": ["family"],
+        }, self.admin["id"])
+        self.login(self.member)
+        with patch.multiple(config, create=True, QBIT_URL="https://legacy-qbit.test",
+                            QBIT_USER="old-user", QBIT_PASSWORD="old-password", MUSIC_API="https://legacy-music.test",
+                            MUSIC_USER="old-music-user", MUSIC_KEY="old-token", JELLYFIN_URL="https://legacy-films.test",
+                            JELLYFIN_KEY="old-films-token"):
+            with patch.object(runtime, "upstream_client", new_callable=AsyncMock) as upstream:
+                panel = self.client.get("/api/panel")
+                self.assertEqual(panel.status_code, 200)
+                payload = panel.json()
+                self.assertEqual({s["id"]: s["data_state"] for s in payload["services"]},
+                                 {music["id"]: "credentials_required", self.shared["id"]: "credentials_required"})
+                self.assertEqual(payload["transfers"]["clients"], [])
+                self.assertEqual(payload["music"]["instances"][0]["albums"], [])
+                self.assertIsNone(payload["media"])
+                self.assertNotIn("legacy-", panel.text)
+                self.assertNotIn("old-", panel.text)
+                self.login(self.other)
+                outside = self.client.get("/api/panel")
+                self.assertEqual(outside.status_code, 200)
+                self.assertEqual(outside.json()["services"], [])
+                self.assertIsNone(outside.json()["music"])
+                upstream.assert_not_called()
+
     def test_transfer_summaries_and_failed_sources_use_same_account_acl(self):
         aria = store.create_service({
             "adapter_id": "aria2", "name": "Family Aria2", "base_url": "http://aria.internal:6800",

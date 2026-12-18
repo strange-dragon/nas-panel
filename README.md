@@ -26,9 +26,10 @@ server/       后端工程（FastAPI）
     config.py      环境变量
     main.py        路由 + WS/SSE + 静态托管
     snapshot.py    快照聚合 + 缓存 + 告警派生
-    collectors/    system/docker/transfers/jellyfin 采集器
+    collectors/    系统、Docker、天气和紫微采集器
+    integrations/  服务实例、适配器和访问权限
   data/
-    content.json   内容型数据（天气/紫微/媒体/游戏/音乐）
+    content.json   历史示例文件，非生产数据兜底
     layout.json    布局持久化（运行时生成）
 ```
 
@@ -39,7 +40,7 @@ server/       后端工程（FastAPI）
 cd server
 python3 -m venv .venv
 .venv/bin/pip install -r requirements.txt
-cp .env.example .env      # 按需填 Jellyfin/qBittorrent/Docker 地址
+cp .env.example .env      # 按需配置部署项；业务服务从面板服务中心关联
 .venv/bin/python -m uvicorn app.main:app --port 8788
 
 # 前端开发（可选，Vite 已把 /api 代理到 8788）
@@ -107,20 +108,16 @@ Authelia 当前的 Discovery 文档没有发布 `end_session_endpoint`。NAS Pan
 
 ## 服务接入
 
-所有采集器均「真采集优先、失败/未配置回退 `content.json` 静态示例」，面板不会空。配置见 `server/.env.example`。
+生产面板只显示已授权实例的采样或当前数据状态，不会在未配置、无权限或采集失败时用 `content.json` 替代真实数据。现有业务服务从「服务中心」登记，不需要再启动一套服务。凭据按实例及账号保存；先参考[动态服务中心](#动态服务中心)和下方对应接入说明。
 
-**实时服务**（需填地址/key 才出真数据）：
+- **下载**：登记 qBittorrent 或 Aria2。qBittorrent 使用当前登记的凭据读取同步数据；Aria2 使用明确共享的实例令牌。
+- **影视**：登记 Jellyfin，按授权账号读取最近入库与续播；图片使用受登录及实例 ACL 保护的同源代理。
+- **音乐**：登记 OpenSubsonic 或 webMusic，有能力的适配器读取当前播放或最近专辑。音乐服务密码及 Token 在服务中心填写，不放进全局 `.env`。
+- **游戏**：配置 `ESDE_ROOT`（如 `/home/nas/ES-DE`），并登记 ES-DE 实例，选择根目录内的库。详见 [ES-DE 设置](docs/esde-settings.md)。
+- **Docker**：按现有部署配置 `DOCKER_SOCK`。服务发现只列出明确加 `nas-panel.enable=true` 与 `nas-panel.port` 标签的运行中容器，由管理员确认后再关联。容器运行数据仍按实例权限显示。
+- **其他指标**：天气按 `WEATHER_LAT/LON/CITY` 配置，可用 `WEATHER_ENABLE=0` 关闭；系统更新只读现有本机索引，见[系统更新提示](#动态服务中心)。如已部署兼容紫微 API，可设 `ZIWEI_API`，各账号在面板分别填写个人资料，不设置全局生辰。
 
-- **Docker Engine API** — `/containers/json` + `/containers/{id}/stats?stream=false`，CPU 按官方公式。配置 `DOCKER_SOCK`（Linux 通常 `/var/run/docker.sock`）。服务中心的 Docker 自动发现只列出明确加标签的运行中容器：`nas-panel.enable=true`、`nas-panel.port=容器内部 Web 端口`，可选 `nas-panel.name`、`nas-panel.adapter`；发现结果需管理员确认后才填入服务表单，不会自动注册。
-- **qBittorrent WebUI API** — `POST /api/v2/auth/login` 取 SID，`GET /api/v2/torrents/info`。配置 `QBIT_URL/USER/PASSWORD`。
-- **Jellyfin API** — `X-Emby-Token` 鉴权，`/Items` 取最近 + 续播。配置 `JELLYFIN_URL/KEY`。图片改为经由登录保护的后端代理，避免 API Key 暴露在浏览器 URL。
-- **紫微斗数** — 转调本机已做好的只读 API（`2026-11-03-18-49-04/work/server.js` 的 `/api/divine`），iztro 2.6.4 真排盘 + 第二引擎核对。配置 `ZIWEI_API`（如 `http://127.0.0.1:3011`）+ `ZIWEI_DATE/HOUR/GENDER/SIHUA` 生辰。目标机需先起该服务：`PORT=3011 node server.js`。API 强制的 limitations 前端不可剔除。
-- **天气** — Open-Meteo 免 key，当前值 + 7 天预报。配置 `WEATHER_LAT/LON/CITY`（默认深圳），`WEATHER_ENABLE=0` 可关。
-- **系统升级** — Linux `apt list --upgradable` 查可升级包/安全更新，派生到待办卡。配置 `UPDATES_ENABLE`，非 Linux 自动跳过。
-- **音乐** — OpenSubsonic 兼容（Navidrome/Ampache 等），`getAlbumList2` + `getNowPlaying`。配置 `MUSIC_API/USER/KEY`（密码鉴权加 `MUSIC_AUTH=password`）。封面通过受保护的后端代理加载，不向浏览器返回 API Key。
-- **游戏** — 解析 ES-DE `gamelist.xml` + 封面目录，无 REST API。配置 `ESDE_ROOT`（如 `/home/nas/ES-DE`）。
-
-未配置的服务自动降级到静态示例或空状态（非报错）。静态兜底数据在 `server/data/content.json`，可自行替换；图片走 `picsum.photos` 占位，加载失败有兜底。缓存：紫微 1h / 天气 10min / 升级 30min，避免频繁打外部 API。
+现行 FastAPI 不读取 `QBIT_*`、`JELLYFIN_*`、`MUSIC_*` 环境变量；已有安装可在服务中心登记相应实例，无需批量导入旧密码。该说明不适用于根目录保留的历史 BFF 和原型。
 
 ## 身份与数据隔离说明
 
@@ -129,7 +126,7 @@ Authelia 当前的 Discovery 文档没有发布 `end_session_endpoint`。NAS Pan
 - 布局和紫微个人资料按用户分开存储；旧版全局 `profile.json` 不会自动分配给某个家庭成员，避免把原有个人资料泄露给其他账号。
 - 旧版共享 LocalStorage 布局不会自动导入新用户空间；原键保留在浏览器中，可在确认归属后手工导出迁移。
 - 图片代理、HTTP API、SSE 和 WebSocket 都要求登录；WebSocket 使用同源 Cookie，校验 Origin。
-- 服务中心的集成凭据默认按 NAS Panel 用户独立保存，并以 SERVICE_ENCRYPTION_KEY 加密；集成 Manifest 允许时，管理员也可明确选择 NAS 共享账号。Docker 服务发现仅扫描明确设置 nas-panel.enable=true 与 nas-panel.port 标签的容器；Manifest Widget Renderer 根据适配器声明展示对应数据。Jellyfin、qBittorrent、Aria2、webMusic、OpenSubsonic、Docker 与 ES-DE 已接入实例级只读数据；ES-DE 图片由服务 ACL 保护的同源代理提供。旧版首页采集器的环境变量配置仍保留，不代表已全部迁移为服务实例。
+- 服务中心的集成凭据默认按 NAS Panel 用户独立保存，并以 SERVICE_ENCRYPTION_KEY 加密；集成 Manifest 允许时，管理员也可明确选择 NAS 共享账号。Docker 服务发现仅扫描明确设置 nas-panel.enable=true 与 nas-panel.port 标签的容器；Manifest Widget Renderer 根据适配器声明展示对应数据。Jellyfin、qBittorrent、Aria2、webMusic、OpenSubsonic、Docker 与 ES-DE 已接入实例级只读数据；ES-DE 图片由服务 ACL 保护的同源代理提供。现行面板不从旧版全局业务凭据取数据。
 
 ### 已有 Aria2 / webMusic 接入
 

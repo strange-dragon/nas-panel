@@ -11,6 +11,9 @@ from .registry import get_manifest
 
 _VISIBILITIES = {"admin", "members", "groups"}
 _CREDENTIAL_MODES = {"per-user", "shared"}
+HEALTH_STATES = frozenset({"healthy", "unhealthy", "auth_required", "redirect", "unknown"})
+_CLEAR_HEALTH = """health_state='unknown', health_status_code=NULL, health_checked_at=NULL,
+                   health_last_success_at=NULL, health_error=NULL"""
 
 class ServiceChanged(ValueError):
     """The service configuration/credentials changed since the caller read it."""
@@ -28,6 +31,7 @@ def initialize_store() -> None:
     path: Path = config.AUTH_DB_PATH
     path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
     with _connect() as db:
+        db.execute("BEGIN IMMEDIATE")
         db.execute("""
             CREATE TABLE IF NOT EXISTS services (
                 id TEXT PRIMARY KEY, slug TEXT NOT NULL UNIQUE, name TEXT NOT NULL,
@@ -37,7 +41,7 @@ def initialize_store() -> None:
                 credentials_ciphertext TEXT, shared_credentials_ciphertext TEXT,
                 credential_mode TEXT NOT NULL DEFAULT 'per-user',
                 health_state TEXT NOT NULL DEFAULT 'unknown', health_status_code INTEGER,
-                health_checked_at INTEGER, health_error TEXT, created_by TEXT NOT NULL,
+                health_checked_at INTEGER, health_last_success_at INTEGER, health_error TEXT, created_by TEXT NOT NULL,
                 created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL
             )
         """)
@@ -48,6 +52,10 @@ def initialize_store() -> None:
             db.execute("ALTER TABLE services ADD COLUMN shared_credentials_ciphertext TEXT")
         if "revision" not in columns:
             db.execute("ALTER TABLE services ADD COLUMN revision INTEGER NOT NULL DEFAULT 1")
+        if "health_last_success_at" not in columns:
+            db.execute("ALTER TABLE services ADD COLUMN health_last_success_at INTEGER")
+            # Old checks did not reliably track configuration changes. Do not backfill them.
+            db.execute(f"UPDATE services SET {_CLEAR_HEALTH}")
         # Migrate old prototype-wide credentials explicitly as shared; never copy them to every user.
         db.execute("""
             UPDATE services SET credential_mode='shared',
@@ -172,6 +180,17 @@ def _audit(db: sqlite3.Connection, actor_id: str, action: str, service_id: str |
     db.execute("INSERT INTO service_audit_events(actor_id, action, service_id, details_json, created_at) VALUES (?, ?, ?, ?, ?)",
                (actor_id, action, service_id, json.dumps(details or {}, ensure_ascii=False), int(time.time())))
 
+def _health_view(row: sqlite3.Row) -> dict[str, Any]:
+    state = row["health_state"] if row["health_state"] in HEALTH_STATES else "unknown"
+    status = row["health_status_code"]
+    error = None if state in {"healthy", "unknown"} else state
+    if state == "unhealthy" and row["health_error"] == "service_unreachable":
+        error = "service_unreachable"
+    return {"state": state, "status_code": status if type(status) is int and 100 <= status <= 599 else None,
+            "checked_at": row["health_checked_at"], "last_success_at": row["health_last_success_at"],
+            "error": error}
+
+
 def _row(row: sqlite3.Row) -> dict[str, Any]:
     mode = row["credential_mode"] if "credential_mode" in row.keys() else "per-user"
     return {
@@ -181,8 +200,7 @@ def _row(row: sqlite3.Row) -> dict[str, Any]:
         "visibility": row["visibility"], "allowed_groups": json.loads(row["allowed_groups_json"]),
         "settings": json.loads(row["settings_json"]), "credential_mode": mode,
         "credentials_configured": bool(row["shared_credentials_ciphertext"]) if mode == "shared" and "shared_credentials_ciphertext" in row.keys() else False,
-        "health": {"state": row["health_state"], "status_code": row["health_status_code"],
-                   "checked_at": row["health_checked_at"], "error": row["health_error"]},
+        "health": _health_view(row),
         "created_by": row["created_by"], "created_at": row["created_at"], "updated_at": row["updated_at"],
         "revision": row["revision"],
     }
@@ -347,12 +365,12 @@ def update_service(service_id: str, data: dict[str, Any], actor_id: str) -> dict
             raise ServiceChanged("服务已变更，请刷新后重试")
         if reset:
             db.execute("DELETE FROM service_user_credentials WHERE service_id=?", (service_id,))
-            db.execute("""UPDATE services SET shared_credentials_ciphertext=NULL, credentials_ciphertext=NULL,
-                          health_state='unknown', health_status_code=NULL, health_checked_at=NULL, health_error=NULL
+            db.execute("""UPDATE services SET shared_credentials_ciphertext=NULL, credentials_ciphertext=NULL
                           WHERE id=?""", (service_id,))
-        db.execute("""
+        db.execute(f"""
             UPDATE services SET name=?, icon=?, adapter_id=?, base_url=?, public_url=?, visibility=?,
-                allowed_groups_json=?, settings_json=?, credential_mode=?, updated_at=?, revision=revision+1 WHERE id=?
+                allowed_groups_json=?, settings_json=?, credential_mode=?, updated_at=?, revision=revision+1,
+                {_CLEAR_HEALTH} WHERE id=?
         """, (name, icon, merged["adapter_id"], base_url, public_url, visibility,
               json.dumps(groups), json.dumps(settings, ensure_ascii=False), credential_mode, now, service_id))
         _audit(db, actor_id, "service.update", service_id, {"visibility": visibility,
@@ -387,7 +405,7 @@ def save_credentials(service_id: str, user_id: str, credentials: Any, actor_id: 
             else:
                 db.execute("DELETE FROM service_user_credentials WHERE service_id=? AND user_id=?", (service_id, user_id))
             _audit(db, actor_id, "service.credentials.user", service_id, {"user_id": user_id})
-        db.execute("UPDATE services SET revision=revision+1, updated_at=? WHERE id=?", (now, service_id))
+        db.execute(f"UPDATE services SET revision=revision+1, updated_at=?, {_CLEAR_HEALTH} WHERE id=?", (now, service_id))
     return True
 
 
@@ -430,14 +448,24 @@ def delete_service(service_id: str, actor_id: str) -> bool:
         _audit(db, actor_id, "service.delete", service_id)
     return True
 
-def record_health(service_id: str, result: dict[str, Any], *, expected_revision: int | None = None) -> bool:
-    now = int(time.time()); state = result.get("health_state") or ("healthy" if result.get("reachable") else "unhealthy")
-    if state not in {"healthy", "unhealthy", "auth_required", "redirect", "unknown"}:
-        state = "unknown"
+def record_health(service_id: str, result: dict[str, Any], *, expected_revision: int) -> dict[str, Any] | None:
+    now = int(time.time())
+    state = result["health_state"]
+    reachable = result["reachable"]
     status = result.get("status_code")
-    error = None if state == "healthy" else str(result.get("error") or state)[:240]
+    if type(status) is not int or not 100 <= status <= 599:
+        status = None
+    error = None if state in {"healthy", "unknown"} else state
+    if state == "unhealthy" and not reachable:
+        error = "service_unreachable"
     with _connect() as db:
         cursor = db.execute("""UPDATE services SET health_state=?, health_status_code=?, health_checked_at=?,
-            health_error=?, updated_at=? WHERE id=? AND (? IS NULL OR revision=?)""",
-            (state, status, now, error, now, service_id, expected_revision, expected_revision))
-        return cursor.rowcount == 1
+            health_last_success_at=CASE WHEN ? THEN ? ELSE health_last_success_at END, health_error=?, updated_at=?
+            WHERE id=? AND revision=?""",
+            (state, status, now, state == "healthy", now, error, now, service_id, expected_revision))
+        if cursor.rowcount != 1:
+            return None
+        # Read our update inside the same transaction; never return a new revision's metadata.
+        row = db.execute("""SELECT health_state, health_status_code, health_checked_at, health_last_success_at,
+                         health_error FROM services WHERE id=?""", (service_id,)).fetchone()
+        return _health_view(row)
