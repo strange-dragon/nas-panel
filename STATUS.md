@@ -59,20 +59,26 @@
   - [x] R03.b：配置 revision 迁移、事务化凭据重置/写入、上游和适配器/模式变化明确确认、旧 revision 读写拒绝、缓存版本隔离、在途采集/旧健康检查回写拒绝。测试覆盖 per-user/shared、改名保留、跨目标重置及 stale form。API 变更见 README。
   - [ ] R03.c：真实上游凭据变更及并发端到端验收；上游 HTTP 安全/在途请求已发出无法撤回的问题仍依 R05。以本地代码验收通过、整项待环境验收计，不宣称真实服务已通过。
 
-- [ ] **R04｜代理 ACL 默认拒绝及会话域（代码确认 + 部分已复现）**  
+- [ ] **R04｜代理 ACL 默认拒绝及会话域（模板代码已修，待环境验收）**  
   证据：`deploy/authelia/configuration.example.yml:22-37` 默认 two_factor，未命中组规则时仍要求 MFA 而非拒绝；Cookie domain 指向 auth.example.com，无法覆盖同级业务域的 ForwardAuth。`provisioning.py:77-98` admin 组硬编码 nas-admins，测试使用 custom-admin 时生成仍为 nas-admins；members 无映射只警告仍生成路由；Panel admin 一律可访问，与代理组未必一致。  
   改动：默认拒绝；对每个路由明确允许组及未匹配拒绝，按配置映射管理员、成员、指定组；不认识/不支持的 auth mode 禁止应用；保留独立的原生 OIDC 与 ForwardAuth 规则，原生 OIDC 的组授权由应用落实。确认真实域名后配置可保护必要子域的 Session 范围，不扩大到不可信站点。  
   验收：真实 Authelia 策略检查和双用户访问矩阵通过，未授权、未知域、认证服务异常均拒绝；不能绕过 HAProxy 直连敏感后端。
+  - [x] R04.a：默认 deny、每域显式拒绝及组映射（管理员沿用 OIDC_ADMIN_GROUPS）、缺少映射/不支持的 Adapter 认证模式拒绝预览；Cookie 域必须明确匹配，初始化可选第三个父域参数（默认仅认证域），不扩展未知信任范围。HAProxy 片段清理身份头、失败兜底拒绝、显式端口/TLS 主机验证和 Cookie 响应头追加；README 更新。配置字符串测试通过。
+  - [ ] R04.b：实际域名/组映射、HAProxy/Lua 二进制配置检查、Authelia 配置校验、双用户登录及失败闭环；完整入口默认拒绝依 R09，未实际应用任何配置。
 
-- [ ] **R05｜统一上游 HTTP 安全边界（代码确认）**  
+- [ ] **R05｜统一上游 HTTP 安全边界（进行中）**  
   证据：`detector.py:24-86,107-138` 仅探测前做 DNS 检查，实际请求重新解析；`store.py:111-116` 持久化只做字符串/字面 IP 校验；`runtime.py:43-210` 运行时直接使用 base_url，未统一 DNS/IP 检查；多数 API 请求无总字节/总时长上限。管理员注册可信服务的约束不能替代网络防护。  
   改动：同一验证过的连接策略覆盖发现、健康、采集、图片；限制可访问的 NAS 网段/目标（需配置，兼容 LAN IPv4/IPv6、Docker DNS）、解析与实际连接一致、关闭不可信重定向和环境代理、限定请求频率/并发/响应长度；凭据跨不可信网络禁止明文或明确受信环境。  
   验收：模拟 DNS 变化、IPv4 映射 IPv6、元数据/回环/链路本地、超大/慢响应、重定向，均受限；允许的 LAN/Docker 服务正常。
+  - [x] R05.a：现有 HTTPX 实现共用单源 pinned transport；DNS 校验与连接使用同一 IP，TLS 仍验证原域名、原 Host 保留；禁止跨源、重定向/环境代理，字节上限、单请求总时限，拒绝压缩响应/特殊地址（含 IPv4-mapped IPv6）。补入可配置 CIDR；HTTP 明文账号默认禁用，明确开启且配置受信 CIDR 才允许。真实本地 TLS（正确/错误域名）及模拟慢/超限响应测试通过。
+  - [ ] R05.b：真实 NAS 网段、Docker DNS、IPv6/多地址失败回退、全局并发/频率限制、整体采集时限及实际图片代理链路；CIDR 为空只执行基础特殊地址拦截，不代表生产网段隔离。兼容性：HTTP-only 服务需按 README 显式选择受信网段及 HTTP 开关。
 
-- [ ] **R06｜静态托管与图片代理边界（风险待验证）**  
+- [ ] **R06｜静态托管与图片代理边界（进行中）**  
   证据：`main.py:554-564` 通配 SPA 路由拼接路径后直接 FileResponse，未显式验证 resolve 后位于 dist；`502-545` 旧上游图片无流式大小限制、仅 image/* MIME 判断。框架路径归一化不应作为唯一保证。  
   改动：只提供 dist 内允许文件，拒绝路径/符号链接逸出；替换旧媒体代理为 R01 的 ACL 代理，白名单安全格式、限长/限时、错误处理。  
   验收：临时目录边界测试；不返回 dist 之外文件、敏感配置、非图片或超大响应；未知 API 返回正确 JSON 404 而非 SPA。
+  - [x] R06.a：SPA 仅提供 index 与白名单 dist/assets 类型，路径 resolve 检查、拒绝隐藏文件/符号链接逸出，未知 API JSON 404。ES-DE 本地图片限制为实例库内部，Linux fd 实际路径/常规文件检查、格式签名/12 MiB 读取上限、读前后会话及 ACL 校验；完成隔离文件测试。
+  - [ ] R06.b：Jellyfin/音乐实例图片代理随 R19 实施、上游格式/时限/缓存测试及实际 NAS/浏览器验收；旧全局路径仍禁用。dist 目录应只读部署。
 
 - [ ] **R07｜同一浏览器切换账号，取消旧异步任务（进行中）**  
   证据：`web/src/store.ts:118-178` stop 清 interval/Map 但未取消在途 fetch，旧轮询可能在新账号启动后 push；`layout.tsx:163-193` 未清理 600ms 保存定时器/在途请求，注销或切账号时可能用新会话上传 A 的布局；`services.tsx:29-36` 不统一派发 401 过期事件。  
@@ -195,6 +201,9 @@
 | 2026-12-18 | R03.b | `integrations/store.py`、`runtime.py`、`main.py`、`services.tsx`、README API 说明：实例 revision + SQLite 事务；更换上游/Adapter/模式前确认并清除旧凭据，拒绝过期凭据表单；缓存与采集绑定 revision、旧探测不回写。新增独立/共享账号重置、旧采集和 API 冲突回归。本地通过，实际 NAS 仍未验收。 |
 | 2026-12-18 | R02.b1 | `auth.py`、`test_auth.py`：原子 state 消费、UserInfo 白名单与 email 验证保护；并发和覆盖测试通过，真实 IdP 撤销/MFA 待验。 |
 | 2026-12-18 | R07.a | `store.ts`、`layout.tsx`、`main.py`、`web/tests/live-store.test.mjs`：停止时取消旧请求、WS/轮询代次、布局用户写入防护。后端锁定依赖 57/57，Python 编译通过；Vite 构建通过；Node 实时通道回归 1/1，tsc 仍为原有 146 条（无新增）。真实浏览器、IdP、NAS 未验收；未引入新服务/依赖。 |
+| 2026-12-18 | R04.a | `provisioning.py`、`config.py`、`deploy/authelia/{configuration.example.yml,init.sh,README.md}`、`test_provisioning.py`：默认 deny / 显式组映射及 Cookie 域、失败拒绝、身份头清理、后端端口及 TLS 主机验证；参考 [Authelia 官方访问规则](https://www.authelia.com/configuration/security/access-control/)、[HAProxy 集成](https://www.authelia.com/integration/proxies/haproxy/)、[Cookie 域](https://www.authelia.com/configuration/session/introduction/)。配置字符串/shell 语法测试通过，HAProxy/Docker 二进制缺失，实际代理未验收。 |
+| 2026-12-18 | R05.a | `integrations/upstream.py`、`detector.py`、`runtime.py`、`config.py`、`.env.example`、`test_upstream.py`、README：HTTPX 固定已校验 IP 并保留 SNI/Host；限时限量、CIDR 及 HTTP 明文凭据安全开关。真实本地 TLS 证书主机名正反例、模拟大小/慢响应/跨源、特殊地址测试通过；真实网段及多地址回退/并发限制待验/实现。 |
+| 2026-12-18 | R06.a | `main.py`、`integrations/esde.py`、`test_dashboard_acl.py`、`test_esde.py`：静态白名单、未知 API 404、图片实例目录/格式/长度和会话 ACL 复核；本轮后端锁定依赖 66/66、Python 编译通过、Vite 构建及 Node 实时通信 1/1 通过；Jellyfin/音乐图片和真实环境验收未完成。 |
 
 
 ---

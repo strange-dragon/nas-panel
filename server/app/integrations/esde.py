@@ -7,6 +7,8 @@ Only opaque game IDs and authenticated same-origin image URLs reach browsers.
 from __future__ import annotations
 
 import hashlib
+import os
+import stat
 import xml.etree.ElementTree as ET
 from pathlib import Path
 from typing import Any
@@ -62,7 +64,7 @@ def _iter_games(root: Path, library: Path):
     for xml_path in sorted(library.glob("gamelists/*/gamelist.xml")):
         try:
             resolved_xml = xml_path.resolve(strict=True)
-            if not resolved_xml.is_relative_to(root) or resolved_xml.stat().st_size > _MAX_XML_BYTES:
+            if not resolved_xml.is_relative_to(library) or resolved_xml.stat().st_size > _MAX_XML_BYTES:
                 continue
             tree = ET.parse(resolved_xml)
         except (OSError, ET.ParseError, ValueError):
@@ -76,7 +78,7 @@ def _iter_games(root: Path, library: Path):
             if not title:
                 continue
             game_id = hashlib.sha256((system + "\0" + title).encode("utf-8")).hexdigest()[:32]
-            image = _image_path(root, xml_path.parent, game.findtext("image") or "")
+            image = _image_path(library, xml_path.parent, game.findtext("image") or "")
             try:
                 playcount = max(0, int(game.findtext("playcount") or 0))
             except (TypeError, ValueError):
@@ -118,3 +120,27 @@ def find_game_image(game_id: str, settings: dict[str, Any] | None = None) -> Pat
         if game["id"] == game_id:
             return game["_image"]
     return None
+
+
+def read_game_image(path: Path, settings: dict[str, Any]) -> bytes:
+    """Read bounded artwork from the instance library, not any other instance."""
+    _, library = _roots(settings)
+    resolved = path.resolve(strict=True)
+    if not resolved.is_relative_to(library) or resolved.suffix.lower() not in _ALLOWED_IMAGE_TYPES:
+        raise ValueError("invalid artwork")
+    fd = os.open(resolved, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    with os.fdopen(fd, "rb") as file:
+        # Linux NAS: verify the opened file, not a path which could have changed.
+        opened = Path(f"/proc/self/fd/{file.fileno()}").resolve(strict=True)
+        info = os.fstat(file.fileno())
+        if not opened.is_relative_to(library) or not stat.S_ISREG(info.st_mode) or info.st_size > _MAX_IMAGE_BYTES:
+            raise ValueError("invalid artwork")
+        raw = file.read(_MAX_IMAGE_BYTES + 1)
+    signatures = {
+        ".jpg": raw.startswith(b"\xff\xd8\xff"), ".jpeg": raw.startswith(b"\xff\xd8\xff"),
+        ".png": raw.startswith(b"\x89PNG\r\n\x1a\n"), ".gif": raw[:6] in (b"GIF87a", b"GIF89a"),
+        ".webp": raw[:4] == b"RIFF" and raw[8:12] == b"WEBP",
+    }
+    if len(raw) > _MAX_IMAGE_BYTES or not signatures[resolved.suffix.lower()]:
+        raise ValueError("invalid artwork")
+    return raw

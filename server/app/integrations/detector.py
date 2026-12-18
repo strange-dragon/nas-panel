@@ -53,8 +53,11 @@ def normalize_service_url(value: Any) -> str:
 
 
 def _blocked_ip(address: Any) -> bool:
+    address = getattr(address, "ipv4_mapped", None) or address
     return bool(
-        address.is_loopback
+        address == ipaddress.ip_address("100.100.100.200")
+        or address == ipaddress.ip_address("fd00:ec2::254")
+        or address.is_loopback
         or address.is_link_local
         or address.is_multicast
         or address.is_unspecified
@@ -107,9 +110,7 @@ async def _read_limited(client: httpx.AsyncClient, url: str, params: dict[str, s
 async def probe_service(value: Any, adapter_hint: str | None = None) -> dict[str, Any]:
     """Probe only the single administrator-supplied service origin; redirects are never followed."""
     base = normalize_service_url(value)
-    parsed = urlsplit(base)
-    port = parsed.port or (443 if parsed.scheme == "https" else 80)
-    await asyncio.to_thread(_resolve_and_check, parsed.hostname or "", port)
+    from .upstream import upstream_client
 
     probes = [
         ("/System/Info/Public", None, "jellyfin"),
@@ -129,7 +130,7 @@ async def probe_service(value: Any, adapter_hint: str | None = None) -> dict[str
         "warning": "仅执行少量只读 HTTP 请求；不跟随重定向，不尝试登录或猜测凭据。",
     }
     timeout = httpx.Timeout(4.0, connect=3.0)
-    async with httpx.AsyncClient(timeout=timeout, follow_redirects=False, trust_env=False) as client:
+    async with await upstream_client(base, timeout=timeout, limit=262144) as client:
         for path, params, candidate in probes:
             target = base + path
             try:

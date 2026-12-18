@@ -8,6 +8,9 @@ client-secret hashes.
 from __future__ import annotations
 
 import json
+import re
+from .. import config
+from .registry import get_manifest
 from typing import Any
 from urllib.parse import urlsplit
 
@@ -22,6 +25,8 @@ def _host_label(url: str) -> tuple[str, str]:
     if parsed.path not in ("", "/"):
         raise ValueError("反向代理公开地址暂不支持路径前缀，请使用独立子域名")
     host = parsed.hostname or ""
+    if parsed.scheme != "https" or parsed.port not in (None, 443) or not re.fullmatch(r"[a-z0-9-]+(?:\.[a-z0-9-]+)+", host) or host.split(".")[-1].isdigit():
+        raise ValueError("认证代理公开地址必须为标准 HTTPS 域名（443）")
     if ":" in host:
         host = f"[{host}]"
     port = parsed.port
@@ -34,6 +39,9 @@ def build_preview(service: dict[str, Any], auth_mode: str = "forward_auth") -> d
         raise ValueError("auth_mode 必须是 oidc、trusted_proxy、forward_auth 或 local")
     if service.get("adapter_id") == "docker":
         raise ValueError("Docker Socket 集成本身不是 HTTP 服务，不能生成反向代理路由")
+    manifest = get_manifest(str(service.get("adapter_id") or ""))
+    if not manifest or auth_mode not in manifest.get("auth", {}).get("modes", []):
+        raise ValueError("所选适配器未声明支持该认证方式")
     public_url = str(service.get("public_url") or "").strip()
     if not public_url:
         raise ValueError("生成代理配置前必须先设置 public_url")
@@ -41,27 +49,47 @@ def build_preview(service: dict[str, Any], auth_mode: str = "forward_auth") -> d
     if urlsplit(upstream).path not in ("", "/"):
         raise ValueError("当前模板要求服务端地址不带路径前缀")
     site, host = _host_label(public_url)
+    if auth_mode != "oidc":
+        domain = config.AUTHELIA_COOKIE_DOMAIN
+        issuer_host = urlsplit(config.OIDC_ISSUER_URL).hostname or ""
+        if not domain or not issuer_host or not all(h == domain or h.endswith("." + domain) for h in (host, issuer_host)):
+            raise ValueError("请先配置与 Authelia 及服务域名匹配的 AUTHELIA_COOKIE_DOMAIN")
     slug = str(service.get("slug") or service.get("id") or "service")
     slug = "".join(ch.lower() if ch.isalnum() else "-" for ch in slug).strip("-") or "service"
     backend_name = "be_" + slug.replace("-", "_")
     host_acl = "host_" + slug.replace("-", "_")
     protected_acl = "protected_" + slug.replace("-", "_")
     frontend_lines = [
-        f"    acl {host_acl} hdr(Host) -i {site}",
+        f"    acl {host_acl} hdr(Host) -i {site} {site}:443",
     ]
     if auth_mode in {"trusted_proxy", "forward_auth", "local"}:
         frontend_lines.extend([
-            f"    acl {protected_acl} hdr(Host) -i {site}",
+            f"    acl {protected_acl} hdr(Host) -i {site} {site}:443",
             f"    http-request lua.auth-intercept be_authelia /api/authz/forward-auth HEAD * remote-user,remote-groups,remote-name,remote-email - if {protected_acl}",
             f"    http-request deny if {protected_acl} !{{ var(txn.auth_response_successful) -m bool }} {{ var(txn.auth_response_code) -m int 403 }}",
-            f"    http-request redirect location %[var(txn.auth_response_location)] if {protected_acl} !{{ var(txn.auth_response_successful) -m bool }}",
+            f"    http-request redirect location %[var(txn.auth_response_location)] if {protected_acl} !{{ var(txn.auth_response_successful) -m bool }} {{ var(txn.auth_response_code) -m int 401 302 }} {{ var(txn.auth_response_location) -m found }}",
+            f"    http-request deny if {protected_acl} !{{ var(txn.auth_response_successful) -m bool }}",
         ])
     frontend_lines.append(f"    use_backend {backend_name} if {host_acl}")
-    backend_lines = [
-        f"backend {backend_name}",
-        "    mode http",
-        f"    server {slug.replace('-', '_')} {urlsplit(upstream).netloc} check" + (" ssl verify required ca-file /etc/ssl/certs/ca-certificates.crt" if urlsplit(upstream).scheme == "https" else ""),
-    ]
+    parsed_upstream = urlsplit(upstream)
+    upstream_host = parsed_upstream.hostname or ""
+    endpoint = f"[{upstream_host}]" if ":" in upstream_host else upstream_host
+    endpoint += ":" + str(parsed_upstream.port or (443 if parsed_upstream.scheme == "https" else 80))
+    tls = ""
+    if parsed_upstream.scheme == "https":
+        # HAProxy verifyhost checks the certificate against the intended upstream.
+        tls = f" ssl verify required ca-file /etc/ssl/certs/ca-certificates.crt verifyhost {upstream_host}"
+        if ":" not in upstream_host:
+            tls += f" sni str({upstream_host}) check-sni {upstream_host}"
+    backend_lines = [f"backend {backend_name}", "    mode http"]
+    if auth_mode != "oidc":
+        backend_lines.extend([
+            "    acl auth_cookie var(req.auth_response_header.set_cookie) -m found",
+            "    http-response add-header Set-Cookie %[var(req.auth_response_header.set_cookie)] if auth_cookie",
+        ])
+    if auth_mode != "trusted_proxy":
+        backend_lines.extend("    http-request del-header " + h for h in ("Remote-User", "Remote-Groups", "Remote-Name", "Remote-Email"))
+    backend_lines.append(f"    server {slug.replace('-', '_')} {endpoint} check" + tls)
     warnings: list[str] = [
         "此为单个服务的 HAProxy 片段；共享 frontend 中的 Lua/ForwardAuth 公共配置和 be_authelia 后端只需配置一次。"
     ]
@@ -76,12 +104,22 @@ def build_preview(service: dict[str, Any], auth_mode: str = "forward_auth") -> d
 
     settings = service.get("settings") if isinstance(service.get("settings"), dict) else {}
     if service.get("visibility") == "admin":
-        groups = ["nas-admins"]
+        groups = list(config.OIDC_ADMIN_GROUPS)
     elif service.get("visibility") == "groups":
         groups = [item for item in (service.get("allowed_groups") or []) if isinstance(item, str)]
-    else:
+        if not groups:
+            raise ValueError("指定组权限缺少组映射")
+        groups += list(config.OIDC_ADMIN_GROUPS)
+    elif service.get("visibility") == "members":
         raw_groups = settings.get("authelia_groups") or []
-        groups = [item for item in raw_groups if isinstance(item, str)] if isinstance(raw_groups, list) else []
+        if auth_mode != "oidc" and (not isinstance(raw_groups, list) or not raw_groups):
+            raise ValueError("成员权限缺少 Authelia 用户组映射，拒绝生成可访问路由")
+        groups = (raw_groups if isinstance(raw_groups, list) else []) + list(config.OIDC_ADMIN_GROUPS)
+    else:
+        raise ValueError("未知的服务权限")
+    if any(not isinstance(group, str) or not group.strip() or len(group) > 128 or any(ord(c) < 32 for c in group) for group in groups):
+        raise ValueError("Authelia 用户组格式无效")
+    groups = sorted(set(groups))
     access_fragment = ""
     if auth_mode == "oidc":
         warnings.append("OIDC 原生登录只生成 MFA Client 模板；Authelia access_control 不会自动约束 OIDC Client，应用必须自行按 groups Claim 实施成员/用户组授权。")
@@ -89,17 +127,19 @@ def build_preview(service: dict[str, Any], auth_mode: str = "forward_auth") -> d
         quoted = ", ".join(json.dumps("group:" + str(group), ensure_ascii=False) for group in groups)
         access_fragment = (
             "access_control:\n"
+            "  default_policy: deny\n"
             "  rules:\n"
             f"    - domain: {host}\n"
             "      policy: two_factor\n"
             f"      subject: [{quoted}]\n"
+            f"    - domain: {host}\n"
+            "      policy: deny\n"
         )
     elif auth_mode != "oidc":
-        warnings.append("NAS Panel 的成员 ACL 尚未映射到 Authelia 用户组；请配置 settings.authelia_groups 后再应用访问规则。")
+        raise ValueError("没有有效的 Authelia 用户组映射，拒绝生成路由")
 
     oidc_fragment = ""
     if auth_mode == "oidc":
-        slug = str(service.get("slug") or "service")
         client_id = "nas-panel-" + slug
         oidc_fragment = (
             "identity_providers:\n"
@@ -125,6 +165,8 @@ def build_preview(service: dict[str, Any], auth_mode: str = "forward_auth") -> d
         "haproxy_common": "\n".join([
             "    # Strip client-supplied forwarding headers unless a trusted upstream proxy is explicitly configured.",
             "    http-request del-header X-Forwarded-For",
+            "    http-request del-header Forwarded",
+            *("    http-request del-header " + h for h in ("Remote-User", "Remote-Groups", "Remote-Name", "Remote-Email")),
             "    acl hdr-xff_exists req.hdr(X-Forwarded-For) -m found",
             "    http-request set-header X-Forwarded-For %[src] if !hdr-xff_exists",
             "    option forwardfor",

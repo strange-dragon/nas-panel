@@ -13,6 +13,7 @@ import httpx
 from ..collectors import docker as docker_collector
 from . import detector
 from . import store
+from .upstream import upstream_client
 
 _TIMEOUT = httpx.Timeout(5.0, connect=3.0)
 _CACHE: dict[tuple[str, str], tuple[float, int, dict[str, Any]]] = {}
@@ -45,7 +46,7 @@ async def _jellyfin(service: dict[str, Any], user_id: str) -> dict[str, Any]:
     token = credentials.get("api_key") or credentials.get("token") or ""
     headers = {"X-Emby-Token": token} if token else {}
     base = _base(service)
-    async with httpx.AsyncClient(timeout=_TIMEOUT, follow_redirects=False, trust_env=False) as client:
+    async with await upstream_client(base, timeout=_TIMEOUT, credentials=bool(credentials)) as client:
         try:
             response = await client.get(base + "/System/Info/Public")
         except httpx.HTTPError:
@@ -134,7 +135,7 @@ async def _qbittorrent(service: dict[str, Any], user_id: str) -> dict[str, Any]:
     if not username or not password:
         return {"adapter": "qbittorrent", "state": "credentials_required"}
     base = _base(service)
-    async with httpx.AsyncClient(timeout=_TIMEOUT, follow_redirects=False, trust_env=False) as client:
+    async with await upstream_client(base, timeout=_TIMEOUT, credentials=bool(credentials)) as client:
         try:
             headers = {"Referer": base + "/"}
             login = await client.post(
@@ -181,7 +182,7 @@ async def _opensubsonic(service: dict[str, Any], user_id: str) -> dict[str, Any]
     if not params:
         return {"adapter": "opensubsonic", "state": "credentials_required"}
     base = _base(service) + "/rest"
-    async with httpx.AsyncClient(timeout=_TIMEOUT, follow_redirects=False, trust_env=False) as client:
+    async with await upstream_client(base, timeout=_TIMEOUT, credentials=bool(credentials)) as client:
         async def call(method: str, extra: dict[str, Any] | None = None) -> dict[str, Any] | None:
             response = await client.post(base + "/" + method + ".view", data={**params, **(extra or {})})
             if response.status_code != 200:

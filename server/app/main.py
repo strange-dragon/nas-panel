@@ -7,7 +7,6 @@ import os
 from pathlib import Path
 from fastapi import FastAPI, Request, Response, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse, JSONResponse, RedirectResponse, StreamingResponse
-from fastapi.staticfiles import StaticFiles
 
 from . import auth, config, profile
 from .collectors.docker import discover_web_services as dockc_discover_web_services
@@ -30,7 +29,7 @@ async def startup() -> None:
 @app.middleware("http")
 async def authentication_and_security(request: Request, call_next):
     path = request.url.path
-    if path.startswith("/api/") and path != "/api/health":
+    if (path == "/api" or path.startswith("/api/")) and path != "/api/health":
         public_paths = {
             "/api/auth/me",
             "/api/auth/login",
@@ -52,7 +51,7 @@ async def authentication_and_security(request: Request, call_next):
             request.state.user = user
 
     response = await call_next(request)
-    if path.startswith("/api/"):
+    if path == "/api" or path.startswith("/api/"):
         response.headers["cache-control"] = "no-store"
         response.headers["vary"] = "Cookie"
         response.headers["x-content-type-options"] = "nosniff"
@@ -525,6 +524,12 @@ async def service_media(service_id: str, media_id: str, request: Request):
         )
     except ValueError:
         return JSONResponse({"error": "media_not_found"}, status_code=404)
+    user = request.state.user
+    if auth.session_user(request.cookies.get(auth.SESSION_COOKIE)) != user:
+        return JSONResponse({"error": "unauthorized"}, status_code=401)
+    current = service_store.get_service(service_id)
+    if not current or current != service or not service_store.can_access(current, user):
+        return Response(status_code=404)
     if not image_path:
         return Response(status_code=404)
     media_type = {
@@ -533,10 +538,16 @@ async def service_media(service_id: str, media_id: str, request: Request):
     }.get(image_path.suffix.lower())
     if not media_type:
         return Response(status_code=404)
-    return FileResponse(
-        str(image_path), media_type=media_type,
-        headers={"cache-control": "private, max-age=300", "x-content-type-options": "nosniff"},
-    )
+    try:
+        raw = await asyncio.to_thread(esde_integration.read_game_image, image_path, service.get("settings") or {})
+    except (ValueError, OSError):
+        return Response(status_code=404)
+    if auth.session_user(request.cookies.get(auth.SESSION_COOKIE)) != user:
+        return JSONResponse({"error": "unauthorized"}, status_code=401)
+    current = service_store.get_service(service_id)
+    if current != service or not service_store.can_access(current, user):
+        return Response(status_code=404)
+    return Response(raw, media_type=media_type, headers={"cache-control": "no-store", "x-content-type-options": "nosniff"})
 
 
 @app.get("/api/media/jellyfin/{item_id}")
@@ -552,14 +563,29 @@ async def health():
     return JSONResponse({"ok": True})
 
 
-if config.WEB_DIST.is_dir():
-    assets = config.WEB_DIST / "assets"
-    if assets.is_dir():
-        app.mount("/assets", StaticFiles(directory=str(assets)), name="assets")
+_ASSET_SUFFIXES = {".js", ".css", ".png", ".jpg", ".jpeg", ".webp", ".gif", ".svg", ".ico",
+                   ".woff", ".woff2", ".ttf", ".avif"}
 
-    @app.get("/{full_path:path}")
-    async def spa(full_path: str):
-        candidate = config.WEB_DIST / full_path
-        if full_path and candidate.is_file():
-            return FileResponse(str(candidate))
-        return FileResponse(str(config.WEB_DIST / "index.html"))
+@app.get("/{full_path:path}")
+async def spa(full_path: str):
+    if full_path == "api" or full_path.startswith("api/"):
+        return JSONResponse({"error": "not_found"}, status_code=404)
+    if "\\" in full_path or any(part.startswith(".") for part in full_path.split("/") if part):
+        return Response(status_code=404)
+    try:
+        root = config.WEB_DIST.resolve(strict=True)
+        if full_path.startswith("assets/"):
+            candidate = (root / full_path).resolve(strict=True)
+            if not candidate.is_relative_to(root / "assets") or candidate.suffix.lower() not in _ASSET_SUFFIXES:
+                return Response(status_code=404)
+        elif full_path in ("", "index.html") or (full_path and "." not in full_path):
+            candidate = (root / "index.html").resolve(strict=True)
+            if not candidate.is_relative_to(root):
+                return Response(status_code=404)
+        else:
+            return Response(status_code=404)
+        if not candidate.is_file():
+            return Response(status_code=404)
+    except (OSError, RuntimeError, ValueError):
+        return Response(status_code=404)
+    return FileResponse(str(candidate), headers={"x-content-type-options": "nosniff"})

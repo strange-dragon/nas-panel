@@ -154,6 +154,27 @@ class DashboardACLTests(unittest.TestCase):
             directory.assert_called_once_with(self.other)
             write.assert_called_once()
 
+    def test_static_paths_confined_to_dist_and_unknown_api_is_json_404(self):
+        self.login(self.member)
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp) / "dist"
+            root.mkdir()
+            (root / "index.html").write_text("panel shell")
+            (root / "assets").mkdir()
+            (root / "assets" / "main.js").write_text("bundle")
+            outside = Path(tmp) / "secret.js"
+            outside.write_text("outside-secret")
+            (root / "assets" / "leak.js").symlink_to(outside)
+            (root / "assets" / ".env").write_text("secret")
+            with patch.object(config, "WEB_DIST", root):
+                self.assertEqual(self.client.get("/").text, "panel shell")
+                self.assertEqual(self.client.get("/assets/main.js").text, "bundle")
+                for path in ("/assets/leak.js", "/assets/.env", "/assets/%2e%2e/%2e%2e/secret.js", "/secret.js"):
+                    self.assertEqual(self.client.get(path).status_code, 404)
+                response = self.client.get("/api/unknown-endpoint")
+                self.assertEqual(response.status_code, 404)
+                self.assertEqual(response.json(), {"error": "not_found"})
+
     def test_anonymous_dashboard_and_media_denied(self):
         self.assertEqual(self.client.get("/api/panel").status_code, 401)
         self.assertEqual(self.client.get("/api/media/jellyfin/legacy").status_code, 401)

@@ -18,7 +18,7 @@
 ./init.sh auth.example.com panel.example.com
 ```
 
-将示例域名替换为最终 HTTPS 主机名。脚本会创建本地忽略目录 `config/` 和权限为 0600 的 `panel-oidc.env`，并生成：
+将示例域名替换为最终 HTTPS 主机名。OIDC-only 默认 Cookie 域仅为认证域；确需跨子域 ForwardAuth 时，明确传入第三个参数（例如 `./init.sh auth.example.com panel.example.com example.com`），且该父域的所有相关子域必须可信、不是公共后缀。已有部署人工同步 Authelia `session.cookies[].domain` 与 Panel `AUTHELIA_COOKIE_DOMAIN`；不要重跑初始化覆盖身份数据。默认 access_control policy 为 deny，只有明确组规则允许。脚本会创建本地忽略目录 `config/` 和权限为 0600 的 `panel-oidc.env`，并生成：
 
 - OIDC HMAC Secret、SQLite 加密密钥、Reset Password JWT Secret；
 - 3072-bit RSA OIDC 签名私钥；
@@ -110,6 +110,11 @@ frontend fe_https
     # 默认清除客户端伪造的转发头；若 HAProxy 前还有 Cloudflare 等代理，
     # 必须改为只信任明确列出的代理源 IP，不要直接信任整个公网。
     http-request del-header X-Forwarded-For
+    http-request del-header Forwarded
+    http-request del-header Remote-User
+    http-request del-header Remote-Groups
+    http-request del-header Remote-Name
+    http-request del-header Remote-Email
     acl hdr-xff_exists req.hdr(X-Forwarded-For) -m found
     http-request set-header X-Forwarded-For %[src] if !hdr-xff_exists
     option forwardfor
@@ -130,7 +135,9 @@ frontend fe_https
     # 仅保护需要 ForwardAuth 的服务；Panel 自己走 OIDC，不加此规则。
     http-request lua.auth-intercept be_authelia /api/authz/forward-auth HEAD * remote-user,remote-groups,remote-name,remote-email - if protected_media
     http-request deny if protected_media !{ var(txn.auth_response_successful) -m bool } { var(txn.auth_response_code) -m int 403 }
-    http-request redirect location %[var(txn.auth_response_location)] if protected_media !{ var(txn.auth_response_successful) -m bool }
+    http-request redirect location %[var(txn.auth_response_location)] if protected_media !{ var(txn.auth_response_successful) -m bool } { var(txn.auth_response_code) -m int 401 302 } { var(txn.auth_response_location) -m found }
+    http-request deny if protected_media !{ var(txn.auth_response_successful) -m bool }
+    http-request deny unless host_authelia or host_panel or host_media
 
     use_backend be_authelia if host_authelia
     use_backend be_panel if host_panel
@@ -147,7 +154,7 @@ backend be_panel
 backend be_media
     mode http
     acl set_cookie_exist var(req.auth_response_header.set_cookie) -m found
-    http-response set-header Set-Cookie %[var(req.auth_response_header.set_cookie)] if set_cookie_exist
+    http-response add-header Set-Cookie %[var(req.auth_response_header.set_cookie)] if set_cookie_exist
     server media jellyfin:8096 check
 ```
 
@@ -168,7 +175,7 @@ services:
 
 Authelia 的宿主机端口仍只绑定 `127.0.0.1:9091`；容器间通过 `authelia:9091` 通信。HAProxy 是 TLS 终止点时，必须正确设置转发头、清理不可信客户端提供的身份/转发头，并按官方指南配置可信上游代理 ACL。不要把 Docker 内部服务端口直接暴露公网。
 
-服务中心生成的 HAProxy 配置是**单服务片段**：`global` Lua 加载项、公共转发头处理和 `be_authelia` 后端只需配置一次；每个服务分别合并自己的 frontend ACL/use_backend 与 backend。应用片段前必须检查域名唯一性、上游网络可达性和访问策略。
+服务中心生成的 HAProxy 配置是**单服务片段**：`global` Lua 加载项、公共转发头处理和 `be_authelia` 后端只需配置一次；每个服务分别合并自己的 frontend ACL/use_backend 与 backend。应用片段前必须检查域名唯一性、上游网络可达性和访问策略。生成的 access_control 规则需按顺序合并（明确允许组、该域拒绝，其后才可放其他规则），不要保留更早的通配放行。成员 ACL 必须填写实际 Authelia 组，管理员组取自 OIDC_ADMIN_GROUPS；原生 OIDC 场景的权限由应用自身实施。公共 frontend 要拒绝未匹配任何已注册 Host 的请求，不能设置默认可访问的业务后端。真实 HAProxy/Lua、Cookie 续期、失败闭环及实际 OIDC 应用仍需部署验收。
 
 官方集成说明：[Authelia + HAProxy](https://www.authelia.com/integration/proxies/haproxy/)。HAProxy 的 ForwardAuth 依赖 Lua 插件；不能把它当成 HAProxy 内置原生指令。
 

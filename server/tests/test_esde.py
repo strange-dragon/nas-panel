@@ -65,6 +65,16 @@ class EsdeAdapterTests(unittest.TestCase):
             with self.subTest(subdir=subdir), self.assertRaises(ValueError):
                 esde.read_library({"library_subdir": subdir}, "service-123")
 
+    def test_artwork_bytes_require_format_and_instance_boundary(self):
+        with self.assertRaises(ValueError):
+            esde.read_game_image(self.cover, {})
+        self.cover.write_bytes(b"\x89PNG\r\n\x1a\nvalid")
+        self.assertEqual(esde.read_game_image(self.cover, {}), self.cover.read_bytes())
+        other = self.root / "other"
+        other.mkdir()
+        with self.assertRaises(ValueError):
+            esde.read_game_image(self.cover, {"library_subdir": "other"})
+
     def test_missing_root_is_reported_as_configuration_error(self):
         with patch.object(esde.config, "ESDE_ROOT", ""):
             with self.assertRaisesRegex(ValueError, "ESDE_ROOT"):

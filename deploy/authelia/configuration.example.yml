@@ -20,7 +20,7 @@ authentication_backend:
     path: '/config/users_database.yml'
     watch: true
 access_control:
-  default_policy: 'two_factor'
+  default_policy: 'deny'
 regulation:
   modes: ['user', 'ip']
   max_retries: 3

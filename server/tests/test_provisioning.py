@@ -2,11 +2,19 @@
 from __future__ import annotations
 
 import unittest
+from unittest.mock import patch
+from app import config
 
 from app.integrations.provisioning import build_preview
 
 
 class ProvisioningPreviewTests(unittest.TestCase):
+    def setUp(self):
+        patcher = patch.multiple(config, AUTHELIA_COOKIE_DOMAIN="example.com",
+                                OIDC_ISSUER_URL="https://auth.example.com", OIDC_ADMIN_GROUPS=["custom-admin"])
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
     def _service(self, **overrides):
         service = {
             "id": "svc-1", "slug": "jellyfin", "name": "Jellyfin",
@@ -33,18 +41,18 @@ class ProvisioningPreviewTests(unittest.TestCase):
         self.assertIn("REPLACE_WITH_AUTHELIA_CLI_HASH", result["authelia_oidc_client"])
         self.assertNotIn("lua.auth-intercept", result["haproxy_frontend"])
 
-    def test_yaml_values_are_quoted_not_interpreted_as_structure(self):
-        service = self._service(name='Media\n      public: true', settings={
-            "authelia_groups": ['family",\n        - group:intruder']
-        })
+    def test_yaml_values_are_quoted_and_control_characters_rejected(self):
+        service = self._service(name='Media\n      public: true')
         oidc_result = build_preview(service, "oidc")
         self.assertIn('client_name: "Media\\n      public: true"', oidc_result["authelia_oidc_client"])
-        proxy_result = build_preview(service, "forward_auth")
-        self.assertIn('group:family\\",\\n        - group:intruder', proxy_result["authelia_access_control"])
+        with self.assertRaises(ValueError):
+            build_preview(self._service(settings={"authelia_groups": ["family\nintruder"]}))
 
     def test_admin_visibility_maps_to_admin_group(self):
         result = build_preview(self._service(visibility="admin"), "forward_auth")
-        self.assertIn("group:nas-admins", result["authelia_access_control"])
+        self.assertIn("group:custom-admin", result["authelia_access_control"])
+        self.assertIn("default_policy: deny", result["authelia_access_control"])
+        self.assertIn("policy: deny", result["authelia_access_control"])
 
     def test_rejects_path_prefixes_and_docker_socket(self):
         with self.assertRaises(ValueError):
@@ -52,11 +60,26 @@ class ProvisioningPreviewTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             build_preview(self._service(adapter_id="docker", base_url="docker://local"))
 
-    def test_members_without_group_mapping_warns_instead_of_opening_access(self):
-        result = build_preview(self._service(settings={}), "forward_auth")
-        self.assertEqual(result["authelia_access_control"], "")
-        self.assertTrue(any("尚未映射" in item for item in result["warnings"]))
+    def test_members_without_group_mapping_rejects_route(self):
+        with self.assertRaisesRegex(ValueError, "组映射"):
+            build_preview(self._service(settings={}), "forward_auth")
 
+    def test_cookie_scope_and_capability_mismatch_rejected(self):
+        with self.assertRaisesRegex(ValueError, "COOKIE_DOMAIN"):
+            build_preview(self._service(public_url="https://media.other.example"))
+        with self.assertRaisesRegex(ValueError, "认证方式"):
+            build_preview(self._service(adapter_id="qbittorrent"), "oidc")
+
+    def test_admin_is_also_allowed_on_group_services(self):
+        result = build_preview(self._service(visibility="groups", allowed_groups=["family"],
+                            base_url="https://jellyfin.example.com"))
+        for required in ("group:family", "group:custom-admin", "policy: deny"):
+            self.assertIn(required, result["authelia_access_control"])
+        self.assertIn("jellyfin.example.com:443", result["haproxy_backend"])
+        self.assertIn("verifyhost jellyfin.example.com", result["haproxy_backend"])
+        self.assertIn("add-header Set-Cookie", result["haproxy_backend"])
+        self.assertIn("del-header Remote-User", result["haproxy_common"])
+        self.assertIn("http-request deny if protected_jellyfin !", result["haproxy_frontend"])
 
 if __name__ == "__main__":
     unittest.main()

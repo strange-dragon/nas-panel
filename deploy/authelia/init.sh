@@ -6,12 +6,17 @@ SCRIPT_DIR="$(CDPATH= cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 AUTHELIA_IMAGE_TAG="${AUTHELIA_IMAGE_TAG:-latest}"
 AUTH_DOMAIN="${1:-auth.example.com}"
 PANEL_DOMAIN="${2:-panel.example.com}"
+COOKIE_DOMAIN="${3:-$AUTH_DOMAIN}"
 
 is_domain() {
   [[ "$1" =~ ^[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?(\.[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?)+$ ]]
 }
 if ! is_domain "$AUTH_DOMAIN" || ! is_domain "$PANEL_DOMAIN" || [[ "$AUTH_DOMAIN" == "$PANEL_DOMAIN" ]]; then
   echo "用法：$0 <Authelia 域名> <NAS Panel 域名>（两个不同的 FQDN）" >&2
+  exit 2
+fi
+if ! is_domain "$COOKIE_DOMAIN" || [[ "${AUTH_DOMAIN,,}" != "${COOKIE_DOMAIN,,}" && "${AUTH_DOMAIN,,}" != *".${COOKIE_DOMAIN,,}" ]]; then
+  echo "Cookie 域必须是 Authelia 域名或它的受信父域（不能是公共后缀）。" >&2
   exit 2
 fi
 if [[ ! "$AUTHELIA_IMAGE_TAG" =~ ^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$ ]]; then
@@ -32,6 +37,7 @@ cp "$SCRIPT_DIR/configuration.example.yml" "$TMP_DIR/config/configuration.yml"
 cp "$SCRIPT_DIR/users_database.example.yml" "$TMP_DIR/config/users_database.yml"
 sed -i "s/auth\.example\.com/$AUTH_DOMAIN/g" "$TMP_DIR/config/configuration.yml"
 sed -i "s/panel\.example\.com/$PANEL_DOMAIN/g" "$TMP_DIR/config/configuration.yml"
+sed -i "s/domain: '$AUTH_DOMAIN'/domain: '$COOKIE_DOMAIN'/" "$TMP_DIR/config/configuration.yml"
 
 write_random_secret() {
   openssl rand -hex "$2" > "$TMP_DIR/config/secrets/$1"
@@ -71,6 +77,7 @@ PANEL_PUBLIC_ORIGIN=https://$PANEL_DOMAIN
 OIDC_SCOPES=openid,profile,email,groups
 OIDC_GROUPS_CLAIM=groups
 OIDC_ADMIN_GROUPS=nas-admins
+AUTHELIA_COOKIE_DOMAIN=$COOKIE_DOMAIN
 OIDC_TOKEN_AUTH_METHOD=client_secret_basic
 OIDC_ALLOWED_ALGORITHMS=RS256
 SESSION_SECRET=$PANEL_SESSION_SECRET

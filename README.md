@@ -146,6 +146,8 @@ Authelia 当前的 Discovery 文档没有发布 `end_session_endpoint`。NAS Pan
 
 **配置并发与账号保护**：GET 服务返回 `revision`。修改服务时建议传入当前 revision；改变上游地址、Adapter 或账号模式必须显式传入 `confirm_credentials_reset: true`，会事务性清除该实例全部共享及独立用户凭据，普通重命名不清除。PUT credentials 需在 JSON 中同时提供 `revision` 与 `credentials`；DELETE credentials 需提供 `?revision=...`。409 表示配置已变化或需要确认，刷新后重新填写，不自动重试旧凭据。旧缓存数据按配置版本失效。PUT layout 需附 `X-NAS-User-ID`，与当前会话账号不匹配则拒绝写入。
 
+**上游安全配置**：发现、健康检查和实例采集共享受限 HTTP transport，连接固定到已校验 IP 并保留 HTTP Host/TLS SNI，禁止环境代理及跟随重定向；单个请求有 12 秒总时限（DNS 单独 5 秒），发现响应上限 256 KiB、实例采集 2 MiB，仅接受 identity 内容编码。生产部署请填 `UPSTREAM_ALLOWED_CIDRS`（具体 NAS/Docker 网段待确认）；未填写不是完整网络隔离。默认不发送 HTTP 明文账号凭据，确需 HTTP-only 内网服务时必须明确设置可信 CIDR 和 `UPSTREAM_ALLOW_HTTP_CREDENTIALS=1`，否则需 HTTPS。当前双栈优先 IPv4，IPv6-only 可用，自动多地址失败回退待实现。ES-DE 实例图片限定自身库目录、Linux 文件描述符复核、类型与字节上限；旧全局图片路由继续禁用。
+
 本地实时通道回归：在 `web/` 完成 `npm ci` 后执行 `node --test tests/live-store.test.mjs`（使用已有 Vite 与 Node 测试模块，不增加依赖）。
 
 ## 后端测试
