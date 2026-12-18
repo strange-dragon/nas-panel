@@ -396,6 +396,11 @@ async def test_service(service_id: str, request: Request):
     service = service_store.get_service(service_id)
     if not service:
         return JSONResponse({"error": "service_not_found"}, status_code=404)
+    if service["adapter_id"] == "docker":
+        data = await integration_runtime.collect_service_data(service, user, refresh=True)
+        result = {"reachable": data.get("state") == "healthy", "status_code": 200 if data.get("state") == "healthy" else None}
+        service_store.record_health(service_id, result)
+        return JSONResponse({"ok": bool(result["reachable"]), "result": data})
     try:
         result = await service_detector.probe_service(service["base_url"], service["adapter_id"])
     except ValueError as exc:

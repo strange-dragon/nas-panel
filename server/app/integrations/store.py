@@ -108,6 +108,14 @@ def _safe_settings(settings: Any) -> dict[str, Any]:
     if len(raw.encode("utf-8")) > 32768: raise ValueError("settings 总长度超限")
     return settings
 
+def _service_base_url(adapter_id: str, value: Any) -> str:
+    if adapter_id == "docker":
+        if value in ("docker://local", "docker://default"):
+            return "docker://local"
+        raise ValueError("Docker 集成使用 Docker Socket，base_url 必须为 docker://local")
+    return normalize_service_url(value)
+
+
 def _slug(name: str, identifier: str) -> str:
     value = re.sub(r"[^a-z0-9]+", "-", name.lower()).strip("-")[:48]
     return value or "service-" + identifier[:8]
@@ -122,7 +130,7 @@ def _row(row: sqlite3.Row) -> dict[str, Any]:
     return {
         "id": row["id"], "slug": row["slug"], "name": row["name"], "icon": row["icon"],
         "adapter_id": row["adapter_id"], "base_url": row["base_url"],
-        "public_url": row["public_url"] or None, "url": row["public_url"] or row["base_url"],
+        "public_url": row["public_url"] or None, "url": row["public_url"] or ("" if row["adapter_id"] == "docker" else row["base_url"]),
         "visibility": row["visibility"], "allowed_groups": json.loads(row["allowed_groups_json"]),
         "settings": json.loads(row["settings_json"]), "credential_mode": mode,
         "credentials_configured": bool(row["shared_credentials_ciphertext"]) if mode == "shared" and "shared_credentials_ciphertext" in row.keys() else False,
@@ -165,7 +173,7 @@ def create_service(data: dict[str, Any], actor_id: str) -> dict[str, Any]:
     adapter_id = str(data.get("adapter_id") or "generic-http").strip()
     manifest = get_manifest(adapter_id)
     if manifest is None: raise ValueError("未知的 integration adapter")
-    base_url = normalize_service_url(data.get("base_url"))
+    base_url = _service_base_url(adapter_id, data.get("base_url"))
     public_url = normalize_service_url(data["public_url"]) if data.get("public_url") else ""
     visibility = str(data.get("visibility") or "admin")
     if visibility not in _VISIBILITIES: raise ValueError("visibility 只能是 admin、members 或 groups")
@@ -226,7 +234,7 @@ def update_service(service_id: str, data: dict[str, Any], actor_id: str) -> dict
     if not re.fullmatch(r"[A-Za-z0-9_-]{1,40}", icon): raise ValueError("icon 格式无效")
     manifest = get_manifest(str(merged["adapter_id"]))
     if manifest is None: raise ValueError("未知的 integration adapter")
-    base_url = normalize_service_url(merged["base_url"])
+    base_url = _service_base_url(str(merged["adapter_id"]), merged["base_url"])
     public_url = normalize_service_url(merged["public_url"]) if merged["public_url"] else ""
     visibility = str(merged["visibility"])
     if visibility not in _VISIBILITIES: raise ValueError("visibility 只能是 admin、members 或 groups")
@@ -240,8 +248,11 @@ def update_service(service_id: str, data: dict[str, Any], actor_id: str) -> dict
     if visibility == "groups" and not groups: raise ValueError("visibility=groups 时必须配置 allowed_groups")
     settings = _safe_settings(merged["settings"]); now = int(time.time())
     with _connect() as db:
-        if credential_mode != "shared":
-            db.execute("UPDATE services SET shared_credentials_ciphertext=NULL WHERE id=?", (service_id,))
+        if credential_mode != current["credential_mode"]:
+            if credential_mode == "shared":
+                db.execute("DELETE FROM service_user_credentials WHERE service_id=?", (service_id,))
+            else:
+                db.execute("UPDATE services SET shared_credentials_ciphertext=NULL WHERE id=?", (service_id,))
         db.execute("""
             UPDATE services SET name=?, icon=?, adapter_id=?, base_url=?, public_url=?, visibility=?,
                 allowed_groups_json=?, settings_json=?, credential_mode=?, updated_at=? WHERE id=?

@@ -88,6 +88,23 @@ class ServiceStoreTests(unittest.TestCase):
         store.update_service(service["id"],{"credential_mode":"per-user"},"admin-1")
         self.assertEqual(store.load_credentials(service["id"],"member-1"),{})
 
+
+
+    def test_docker_adapter_uses_shared_socket_mode_and_local_sentinel(self):
+        service = store.create_service({
+            "name": "NAS Docker",
+            "base_url": "docker://local",
+            "adapter_id": "docker",
+        }, "admin-1")
+        self.assertEqual(service["credential_mode"], "shared")
+        self.assertEqual(service["url"], "")
+        with self.assertRaisesRegex(ValueError, "docker://local"):
+            store.create_service({
+                "name": "Remote Docker",
+                "base_url": "https://docker.example.com",
+                "adapter_id": "docker",
+            }, "admin-1")
+
     def test_unknown_adapter_and_group_without_members(self):
         with self.assertRaisesRegex(ValueError,"未知的 integration adapter"):
             store.create_service({"name":"Unknown","base_url":"https://unknown.example.com","adapter_id":"no-such-adapter"},"admin-1")

@@ -252,9 +252,13 @@ export const ServiceCenter = ({ user }: { user: PanelUser }) => {
                     <Icon name={service.icon || 'box'} className="h-5 w-5" />
                   </span>
                   <div className="min-w-0 flex-1">
-                    <a href={service.url} target="_blank" rel="noopener noreferrer"
-                      className="block truncate text-[14px] font-semibold text-slate-100 hover:text-accent">{service.name}</a>
-                    <div className="mt-1 truncate font-mono text-[10px] text-slate-500">{service.url}</div>
+                    {service.url ? (
+                      <a href={service.url} target="_blank" rel="noopener noreferrer"
+                        className="block truncate text-[14px] font-semibold text-slate-100 hover:text-accent">{service.name}</a>
+                    ) : (
+                      <div className="block truncate text-[14px] font-semibold text-slate-100">{service.name}</div>
+                    )}
+                    <div className="mt-1 truncate font-mono text-[10px] text-slate-500">{service.url || 'NAS Docker Socket'}</div>
                     <div className="mt-2 flex flex-wrap items-center gap-1.5">
                       <span className={'rounded-full border px-2 py-0.5 text-[10px] ' + (service.credentials_configured ? 'border-sky-500/20 bg-sky-500/10 text-sky-300' : 'border-slate-700 text-slate-600')}>{service.credentials_configured ? '账号已配置' : '未配置账号'}</span>
                       <span className={'rounded-full border px-2 py-0.5 text-[10px] ' + healthTone(health)}>{healthLabel(health)}</span>
@@ -472,7 +476,7 @@ export const ServiceCenter = ({ user }: { user: PanelUser }) => {
               <label className="block">
                 <span className="mb-1.5 block text-[11px] text-slate-400">服务端地址（服务端探测使用）</span>
                 <input value={form.base_url} onChange={(e) => updateForm('base_url', e.target.value)} type="url"
-                  placeholder="http://192.168.1.10:8096" className="h-10 w-full rounded-xl border border-slate-700 bg-slate-950/60 px-3 font-mono text-[12px] text-slate-100 outline-none focus:border-accent/60" />
+                  placeholder={form.adapter_id === 'docker' ? 'docker://local（使用 NAS Docker Socket）' : 'http://192.168.1.10:8096'} className="h-10 w-full rounded-xl border border-slate-700 bg-slate-950/60 px-3 font-mono text-[12px] text-slate-100 outline-none focus:border-accent/60" />
                 <span className="mt-1 block text-[10px] leading-5 text-slate-600">允许内网服务地址；禁止 localhost、云元数据地址和危险 IP。探测不会跟随重定向。</span>
               </label>
               <label className="block">
@@ -482,7 +486,7 @@ export const ServiceCenter = ({ user }: { user: PanelUser }) => {
                 <span className="mt-1 block text-[10px] leading-5 text-slate-600">例如 Docker 网络中的内部服务地址不可被浏览器直接访问时，填 NAS 域名或局域网地址。</span>
               </label>
               <div className="flex flex-wrap items-center gap-2">
-                <button type="button" onClick={() => void discover()} disabled={discovering || !form.base_url.trim()}
+                <button type="button" onClick={() => void discover()} disabled={discovering || !form.base_url.trim() || form.adapter_id === 'docker'}
                   className="focus-ring flex h-9 items-center gap-2 rounded-lg border border-accent/30 bg-accent/10 px-3 text-[11px] text-accent hover:bg-accent/15 disabled:opacity-40">
                   <Icon name="search" className="h-3.5 w-3.5" />
                   {discovering ? '探测中…' : '探测服务'}
@@ -503,6 +507,7 @@ export const ServiceCenter = ({ user }: { user: PanelUser }) => {
                   setForm((current) => ({
                     ...current,
                     adapter_id: adapterId,
+                    base_url: adapterId === 'docker' ? 'docker://local' : (current.base_url.startsWith('docker://') ? '' : current.base_url),
                     credential_mode: manifest?.default_credential_mode || 'per-user',
                   }));
                   setDiscovery(null);
