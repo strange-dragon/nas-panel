@@ -73,8 +73,10 @@ async def auth_me(request: Request):
 async def auth_login(request: Request):
     try:
         url, state = await auth.begin_login(request.query_params.get("next", "/"))
-    except auth.AuthError as exc:
-        return JSONResponse({"error": exc.code, "message": exc.message}, status_code=exc.status)
+    except auth.AuthError:
+        response = RedirectResponse("/?auth_error=login_failed", status_code=303)
+        response.headers["cache-control"] = "no-store"
+        return response
     response = RedirectResponse(url, status_code=302)
     auth.set_flow_cookie(response, state)
     response.headers["cache-control"] = "no-store"
@@ -84,11 +86,9 @@ async def auth_login(request: Request):
 @app.get("/api/auth/callback")
 async def auth_callback(request: Request):
     if request.query_params.get("error"):
-        response = JSONResponse(
-            {"error": "oidc_login_rejected", "message": "身份提供商拒绝了登录请求，请返回面板重试。"},
-            status_code=401,
-        )
-        response.delete_cookie(auth.FLOW_COOKIE, path="/", secure=config.SESSION_COOKIE_SECURE, httponly=True, samesite="lax")
+        response = RedirectResponse("/?auth_error=login_rejected", status_code=303)
+        auth.clear_cookies(response)
+        response.headers["cache-control"] = "no-store"
         return response
     try:
         user, next_path, id_token = await auth.finish_login(
@@ -97,9 +97,10 @@ async def auth_callback(request: Request):
             request.cookies.get(auth.FLOW_COOKIE),
         )
         token = auth.create_session(user, id_token)
-    except auth.AuthError as exc:
-        response = JSONResponse({"error": exc.code, "message": exc.message}, status_code=exc.status)
-        response.delete_cookie(auth.FLOW_COOKIE, path="/", secure=config.SESSION_COOKIE_SECURE, httponly=True, samesite="lax")
+    except auth.AuthError:
+        response = RedirectResponse("/?auth_error=login_failed", status_code=303)
+        auth.clear_cookies(response)
+        response.headers["cache-control"] = "no-store"
         return response
     response = RedirectResponse(next_path, status_code=303)
     auth.set_session_cookie(response, token)

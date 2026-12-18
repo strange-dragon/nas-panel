@@ -76,7 +76,7 @@ WS 地址留空时按页面协议自动推导同源地址（https→wss）；也
 
 ## Authelia OIDC 配置
 
-NAS Panel 只把 Authelia 当作后台身份提供商（OIDC Provider），不会向普通用户展示 Authelia 管理界面或应用目录。用户始终访问 NAS Panel；未登录时浏览器会跳转到 Authelia 完成密码 / MFA 验证，再回到面板。若没有已有 Authelia 登录会话，认证页面本身不能省略，但可以在 Authelia 侧使用 NAS Panel 品牌与自定义主题。
+NAS Panel 只把 Authelia 当作后台身份提供商（OIDC Provider），不会向普通用户展示 Authelia 管理界面或应用目录。用户访问 NAS Panel 时由前端自动发起 OIDC 授权，不需要先打开单独的登录门户或点击登录按钮；已有 Authelia 会话会直接 SSO 返回面板。若没有已有会话，浏览器仍必须显示 Authelia 的密码 / MFA 认证界面，这是 OIDC 的必要交互；Authelia 管理后台与应用目录不会暴露给普通用户。
 
 > **版本注意：** Authelia 的 OIDC Provider 官方仍标注为 Open Beta。它支持 Authorization Code、PKCE 和 `groups` Claim；正式部署前必须在实际 Authelia 实例完成登录回归。官方文档：[OIDC Provider](https://www.authelia.com/configuration/identity-providers/openid-connect/provider/)、[OIDC Clients](https://www.authelia.com/configuration/identity-providers/openid-connect/clients/)。
 

@@ -259,25 +259,33 @@ const AuthScreen = ({ children }) => (
 
 const App = () => {
   const auth = useAuth();
+  const authError = new URLSearchParams(window.location.search).get('auth_error');
 
-  if (auth.loading) {
+  // Transparent OIDC entry: an existing IdP session returns straight to the panel.
+  // The identity provider only displays its credential/MFA screen when interaction is required.
+  useEffect(() => {
+    if (!auth.loading && auth.configured && !auth.authenticated && !authError) {
+      const next = window.location.pathname + window.location.hash;
+      window.location.replace('/api/auth/login?next=' + encodeURIComponent(next));
+    }
+  }, [auth.loading, auth.configured, auth.authenticated, authError]);
+
+  if (auth.loading || (auth.configured && !auth.authenticated && !authError)) {
     return <AuthScreen>
-      <div className="py-8 text-center text-sm text-slate-400">正在检查登录状态…</div>
+      <div className="py-8 text-center text-sm text-slate-400">正在验证登录状态…</div>
     </AuthScreen>;
   }
 
   if (!auth.authenticated || !auth.user) {
     return <AuthScreen>
-      <h1 className="text-xl font-semibold">登录 NAS Panel</h1>
-      <p className="mt-2 text-sm leading-6 text-slate-400">
-        使用你的面板账号登录。登录凭据由安全认证服务验证，NAS Panel 不会接收或保存你的密码。
-      </p>
-      {auth.error && (
-        <div className="mt-4 rounded-xl border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-sm text-rose-200">
-          {auth.error}
-        </div>
-      )}
-      {!auth.configured && (
+      <h1 className="text-xl font-semibold">
+        {auth.configured ? '暂时无法登录' : '面板尚未完成配置'}
+      </h1>
+      {auth.configured ? (
+        <p className="mt-2 text-sm leading-6 text-slate-400">
+          登录未能完成。请重试；如果问题持续存在，请联系面板管理员。
+        </p>
+      ) : (
         <div className="mt-4 rounded-xl border border-amber-500/30 bg-amber-500/10 p-3">
           <div className="text-sm font-medium text-amber-200">尚未配置 OIDC 身份认证</div>
           <p className="mt-1 text-xs leading-5 text-amber-100/70">
@@ -291,16 +299,23 @@ const App = () => {
           )}
         </div>
       )}
-      <div className="mt-6 flex gap-2">
-        <button type="button" onClick={auth.login} disabled={!auth.configured}
-          className="focus-ring flex-1 rounded-xl bg-accent px-4 py-3 text-sm font-semibold text-slate-950 transition-opacity hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-30">
-          登录 NAS Panel
-        </button>
-        <button type="button" onClick={auth.refresh}
-          className="focus-ring rounded-xl border border-slate-700 px-4 py-3 text-sm text-slate-300 hover:bg-slate-800">
-          重试
-        </button>
-      </div>
+      {auth.error && (
+        <div className="mt-4 rounded-xl border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-sm text-rose-200">
+          {auth.error}
+        </div>
+      )}
+      {auth.configured && (
+        <div className="mt-6 flex gap-2">
+          <button type="button" onClick={auth.login}
+            className="focus-ring flex-1 rounded-xl bg-accent px-4 py-3 text-sm font-semibold text-slate-950 transition-opacity hover:opacity-90">
+            重试登录
+          </button>
+          <button type="button" onClick={auth.refresh}
+            className="focus-ring rounded-xl border border-slate-700 px-4 py-3 text-sm text-slate-300 hover:bg-slate-800">
+            刷新
+          </button>
+        </div>
+      )}
     </AuthScreen>;
   }
 
