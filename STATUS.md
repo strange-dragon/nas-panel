@@ -8,7 +8,7 @@
 ## 自动化服务集成平台 — 第一批基础层已实现（2026-12-18）
 - [x] 明确目标：页面关联已有服务后自动识别、测试、匹配 Adapter、生成默认 UI 和认证配置
 - [x] 明确认证边界：OIDC/SAML/LDAP、可信代理、Forward Auth、应用原生登录分别标记；不承诺所有服务都能免二次登录
-- [x] 明确基础设施：Authelia 作为 OIDC 身份提供商，Caddy 负责 HTTPS/反向代理，Panel 负责服务编排与用户授权
+- [x] 明确基础设施：Authelia 作为 OIDC 身份提供商，HAProxy 负责 HTTPS/反向代理，Panel 负责服务编排与用户授权
 - [x] 明确服务集成 Manifest、通用 Widget Renderer、SQLite 用户/服务数据模型、安全与验收要求
 - [x] Manifest 注册表：generic-http、Jellyfin、qBittorrent、OpenSubsonic、Docker、ES-DE；标明运行时/模板阶段与账号模式
 - [x] 管理员主动触发 HTTP 指纹探测、SQLite 服务实例 CRUD、服务级授权和审计；默认管理员可见
@@ -16,8 +16,8 @@
 - [x] 动态服务中心 UI、服务探测/测试/编辑/删除、凭据管理和服务数据摘要
 - [x] Jellyfin、qBittorrent、OpenSubsonic、Docker 第一批实例级只读 Collector
 - [x] ES-DE 本地文件采集与 ACL 图片代理；Docker 标签式服务发现 API 和服务表单导入；Manifest 驱动的服务数据 Widget Renderer（指标、列表、媒体/游戏墙）。
-- [x] Caddyfile 与 Authelia access_control / OIDC Client 预览生成及管理界面；静态配置由管理员检查合并。
-- [ ] 后续实施：Caddy 配置自动校验/应用与失败回滚、OIDC Client Secret Hash 自动生成/持久化、完整多用户回归
+- [x] HAProxy frontend/backend 与 Authelia access_control / OIDC Client 预览生成及管理界面；静态配置由管理员检查合并。
+- [ ] 后续实施：HAProxy 配置自动校验/应用与失败回滚、OIDC Client Secret Hash 自动生成/持久化、完整多用户回归
 - 设计文档：`SERVICE-INTEGRATION-PLATFORM.md`
 - 合并目标：`main`；本阶段完成后删除功能分支，仓库只保留 `main`
 
@@ -32,7 +32,7 @@
 - [x] GitHub Actions 整合验证：Python 编译、后端单元测试、前端构建、Authelia latest Secret 模板渲染和配置校验（每周检查上游配置变化）、Compose 校验全部通过（run 50240547319）
 - [ ] 使用实际 Authelia Provider 验证授权码登录与组映射；Authelia 当前未发布 end_session_endpoint，RP-Initiated Logout 不适用
 - [x] 通用 OIDC RP-Initiated Logout：Provider 发布 end_session_endpoint 时才启用；Authelia 当前不支持该端点
-- [x] Authelia latest 独立配置模板、Compose、Caddy 反向代理示例、Secret 初始化脚本和文件用户模板
+- [x] Authelia latest 独立配置模板、Compose、HAProxy 反向代理示例、Secret 初始化脚本和文件用户模板
 - [x] CI 自动生成隔离测试密钥并校验 Authelia 配置与 Compose（无需启动服务）
 - [ ] 实际部署后验证 HTTPS OIDC 登录、TOTP/MFA、groups UserInfo 与多用户隔离
 - 注意：Authelia OIDC Provider 官方仍标记为 Open Beta；本项目需以真实 Authelia 实例验证。Authelia 未发布 end_session_endpoint 时只撤销 NAS Panel 本地会话，不会结束 Authelia SSO 会话；未实现 Back-Channel Logout。
@@ -132,5 +132,5 @@
 - [x] README 与部署文档统一 Authelia latest 浮动标签策略。
 - [x] 成员/组共享服务强制设置 public_url；普通成员 API 不回传内部 URL/组名。
 - [x] 修复 Docker Socket Collector 的 HTTP Client 生命周期，保证容器详情查询仍在客户端开启期间执行。
-- [x] Caddyfile、Authelia access_control 与 OIDC Client 配置预览 API/UI；明确静态配置人工合并，不依赖 Provider 管理 API。
-- [ ] Caddy 配置自动校验/应用与失败回滚、Authelia Client Secret Hash 自动生成/持久化、真实环境验收仍未完成。
+- [x] HAProxy 配置片段、Authelia access_control 与 OIDC Client 配置预览 API/UI；明确静态配置人工合并，不依赖 Provider 管理 API。
+- [ ] HAProxy 配置自动校验/应用与失败回滚、Authelia Client Secret Hash 自动生成/持久化、真实环境验收仍未完成。
