@@ -37,6 +37,9 @@ def read_ziwei(user_id: str | None = None) -> dict[str, Any] | None:
         return None
 
     p = profile.load(user_id)
+    # Do not generate a real personal chart from the example placeholder profile.
+    if not p.get("configured"):
+        return None
     today = _date.today().isoformat()
     key = _cache_key(p, today)
     now = time.time()
