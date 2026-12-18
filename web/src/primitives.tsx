@@ -79,11 +79,15 @@ const useCardSize = () => {
   React.useLayoutEffect(() => {
     const el = ref.current;
     if (!el) return;
-    const apply = (w) => setSize((prev) => { const n = SIZE_OF(w); return n === prev ? prev : n; });
-    apply(el.getBoundingClientRect().width);            // 首帧先量一次，避免闪一档
+    const measure = () => {
+      // 首帧与后续更新都量卡片外框；contentRect 会少掉边框，导致边界处降档。
+      const next = SIZE_OF(el.getBoundingClientRect().width);
+      setSize((previous) => next === previous ? previous : next);
+    };
+    measure();
     if (typeof ResizeObserver === 'undefined') return;
-    const ro = new ResizeObserver((es) => apply(es[0].contentRect.width));
-    ro.observe(el);
+    const ro = new ResizeObserver(measure);
+    ro.observe(el, { box: 'border-box' });
     return () => ro.disconnect();
   }, []);
   return [ref, size];

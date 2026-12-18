@@ -94,6 +94,46 @@ class DashboardACLTests(unittest.TestCase):
             self.assertEqual(response.json()["transfers"]["clients"], [])
             self.assertEqual(collect.await_count, 1)
 
+    def test_transfer_summaries_and_failed_sources_use_same_account_acl(self):
+        aria = store.create_service({
+            "adapter_id": "aria2", "name": "Family Aria2", "base_url": "http://aria.internal:6800",
+            "public_url": "https://aria.example.com", "visibility": "groups",
+            "allowed_groups": ["family"],
+        }, self.admin["id"])
+        failed = True
+
+        async def collect(service, user, **kwargs):
+            self.assertEqual(user["id"], self.member["id"])
+            if service["id"] == aria["id"]:
+                if failed:
+                    return {"state": "unreachable", "counts": {"downloading": 900},
+                            "recent": [{"name": "stale synthetic item", "active": True}]}
+                return {"state": "healthy", "scope": "shared_instance", "counts": {"downloading": 9},
+                        "server": {"download_speed": 1024}, "recent": []}
+            self.assertEqual(service["id"], self.shared["id"])
+            return {"state": "healthy", "server": {"download_speed": 999},
+                    "visible_transfer": {"active_count": 13, "download_speed": 256}, "recent": []}
+
+        self.login(self.member)
+        with patch.object(runtime, "collect_service_data", side_effect=collect) as mocked:
+            response = self.client.get("/api/panel")
+            self.assertEqual(response.status_code, 200)
+            first = response.json()
+            self.assertNotIn("stale synthetic item", response.text)
+            self.assertEqual({row["id"]: row["data_state"] for row in first["services"]},
+                             {aria["id"]: "unreachable", self.shared["id"]: "healthy"})
+            self.assertEqual([(c["id"], c["active_count"], c["download_speed"]) for c in first["transfers"]["clients"]],
+                             [(self.shared["id"], 13, 256)])
+            failed = False
+            second = self.client.get("/api/panel").json()
+            self.assertEqual({c["id"]: (c["active_count"], c["download_speed"]) for c in second["transfers"]["clients"]},
+                             {aria["id"]: (9, 1024), self.shared["id"]: (13, 256)})
+            self.login(self.other)
+            other = self.client.get("/api/panel").json()
+            self.assertEqual(other["services"], [])
+            self.assertEqual(other["transfers"]["clients"], [])
+            self.assertEqual(mocked.await_count, 4)
+
     def test_business_instances_use_acl_and_never_fallback_to_another_account(self):
         media = store.create_service({"name": "Family films", "base_url": "https://jellyfin.internal",
                                      "public_url": "https://films.example.com", "adapter_id": "jellyfin",
@@ -289,7 +329,7 @@ class DashboardACLTests(unittest.TestCase):
             with patch.object(runtime, "_qbittorrent", new_callable=AsyncMock) as collect:
                 collect.return_value = {"state": "healthy", "recent": [{"name": "old"}]}
                 await runtime.collect_service_data(service, self.member)
-                store.save_credentials(sid, self.member["id"], {"password": "new"}, self.member["id"])
+                store.save_credentials(sid, self.member["id"], {"username": "fixture-user", "password": "new"}, self.member["id"])
                 with self.assertRaises(store.ServiceChanged):
                     await runtime.collect_service_data(service, self.member)
                 fresh = store.get_service(sid)
@@ -319,12 +359,12 @@ class DashboardACLTests(unittest.TestCase):
         self.assertEqual(response.status_code, 200)
         self.login(self.member)
         response = self.client.put(f"/api/services/{sid}/credentials", headers=headers,
-                    json={"credentials": {"password": "old"}, "revision": before["revision"]})
+                    json={"credentials": {"username": "fixture-user", "password": "old"}, "revision": before["revision"]})
         self.assertEqual(response.status_code, 409)
         response = self.client.put(f"/api/services/{sid}/credentials", headers=headers,
-                    json={"credentials": {"password": "new"}, "revision": store.get_service(sid)["revision"]})
+                    json={"credentials": {"username": "fixture-user", "password": "new"}, "revision": store.get_service(sid)["revision"]})
         self.assertEqual(response.status_code, 200)
-        self.assertEqual(store.load_credentials(sid, self.member["id"]), {"password": "new"})
+        self.assertEqual(store.load_credentials(sid, self.member["id"]), {"username": "fixture-user", "password": "new"})
 
     def test_verify_and_save_preserves_old_credentials_on_failed_validation(self):
         self.login(self.member)

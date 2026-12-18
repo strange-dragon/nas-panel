@@ -54,6 +54,75 @@ class ServiceActionContracts(unittest.IsolatedAsyncioTestCase):
             verify.assert_not_awaited()
         self.assertEqual(store.load_credentials(self.service["id"], self.users[1]["id"]), {})
 
+    async def test_incomplete_or_mixed_drafts_leave_existing_credentials_unchanged(self):
+        cases = (
+            ("qbittorrent", {"username": "fixture-user", "password": "fixture-saved"},
+             {"username": "fixture-incomplete"}),
+            ("opensubsonic", {"api_key": "fixture-saved"},
+             {"api_key": "fixture-mixed-key", "username": "fixture-user", "password": "fixture-mixed-password"}),
+            ("jellyfin", {"token": "fixture-saved"}, {"api_key": "fixture-first", "token": "fixture-second"}),
+        )
+        uid = self.users[1]["id"]
+        verify = AsyncMock()
+        with patch.object(service_actions.integration_runtime, "verify_draft_credentials", verify):
+            for adapter, saved, invalid in cases:
+                with self.subTest(adapter=adapter):
+                    service = store.create_service({
+                        "adapter_id": adapter, "name": adapter, "base_url": "https://adapter.internal.test",
+                        "visibility": "members", "public_url": "https://adapter.panel.test",
+                    }, self.users[0]["id"])
+                    sid = service["id"]
+                    path = f"/api/services/{sid}/credentials"
+                    store.save_credentials(sid, uid, saved, uid)
+                    revision = store.get_service(sid)["revision"]
+                    with store._connect() as db:
+                        audit_count = db.execute("SELECT COUNT(*) FROM service_audit_events").fetchone()[0]
+                    for method, target in (("PUT", path), ("POST", path + "/verify-and-save")):
+                        response = await self.client.request(method, target, headers=self.headers[1],
+                                                             json={"revision": revision, "credentials": invalid})
+                        self.assertEqual((response.status_code, response.json()["error"]),
+                                         (400, "invalid_credentials"))
+                        for value in invalid.values():
+                            self.assertNotIn(value, response.text)
+                    self.assertEqual(store.load_credentials(sid, uid), saved)
+                    self.assertEqual(store.get_service(sid)["revision"], revision)
+                    with store._connect() as db:
+                        self.assertEqual(db.execute("SELECT COUNT(*) FROM service_audit_events").fetchone()[0],
+                                         audit_count)
+            verify.assert_not_awaited()
+
+    async def test_direct_save_accepts_replacement_and_still_allows_clearing(self):
+        uid = self.users[1]["id"]
+        verify = AsyncMock()
+        with patch.object(service_actions.integration_runtime, "verify_draft_credentials", verify):
+            for credentials in ({"token": "fixture-token"}, {"api_key": "fixture-key"}, {"api_key": ""}, {}):
+                revision = store.get_service(self.service["id"])["revision"]
+                result = await self.client.put(self.credentials, headers=self.headers[1],
+                                               json={"revision": revision, "credentials": credentials})
+                self.assertEqual(result.status_code, 200)
+                expected = {key: value for key, value in credentials.items() if value}
+                self.assertEqual(result.json(), {"ok": True, "credentials_configured": bool(expected)})
+                self.assertEqual(store.load_credentials(self.service["id"], uid), expected)
+                self.assertNotIn("fixture-", result.text)
+            verify.assert_not_awaited()
+
+    async def test_account_authorization_precedes_combination_validation(self):
+        service = store.create_service({
+            "adapter_id": "aria2", "name": "Aria2", "base_url": "https://aria2.internal.test",
+            "visibility": "members", "public_url": "https://aria2.panel.test",
+        }, self.users[0]["id"])
+        path = f"/api/services/{service['id']}/credentials"
+        payload = {"revision": service["revision"], "credentials": {"token": "token:fixture-secret"}}
+        blocked = await self.client.put(path, headers=self.headers[1], json=payload)
+        self.assertEqual((blocked.status_code, blocked.json()["error"]), (403, "admin_required_for_shared_credentials"))
+        denied = await self.client.put(path, headers=self.headers[0], json=payload)
+        self.assertEqual((denied.status_code, denied.json()["error"]), (400, "invalid_credentials"))
+        self.assertNotIn("fixture-secret", denied.text)
+        payload["credentials"] = {"token": "fixture-rpc-secret"}
+        accepted = await self.client.put(path, headers=self.headers[0], json=payload)
+        self.assertEqual(accepted.status_code, 200)
+        self.assertEqual(store.load_credentials(service["id"]), {"token": "fixture-rpc-secret"})
+
     async def test_credential_revision_conflict_before_verifying_and_stale_delete_bound_to_user(self):
         verify = AsyncMock()
         uid = self.users[2]["id"]

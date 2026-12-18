@@ -100,22 +100,34 @@ def _clean_credentials(credentials: Any) -> dict[str, str]:
     if len(raw) > 65536: raise ValueError("凭据总长度超限")
     return clean
 
-def validate_draft_credentials(adapter_id: str, credentials: Any) -> dict[str, str]:
-    """Verify only declared credential combinations; do not accept ambiguous fallbacks."""
-    clean = _clean_credentials(credentials)
-    keys = set(clean)
-    if adapter_id == "jellyfin":
-        valid = keys in ({"token"}, {"api_key"})
-    elif adapter_id == "qbittorrent":
-        valid = keys == {"username", "password"}
-    elif adapter_id in {"aria2", "webmusic"}:
-        valid = keys == {"token"} and bool(clean["token"].strip()) and (adapter_id != "aria2" or not clean["token"].startswith("token:"))
-    elif adapter_id == "opensubsonic":
-        valid = keys in ({"token"}, {"api_key"}, {"username", "password"})
-    else:
-        raise ValueError("当前集成未提供账号验证能力")
-    if not valid:
+def _validate_credential_combination(adapter_id: str, clean: dict[str, str], manifest: dict[str, Any],
+                                     *, verify: bool) -> None:
+    if not verify and not clean:
+        return  # Clearing credentials never requires an account mode.
+    fields = manifest.get("credential_fields", [])
+    if adapter_id in {"dockcg", "metax"} and not verify:
+        raise ValueError("当前集成不保存账号或 Token")
+    if fields and not set(clean).issubset({field["key"] for field in fields}):
+        raise ValueError("凭据字段不属于该适配器声明的字段")
+
+    combinations = manifest.get("credential_combinations")
+    if combinations is None:
+        if verify:
+            raise ValueError("当前集成未提供账号验证能力")
+        return  # Keep legacy direct-save behavior for integrations with no contract.
+
+    if not any(clean.keys() == set(alternative) for alternative in combinations):
         raise ValueError("请填写一种完整账号凭据组合，避免同时提供多个 Token 或账号模式")
+    if adapter_id in {"aria2", "webmusic"} and not clean["token"].strip():
+        raise ValueError("请填写有效的 Token")
+    if adapter_id == "aria2" and clean["token"].startswith("token:"):
+        raise ValueError("RPC Secret 不应包含 token: 前缀")
+
+
+def validate_draft_credentials(adapter_id: str, credentials: Any) -> dict[str, str]:
+    """Validate a complete draft before contacting its upstream."""
+    clean = _clean_credentials(credentials)
+    _validate_credential_combination(adapter_id, clean, get_manifest(adapter_id) or {}, verify=True)
     return clean
 
 
@@ -358,11 +370,8 @@ def save_credentials(service_id: str, user_id: str, credentials: Any, actor_id: 
         if not service: return False
         if expected_revision is not None and service["revision"] != expected_revision:
             raise ServiceChanged("服务已变更，请刷新后重新填写凭据")
-        fields = (get_manifest(service["adapter_id"]) or {}).get("credential_fields", [])
-        if service["adapter_id"] in {"dockcg", "metax"} and clean:
-            raise ValueError("当前集成不保存账号或 Token")
-        if fields and not set(clean).issubset({field["key"] for field in fields}):
-            raise ValueError("凭据字段不属于该适配器声明的字段")
+        adapter_id = service["adapter_id"]
+        _validate_credential_combination(adapter_id, clean, get_manifest(adapter_id) or {}, verify=False)
         if service["credential_mode"] == "shared":
             encrypted = _encrypt_credentials(clean, service_id, "shared") if clean else None
             db.execute("UPDATE services SET shared_credentials_ciphertext=? WHERE id=?", (encrypted, service_id))

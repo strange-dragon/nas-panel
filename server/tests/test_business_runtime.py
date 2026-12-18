@@ -9,6 +9,43 @@ ITEM = "c" * 32
 SERVICE = {"id": SID, "base_url": "https://jellyfin.test", "revision": 1, "visibility": "members"}
 
 class BusinessRuntimeTests(unittest.IsolatedAsyncioTestCase):
+    async def test_qbit_uses_full_account_sample_and_preserves_true_empty(self):
+        requests = []
+        body = None
+
+        def handler(req):
+            requests.append((req.method, req.url.path))
+            if req.method == "POST":
+                return httpx.Response(204)
+            self.assertEqual(req.url.path, "/api/v2/sync/maindata")
+            return httpx.Response(200, json=body)
+
+        async def client(*args, **kwargs):
+            return httpx.AsyncClient(transport=httpx.MockTransport(handler))
+
+        with patch.object(runtime, "upstream_client", side_effect=client):
+            cred = {"username": "fixture", "password": "synthetic"}
+            # A first full sync can omit the empty torrents map.
+            body = {"full_update": True, "rid": 1, "server_state": {"dl_info_speed": 999}}
+            empty = await runtime._qbittorrent(SERVICE, "user", cred)
+            self.assertEqual(empty["state"], "healthy")
+            self.assertEqual(empty["recent"], [])
+            self.assertEqual(empty["visible_transfer"], {"active_count": 0, "download_speed": 0})
+            body["torrents"] = {str(i): {"state": "pausedDL", "dlspeed": 1000} for i in range(8)}
+            body["torrents"].update({"active": {"state": "downloading", "dlspeed": 40},
+                                     "seed": {"state": "uploading", "dlspeed": 0}})
+            active = await runtime._qbittorrent(SERVICE, "user", cred)
+            self.assertEqual(len(active["recent"]), 8)
+            self.assertFalse(any(row["active"] for row in active["recent"]))
+            self.assertEqual(active["visible_transfer"], {"active_count": 2, "download_speed": 40})
+            for bad in ({}, {"full_update": False}, {"full_update": True, "torrents": []},
+                        {"full_update": True, "torrents": {"row": {}}}):
+                body = bad
+                unavailable = await runtime._qbittorrent(SERVICE, "user", cred)
+                self.assertEqual(unavailable["state"], "unhealthy")
+                self.assertNotIn("visible_transfer", unavailable)
+            self.assertEqual(requests, [("POST", "/api/v2/auth/login"), ("GET", "/api/v2/sync/maindata")] * 6)
+
     async def test_jellyfin_uses_account_scoped_queries_and_whitelisted_fields(self):
         seen = []
         async def handler(req):

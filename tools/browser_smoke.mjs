@@ -13,6 +13,24 @@ const browserType = (playwright.default ?? playwright)[engine];
 const adminId = 'a'.repeat(64);
 const memberId = 'b'.repeat(64);
 const auditCalls = [];
+// Keep a specimen for every supported CARD-SPEC.md size, independent of factory defaults.
+const cardFixtures = [
+  { id: '1x1', rows: 1, span: 1, widget: 'weather', zone: 'primary' },
+  { id: '1x2', rows: 1, span: 2, widget: 'resource', zone: 'primary' },
+  { id: '1x3', rows: 1, span: 3, widget: 'docker', zone: 'primary' },
+  { id: '1x4', rows: 1, span: 4, widget: 'carousel', zone: 'full' },
+  { id: '2x1', rows: 2, span: 1, widget: 'posters', zone: 'side' },
+  { id: '2x2', rows: 2, span: 2, widget: 'posters', zone: 'primary' },
+  { id: '2x4', rows: 2, span: 4, widget: 'gameHero', zone: 'full' },
+  { id: '4x1', rows: 4, span: 1, widget: 'musicQueue', zone: 'side' },
+  { id: '4x4', rows: 4, span: 4, widget: 'posters', zone: 'primary' },
+  // Also assert that a preexisting oversized preference cannot overrun its card's content limits.
+  { id: 'capped', rows: 4, span: 4, widget: 'weather', zone: 'primary', effective: [1, 3] },
+];
+const cardGroups = cardFixtures.map(({ id, rows, span, widget, zone }, order) => ({
+  id: 'grid-' + id, kind: 'widget', name: 'Grid ' + id, view: 'home', dataKey: 'fixture',
+  rows, span, widget, zone, order,
+}));
 const types = { js: 'text/javascript', css: 'text/css', html: 'text/html; charset=utf-8' };
 let authority;
 
@@ -24,14 +42,20 @@ const server = createServer(async (request, response) => {
   }
   const url = new URL(request.url, 'http://' + authority);
   // Separate synthetic identities for the admin and member browser contexts.
-  const admin = (request.headers.cookie || '').split(/;\s*/u).includes('panel_fixture=admin');
+  const cookies = (request.headers.cookie || '').split(/;\s*/u);
+  const admin = cookies.includes('panel_fixture=admin');
   const user = { id: admin ? adminId : memberId, role: admin ? 'admin' : 'member',
     name: admin ? 'Fixture admin' : 'Fixture member', username: 'fixture', groups: [] };
-  function json(data, status = 200) {
-    response.writeHead(status, { 'content-type': 'application/json', 'cache-control': 'no-store' }).end(JSON.stringify(data));
+  function json(data, status = 200, extraHeaders = {}) {
+    response.writeHead(status, { 'content-type': 'application/json', 'cache-control': 'no-store', ...extraHeaders }).end(JSON.stringify(data));
   }
   if (url.pathname === '/api/auth/me') return json({ configured: true, authenticated: true, user });
-  if (url.pathname === '/api/layout') return json({ groups: null, services: null });
+  if (url.pathname === '/api/layout') {
+    const configured = cookies.includes('panel_fixture_layout=cards');
+    return json(configured ? { groups: cardGroups, services: [], rev: 5 } : { groups: null, services: null }, 200, {
+      etag: '"layout-' + (configured ? 'f'.repeat(64) : 'unconfigured') + '"', 'x-nas-user-id': user.id,
+    });
+  }
   if (url.pathname === '/api/panel') return json({});
   if (url.pathname === '/api/admin/audit') {
     auditCalls.push({ admin, userId: request.headers['x-nas-user-id'], limit: url.searchParams.get('limit') });
@@ -57,6 +81,113 @@ const server = createServer(async (request, response) => {
 // No TLS tunnel or websocket proxy; the app's fixture uses the local poll fallback.
 server.on('connect', (_request, socket) => socket.destroy());
 server.on('upgrade', (_request, socket) => socket.destroy());
+
+const tierAt = width => width >= 740 ? 'xl' : width >= 510 ? 'lg' : width >= 360 ? 'md' : 'sm';
+const settleLayout = () => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+
+async function checkCardGrid(browser, origin) {
+  const context = await browser.newContext({
+    viewport: { width: 390, height: 820 }, serviceWorkers: 'block', reducedMotion: 'reduce',
+  });
+  try {
+    await context.route('**/*', route => new URL(route.request().url()).origin === origin ? route.continue() : route.abort());
+    await context.addCookies([{ name: 'panel_fixture_layout', value: 'cards', url: origin }]);
+    await context.addInitScript(() => {
+      window.__fixtureResizeErrors = [];
+      window.addEventListener('error', event => {
+        if (event.message?.includes('ResizeObserver loop')) window.__fixtureResizeErrors.push(event.message);
+      });
+    });
+    const page = await context.newPage();
+    page.setDefaultTimeout(7000);
+    const errors = [];
+    page.on('pageerror', error => errors.push(error.message));
+    await page.goto(origin + '/#home', { waitUntil: 'domcontentloaded' });
+    await page.locator('[data-group-id="grid-4x4"]').waitFor();
+
+    for (const width of [390, 768, 1023, 1024, 1440, 2560]) {
+      await page.setViewportSize({ width, height: 820 });
+      await page.evaluate(settleLayout);
+      const actual = await page.evaluate(() => {
+        const main = document.querySelector('main');
+        return {
+          overflow: Math.max(main.scrollWidth - main.clientWidth, document.documentElement.scrollWidth - innerWidth),
+          cards: Array.from(main.querySelectorAll('[data-group-id^="grid-"]'), card => {
+            const zone = card.closest('[data-dropzone]');
+            const rect = card.getBoundingClientRect();
+            const style = getComputedStyle(zone);
+            return { id: card.dataset.groupId, zone: zone.dataset.dropzone,
+              rows: Number(card.dataset.rows), tier: card.dataset.size, tabIndex: card.tabIndex,
+              rect: { x: rect.x, y: rect.y, width: rect.width, height: rect.height },
+              tracks: style.gridTemplateColumns.trim().split(/\s+/u).length, gap: parseFloat(style.columnGap),
+              zoneWidth: zone.getBoundingClientRect().width };
+          }),
+        };
+      });
+      assert.ok(actual.overflow <= 1, `horizontal viewport overflow at ${width}px: ${actual.overflow}px`);
+      assert.equal(actual.cards.length, cardFixtures.length, `card count at ${width}px`);
+      for (const fixture of cardFixtures) {
+        const card = actual.cards.find(item => item.id === 'grid-' + fixture.id);
+        assert.ok(card, `missing ${fixture.id} at ${width}px`);
+        const item = `${fixture.id} at ${width}px`;
+        const [rows, span] = fixture.effective ?? [fixture.rows, fixture.span];
+        const tracks = fixture.zone === 'side' ? 1 : width >= 1024 ? 4 : width >= 640 ? 2 : 1;
+        const visibleSpan = Math.min(span, tracks);
+        assert.equal(card.zone, fixture.zone, item);
+        assert.equal(card.rows, rows, item);
+        assert.equal(card.tracks, tracks, item);
+        assert.equal(card.gap, 20, item);
+        const expectedWidth = ((card.zoneWidth - (tracks - 1) * 20) / tracks) * visibleSpan + (visibleSpan - 1) * 20;
+        assert.ok(Math.abs(card.rect.width - expectedWidth) <= 1, `${item}: measured ${card.rect.width}px vs ${expectedWidth}px`);
+        if (width >= 1024) {
+          assert.ok(Math.abs(card.rect.height - (rows * 300 + (rows - 1) * 20)) <= 1, `${item}: height ${card.rect.height}px`);
+        }
+        assert.ok(card.rect.height > 0, item);
+        assert.equal(card.tier, tierAt(card.rect.width), `${item}: tier for ${card.rect.width}px border box`);
+        assert.equal(card.tabIndex, 0, `${item}: card focus target lost`);
+      }
+      for (const [i, a] of actual.cards.entries()) {
+        for (const b of actual.cards.slice(i + 1)) {
+          const horizontal = Math.min(a.rect.x + a.rect.width, b.rect.x + b.rect.width) - Math.max(a.rect.x, b.rect.x);
+          const vertical = Math.min(a.rect.y + a.rect.height, b.rect.y + b.rect.height) - Math.max(a.rect.y, b.rect.y);
+          assert.ok(horizontal <= 1 || vertical <= 1, `${a.id} overlaps ${b.id} at ${width}px`);
+        }
+      }
+    }
+
+    // Test both sides of each exact threshold after ResizeObserver has delivered.
+    // Change the specimen width rather than assuming one scrollbar width per engine.
+    const sample = page.locator('[data-group-id="grid-1x4"]');
+    for (const width of [359, 360, 361, 509, 510, 511, 739, 740, 741]) {
+      await sample.evaluate((card, width) => { card.style.width = width + 'px'; }, width);
+      await page.evaluate(settleLayout);
+      const [measuredWidth, measuredTier] = await sample.evaluate(card => [card.getBoundingClientRect().width, card.dataset.size]);
+      assert.equal(measuredWidth, width, 'threshold specimen did not render at the requested width');
+      assert.equal(measuredTier, tierAt(measuredWidth), `ResizeObserver tier at exact ${width}px border-box width`);
+    }
+    assert.deepEqual(await page.evaluate(() => window.__fixtureResizeErrors), [], 'ResizeObserver errors while changing viewport or width');
+
+    // Reopen with exact sizes applied before the card elements first mount.
+    const initial = [['grid-1x4', 360], ['grid-2x4', 510], ['grid-4x4', 740]];
+    await page.addInitScript(initial => {
+      const sheet = new CSSStyleSheet();
+      sheet.replaceSync(initial.map(([id, width]) => `[data-group-id="${id}"] { width: ${width}px; }`).join(' '));
+      document.adoptedStyleSheets = [...document.adoptedStyleSheets, sheet];
+    }, initial);
+    await page.reload({ waitUntil: 'domcontentloaded' });
+    await page.locator('[data-group-id="grid-4x4"]').waitFor();
+    await page.evaluate(settleLayout);
+    for (const [id, width] of initial) {
+      const [measuredWidth, measuredTier] = await page.locator(`[data-group-id="${id}"]`).evaluate(card =>
+        [card.getBoundingClientRect().width, card.dataset.size]);
+      assert.equal(measuredWidth, width, `${id}: initial measured width`);
+      assert.equal(measuredTier, tierAt(width), `${id}: initial ResizeObserver tier at ${width}px`);
+    }
+    assert.deepEqual(await page.evaluate(() => window.__fixtureResizeErrors), [], 'ResizeObserver errors at initial layout');
+    assert.deepEqual(errors, [], 'unhandled errors in card layout fixture');
+    console.log(`${engine} ${browser.version()}: nine card sizes passed at 390/768/1023/1024/1440/2560px and exact width tiers`);
+  } finally { await context.close(); }
+}
 
 let browser;
 const deadline = setTimeout(() => {
@@ -111,6 +242,7 @@ try {
       console.log(`${engine} ${browser.version()} ${width}px ${role}: local Settings fixture passed`);
     } finally { await context.close(); }
   }
+  await checkCardGrid(browser, origin);
 } finally {
   try { await browser?.close(); }
   finally { clearTimeout(deadline); server.close(); server.closeAllConnections(); }

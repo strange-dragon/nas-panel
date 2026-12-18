@@ -194,6 +194,14 @@ _CREDENTIAL_FIELDS = {
                      {"key": "username", "label": "用户名", "secret": False},
                      {"key": "password", "label": "密码", "secret": True}],
 }
+# Each alternative is the complete set of nonempty fields for one account mode.
+_CREDENTIAL_COMBINATIONS = {
+    "jellyfin": (("token",), ("api_key",)),
+    "qbittorrent": (("username", "password"),),
+    "aria2": (("token",),),
+    "webmusic": (("token",),),
+    "opensubsonic": (("api_key",), ("token",), ("username", "password")),
+}
 _DATA_FIELDS = {
     "generic-http": ["state", "status_code", "title"],
     "jellyfin": ["state", "server", "account_state", "account", "library", "recent", "continue"],
@@ -213,6 +221,9 @@ def _public_manifest(item: dict[str, Any]) -> dict[str, Any]:
     result["schema_version"] = 1
     result["dashboard_view"] = {"media": "media", "games": "games", "music": "music", "downloads": "media"}.get(item["category"], "home")
     result["credential_fields"] = deepcopy(_CREDENTIAL_FIELDS.get(item["id"], []))
+    combinations = _CREDENTIAL_COMBINATIONS.get(item["id"])
+    if combinations is not None:
+        result["credential_combinations"] = [list(fields) for fields in combinations]
     result["data_fields"] = list(_DATA_FIELDS[item["id"]])
     result["planned_widgets"] = list(result.get("planned_widgets", []))
     schema = settings_schema(item["id"])

@@ -148,3 +148,21 @@ class DetectionTests(unittest.IsolatedAsyncioTestCase):
         fields = registry.get_manifest("qbittorrent")["credential_fields"]
         self.assertEqual({field["key"] for field in fields}, {"username","password"})
         self.assertTrue(next(field for field in fields if field["key"] == "password")["secret"])
+
+    def test_manifest_credential_combinations_are_alternatives_of_declared_fields(self):
+        expected = {
+            "jellyfin": [["token"], ["api_key"]],
+            "qbittorrent": [["username", "password"]],
+            "aria2": [["token"]],
+            "webmusic": [["token"]],
+            "opensubsonic": [["api_key"], ["token"], ["username", "password"]],
+        }
+        for manifest in registry.list_manifests():
+            with self.subTest(adapter=manifest["id"]):
+                combinations = manifest.get("credential_combinations")
+                self.assertEqual(combinations, expected.get(manifest["id"]))
+                self.assertEqual({key for fields in combinations or [] for key in fields},
+                                 {field["key"] for field in manifest["credential_fields"]})
+        changed = registry.get_manifest("jellyfin")
+        changed["credential_combinations"][0].append("not-declared")
+        self.assertEqual(registry.get_manifest("jellyfin")["credential_combinations"], expected["jellyfin"])

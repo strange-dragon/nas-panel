@@ -69,7 +69,7 @@ async def put_service_credentials(service_id: str, request: Request):
         return JSONResponse({"error": "service_changed", "message": str(exc)}, status_code=409)
     except ValueError as exc:
         return JSONResponse({"error": "invalid_credentials", "message": str(exc)}, status_code=400)
-    return JSONResponse({"ok": True, "credentials_configured": bool(draft.credentials)})
+    return JSONResponse({"ok": True, "credentials_configured": any(draft.credentials.values())})
 
 
 @router.post("/api/services/{service_id}/credentials/verify-and-save")

@@ -178,9 +178,14 @@ async def snapshot(force: bool = False, *, user: dict[str, Any]) -> dict[str, An
         if adapter == "docker":
             docker.extend({**row, "id": sid + ":" + str(row["id"])} for row in data.get("containers", []))
         elif adapter in {"qbittorrent", "aria2"}:
+            if adapter == "aria2":
+                transfer = {"active_count": (data.get("counts") or {}).get("downloading"),
+                            "download_speed": (data.get("server") or {}).get("download_speed")}
+            else:
+                visible = data.get("visible_transfer") or {}
+                transfer = {"active_count": visible.get("active_count"), "download_speed": visible.get("download_speed")}
             clients.append({"id": sid, "name": entry["name"], "tone": "info", "scope": data.get("scope"),
-                            **({"active_count": (data.get("counts") or {}).get("downloading"),
-                                "download_speed": (data.get("server") or {}).get("download_speed")} if adapter == "aria2" else {}),
+                            **transfer,
                             "items": [{**row, "id": sid + ":" + str(row.get("id") or i)}
                                       for i, row in enumerate(data.get("recent", []))
                                       if row.get("active")]})

@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useRef, useMemo, memo } from 'react';
 import { useLive } from './store';
 import { sourceMessage } from './source-status';
+import { activeTransferCount, summarizeTransfers } from './transfer-data';
 import { isBirthGender, isBirthSchool, loadBirthProfile, saveBirthProfile } from './profile-api';
 import type { BirthFields } from './profile-api';
 import { useBusinessData, businessEmpty } from './business-data';
@@ -18,8 +19,13 @@ const StatusBar = () => {
   const sys = useLive('system') || {};
   const metricsState = useLive('sourceStatus')?.system;
   const ram = sys.ram || {}, st = sys.storage || {}, net = sys.net || {};
-  const t = useLive('transfers');
-  const activeTasks = t ? t.clients.reduce((n, c) => n + c.items.length, 0) : 0;
+  const transfers = summarizeTransfers(useLive('transfers'), useLive('services'), CONFIG.live.mode === 'mock');
+  const taskValue = transfers.state === 'partial' ? (transfers.active ? `≥${transfers.active}` : '--')
+    : transfers.active ?? '--';
+  const taskHint = transfers.state === 'pending' ? '等待下载数据'
+    : transfers.state === 'partial' ? '部分下载数据暂缺'
+    : transfers.state === 'not_configured' ? '无已授权下载实例'
+    : transfers.active === null ? '下载数据暂不可用' : '活动任务';
   if (sys.restricted) return <div className="p-5"><Empty title="系统详细指标仅管理员可见" desc="你仍可以查看已授权的服务。" hint={null} /></div>;
 
   const cells = [
@@ -28,7 +34,8 @@ const StatusBar = () => {
     { icon: 'harddrive', label: '存储', value: st.total ? Math.round((st.used / st.total) * 100) : '--', unit: '%', sub: `${st.used ?? '--'} / ${st.total ?? '--'} TB`, pct: st.total ? (st.used / st.total) * 100 : 0, tone: 'warn' },
     { icon: 'globe',     label: '网络', value: net.down ?? '--', unit: 'MB/s', sub: `↑ ${net.up ?? '--'} MB/s`,
       pct: Math.min(100, ((net.down || 0) / (sys.netCap || CONFIG.live.netCap || 125)) * 100) },
-    { icon: 'activity',  label: '任务', value: activeTasks, unit: '', sub: '活动任务', pct: Math.min(100, activeTasks * 20) },
+    { icon: 'activity',  label: '任务', value: taskValue, unit: '', sub: taskHint,
+      pct: transfers.active === null || transfers.state === 'partial' ? 0 : Math.min(100, transfers.active * 20) },
   ];
 
   const notice = sourceMessage(metricsState, '');
@@ -567,23 +574,26 @@ const DockerPanel = ({ group }) => {
 };
 
 const TransferPanel = ({ group }) => {
-  const d = useLive(group?.dataKey || 'transfers') || { clients: [] };
-  const clients = d.clients || [];
-  const sources = (useLive('services') || []).filter(s => ['qbittorrent', 'aria2'].includes(s.adapter_id));
-  // 总览由明细派生，不另存一份数字
-  const active = clients.reduce((n, c) => n + (c.active_count ?? c.items.length), 0);
-  const down = clients.reduce((n, c) => n + (c.download_speed != null ? c.download_speed / (1024 * 1024) : c.items.reduce((m, t) => m + t.speed, 0)), 0);
-
+  const { clients, state, active, download, credentialsMissing } = summarizeTransfers(
+    useLive(group?.dataKey || 'transfers'), useLive('services'), CONFIG.live.mode === 'mock');
   if (!active) {
-    return <div className="px-5 pb-5"><Empty title={sources.some(s => s.data_state === 'healthy') || CONFIG.live.mode === 'mock' ? "当前没有活动下载任务" : sources.length ? "下载数据暂不可用" : "没有已授权的下载实例"} desc={sources.some(s => s.data_state === 'credentials_required') ? "请先在服务中心配置凭据。" : "关联已有支持的下载服务后显示任务进度。"} /></div>;
+    const title = state === 'empty' ? '当前没有活动传输任务'
+      : state === 'partial' ? '部分下载数据暂不可用'
+      : state === 'not_configured' ? '没有已授权的下载实例'
+      : state === 'pending' ? '等待下载数据' : '下载数据暂不可用';
+    const desc = credentialsMissing ? '请在服务中心检查缺少的服务凭据。'
+      : state === 'partial' ? '已收到数据的实例没有活动任务。'
+      : state === 'not_configured' ? '关联已有支持的下载服务后显示任务进度。' : null;
+    return <div className="px-5 pb-5"><Empty title={title} desc={desc} hint={null} /></div>;
   }
 
   return (
     <div className="flex min-h-0 flex-1 flex-col px-5 pb-5">
       {/* 标题归 GroupHead，这里只放派生出来的汇总，避免同屏出现两次「下载入库」 */}
-      <div className="mb-4 flex items-center justify-end gap-3 font-mono text-[11px] text-slate-500">
-        <span>{active} 进行中</span>
-        <span>↓ {fmtSpeed(down)}</span>
+      <div className="mb-4 flex flex-wrap items-center justify-end gap-x-3 gap-y-1 font-mono text-[11px] text-slate-500">
+        {state === 'partial' && <span className="text-amber-300">部分下载数据暂不可用</span>}
+        <span>{state === 'partial' ? '已采集 ' : ''}{active} 进行中</span>
+        {download !== null && <span>↓ {fmtSpeed(download)}</span>}
       </div>
       <div className="nas-split grid min-h-0 flex-1 grid-cols-1 gap-5 sm:grid-cols-2 sm:gap-0 sm:divide-x sm:divide-slate-800/70">
         {clients.map((c, i) => (
@@ -593,7 +603,7 @@ const TransferPanel = ({ group }) => {
                 <span className={`h-1.5 w-1.5 rounded-full ${c.tone === 'ok' ? 'bg-emerald-400' : 'bg-sky-400'}`} />
                 {c.name}{c.scope === 'shared_instance' && <span className="text-[10px] text-slate-500">共享</span>}
               </span>
-              <span className="font-mono text-[10px] text-slate-500">{c.active_count ?? c.items.length}</span>
+              <span className="font-mono text-[10px] text-slate-500">{activeTransferCount(c)}</span>
             </div>
             {/* 条与条 16 > 行与行 8：进度条收尾之后要能读出「这是下一条」，不能贴成一段 */}
             <div className="space-y-4">

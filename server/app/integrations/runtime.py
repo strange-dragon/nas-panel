@@ -196,7 +196,13 @@ def _qbit_login_succeeded(status_code: int, response_text: str) -> bool:
     return status_code == 204 or (status_code == 200 and response_text.strip().lower() == "ok.")
 
 
+_QBIT_DOWN = frozenset(("downloading", "metaDL", "forcedDL", "stalledDL", "forcedMetaDL"))
+_QBIT_SEED = frozenset(("uploading", "forcedUP", "stalledUP"))
+_QBIT_ACTIVE = _QBIT_DOWN | _QBIT_SEED
+
+
 def _qbit_summary(state: dict[str, Any], torrents: list[dict[str, Any]]) -> dict[str, Any]:
+    active = [t for t in torrents if t.get("state") in _QBIT_ACTIVE]
     return {
         "adapter": "qbittorrent",
         "state": "healthy",
@@ -207,15 +213,18 @@ def _qbit_summary(state: dict[str, Any], torrents: list[dict[str, Any]]) -> dict
         },
         "counts": {
             "visible_torrents": len(torrents),
-            "downloading": sum(1 for t in torrents if t.get("state") in ("downloading", "metaDL", "forcedDL", "stalledDL")),
-            "seeding": sum(1 for t in torrents if t.get("state") in ("uploading", "forcedUP", "stalledUP")),
+            "downloading": sum(1 for t in active if t.get("state") in _QBIT_DOWN),
+            "seeding": sum(1 for t in active if t.get("state") in _QBIT_SEED),
             "completed": sum(1 for t in torrents if float(t.get("progress") or 0) >= 1),
         },
+        # Aggregate only the same visible torrents, not qBittorrent's server-wide throughput.
+        "visible_transfer": {"active_count": len(active),
+                             "download_speed": sum(max(0, int(t.get("dlspeed") or 0)) for t in active)},
         "recent": [
             {"name": str(t.get("name") or "")[:120], "progress": round(float(t.get("progress") or 0) * 100),
              "speed": round(float(t.get("dlspeed") or 0) / (1024 * 1024), 2),
              "size": f"{float(t.get('size') or 0) / 1e9:.1f} GB",
-             "active": t.get("state") in ("downloading", "metaDL", "forcedDL", "stalledDL", "uploading", "forcedUP", "stalledUP")}
+             "active": t.get("state") in _QBIT_ACTIVE}
             for t in torrents[:8]
         ],
     }
@@ -243,12 +252,20 @@ async def _qbittorrent(service: dict[str, Any], user_id: str, credentials: dict[
             if response.status_code != 200:
                 return {"adapter": "qbittorrent", "state": "unhealthy", "status_code": response.status_code}
             payload = response.json()
-            torrents = payload.get("torrents") or {}
-            state = payload.get("server_state") or {}
-            records = list(torrents.values()) if isinstance(torrents, dict) else []
-            return _qbit_summary(state, records)
-        except (httpx.HTTPError, ValueError, TypeError):
+            # A fresh sync (default rid=0) must be a full response; an omitted
+            # torrents map in a full response represents a genuinely empty list.
+            if not isinstance(payload, dict) or payload.get("full_update") is not True:
+                return {"adapter": "qbittorrent", "state": "unhealthy"}
+            torrents = payload.get("torrents", {})
+            state = payload.get("server_state", {})
+            if not isinstance(torrents, dict) or not isinstance(state, dict) or any(
+                    not isinstance(row, dict) or not isinstance(row.get("state"), str) for row in torrents.values()):
+                return {"adapter": "qbittorrent", "state": "unhealthy"}
+            return _qbit_summary(state, list(torrents.values()))
+        except httpx.HTTPError:
             return {"adapter": "qbittorrent", "state": "unreachable"}
+        except (ValueError, TypeError, OverflowError):
+            return {"adapter": "qbittorrent", "state": "unhealthy"}
 
 
 def _subsonic_params(credentials: dict[str, str]) -> dict[str, str]:
