@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import os
 import re
+import stat
 import time
 from typing import Any
 
@@ -192,15 +193,35 @@ def read_storage() -> dict[str, Any] | None:
             add_pool("/", root, fallback=True)
     return {"raid": config.RAID_LABEL, "pools": pools} if pools else None
 
+_SENSOR_MAX_BYTES = 64
+_SENSOR_UNITS = {"auto", "celsius", "millicelsius"}
+_SENSOR_VALUE = re.compile(rb"[+-]?[0-9]{1,8}")
+
+
 def read_temp() -> float | None:
-    if not config.SOC_TEMP_FILE:
+    """Read only the configured sensor; never discover alternate devices."""
+    path, unit = config.SOC_TEMP_FILE, config.SOC_TEMP_UNIT
+    if not path or unit not in _SENSOR_UNITS:
         return None
     try:
-        with open(config.SOC_TEMP_FILE, "r", encoding="utf-8") as f:
-            raw = int(f.read().strip())
-        return raw / 1000.0 if raw > 200 else float(raw)
-    except Exception:
+        # Sysfs symlinks resolve to regular files. Do not block opening a FIFO.
+        fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
+        try:
+            if not stat.S_ISREG(os.fstat(fd).st_mode):
+                return None
+            value = os.read(fd, _SENSOR_MAX_BYTES + 1)
+        finally:
+            os.close(fd)
+    except OSError:
         return None
+
+    token = value.strip()
+    if len(value) > _SENSOR_MAX_BYTES or not _SENSOR_VALUE.fullmatch(token):
+        return None
+    raw = int(token)
+    celsius = raw / 1000.0 if unit == "millicelsius" or (unit == "auto" and raw > 200) else float(raw)
+    # Reject corrupt values and sentinels rather than reporting false temperatures.
+    return celsius if -50 <= celsius <= 150 else None
 
 
 def push_history(cpu: int | None, net: dict[str, float] | None) -> None:

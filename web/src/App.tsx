@@ -30,6 +30,8 @@ const MoveHint = ({ name, onDone, onCancel }) => (
   </div>
 );
 
+type CarryState = { id: string; view: string; name: string; target: { zone: Group['zone']; index: number } | null };
+
 const PanelApp = ({ user, onLogout }: { user: PanelUser; onLogout: () => Promise<void> }) => {
   const validView = (v) => (CONFIG.nav.some((n) => n.id === v) ? v : 'home');
   const [view, setViewState] = useState(() => validView((location.hash || '').slice(1)));
@@ -39,9 +41,12 @@ const PanelApp = ({ user, onLogout }: { user: PanelUser; onLogout: () => Promise
   const renaming = dialog?.mode === 'rename';
   const layoutDialogOpen = Boolean(dialog);
   const finishEditRef = useRef<HTMLButtonElement>(null);
-  const [carry, setCarry] = useState(null);       // 搬运模式：{ id, zone, index, name }
-  const carryRef = useRef(null);
-  carryRef.current = carry;
+  const [carry, setCarry] = useState<CarryState | null>(null);
+  const carryRef = useRef<CarryState | null>(null);
+  const updateCarry = useCallback((next: CarryState | null) => {
+    carryRef.current = next;
+    setCarry(next);
+  }, []);
   const mode = useMode();
   const layout = useLayout(user.id);
 
@@ -70,9 +75,8 @@ const PanelApp = ({ user, onLogout }: { user: PanelUser; onLogout: () => Promise
     if (!card || card !== el) return false;
     const info = layout.info(card.dataset.groupId);
     if (!info) return false;
-    document.body.dataset.carry = '1';
-    setCarry({
-      id: card.dataset.groupId, zone: info.zone, index: info.index,
+    updateCarry({
+      id: card.dataset.groupId, view: info.view, target: null,
       name: el.getAttribute('aria-label') || '卡片',
     });
     return true;
@@ -81,37 +85,54 @@ const PanelApp = ({ user, onLogout }: { user: PanelUser; onLogout: () => Promise
   const endCarry = (keep) => {
     const c = carryRef.current;
     if (!c) return false;
-    document.body.removeAttribute('data-carry');
-    setCarry(null);
-    if (!keep) layout.placeGroup(c.id, c.zone, c.index);   // 取消 → 回到进来时那一格
+    updateCarry(null);
+    const saved = layout.info(c.id);
+    if (keep && c.target && saved?.view === view && c.view === view &&
+        (saved.zone !== c.target.zone || saved.index !== c.target.index)) {
+      layout.placeGroup(c.id, c.target.zone, c.target.index);
+    }
     focusCard(c.id);
     return true;
   };
 
+  const previewGroups = useCallback((c: CarryState | null) =>
+    c?.target && c.view === view ? layout.previewPlaceGroup(c.id, c.target.zone, c.target.index) : layout.groups,
+  [layout, view]);
+  const visibleGroups = useMemo(() => previewGroups(carry), [previewGroups, carry]);
+
   const carryMove = (dir) => {
     const c = carryRef.current;
     if (!c) return false;
-    const info = layout.info(c.id);
-    if (!info) return true;
+    const groups = previewGroups(c);
+    const info = layout.info(c.id, groups);
+    if (!info || info.view !== view) return true;
+    const preview = (zone: Group['zone'], index: number) => updateCarry({ ...c, target: { zone, index } });
     if (dir === 'up' || dir === 'down') {
       const j = info.index + (dir === 'up' ? -1 : 1);
       if (j < 0 || j >= info.total) return true;      // 到边了，把按键吃掉，别让焦点跑掉
-      layout.placeGroup(c.id, info.zone, j);
+      preview(info.zone, j);
     } else {
       // 主区是 4 轨网格，左右先在区内挪一格；挪到头上才跨区
       const step = dir === 'left' ? -1 : 1;
       const j = info.index + step;
       if (j >= 0 && j < info.total) {
-        layout.placeGroup(c.id, info.zone, j);
+        preview(info.zone, j);
       } else {
         const target = (H_NEIGHBOR[info.zone] || {})[dir];
         if (!target) return true;
-        layout.placeGroup(c.id, target, Math.min(info.index, layout.countIn(target, info.view)));
+        preview(target, Math.min(info.index, layout.countIn(target, info.view, groups)));
       }
     }
     focusCard(c.id, true);
     return true;
   };
+
+  const carrying = Boolean(carry);
+  useEffect(() => {
+    if (!carrying) return;
+    document.body.dataset.carry = '1';
+    return () => { document.body.removeAttribute('data-carry'); };
+  }, [carrying]);
 
   // 搬运时点空白处 = 放下（保留位置）
   useEffect(() => {
@@ -135,8 +156,9 @@ const PanelApp = ({ user, onLogout }: { user: PanelUser; onLogout: () => Promise
 
   const layoutView = view !== 'services' && view !== 'settings';
   useEffect(() => {
-    if (!layoutView) { setEdit(false); setDialog(null); setCarry(null); }
-  }, [layoutView]);
+    if (!layoutView) { setEdit(false); setDialog(null); }
+    if (carryRef.current && carryRef.current.view !== view) updateCarry(null);
+  }, [layoutView, view, updateCarry]);
   const [help, setHelp] = useState(false);
   const inputMode = useInputMode();
 
@@ -155,7 +177,7 @@ const PanelApp = ({ user, onLogout }: { user: PanelUser; onLogout: () => Promise
     onSearch: () => { if (!layoutDialogOpen) setSearch((v) => !v); },
     onHelp: () => { if (!layoutDialogOpen) setHelp((v) => !v); },
     onPage: (d) => {
-      if (layoutDialogOpen) return;
+      if (layoutDialogOpen || carryRef.current) return;
       const i = CONFIG.nav.findIndex((n) => n.id === view);
       const next = CONFIG.nav[(i + d + CONFIG.nav.length) % CONFIG.nav.length];
       if (next) setView(next.id);
@@ -172,6 +194,7 @@ const PanelApp = ({ user, onLogout }: { user: PanelUser; onLogout: () => Promise
 
   const ctx = useMemo(() => ({
     ...layout,
+    groups: visibleGroups,
     edit,
     setEdit,
     view,
@@ -181,7 +204,7 @@ const PanelApp = ({ user, onLogout }: { user: PanelUser; onLogout: () => Promise
       setDialog({ mode: 'rename', groupId: group.id, title: group.name || '', trigger }),
     canManageServices: user.role === 'admin',
     openAddService: () => { setEdit(false); setView('services'); },
-  }), [layout, edit, view, carry, user.role, setView]);
+  }), [layout, visibleGroups, edit, view, carry, user.role, setView]);
 
   const exportConfig = () => {
     const blob = new Blob([layout.exportJSON()], { type: 'application/json' });

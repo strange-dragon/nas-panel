@@ -175,6 +175,8 @@ Authelia 当前的 Discovery 文档没有发布 `end_session_endpoint`。NAS Pan
 
 **存储容量范围**：`STORAGE_MOUNTS` 可填写精确的现有本地挂载点（逗号分隔，例如 `/`）；仅测所选挂载，指定路径不可用时不改测其他盘。留空兼容既有自动发现。已验证同一文件系统的重复挂载只算一次；统计使用现有共享缓存，不扫描目录、不执行 SMART。这不是对真实硬盘休眠的保证。
 
+**CPU 温度**：只有填写 `SOC_TEMP_FILE` 才读取该路径，不自动探测传感器。读取 Linux thermal/hwmon 的毫摄氏整数时，推荐 `SOC_TEMP_UNIT=millicelsius`（例如 `42000` 显示 42 °C；核对[内核文档](https://docs.kernel.org/hwmon/sysfs-interface.html#temperatures)和对应驱动）。整摄氏度文件用 `celsius`；`auto` 或留空沿用旧规则，大于 200 当作毫摄氏，否则当作摄氏。不可读、格式无效、单位不明或超出 −50 至 150 °C 时显示缺测，不换读别的设备。容器只需让现有进程以只读方式访问所选文件。
+
 **系统更新提示**：Debian/Ubuntu 查询现有 APT 索引（不确认索引年龄）；CachyOS/Arch 仅查询标准本地 Pacman DB。缺失索引或命令失败不会显示「无更新」；Pacman 本地索引超过 7 天或时间异常时提示过期，不猜测安全更新数量。不刷新索引、不升级。容器里只反映容器运行环境，不是宿主的包状态。
 
 **服务登记 API**：`POST /api/services` 和 `PATCH /api/services/{id}` 限 64 KiB，`POST /api/services/discover` 限 4 KiB，收藏写入限 1 KiB。错误请求格式返回 400，超限返回 413，旧配置 revision 或需确认凭据清除时仍返回 409。权限仍由服务目录统一判断；普通成员不会收到内部访问地址和服务配置。

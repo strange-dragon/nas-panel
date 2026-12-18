@@ -174,6 +174,28 @@ function compactLayout(layout: Layout) {
   return compactGroups([...layout.groups].sort((a, b) => (a.order ?? 0) - (b.order ?? 0)));
 }
 
+// Shared by the transient keyboard/controller preview and the eventual saved move.
+function applyGroupPlacement(layout: Layout, id: string, zone: Group['zone'], index: number): Layout {
+  const ordered = compactLayout(layout);
+  const cur = ordered.find((g) => g.id === id);
+  if (!cur) return layout;
+  const view = cur.view || 'home';
+  const siblings = ordered.filter((g) => (g.view || 'home') === view && g.zone === zone && g.id !== id);
+  const at = Math.max(0, Math.min(index, siblings.length));
+  const order = new Map([...siblings.slice(0, at), cur, ...siblings.slice(at)].map((g, i) => [g.id, i * 100]));
+  // Keep the existing side-rail width cap when placing into another zone.
+  const fromRail = zone !== 'side' && cur.zone === 'side' && spanOf(cur) < 2;
+  const unchanged = cur.zone === zone && siblings.every((g) => order.get(g.id) === g.order);
+  if (unchanged && !fromRail) return layout;
+  return {
+    ...layout,
+    groups: layout.groups.map((g) => order.has(g.id)
+      ? { ...g, order: order.get(g.id), zone: g.id === id ? zone : g.zone,
+          span: g.id === id && fromRail ? Math.min(2, spanMaxOf(cur)) : spanOf(g) }
+      : g),
+  };
+}
+
 function useLayout(userId: string) {
   const storageKey = LS_KEY + ':' + userId;
   const endpoint = CONFIG.live.layoutEndpoint || '';
@@ -210,42 +232,27 @@ function useLayout(userId: string) {
       ...current, groups: current.groups.map((g) => (g.id === id ? { ...g, ...patch } : g)),
     }));
 
-    // 把卡片放到指定 zone 的第 index 位。拖拽、手柄搬运、编辑条的上下移都走这里，
-    // 保证 order 重新编号成 100/200/300…，不会因为反复交换出现重复或碎片。
+    const previewPlaceGroup = (id, zone, index) => compactLayout(applyGroupPlacement(layout, id, zone, index));
+    // Drag, confirmed carry and edit-bar moves all save via the versioned layout controller.
     const placeGroup = (id, zone, index) => {
-      const currentGroups = compactLayout(controller.get().layout);
-      const cur = currentGroups.find((g) => g.id === id);
-      if (!cur) return false;
-      const v = cur.view || 'home';
-      const sib = currentGroups.filter((g) => (g.view || 'home') === v && g.zone === zone && g.id !== id);
-      const at = Math.max(0, Math.min(index, sib.length));
-      const order = new Map();
-      [...sib.slice(0, at), cur, ...sib.slice(at)].forEach((g, i) => order.set(g.id, i * 100));
-      // 从窄栏挪进主区：1 轨太窄，自动回到半行，进来还能按「宽度」再调
-      const fromRail = zone !== 'side' && cur.zone === 'side' && spanOf(cur) < 2;
-      const same = cur.zone === zone && sib.every((g) => order.get(g.id) === g.order);
-      if (same && !fromRail) return false;
-      persist(current => ({
-        ...current,
-        groups: current.groups.map((g) => (order.has(g.id)
-          ? { ...g, zone: g.id === id ? zone : g.zone, order: order.get(g.id),
-              span: g.id === id && fromRail ? Math.min(2, spanMaxOf(cur)) : spanOf(g) }
-          : g)),
-      }));
+      const current = controller.get().layout;
+      const next = applyGroupPlacement(current, id, zone, index);
+      if (next === current) return false;
+      persist(() => next);
       return true;
     };
 
     // 某张卡在页面里的位置，手柄搬运用它判断边界
-    const info = (id) => {
-      const cur = groups.find((g) => g.id === id);
+    const info = (id, ordered = groups) => {
+      const cur = ordered.find((g) => g.id === id);
       if (!cur) return null;
       const v = cur.view || 'home';
-      const sib = groups.filter((g) => (g.view || 'home') === v && g.zone === cur.zone);
+      const sib = ordered.filter((g) => (g.view || 'home') === v && g.zone === cur.zone);
       return { zone: cur.zone, index: sib.findIndex((g) => g.id === id), total: sib.length, view: v };
     };
 
-    const countIn = (zone, view) =>
-      groups.filter((g) => (g.view || 'home') === view && g.zone === zone).length;
+    const countIn = (zone, view, ordered = groups) =>
+      ordered.filter((g) => (g.view || 'home') === view && g.zone === zone).length;
 
     // 同区上下换序：等价于「移到相邻位」
     const moveGroup = (id, dir) => {
@@ -271,7 +278,7 @@ function useLayout(userId: string) {
 
     return {
       groups, services, addGroup, removeGroup, patchGroup, moveGroup,
-      placeGroup, info, countIn,
+      placeGroup, previewPlaceGroup, info, countIn,
       addService, removeService, reset, exportJSON, isDefault,
       sync, retrySync: controller.retry, loadServerLayout: controller.readServer,
     };
@@ -283,5 +290,5 @@ function useLayout(userId: string) {
 export {
   LS_KEY, CONFIG_REV, clampSpan, spanOf, rowsOf, SPAN_CLS, ROWS_CLS,
   spanMaxOf, spanCapped, rowsMaxOf, rowsCapped, compactGroups,
-  DEFAULT_LAYOUT, newId, loadLayout, useLayout,
+  DEFAULT_LAYOUT, newId, loadLayout, useLayout, applyGroupPlacement,
 };

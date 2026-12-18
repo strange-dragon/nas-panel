@@ -2,7 +2,6 @@
 from contextlib import closing
 import json
 from pathlib import Path
-import shutil
 import sqlite3
 import stat
 import subprocess
@@ -46,6 +45,10 @@ class PanelBackupTests(unittest.TestCase):
         return panel_backup.create_backup(db=db or self.db, env_file=env or self.env,
                                           data_dir=self.data, output=output or self.output)
 
+    def stage(self, output=None, *, include_env=False, directory=None):
+        return panel_backup.stage_backup(directory=directory or self.output, output=output or self.base / "stage",
+                                         live_data_dir=self.data, include_env=include_env)
+
     def test_online_wal_snapshot_and_isolated_recovery(self):
         layout_path = self.data / "users" / self.user["id"] / "layout.json"
         layout_path.parent.mkdir(parents=True)
@@ -86,9 +89,19 @@ class PanelBackupTests(unittest.TestCase):
         for path in self.output.rglob("*"):
             self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o700 if path.is_dir() else 0o600)
 
-        # Restore only a copy to a disposable directory; no writes to snapshot/live database.
-        recovered = self.base / "recovered.sqlite3"
-        shutil.copyfile(self.output / "auth.sqlite3", recovered)
+        # Read the staged SQLite copy, never the snapshot or live database.
+        stage = self.base / "stage"
+        self.assertEqual(self.stage(stage), 4)
+        self.assertEqual({file.relative_to(stage).as_posix() for file in stage.rglob("*") if file.is_file()}, {
+            "data/auth.sqlite3", "data/content.json", f"data/users/{self.user['id']}/layout.json",
+            f"data/profiles/{self.user['id']}.json",
+        })
+        self.assertEqual((stage / "data" / layout_path.relative_to(self.data)).read_bytes(), layout_path.read_bytes())
+        self.assertEqual((stage / "data" / profile_path.relative_to(self.data)).read_bytes(), profile_path.read_bytes())
+        self.assertEqual(stat.S_IMODE(stage.stat().st_mode), 0o700)
+        for path in stage.rglob("*"):
+            self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o700 if path.is_dir() else 0o600)
+        recovered = stage / "data" / "auth.sqlite3"
         with patch.object(config, "AUTH_DB_PATH", recovered):
             self.assertEqual(auth.session_user(token), self.user)
             self.assertEqual(auth.session_logout_hint(token), "test-oidc-id-token")
@@ -153,6 +166,75 @@ class PanelBackupTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "symbolic links"):
             panel_backup.verify_backup(self.output)
 
+    def test_staging_does_not_reuse_live_backup_or_existing_paths(self):
+        self.create()
+        live_file = self.data / "sentinel"
+        live_file.write_text("live fixture")
+        for target in (self.data, self.data / "stage", Path("/" + str(self.data)) / "stage",
+                       self.output, self.output / "stage"):
+            with self.subTest(target=target), self.assertRaises(ValueError):
+                self.stage(target)
+        for source in (self.data, self.data / "backup"):
+            with self.subTest(source=source), self.assertRaisesRegex(ValueError, "live data"):
+                self.stage(directory=source)
+        stage = self.base / "stage"
+        stage.mkdir()
+        existing = stage / "sentinel"
+        existing.write_text("existing fixture")
+        with self.assertRaises(FileExistsError):
+            self.stage(stage)
+        self.assertEqual(existing.read_text(), "existing fixture")
+        self.assertEqual(live_file.read_text(), "live fixture")
+        self.assertFalse((self.data / "stage").exists())
+        self.assertFalse((self.output / "stage").exists())
+        self.assertEqual(panel_backup.verify_backup(self.output), 2)
+
+    def test_staging_rejects_symlinked_sources_and_destinations(self):
+        cases = self.data / "users" / self.user["id"]
+        cases.mkdir(parents=True)
+        (cases / "layout.json").write_text("{}")
+        outside = self.base / "outside"
+        outside.mkdir()
+        self.create()
+        stage = self.base / "stage"
+        stage.symlink_to(outside, target_is_directory=True)
+        with self.assertRaises(FileExistsError):
+            self.stage(stage)
+        with self.assertRaises(OSError):
+            self.stage(stage / "child")
+        link = self.base / "source-link"
+        link.symlink_to(self.output, target_is_directory=True)
+        with self.assertRaises(OSError):
+            self.stage(self.base / "unused", directory=link)
+        nested = self.output / "users" / self.user["id"]
+        (nested / "layout.json").unlink()
+        nested.rmdir()
+        nested.symlink_to(cases, target_is_directory=True)
+        with self.assertRaisesRegex(ValueError, "non-regular entries"):
+            self.stage(self.base / "unused")
+        self.assertEqual(list(outside.iterdir()), [])
+        self.assertFalse((self.base / "unused").exists())
+
+    def test_staging_verifies_omitted_environment_and_cleans_partial_outputs(self):
+        self.create()
+        env = self.output / "panel.env"
+        preserved = env.read_bytes()
+        env.write_bytes(b"x" * len(preserved))
+        with self.assertRaisesRegex(ValueError, "checksum"):
+            self.stage()
+        self.assertFalse((self.base / "stage").exists())
+        env.write_bytes(preserved)
+        # Matching the inventory checksum is not enough if the SQLite file is invalid.
+        staged_db = self.output / "auth.sqlite3"
+        staged_db.write_bytes(b"synthetic placeholder is not a database")
+        manifest_path = self.output / "manifest.json"
+        manifest = json.loads(manifest_path.read_bytes())
+        manifest["files"]["auth.sqlite3"] = panel_backup._fingerprint(staged_db)
+        manifest_path.write_text(json.dumps(manifest))
+        with self.assertRaises(sqlite3.Error):
+            self.stage(include_env=True)
+        self.assertFalse((self.base / "stage").exists())
+
     def test_cli_reports_verification_without_printing_secrets(self):
         cli = [sys.executable, str(Path(panel_backup.__file__).resolve())]
         args = ["create", "--db", str(self.db), "--data-dir", str(self.data), "--env-file", str(self.env),
@@ -162,3 +244,20 @@ class PanelBackupTests(unittest.TestCase):
         self.assertNotIn(self.credential_key, result.stdout + result.stderr)
         result = subprocess.run(cli + ["verify", str(self.output)], check=True, text=True, capture_output=True)
         self.assertIn("Backup verified", result.stdout)
+        stage = self.base / "cli-stage"
+        args = ["stage", str(self.output), "--output", str(stage), "--live-data-dir", str(self.data)]
+        result = subprocess.run(cli + args, check=True, text=True, capture_output=True)
+        self.assertIn("Recovery copy staged: 1 files", result.stdout)
+        self.assertNotIn(self.credential_key, result.stdout + result.stderr)
+        self.assertFalse((stage / "panel.env").exists())
+        second = self.base / "cli-stage-with-env"
+        args = ["stage", str(self.output), "--output", str(second), "--live-data-dir", str(self.data), "--include-env"]
+        result = subprocess.run(cli + args, check=True, text=True, capture_output=True)
+        self.assertIn("Recovery copy staged: 2 files", result.stdout)
+        self.assertNotIn(self.credential_key, result.stdout + result.stderr)
+        self.assertEqual((second / "panel.env").read_bytes(), self.env.read_bytes())
+        self.assertEqual(stat.S_IMODE((second / "panel.env").stat().st_mode), 0o600)
+        result = subprocess.run(cli + args, check=False, text=True, capture_output=True)
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("already exists", result.stderr)
+        self.assertNotIn(self.credential_key, result.stdout + result.stderr)

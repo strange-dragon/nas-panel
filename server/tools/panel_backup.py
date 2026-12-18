@@ -1,8 +1,8 @@
-"""Create or verify a private NAS Panel backup directory; does not restore live data."""
+"""Create, verify, or stage a private NAS Panel backup without restoring live data."""
 from __future__ import annotations
 
 import argparse
-from contextlib import closing
+from contextlib import ExitStack, closing, contextmanager
 from datetime import datetime, timezone
 import hashlib
 import json
@@ -50,8 +50,8 @@ def _copy_private(source: Path, output: Path, name: str) -> None:
             shutil.copyfileobj(src, dst, BLOCK_SIZE)
 
 
-def _open_regular(path: Path):
-    fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK | getattr(os, "O_NOFOLLOW", 0))
+def _open_regular(path: Path | str, *, dir_fd: int | None = None):
+    fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK | getattr(os, "O_NOFOLLOW", 0), dir_fd=dir_fd)
     try:
         if not stat.S_ISREG(os.fstat(fd).st_mode):
             raise ValueError("Expected a regular file")
@@ -117,12 +117,8 @@ def _verify_sqlite(path: Path) -> None:
             raise ValueError("SQLite file is not an initialized NAS Panel database")
 
 
-def verify_backup(directory: Path) -> int:
-    _directory(directory)
-    directory = directory.resolve()
-    manifest = directory / MANIFEST
-    with _open_regular(manifest) as file:
-        content = file.read(MAX_MANIFEST_BYTES + 1)
+def _read_manifest(file) -> dict:
+    content = file.read(MAX_MANIFEST_BYTES + 1)
     if len(content) > MAX_MANIFEST_BYTES:
         raise ValueError("Backup manifest exceeds its size limit")
     doc = json.loads(content)
@@ -134,8 +130,18 @@ def verify_backup(directory: Path) -> int:
     for name, record in files.items():
         if name not in (DB, ENV, "content.json") and not ACCOUNT_FILE.fullmatch(name):
             raise ValueError("Backup manifest contains an unexpected path")
-        if not isinstance(record, dict) or set(record) != {"bytes", "sha256"} or type(record["bytes"]) is not int:
+        if (not isinstance(record, dict) or set(record) != {"bytes", "sha256"}
+                or type(record["bytes"]) is not int or record["bytes"] < 0
+                or not isinstance(record["sha256"], str) or not re.fullmatch(r"[0-9a-f]{64}", record["sha256"])):
             raise ValueError("Backup manifest contains an invalid file record")
+    return files
+
+
+def verify_backup(directory: Path) -> int:
+    _directory(directory)
+    directory = directory.resolve()
+    with _open_regular(directory / MANIFEST) as file:
+        files = _read_manifest(file)
 
     actual = set()
     # No following symlinked directories or verifying files not inventoried by the manifest.
@@ -192,6 +198,119 @@ def create_backup(*, db: Path, data_dir: Path, env_file: Path, output: Path) -> 
         raise
 
 
+@contextmanager
+def _directory_at(parent_fd: int, parts: tuple[str, ...], *, create: bool = False):
+    # Anchor every component: no symlink may redirect a source or destination path.
+    with ExitStack() as stack:
+        for part in parts:
+            if create:
+                try:
+                    os.mkdir(part, mode=0o700, dir_fd=parent_fd)
+                except FileExistsError:
+                    pass
+            parent_fd = os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=parent_fd)
+            stack.callback(os.close, parent_fd)
+        yield parent_fd
+
+
+@contextmanager
+def _absolute_directory(path: Path):
+    root, *parts = path.parts
+    fd = os.open(root, os.O_RDONLY | os.O_DIRECTORY)
+    with ExitStack() as stack:
+        stack.callback(os.close, fd)
+        with _directory_at(fd, tuple(parts)) as target:
+            yield target
+
+
+def _stage_path(path: Path) -> Path:
+    if ".." in path.parts:
+        raise ValueError("Use real directory paths without '..' or symbolic links")
+    return Path("/", *path.absolute().parts[1:])
+
+
+def _overlaps(left: Path, right: Path) -> bool:
+    return left.is_relative_to(right) or right.is_relative_to(left)
+
+
+def _check_source_inventory(root_fd: int, names: set[str]) -> None:
+    remaining = names | {MANIFEST}
+    directories = {parent.as_posix() for name in names for parent in Path(name).parents if parent.parts}
+
+    def check(fd: int, prefix: str = "") -> None:
+        with os.scandir(fd) as entries:
+            for entry in entries:
+                name = prefix + entry.name
+                if name in directories and entry.is_dir(follow_symlinks=False):
+                    with _directory_at(fd, (entry.name,)) as child:
+                        check(child, name + "/")
+                elif name in remaining and entry.is_file(follow_symlinks=False):
+                    remaining.remove(name)
+                else:
+                    raise ValueError("Backup contains unlisted paths or non-regular entries")
+
+    check(root_fd)
+    if remaining:
+        raise ValueError("Backup files do not match the manifest")
+
+
+def _check_bytes(source, destination, expected: dict) -> None:
+    size, digest = 0, hashlib.sha256()
+    while block := source.read(BLOCK_SIZE):
+        size += len(block)
+        if size > expected["bytes"]:
+            raise ValueError("Backup checksum or file size does not match the manifest")
+        digest.update(block)
+        if destination is not None:
+            destination.write(block)
+    if size != expected["bytes"] or digest.hexdigest() != expected["sha256"]:
+        raise ValueError("Backup checksum or file size does not match the manifest")
+
+
+def _stage_member(bundle_fd: int, output_fd: int | None, name: str, expected: dict) -> None:
+    *dirs, file = Path(name).parts
+    with _directory_at(bundle_fd, tuple(dirs)) as source_fd, _open_regular(file, dir_fd=source_fd) as source:
+        if output_fd is None:
+            _check_bytes(source, None, expected)
+            return
+        with _directory_at(output_fd, tuple(dirs), create=True) as target:
+            fd = os.open(file, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=target)
+            with os.fdopen(fd, "wb") as destination:
+                _check_bytes(source, destination, expected)
+
+
+def stage_backup(*, directory: Path, output: Path, live_data_dir: Path, include_env: bool = False) -> int:
+    """Verify a backup and stage a separate, disposable copy; never activate it."""
+    directory, output = _stage_path(directory), _stage_path(output)
+    # The supplied live path is a guard only; none of its files are opened.
+    live_paths = {live_data_dir.resolve(),
+                  (Path(__file__).resolve().parents[1] / "data").resolve()}
+    if any(_overlaps(candidate, live) for candidate in (directory, output) for live in live_paths):
+        raise ValueError("Backup and staging directories must be outside Panel's live data directory")
+    if _overlaps(directory, output):
+        raise ValueError("Staging cannot use or contain the backup directory")
+    with _absolute_directory(output.parent) as parent_fd, _absolute_directory(directory) as bundle_fd:
+        parent = os.fstat(parent_fd)
+        if parent.st_uid != os.geteuid() or parent.st_mode & (stat.S_IWGRP | stat.S_IWOTH):
+            raise ValueError("Staging parent must be owned by the current user and not writable by others")
+        with _open_regular(MANIFEST, dir_fd=bundle_fd) as file:
+            files = _read_manifest(file)
+        _check_source_inventory(bundle_fd, set(files))
+
+        os.mkdir(output.name, mode=0o700, dir_fd=parent_fd)  # Atomic; even an empty or linked target is rejected.
+        try:
+            with _directory_at(parent_fd, (output.name,)) as stage:
+                with _directory_at(stage, ("data",), create=True) as data:
+                    for name, expected in files.items():
+                        destination = (stage if include_env else None) if name == ENV else data
+                        _stage_member(bundle_fd, destination, name, expected)
+                _verify_sqlite(output / "data" / DB)
+            return len(files) - (0 if include_env else 1)
+        except BaseException:
+            shutil.rmtree(output.name, dir_fd=parent_fd)
+            raise
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
@@ -202,13 +321,34 @@ def main() -> int:
     create.add_argument("--output", type=Path, required=True, help="New directory under a trusted existing parent")
     verify = commands.add_parser("verify", help="Check the file list, SHA-256 hashes, and SQLite integrity")
     verify.add_argument("directory", type=Path)
+    stage = commands.add_parser("stage", help="Verify a backup and write a private, offline recovery copy")
+    stage.add_argument("directory", type=Path, help="Existing backup directory")
+    stage.add_argument("--output", type=Path, required=True, help="New directory under a trusted existing parent")
+    stage.add_argument("--live-data-dir", type=Path, required=True, help="Actual live data directory to exclude")
+    stage.add_argument("--include-env", action="store_true", help="Also copy the sensitive panel.env; never load it")
     args = parser.parse_args()
     try:
         if args.command == "create":
             count = create_backup(db=args.db, data_dir=args.data_dir, env_file=args.env_file, output=args.output)
+        elif args.command == "stage":
+            count = stage_backup(directory=args.directory, output=args.output, live_data_dir=args.live_data_dir,
+                                 include_env=args.include_env)
+            print(f"Recovery copy staged: {count} files; SQLite integrity OK. No live data changed.")
+            return 0
         else:
             count = verify_backup(args.directory)
     except (OSError, ValueError, sqlite3.Error) as error:
+        if args.command == "stage":
+            if isinstance(error, FileExistsError):
+                detail = "output directory already exists"
+            elif isinstance(error, OSError):
+                detail = "could not access the directories or files without following symbolic links"
+            elif isinstance(error, sqlite3.Error):
+                detail = "could not verify the staged SQLite database"
+            else:
+                detail = str(error)
+            print(f"Recovery staging failed: {detail}", file=sys.stderr)
+            return 1
         print(f"Backup failed: {error}", file=sys.stderr)
         return 1
     print(f"Backup verified: {count} files; SQLite integrity OK.")
