@@ -57,6 +57,7 @@ fi
 printf '%s' "$CLIENT_SECRET_HASH" > "$TMP_DIR/config/secrets/nas_panel_client_secret.hash"
 chmod 600 "$TMP_DIR/config/secrets/nas_panel_client_secret.hash"
 PANEL_SESSION_SECRET="$(openssl rand -hex 32)"
+SERVICE_ENCRYPTION_KEY="$(openssl rand -hex 32)"
 
 cat > "$TMP_DIR/panel-oidc.env" <<EOF
 # Merge into server/.env. Keep this file private (mode 600).
@@ -73,6 +74,7 @@ OIDC_ADMIN_GROUPS=nas-admins
 OIDC_TOKEN_AUTH_METHOD=client_secret_basic
 OIDC_ALLOWED_ALGORITHMS=RS256
 SESSION_SECRET=$PANEL_SESSION_SECRET
+SERVICE_ENCRYPTION_KEY=$SERVICE_ENCRYPTION_KEY
 SESSION_TTL_SECONDS=43200
 SESSION_COOKIE_SECURE=auto
 OIDC_ALLOW_INSECURE_HTTP=0

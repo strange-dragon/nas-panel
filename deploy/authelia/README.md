@@ -23,11 +23,11 @@
 - OIDC HMAC Secret、SQLite 加密密钥、Reset Password JWT Secret；
 - 3072-bit RSA OIDC 签名私钥；
 - 一组 OIDC Client Secret：Authelia 保存 PBKDF2 摘要，Panel 保存对应原始值；
-- NAS Panel 自己的 SESSION_SECRET。
+- NAS Panel 自己的 SESSION_SECRET；用于加密服务实例凭据的 `SERVICE_ENCRYPTION_KEY`。
 
 脚本仅运行一次性 Authelia CLI 容器生成 PBKDF2 摘要，不启动 Authelia 服务。若已经存在 `config/` 或 `panel-oidc.env`，脚本拒绝覆盖。不要提交这些生成文件。
 
-将 `panel-oidc.env` 合并到 `server/.env`，不要覆盖其他采集服务设置。Client Secret 在 Authelia 与 NAS Panel 两侧必须来自同一次生成。
+将 `panel-oidc.env` 合并到 `server/.env`，不要覆盖其他采集服务设置。文件同时包含 `SERVICE_ENCRYPTION_KEY`，用于 NAS Panel 服务实例凭据的服务端加密；丢失该密钥将无法解密已保存的服务凭据。Client Secret 在 Authelia 与 NAS Panel 两侧必须来自同一次生成。
 
 ## 2. 添加用户
 

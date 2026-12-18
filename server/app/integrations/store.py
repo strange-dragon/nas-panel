@@ -116,10 +116,22 @@ def _safe_settings(settings: Any) -> dict[str, Any]:
     if not isinstance(settings, dict) or len(settings) > 80:
         raise ValueError("settings 必须是最多 80 项的 JSON 对象")
     forbidden = ("password", "secret", "token", "cookie", "credential", "api_key", "apikey")
-    for key in settings:
-        if not isinstance(key, str) or any(term in key.lower() for term in forbidden):
-            raise ValueError("敏感信息必须放在 credentials 字段，不能写入 settings")
-    raw = json.dumps(settings, ensure_ascii=False, separators=(",", ":"))
+
+    def inspect(value: Any) -> None:
+        if isinstance(value, dict):
+            for key, nested in value.items():
+                if not isinstance(key, str) or any(term in key.lower() for term in forbidden):
+                    raise ValueError("敏感信息必须放在 credentials 字段，不能写入 settings")
+                inspect(nested)
+        elif isinstance(value, list):
+            for nested in value:
+                inspect(nested)
+
+    inspect(settings)
+    try:
+        raw = json.dumps(settings, ensure_ascii=False, separators=(",", ":"), allow_nan=False)
+    except (TypeError, ValueError):
+        raise ValueError("settings 必须是有效的 JSON 数据") from None
     if len(raw.encode("utf-8")) > 32768:
         raise ValueError("settings 总长度超限")
     return settings

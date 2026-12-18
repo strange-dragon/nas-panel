@@ -10,7 +10,6 @@ from urllib.parse import urlsplit, urlunsplit
 
 import httpx
 
-from .registry import get_manifest
 
 _BLOCKED_HOSTS = {
     "localhost",

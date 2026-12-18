@@ -80,12 +80,35 @@ class ServiceStoreTests(unittest.TestCase):
                 }, "admin-1")
 
     def test_unknown_adapter_and_no_groups_visibility_validation(self):
+        with self.assertRaisesRegex(ValueError, "未知的 integration adapter"):
+            store.create_service({
+                "name": "Unknown",
+                "base_url": "https://unknown.example.com",
+                "adapter_id": "not-installed",
+            }, "admin-1")
         with self.assertRaises(ValueError):
             store.create_service({
                 "name": "No Group",
                 "base_url": "https://nogroup.example.com",
                 "visibility": "groups",
             }, "admin-1")
+
+    def test_nested_secret_fields_are_rejected_in_settings(self):
+        with self.assertRaisesRegex(ValueError, "敏感信息"):
+            store.create_service({
+                "name": "Nested Secret",
+                "base_url": "https://nested.example.com",
+                "settings": {"display": {"api_token": "not-safe"}},
+            }, "admin-1")
+
+    def test_update_without_credentials_keeps_existing_encrypted_credentials(self):
+        service = store.create_service({
+            "name": "Credential Keep",
+            "base_url": "https://keep.example.com",
+            "credentials": {"api_key": "still-private"},
+        }, "admin-1")
+        store.update_service(service["id"], {"name": "Credential Keep 2"}, "admin-1")
+        self.assertEqual(store.load_credentials(service["id"]), {"api_key": "still-private"})
 
 
 class DetectorSafetyTests(unittest.TestCase):
