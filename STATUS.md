@@ -131,4 +131,5 @@
 - [x] README 与部署文档统一 Authelia latest 浮动标签策略。
 - [x] 成员/组共享服务强制设置 public_url；普通成员 API 不回传内部 URL/组名。
 - [x] 修复 Docker Socket Collector 的 HTTP Client 生命周期，保证容器详情查询仍在客户端开启期间执行。
-- [ ] Caddy 路由与 Authelia Client 配置生成/应用、真实环境验收仍未完成。
+- [x] Caddyfile、Authelia access_control 与 OIDC Client 配置预览 API/UI；明确静态配置人工合并，不依赖 Provider 管理 API。
+- [ ] Caddy 配置自动校验/应用与失败回滚、Authelia Client Secret Hash 自动生成/持久化、真实环境验收仍未完成。
