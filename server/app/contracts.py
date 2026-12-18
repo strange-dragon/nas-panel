@@ -12,12 +12,16 @@ from starlette.requests import ClientDisconnect
 
 
 class RequestBodyError(ValueError):
-    def __init__(self, code: str, status: int = 400):
+    def __init__(self, code: str, status: int = 400, *, message: str | None = None):
         super().__init__(code)
         self.status = status
+        self.message = message
 
     def response(self) -> JSONResponse:
-        return JSONResponse({"error": str(self)}, status_code=self.status)
+        body = {"error": str(self)}
+        if self.message:
+            body["message"] = self.message
+        return JSONResponse(body, status_code=self.status)
 
 
 async def json_object(request: Request, *, limit: int, invalid_shape: str) -> dict[str, Any]:

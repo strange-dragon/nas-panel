@@ -1,0 +1,165 @@
+"""Service registry and discovery routes. Credentials and media remain separate."""
+from __future__ import annotations
+
+import asyncio
+from typing import Any
+
+from fastapi import APIRouter, Request
+from fastapi.responses import JSONResponse
+from pydantic import ValidationError
+
+from . import auth
+from .contracts import RequestBodyError, json_object
+from .collectors.docker import discover_web_services as dockc_discover_web_services
+from .integrations import detector as service_detector
+from .integrations import registry as integration_registry
+from .integrations import runtime as integration_runtime
+from .integrations import store as service_store
+from .service_contracts import FavoriteInput, ServiceConfigInput, ServiceCreateInput, ServiceDiscoveryInput, ServicePatchInput
+
+router = APIRouter()
+
+
+async def service_payload(request: Request, model: type[ServiceConfigInput]) -> dict[str, Any]:
+    raw = await json_object(request, limit=64 * 1024, invalid_shape="json_object_required")
+    if "credentials" in raw:
+        raise RequestBodyError("invalid_service", message="服务账号凭据必须通过独立的 credentials API 保存")
+    try:
+        return model.model_validate(raw).model_dump(exclude_unset=True)
+    except ValidationError:
+        # Pydantic's standard detail can contain rejected input; don't echo it.
+        raise RequestBodyError("invalid_service", message="服务配置的字段类型或长度无效") from None
+
+
+def is_admin(user: dict) -> bool:
+    return user.get("role") == "admin"
+
+
+@router.get("/api/integrations")
+async def list_integrations(request: Request):
+    return JSONResponse({"integrations": integration_registry.list_manifests()})
+
+
+@router.post("/api/services/discover")
+async def discover_service(request: Request):
+    if not is_admin(request.state.user):
+        return JSONResponse({"error": "admin_required"}, status_code=403)
+    try:
+        raw = await json_object(request, limit=4096, invalid_shape="url_required")
+    except RequestBodyError as exc:
+        return exc.response()
+    try:
+        data = ServiceDiscoveryInput.model_validate(raw)
+    except ValidationError:
+        if not isinstance(raw.get("url"), str):
+            return JSONResponse({"error": "url_required"}, status_code=400)
+        return JSONResponse({"error": "unsafe_or_invalid_service_url", "message": "服务地址或适配器格式无效"}, status_code=400)
+    try:
+        result = await service_detector.probe_service(data.url, data.adapter_id)
+    except ValueError as exc:
+        return JSONResponse({"error": "unsafe_or_invalid_service_url", "message": str(exc)}, status_code=400)
+    return JSONResponse(result)
+
+
+@router.get("/api/services/discover/docker")
+async def discover_docker_services(request: Request):
+    """Admin-only, opt-in Docker label discovery. This endpoint never auto-registers services."""
+    if not is_admin(request.state.user):
+        return JSONResponse({"error": "admin_required"}, status_code=403)
+    result = await asyncio.to_thread(dockc_discover_web_services)
+    return JSONResponse(result)
+
+
+@router.get("/api/services")
+async def list_services(request: Request):
+    return JSONResponse({"services": service_store.list_services(request.state.user)})
+
+
+@router.post("/api/services")
+async def create_service(request: Request):
+    user = request.state.user
+    if not is_admin(user):
+        return JSONResponse({"error": "admin_required"}, status_code=403)
+    try:
+        data = await service_payload(request, ServiceCreateInput)
+    except RequestBodyError as exc:
+        return exc.response()
+    adapter_id = str(data.get("adapter_id") or "generic-http")
+    if not integration_registry.get_manifest(adapter_id):
+        return JSONResponse({"error": "unknown_adapter"}, status_code=400)
+    if auth.session_user(request.cookies.get(auth.SESSION_COOKIE)) != user:
+        return JSONResponse({"error": "unauthorized"}, status_code=401)
+    if request.headers.get("X-NAS-User-ID", user["id"]) != user["id"]:
+        return JSONResponse({"error": "service_user_mismatch"}, status_code=409)
+    try:
+        service = service_store.create_service(data, user["id"])
+    except ValueError as exc:
+        return JSONResponse({"error": "invalid_service", "message": str(exc)}, status_code=400)
+    return JSONResponse({"ok": True, "service": service}, status_code=201)
+
+
+@router.get("/api/services/{service_id}")
+async def get_service(service_id: str, request: Request):
+    service = service_store.get_service_for_user(service_id, request.state.user)
+    if not service:
+        return JSONResponse({"error": "service_not_found"}, status_code=404)
+    return JSONResponse({"service": service})
+
+
+@router.put("/api/services/{service_id}/favorite")
+async def put_service_favorite(service_id: str, request: Request):
+    user = request.state.user
+    if request.headers.get("X-NAS-User-ID") != user["id"]:
+        return JSONResponse({"error": "favorite_user_mismatch"}, status_code=409)
+    try:
+        raw = await json_object(request, limit=1024, invalid_shape="favorite_boolean_required")
+        data = FavoriteInput.model_validate(raw)
+    except RequestBodyError as exc:
+        return exc.response()
+    except ValidationError:
+        return JSONResponse({"error": "favorite_boolean_required"}, status_code=400)
+    if auth.session_user(request.cookies.get(auth.SESSION_COOKIE)) != user:
+        return JSONResponse({"error": "unauthorized"}, status_code=401)
+    if not service_store.set_favorite(service_id, user, data.favorite):
+        return JSONResponse({"error": "service_not_found"}, status_code=404)
+    return JSONResponse({"ok": True, "favorite": data.favorite})
+
+
+@router.patch("/api/services/{service_id}")
+async def patch_service(service_id: str, request: Request):
+    user = request.state.user
+    if not is_admin(user):
+        return JSONResponse({"error": "admin_required"}, status_code=403)
+    try:
+        data = await service_payload(request, ServicePatchInput)
+    except RequestBodyError as exc:
+        return exc.response()
+    if "adapter_id" in data and not integration_registry.get_manifest(str(data["adapter_id"])):
+        return JSONResponse({"error": "unknown_adapter"}, status_code=400)
+    if request.headers.get("X-NAS-User-ID", user["id"]) != user["id"]:
+        return JSONResponse({"error": "service_user_mismatch"}, status_code=409)
+    if auth.session_user(request.cookies.get(auth.SESSION_COOKIE)) != user:
+        return JSONResponse({"error": "unauthorized"}, status_code=401)
+    try:
+        service = service_store.update_service(service_id, data, user["id"])
+    except service_store.CredentialResetRequired as exc:
+        return JSONResponse({"error": "credential_reset_required", "message": str(exc)}, status_code=409)
+    except service_store.ServiceChanged as exc:
+        return JSONResponse({"error": "service_changed", "message": str(exc)}, status_code=409)
+    except ValueError as exc:
+        return JSONResponse({"error": "invalid_service", "message": str(exc)}, status_code=400)
+    if not service:
+        return JSONResponse({"error": "service_not_found"}, status_code=404)
+    integration_runtime.clear_service_cache(service_id)
+    return JSONResponse({"ok": True, "service": service})
+
+
+@router.delete("/api/services/{service_id}")
+async def remove_service(service_id: str, request: Request):
+    user = request.state.user
+    if not is_admin(user):
+        return JSONResponse({"error": "admin_required"}, status_code=403)
+    if not service_store.delete_service(service_id, user["id"]):
+        return JSONResponse({"error": "service_not_found"}, status_code=404)
+    integration_runtime.clear_service_cache(service_id)
+    return JSONResponse({"ok": True})

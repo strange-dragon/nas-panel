@@ -3,6 +3,8 @@ import { Icon } from './primitives';
 import { categoryLabels, filterServices } from './service-view';
 import { credentialProblem, routeModes, verificationLabel, type SetupVerification } from './service-setup-state';
 import type { PanelUser } from './auth';
+import { discoverHttpService, discoverLocalDocker, listRegisteredServices, saveRegisteredService } from './service-api';
+import type { DiscoveryResult, DockerCandidate, ServiceRecord, ServiceUpdate } from './service-api';
 
 type Integration = {
   id: string; name: string; category: string; description: string;
@@ -13,17 +15,10 @@ type Integration = {
   auth: { modes: string[]; sso_guaranteed: boolean };
   credential_fields: { key: string; label: string; secret: boolean }[];
 };
-type ServiceRecord = {
-  id: string; revision: number; favorite?: boolean; name: string; icon: string; adapter_id: string; url: string; base_url: string;
-  public_url: string | null; visibility: 'admin' | 'members' | 'groups';
-  allowed_groups: string[]; credential_mode: 'per-user' | 'shared'; credentials_configured: boolean;
-  health: { state: 'healthy' | 'unhealthy' | 'unknown' | 'auth_required' | 'redirect'; status_code: number | null; checked_at: number | null; error: string | null };
-  settings?: Record<string, any>;
-};
 type ServiceForm = {
   name: string; base_url: string; public_url: string; adapter_id: string;
   visibility: 'admin' | 'members' | 'groups'; allowed_groups: string; authelia_groups: string;
-  library_subdir: string; credential_mode: 'per-user' | 'shared'; settings: Record<string, any>;
+  library_subdir: string; credential_mode: 'per-user' | 'shared'; settings: Record<string, unknown>;
 };
 const emptyForm: ServiceForm = {
   name: '', base_url: '', public_url: '', adapter_id: 'generic-http',
@@ -283,9 +278,9 @@ export const ServiceCenter = ({ user }: { user: PanelUser }) => {
   const [editingRecord, setEditingRecord] = useState<ServiceRecord | null>(null);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [form, setForm] = useState<ServiceForm>(emptyForm);
-  const [discovery, setDiscovery] = useState<any>(null);
+  const [discovery, setDiscovery] = useState<(DiscoveryResult & { requestedUrl: string }) | null>(null);
   const [discovering, setDiscovering] = useState(false);
-  const [dockerCandidates, setDockerCandidates] = useState<any[]>([]);
+  const [dockerCandidates, setDockerCandidates] = useState<DockerCandidate[]>([]);
   const [discoveringDocker, setDiscoveringDocker] = useState(false);
   const [credentialService, setCredentialService] = useState<ServiceRecord | null>(null);
   const [credentialValues, setCredentialValues] = useState<Record<string, string>>({});
@@ -304,11 +299,11 @@ export const ServiceCenter = ({ user }: { user: PanelUser }) => {
     setError('');
     try {
       const [serviceResult, integrationResult] = await Promise.all([
-        api<{ services: ServiceRecord[] }>('/api/services'),
+        listRegisteredServices(),
         api<{ integrations: Integration[] }>('/api/integrations'),
       ]);
       if (version !== loadVersion.current) return;
-      setServices(serviceResult.services || []);
+      setServices(serviceResult);
       setIntegrations(integrationResult.integrations || []);
     } catch (e) {
       if (version === loadVersion.current) setError(e instanceof Error ? e.message : '读取服务列表失败');
@@ -349,11 +344,11 @@ export const ServiceCenter = ({ user }: { user: PanelUser }) => {
     setStep(0); setFormError(''); setDockerCandidates([]);
     setEditingRecord(service); setEditingId(service.id);
     setForm({
-      name: service.name, base_url: service.base_url, public_url: service.public_url || '',
+      name: service.name, base_url: service.base_url || '', public_url: service.public_url || '',
       adapter_id: service.adapter_id, visibility: service.visibility,
       allowed_groups: (service.allowed_groups || []).join(', '),
-      authelia_groups: (service.settings?.authelia_groups || []).join(', '),
-      library_subdir: service.settings?.library_subdir || '.',
+      authelia_groups: Array.isArray(service.settings?.authelia_groups) ? service.settings.authelia_groups.join(', ') : '',
+      library_subdir: typeof service.settings?.library_subdir === 'string' ? service.settings.library_subdir : '.',
       credential_mode: service.credential_mode || 'per-user', settings: service.settings || {},
     });
     setDiscovery(null); setFormOpen(true);
@@ -361,9 +356,7 @@ export const ServiceCenter = ({ user }: { user: PanelUser }) => {
   const discover = async () => {
     setDiscovering(true); setDiscovery(null); setError('');
     try {
-      const result = await api<any>('/api/services/discover', {
-        method: 'POST', body: JSON.stringify({ url: form.base_url, adapter_id: form.adapter_id }),
-      });
+      const result = await discoverHttpService(form.base_url, form.adapter_id);
       setDiscovery({ ...result, requestedUrl: form.base_url });
     } catch (e) {
       setError(e instanceof Error ? e.message : '探测服务失败');
@@ -374,7 +367,7 @@ export const ServiceCenter = ({ user }: { user: PanelUser }) => {
   const discoverDocker = async () => {
     setDiscoveringDocker(true); setDockerCandidates([]); setError('');
     try {
-      const result = await api<{ available: boolean; services: any[]; message?: string }>('/api/services/discover/docker');
+      const result = await discoverLocalDocker();
       setDockerCandidates(result.services || []);
       if (!result.available) setError(result.message || 'Docker 自动发现不可用');
     } catch (e) {
@@ -417,7 +410,7 @@ export const ServiceCenter = ({ user }: { user: PanelUser }) => {
     if (reset && !window.confirm('修改上游地址、适配器或账号模式将清除该服务所有用户的旧账号凭据，需要重新填写。确定继续？')) return;
     setSaving(true); setError('');
     try {
-      const payload = {
+      const payload: ServiceUpdate = {
         name: form.name.trim(), base_url: form.base_url.trim(),
         public_url: form.public_url.trim() || null, adapter_id: form.adapter_id,
         visibility: form.visibility,
@@ -430,10 +423,8 @@ export const ServiceCenter = ({ user }: { user: PanelUser }) => {
         icon: 'box', credential_mode: form.credential_mode,
         ...(editingRecord ? { revision: editingRecord.revision, confirm_credentials_reset: reset } : {}),
       };
-      const result = await api<{service: ServiceRecord}>(editingId ? '/api/services/' + encodeURIComponent(editingId) : '/api/services', {
-        method: editingId ? 'PATCH' : 'POST', headers: {'X-NAS-User-ID': user.id}, body: JSON.stringify(payload),
-      });
-      if (!editingId && result.service) setSetupService(result.service);
+      const service = await saveRegisteredService(user.id, editingId, payload);
+      if (!editingId) setSetupService(service);
       setFormOpen(false); setEditingId(null); await load();
     } catch (e) {
       setFormError(e instanceof Error ? e.message : '保存服务失败');
