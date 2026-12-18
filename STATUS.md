@@ -23,7 +23,7 @@
 - [x] 布局和紫微个人资料按 OIDC issuer + subject 隔离；快照缓存和紫微采集改为用户作用域
 - [x] Jellyfin / OpenSubsonic 封面 URL 不再暴露 API Key，改为服务端受保护图片代理
 - [x] 固定 PyJWT 版本并加入身份/会话/个人资料隔离单元测试
-- [x] GitHub Actions 整合验证：Python 编译、后端单元测试、前端构建、Authelia v4.39.28 Secret 模板渲染和配置校验、Compose 校验全部通过（run 50240377685）
+- [x] GitHub Actions 整合验证：Python 编译、后端单元测试、前端构建、Authelia v4.39.28 Secret 模板渲染和配置校验、Compose 校验全部通过（run 50240547319）
 - [ ] 使用实际 Authelia Provider 验证授权码登录与组映射；Authelia 当前未发布 end_session_endpoint，RP-Initiated Logout 不适用
 - [x] 通用 OIDC RP-Initiated Logout：Provider 发布 end_session_endpoint 时才启用；Authelia 当前不支持该端点
 - [x] Authelia v4.39.28 独立配置模板、Compose、Caddy 反向代理示例、Secret 初始化脚本和文件用户模板
