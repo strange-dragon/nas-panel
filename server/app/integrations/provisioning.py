@@ -69,7 +69,9 @@ def build_preview(service: dict[str, Any], auth_mode: str = "forward_auth") -> d
         raw_groups = settings.get("authelia_groups") or []
         groups = [item for item in raw_groups if isinstance(item, str)] if isinstance(raw_groups, list) else []
     access_fragment = ""
-    if groups:
+    if auth_mode == "oidc":
+        warnings.append("OIDC 原生登录只生成 MFA Client 模板；Authelia access_control 不会自动约束 OIDC Client，应用必须自行按 groups Claim 实施成员/用户组授权。")
+    elif groups:
         quoted = ", ".join(json.dumps("group:" + str(group), ensure_ascii=False) for group in groups)
         access_fragment = (
             "access_control:\n"
@@ -78,7 +80,7 @@ def build_preview(service: dict[str, Any], auth_mode: str = "forward_auth") -> d
             "      policy: two_factor\n"
             f"      subject: [{quoted}]\n"
         )
-    else:
+    elif auth_mode != "oidc":
         warnings.append("NAS Panel 的成员 ACL 尚未映射到 Authelia 用户组；请配置 settings.authelia_groups 后再应用访问规则。")
 
     oidc_fragment = ""
