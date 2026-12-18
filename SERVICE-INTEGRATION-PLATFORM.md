@@ -277,7 +277,8 @@ HTTP API 使用 HttpOnly、Secure、SameSite Cookie 会话；WebSocket 通过同
 ### Phase 3：自动认证与反向代理
 - [x] Authelia latest 浮动标签 OIDC Client 静态配置、Secret 初始化、Compose/Caddy 部署模板和 CI 配置校验。
 - [x] 生成 Authelia OIDC Client 与 access_control 配置预览；静态配置由管理员检查合并，不假设存在 Provider 管理 API。
-- [ ] 自动生成并持久化 OIDC Client Secret Hash，提供配置文件安全写入与回滚。
+- [x] 离线 CLI 生成 OIDC Client Secret Hash 与独立 0600 Secret 文件；管理员人工合并静态配置。
+- [ ] Panel API 自动化写入、Caddy 配置校验/应用与失败回滚。
 - [x] 生成 Caddyfile 服务路由片段与 Forward Auth / trusted proxy 模板。
 - [ ] Caddy 配置自动校验、应用及失败回滚。
 - [ ] 每服务独立访问策略和认证兼容性状态。
