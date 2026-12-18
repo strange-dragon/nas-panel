@@ -163,7 +163,7 @@
   - [ ] R19.c：真实 Jellyfin/OpenSubsonic/ES-DE 环境验收、音乐封面代理/实际播放控制、真实用户的 webMusic 与 Aria2 接入（R20）；真实 Firefox 和九尺寸布局验收。
 
 - [ ] **R20｜实际自有 NAS 服务适配**（只读接入已实现，待真实环境验收）  
-  Aria2 与用户自己的 webMusic/YesPlayMusic 业务接口目前未见实现；不要假定它们有 OIDC 或兼容 OpenSubsonic。先核对用户已在运行的版本、接口、授权能力及是否需要双向操作；再分别实现只读摘要、链接及可选控制，暂不安装任何新服务，不默认引入其他音乐服务器。  
+  Aria2、webMusic、Dockcg、metaX 已依据文档/源码实现受限的只读集成（见下列子项）；不假定它们具有 OIDC 或互相兼容的协议。真实运行版本、授权能力和双向控制需求仍待确认，暂不安装新服务或默认引入其他音乐服务器。  
   验收：针对用户真实版本的 mock/本地验证，以及登录/播放/下载数据权限；需真正部署/新增依赖前另行确认。
 
   - [x] R20.a：Aria2 1.37 JSON-RPC 只读任务、全局速度/计数、受限任务清单；共享实例默认管理员可见，明确授权才共享，凭据加密验证，禁用 RPC 代理生成。
@@ -430,4 +430,5 @@
 - R20.f：metaX Manifest 只定义 status，GET / 的 JSON data.app 必须等于 metaX，版本为限制长度的版本字符串或文档中的 unknown；不向客户端透传原始响应。通用探测复用根响应，不增加成功根请求次数。后台状态复用 SSRF/DNS pinning、读取限制、实例 ACL/revision，60 秒 TTL；只保存连通性与版本，不触发抓取、不复制 Jellyfin 已有业务数据、不修改两个 metaX 仓库。
 - 管理员专属：禁止 members/groups、public_url 与非空凭据，返回空浏览器入口，禁用反代生成；服务中心隐藏无关配置，显示后端可达及版本/诊断范围。无 SSO 承诺。服务的实际网络暴露仍由部署环境决定，Panel ACL 不保护外部直接连接。
 - 本地 Python 3.12 compileall、102/102 unittest 通过（FastAPI 0.141.1 / httpx 0.28.1 / PyJWT 2.13.0 / psutil 7.2.2，非全部锁定版本，既有 TLS fixture 连接重置日志无测试失败）；Node v24.24.0 typecheck、Vite 6.4.6 build、5/5 前端测试通过。新增身份/错误产品/响应白名单/根请求复用与管理员 ACL、禁止公开地址及账号、缓存复用回归。本批未新增依赖或服务；真实 NAS、插件、Firefox/多尺寸界面待验收。
-- 下一阶段：自有服务基础只读接入已覆盖本轮明确的仓库，R20 仍待真实验收；优先回到 R17.b API 契约、类型和安全回归，或尚未完成的 P0/P1 项。无需新增代理/服务。
+- GitHub Actions：[运行 50317756503](https://github.com/strange-dragon/nas-panel/actions/runs/50317756503)（提交 1330582）：backend、frontend、authelia-config 全部通过。
+- 下一阶段：自有服务基础只读接入已覆盖本轮明确的仓库，R20 仍待真实验收；优先 R05.b/R10 全局并发、限频、共享采集与缓存治理（适合 N150），随后 R17.b API 契约、类型和安全回归。无需新增代理/服务。
