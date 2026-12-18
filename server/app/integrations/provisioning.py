@@ -60,7 +60,7 @@ def build_preview(service: dict[str, Any], auth_mode: str = "forward_auth") -> d
     backend_lines = [
         f"backend {backend_name}",
         "    mode http",
-        f"    server {slug.replace('-', '_')} {urlsplit(upstream).netloc} check",
+        f"    server {slug.replace('-', '_')} {urlsplit(upstream).netloc} check" + (" ssl verify required ca-file /etc/ssl/certs/ca-certificates.crt" if urlsplit(upstream).scheme == "https" else ""),
     ]
     warnings: list[str] = [
         "此为单个服务的 HAProxy 片段；共享 frontend 中的 Lua/ForwardAuth 公共配置和 be_authelia 后端只需配置一次。"
