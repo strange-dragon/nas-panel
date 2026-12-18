@@ -135,7 +135,7 @@ def build_preview(service: dict[str, Any], auth_mode: str = "forward_auth") -> d
             "    http-request set-header X-Forwarded-Host %[req.hdr(Host)]",
             "    http-request set-var(req.questionmark) str(?) if { query -m found }",
             "    http-request set-header X-Forwarded-URI %[path]%[var(req.questionmark)]%[query]",
-        ]) + "\\n",
+        ]) + "\n",
         "haproxy_frontend": "\n".join(frontend_lines) + "\n",
         "haproxy_backend": "\n".join(backend_lines) + "\n",
         "haproxy_authelia_backend": "backend be_authelia\n    mode http\n    server authelia authelia:9091 check\n",
