@@ -7,6 +7,8 @@ import { discoverHttpService, discoverLocalDocker, listRegisteredServices, saveR
 import type { DiscoveryResult, DockerCandidate, ServiceRecord, ServiceUpdate } from './service-api';
 import { previewServiceConfig, saveServiceCredentials, verifyServiceCredentials } from './service-actions-api';
 import type { ProvisionPreview } from './service-actions-api';
+import { checkServiceHealth, getServiceSummary } from './service-runtime-api';
+import type { ServiceSummary, SummaryRow } from './service-runtime-api';
 
 type Integration = {
   id: string; name: string; category: string; description: string;
@@ -51,24 +53,24 @@ const healthTone = (value: string) => ({
 }[value] || 'border-slate-700 bg-slate-800/70 text-slate-400');
 
 
-type ManifestWidgetRendererProps = { widgets: string[]; data: any; };
+type ManifestWidgetRendererProps = { widgets: string[]; data: ServiceSummary; };
 const ManifestWidgetRenderer = ({ widgets, data }: ManifestWidgetRendererProps) => {
   const has = (name: string) => widgets.includes(name);
   const metricValues = { ...(data.server || {}), ...(data.counts || {}) };
   const metrics = Object.entries(metricValues).filter(([, value]) => ['string', 'number'].includes(typeof value));
   const rows = data.games || data.media || data.recent_albums || data.recent || data.now || [];
-  const renderCollection = (items: any[], title: string, showImages: boolean) => items.length ? (
+  const renderCollection = (items: SummaryRow[], title: string, showImages: boolean) => items.length ? (
     <section className="space-y-2">
       <h3 className="text-[11px] font-medium text-slate-400">{title}</h3>
       <div className={showImages ? "grid grid-cols-2 gap-2 sm:grid-cols-3" : "space-y-2"}>
-        {items.slice(0, 24).map((item: any, index: number) => (
+        {items.slice(0, 24).map((item, index) => (
           <article key={item.id || item.title || item.name || index}
             className={showImages ? "overflow-hidden rounded-xl border border-slate-800 bg-slate-950/50" : "flex items-center justify-between gap-3 rounded-lg border border-slate-800 px-3 py-2"}>
             {showImages && (item.image_url || item.img) && <img src={item.image_url || item.img} alt="" loading="lazy" className="aspect-[4/3] w-full object-cover bg-slate-900" />}
             <div className={showImages ? "p-2" : "min-w-0"}>
               <div className="truncate text-[12px] text-slate-200">{item.title || item.name || '—'}</div>
               <div className="mt-1 truncate text-[10px] text-slate-500">
-                {[item.system, item.artist, ({active: '活动', waiting: '等待', paused: '暂停', error: '失败', complete: '完成', removed: '移除'} as Record<string, string>)[item.status], item.playcount !== undefined ? item.playcount + ' 次游玩' : ''].filter(Boolean).join(' · ')}
+                {[item.system, item.artist, ({active: '活动', waiting: '等待', paused: '暂停', error: '失败', complete: '完成', removed: '移除'} as Record<string, string>)[item.status || ''], item.playcount !== undefined ? item.playcount + ' 次游玩' : ''].filter(Boolean).join(' · ')}
               </div>
             </div>
             {!showImages && item.progress !== undefined && <span className="shrink-0 text-[11px] tabular-nums text-accent">{item.progress}%</span>}
@@ -112,7 +114,7 @@ const ManifestWidgetRenderer = ({ widgets, data }: ManifestWidgetRendererProps) 
               <span className="truncate text-xs text-slate-200">{project.name}</span>
               <span className="shrink-0 text-[11px] tabular-nums text-slate-400">运行 {project.running}/{project.total}</span>
             </div>) : <p className="text-xs text-slate-400">未发现已创建容器的 Compose 项目。</p>}
-          {data.counts?.compose_projects > data.compose_projects.length && <p className="text-[11px] text-slate-500">显示前 {data.compose_projects.length} 项</p>}
+          {Number(data.counts?.compose_projects || 0) > data.compose_projects.length && <p className="text-[11px] text-slate-500">显示前 {data.compose_projects.length} 项</p>}
           <p className="text-[10px] text-slate-500">按本机容器 Compose 标签统计，不包含 Dockcg 未部署堆栈或远端 Agent。</p>
         </section>
       )}
@@ -159,8 +161,6 @@ function ServiceSetup({ initial, integration, user, onClose, onChanged }: {
   const modes = routeModes(service.adapter_id, integration?.auth.modes || []);
   const [mode, setMode] = useState(modes.includes('forward_auth') ? 'forward_auth' : modes[0] || '');
   const [preview, setPreview] = useState<ProvisionPreview | null>(null);
-  const endpoint = '/api/services/' + encodeURIComponent(service.id);
-  const headers = {'X-NAS-User-ID': user.id, 'X-NAS-Service-Revision': String(service.revision)};
   const run = async (action: () => Promise<void>) => {
     setBusy(true); setError('');
     try { await action(); } catch (e) { setError(e instanceof Error ? e.message : '操作失败'); }
@@ -168,8 +168,7 @@ function ServiceSetup({ initial, integration, user, onClose, onChanged }: {
   };
   const test = () => run(async () => {
     setConnection(null);
-    const result = await api<{result: {health_state: string}}> (endpoint + '/test', {method: 'POST', headers});
-    setConnection(result.result.health_state || 'unknown');
+    setConnection(await checkServiceHealth(user.id, service));
     onChanged();
   });
   const verify = () => {
@@ -285,7 +284,9 @@ export const ServiceCenter = ({ user }: { user: PanelUser }) => {
   const [credentialValues, setCredentialValues] = useState<Record<string, string>>({});
   const [credentialError, setCredentialError] = useState('');
   const [detailsService, setDetailsService] = useState<ServiceRecord | null>(null);
-  const [serviceData, setServiceData] = useState<any>(null);
+  const [serviceData, setServiceData] = useState<ServiceSummary | null>(null);
+  const detailRequest = useRef<AbortController | null>(null);
+  useEffect(() => () => detailRequest.current?.abort(), [user.id]);
   const [loadingDetails, setLoadingDetails] = useState(false);
   const [detailsError, setDetailsError] = useState('');
   const [provisionMode, setProvisionMode] = useState<'forward_auth' | 'oidc' | 'trusted_proxy' | 'local'>('forward_auth');
@@ -434,7 +435,7 @@ export const ServiceCenter = ({ user }: { user: PanelUser }) => {
   const test = async (service: ServiceRecord) => {
     setTesting(service.id); setError('');
     try {
-      await api('/api/services/' + encodeURIComponent(service.id) + '/test', { method: 'POST', headers: {'X-NAS-User-ID': user.id, 'X-NAS-Service-Revision': String(service.revision)} });
+      await checkServiceHealth(user.id, service);
       await load();
     } catch (e) {
       setError(e instanceof Error ? e.message : '检测服务失败');
@@ -442,32 +443,44 @@ export const ServiceCenter = ({ user }: { user: PanelUser }) => {
       setTesting(null);
     }
   };
+  const closeDetails = () => {
+    detailRequest.current?.abort();
+    detailRequest.current = null;
+    setDetailsService(null);
+  };
   const openDetails = async (service: ServiceRecord, refresh = false) => {
+    detailRequest.current?.abort();
+    const controller = new AbortController();
+    detailRequest.current = controller;
     setDetailsService(service);
     const modes = integrationMap.get(service.adapter_id)?.auth?.modes || [];
     setProvisionMode((modes.includes('forward_auth') ? 'forward_auth' : (modes.find(m => m !== 'none') || 'local')) as typeof provisionMode);
     setServiceData(null);
     setProvisionPreview(null);
+    setProvisionLoading(false);
     setDetailsError('');
     setLoadingDetails(true);
     try {
-      const result = await api<{ data: any }>(
-        '/api/services/' + encodeURIComponent(service.id) + '/data' + (refresh ? '?refresh=1' : ''),
-      );
-      setServiceData(result.data);
+      const result = await getServiceSummary(service.id, refresh, controller.signal);
+      if (!controller.signal.aborted) setServiceData(result);
     } catch (e) {
-      setDetailsError(e instanceof Error ? e.message : '读取服务数据失败');
+      if (!controller.signal.aborted) setDetailsError(e instanceof Error ? e.message : '读取服务数据失败');
     } finally {
-      setLoadingDetails(false);
+      if (!controller.signal.aborted) setLoadingDetails(false);
     }
   };
   const previewProvisioning = async (service: ServiceRecord) => {
+    const signal = detailRequest.current?.signal;
+    if (!signal || signal.aborted) return;
     setProvisionLoading(true); setProvisionPreview(null); setError('');
     try {
-      setProvisionPreview(await previewServiceConfig(user.id, service, provisionMode));
+      const preview = await previewServiceConfig(user.id, service, provisionMode, signal);
+      if (!signal.aborted) setProvisionPreview(preview);
     } catch (e) {
-      setError(e instanceof Error ? e.message : '生成代理配置失败');
-    } finally { setProvisionLoading(false); }
+      if (!signal.aborted) setError(e instanceof Error ? e.message : '生成代理配置失败');
+    } finally {
+      if (!signal.aborted) setProvisionLoading(false);
+    }
   };
   const openCredentials = (service: ServiceRecord) => {
     setCredentialService(service);
@@ -650,7 +663,7 @@ export const ServiceCenter = ({ user }: { user: PanelUser }) => {
 
       {detailsService && (
         <div className="fixed inset-0 z-[55] flex items-end justify-center bg-black/70 p-0 backdrop-blur-sm sm:items-center sm:p-4"
-          onMouseDown={(event) => { if (event.target === event.currentTarget) setDetailsService(null); }}>
+          onMouseDown={(event) => { if (event.target === event.currentTarget) closeDetails(); }}>
           <section role="dialog" aria-modal="true" aria-label="服务数据摘要"
             className="flex max-h-[88vh] w-full max-w-2xl flex-col overflow-hidden rounded-t-2xl border border-slate-700 bg-slate-900 shadow-2xl sm:rounded-2xl">
             <header className="flex items-center gap-2 border-b border-slate-800 px-5 py-4">
@@ -660,7 +673,7 @@ export const ServiceCenter = ({ user }: { user: PanelUser }) => {
                 title="刷新数据" className="focus-ring ml-auto grid h-7 w-7 place-items-center rounded-lg text-slate-500 hover:bg-slate-800 hover:text-slate-200 disabled:opacity-40">
                 <Icon name="refresh-cw" className={'h-4 w-4 ' + (loadingDetails ? 'animate-spin' : '')} />
               </button>
-              <button type="button" onClick={() => setDetailsService(null)} aria-label="关闭"
+              <button type="button" onClick={closeDetails} aria-label="关闭"
                 className="focus-ring grid h-7 w-7 place-items-center rounded-lg text-slate-500 hover:bg-slate-800 hover:text-slate-200">
                 <Icon name="x" className="h-4 w-4" />
               </button>
@@ -705,7 +718,7 @@ export const ServiceCenter = ({ user }: { user: PanelUser }) => {
               )}
             </div>
             <footer className="flex justify-end border-t border-slate-800 px-5 py-3">
-              <button type="button" onClick={() => setDetailsService(null)}
+              <button type="button" onClick={closeDetails}
                 className="focus-ring h-9 rounded-lg border border-slate-700 px-3.5 text-[12px] text-slate-300 hover:bg-slate-800">关闭</button>
             </footer>
           </section>

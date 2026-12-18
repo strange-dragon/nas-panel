@@ -74,11 +74,11 @@ function isReviewOnlyPreview(value: unknown): value is ProvisionPreview {
 }
 
 export async function previewServiceConfig(
-  userId: string, service: ServiceCredentialRevision, mode: string,
+  userId: string, service: ServiceCredentialRevision, mode: string, signal?: AbortSignal,
 ): Promise<ProvisionPreview> {
   if (!isMode(mode)) throw new Error('请选择有效的认证模式');
   const data = await fetchJson(servicePath(service) + '/provision/preview', {
-    method: 'POST', headers: { 'X-NAS-User-ID': userId, 'X-NAS-Service-Revision': String(service.revision) },
+    method: 'POST', signal, headers: { 'X-NAS-User-ID': userId, 'X-NAS-Service-Revision': String(service.revision) },
     body: JSON.stringify({ auth_mode: mode }),
   });
   if (!object(data) || !isReviewOnlyPreview(data.preview) ||

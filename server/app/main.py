@@ -8,18 +8,17 @@ from fastapi.responses import FileResponse, JSONResponse, RedirectResponse, Stre
 
 from . import auth, config
 from .user_routes import router as user_router
-from .service_routes import is_admin as _is_admin, router as service_router
+from .service_routes import router as service_router
 from .service_actions import router as service_actions_router
+from .service_runtime_routes import router as service_runtime_router
 from .snapshot import snapshot
-from .integrations import detector as service_detector
-from .integrations import registry as integration_registry
 from .integrations import store as service_store
-from .integrations import runtime as integration_runtime
 
 app = FastAPI(title="NAS Panel API", version="1.1.0", docs_url=None, redoc_url=None, openapi_url=None)
 app.include_router(user_router)
 app.include_router(service_router)
 app.include_router(service_actions_router)
+app.include_router(service_runtime_router)
 
 
 @app.on_event("startup")
@@ -199,142 +198,6 @@ async def websocket_panel(ws: WebSocket):
             await asyncio.sleep(config.SNAPSHOT_INTERVAL)
     except (WebSocketDisconnect, RuntimeError, OSError):
         pass
-
-
-@app.post("/api/services/{service_id}/test")
-async def test_service(service_id: str, request: Request):
-    user = request.state.user
-    if not _is_admin(user):
-        return JSONResponse({"error": "admin_required"}, status_code=403)
-    service = service_store.get_service(service_id)
-    if not service:
-        return JSONResponse({"error": "service_not_found"}, status_code=404)
-    if request.headers.get("X-NAS-User-ID", user["id"]) != user["id"]:
-        return JSONResponse({"error": "service_user_mismatch"}, status_code=409)
-    if request.headers.get("X-NAS-Service-Revision", str(service["revision"])) != str(service["revision"]):
-        return JSONResponse({"error": "service_changed", "message": "服务已变更，请重新打开向导"}, status_code=409)
-    adapter = service["adapter_id"]
-    if adapter == "docker":
-        from .collectors.docker import ping_docker
-        healthy = await asyncio.to_thread(ping_docker)
-        result = {"reachable": healthy, "health_state": "healthy" if healthy else "unhealthy",
-                  "status_code": 200 if healthy else None}
-    elif adapter == "es-de":
-        from .integrations.esde import read_library
-        try:
-            data = await asyncio.to_thread(read_library, service.get("settings") or {}, service_id)
-            healthy = data["state"] in {"healthy", "empty"}
-            result = {"reachable": healthy, "health_state": "healthy" if healthy else "unhealthy",
-                      "library_state": data["state"], "counts": data.get("counts")}
-        except ValueError as exc:
-            result = {"reachable": False, "health_state": "unhealthy", "error": str(exc)}
-    else:
-        try:
-            result = await service_detector.probe_service(service["base_url"], adapter, verify_selected=True)
-        except ValueError as exc:
-            return JSONResponse({"error": "unsafe_or_invalid_service_url", "message": str(exc)}, status_code=400)
-    if auth.session_user(request.cookies.get(auth.SESSION_COOKIE)) != user:
-        return JSONResponse({"error": "unauthorized"}, status_code=401)
-    if not service_store.record_health(service_id, result, expected_revision=service["revision"]):
-        return JSONResponse({"error": "service_changed"}, status_code=409)
-    return JSONResponse({"ok": result.get("health_state") == "healthy", "result": result})
-
-
-@app.get("/api/services/{service_id}/data")
-async def service_data(service_id: str, request: Request):
-    user = request.state.user
-    service = service_store.get_service(service_id)
-    if not service or not service_store.can_access(service, user):
-        return JSONResponse({"error": "service_not_found"}, status_code=404)
-    refresh = request.query_params.get("refresh") == "1"
-    try:
-        data = await integration_runtime.collect_service_data(service, user, refresh=refresh)
-    except service_store.ServiceChanged:
-        return JSONResponse({"error": "service_changed"}, status_code=409)
-    except ValueError as exc:
-        return JSONResponse({"error": "service_configuration_error", "message": str(exc)}, status_code=400)
-    if auth.session_user(request.cookies.get(auth.SESSION_COOKIE)) != user:
-        return JSONResponse({"error": "unauthorized"}, status_code=401)
-    current = service_store.get_service(service_id)
-    if not current or current != service or not service_store.can_access(current, user):
-        return JSONResponse({"error": "service_not_found"}, status_code=404)
-    return JSONResponse({"data": data})
-
-
-@app.get("/api/services/{service_id}/overview")
-async def service_overview(service_id: str, request: Request):
-    service = service_store.get_service_for_user(service_id, request.state.user)
-    if not service:
-        return JSONResponse({"error": "service_not_found"}, status_code=404)
-    manifest = integration_registry.get_manifest(service["adapter_id"])
-    return JSONResponse({
-        "service": service, "integration": manifest,
-        "widgets": (manifest or {}).get("default_widgets", []),
-        "data_status": "manifest-only" if (manifest or {}).get("implementation") != "ready" else "runtime-available",
-        "data_fields": (manifest or {}).get("data_fields", []),
-        "planned_widgets": (manifest or {}).get("planned_widgets", []),
-    })
-
-
-@app.get("/api/services/{service_id}/media/{media_id}")
-async def service_media(service_id: str, media_id: str, request: Request):
-    """Serve service-owned artwork only after checking the caller's service ACL."""
-    service = service_store.get_service(service_id)
-    if not service or not service_store.can_access(service, request.state.user):
-        return JSONResponse({"error": "service_not_found"}, status_code=404)
-    if service.get("adapter_id") == "jellyfin":
-        user = request.state.user
-        try:
-            image = await integration_runtime.jellyfin_artwork(service, user, media_id)
-        except (ValueError, service_store.ServiceChanged):
-            image = None
-        if auth.session_user(request.cookies.get(auth.SESSION_COOKIE)) != user:
-            return Response(status_code=401)
-        current = service_store.get_service(service_id)
-        if not image or current != service or not current or not service_store.can_access(current, user):
-            return Response(status_code=404)
-        raw, kind = image
-        return Response(raw, media_type=kind, headers={"cache-control": "no-store", "x-content-type-options": "nosniff"})
-    if service.get("adapter_id") != "es-de":
-        return JSONResponse({"error": "media_not_found"}, status_code=404)
-    from .integrations import esde as esde_integration
-    try:
-        image_path = await asyncio.to_thread(
-            esde_integration.find_game_image, media_id, service.get("settings") or {}
-        )
-    except ValueError:
-        return JSONResponse({"error": "media_not_found"}, status_code=404)
-    user = request.state.user
-    if auth.session_user(request.cookies.get(auth.SESSION_COOKIE)) != user:
-        return JSONResponse({"error": "unauthorized"}, status_code=401)
-    current = service_store.get_service(service_id)
-    if not current or current != service or not service_store.can_access(current, user):
-        return Response(status_code=404)
-    if not image_path:
-        return Response(status_code=404)
-    media_type = {
-        ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".png": "image/png",
-        ".webp": "image/webp", ".gif": "image/gif",
-    }.get(image_path.suffix.lower())
-    if not media_type:
-        return Response(status_code=404)
-    try:
-        raw = await asyncio.to_thread(esde_integration.read_game_image, image_path, service.get("settings") or {})
-    except (ValueError, OSError):
-        return Response(status_code=404)
-    if auth.session_user(request.cookies.get(auth.SESSION_COOKIE)) != user:
-        return JSONResponse({"error": "unauthorized"}, status_code=401)
-    current = service_store.get_service(service_id)
-    if current != service or not service_store.can_access(current, user):
-        return Response(status_code=404)
-    return Response(raw, media_type=media_type, headers={"cache-control": "no-store", "x-content-type-options": "nosniff"})
-
-
-@app.get("/api/media/jellyfin/{item_id}")
-@app.get("/api/media/music/{item_id}")
-async def retired_global_media(item_id: str):
-    """Legacy shared-key proxies were not instance-authorized; never use them."""
-    return Response(status_code=404)
 
 
 @app.get("/api/health")

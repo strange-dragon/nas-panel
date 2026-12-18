@@ -173,6 +173,8 @@ Authelia 当前的 Discovery 文档没有发布 `end_session_endpoint`。NAS Pan
 
 **凭据与配置预览**：账号保存与验证请求体限 128 KiB，仍要求当前实例 `revision` 和凭据对象；删除仍使用 `?revision=...`，旧窗口应带 `X-NAS-User-ID`，账号不匹配返回 409。预览限 4 KiB，仅空正文默认 forward_auth，畸形 JSON 返回 400，合法结果仅供核对，不应用配置。
 
+**运行期服务 API**：服务健康/摘要结果若不符合基本契约，返回 502；正常不可达仍按原 `health_state`/`state` 返回。详情页关闭或切换实例时取消旧摘要和预览请求。实例图片仍由当前服务 ACL 保护且不缓存，旧全局媒体路由继续返回 404。
+
 **账户数据 API**：`PUT /api/layout` 限 256 KiB，`groups` / `services` 分别最多 256 / 512 个对象；允许空数组，保留原有布局扩展字段。`GET /api/profile/birth` 返回当前账号的 `X-NAS-User-ID` 响应头，`PUT` 必须带回该账号标识（换账号的旧表单应重新打开），并限制 4 KiB；`hour` 必须是 0–12 的 JSON 整数。两者格式错误返回 400，体积超限返回 413，账号不匹配返回 409。
 
 本地实时通道回归：在 `web/` 完成 `npm ci` 后执行 `node --test tests/live-store.test.mjs`（使用已有 Vite 与 Node 测试模块，不增加依赖）。

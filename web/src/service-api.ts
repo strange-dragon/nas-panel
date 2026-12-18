@@ -86,7 +86,7 @@ export async function fetchJson(path: string, init: RequestInit = {}): Promise<u
   if (init.body) headers.set('Content-Type', 'application/json');
   const response = await fetch(path, { ...init, headers, cache: 'no-store', credentials: 'same-origin' });
   const data: unknown = await response.json().catch(() => null);
-  if (response.status === 401 && typeof window !== 'undefined') window.dispatchEvent(new Event('nas:auth-expired'));
+  if (response.status === 401 && !init.signal?.aborted && typeof window !== 'undefined') window.dispatchEvent(new Event('nas:auth-expired'));
   if (!response.ok) {
     const detail = object(data) && (typeof data.message === 'string' ? data.message : data.error);
     throw new Error(typeof detail === 'string' ? detail : 'HTTP ' + response.status);

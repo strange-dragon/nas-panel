@@ -369,7 +369,7 @@ class DashboardACLTests(unittest.TestCase):
         rev = store.get_service(sid)["revision"]
         headers = {"origin": config.PANEL_PUBLIC_ORIGIN, "X-NAS-User-ID": self.admin["id"],
                    "X-NAS-Service-Revision": str(rev - 1)}
-        with patch("app.main.service_detector.probe_service", new_callable=AsyncMock) as probe, patch("app.service_actions.service_provisioning.build_preview") as preview:
+        with patch("app.service_runtime_routes.service_detector.probe_service", new_callable=AsyncMock) as probe, patch("app.service_actions.service_provisioning.build_preview") as preview:
             self.assertEqual(self.client.post(f"/api/services/{sid}/test", headers=headers).status_code,409)
             self.assertEqual(self.client.post(f"/api/services/{sid}/provision/preview", headers=headers, json={"auth_mode":"forward_auth"}).status_code,409)
             probe.assert_not_awaited()
@@ -414,7 +414,7 @@ class DashboardACLTests(unittest.TestCase):
         self.login(self.admin)
         sid = store.create_service({"name":"Games", "adapter_id":"es-de", "base_url":"https://games.example.com"}, self.admin["id"])["id"]
         with TemporaryDirectory() as tmp, patch.object(config, "ESDE_ROOT", tmp):
-            with patch("app.main.service_detector.probe_service", new_callable=AsyncMock) as probe:
+            with patch("app.service_runtime_routes.service_detector.probe_service", new_callable=AsyncMock) as probe:
                 response = self.client.post(f"/api/services/{sid}/test", headers={"origin": config.PANEL_PUBLIC_ORIGIN})
                 self.assertEqual(response.status_code, 200)
                 self.assertTrue(response.json()["ok"])
