@@ -121,7 +121,11 @@ def build_preview(service: dict[str, Any], auth_mode: str = "forward_auth") -> d
     return {
         "service_id": str(service.get("id") or ""),
         "auth_mode": auth_mode,
-        "caddyfile": "\n".join(lines) + "\n",
+        "haproxy_global": "global\n    lua-prepend-path /usr/local/etc/haproxy/?/http.lua\n    lua-load /usr/local/etc/haproxy/auth-request.lua\n",
+        "haproxy_common": "    # Only trust explicitly configured upstream proxies.\n    http-request del-header X-Forwarded-For\n    http-request set-header X-Forwarded-For %[src]\n    option forwardfor\n    http-request set-header X-Forwarded-Method %[method]\n    http-request set-header X-Forwarded-Proto https if { ssl_fc }\n    http-request set-header X-Forwarded-Proto http if !{ ssl_fc }\n    http-request set-header X-Forwarded-Host %[req.hdr(Host)]\n    http-request set-header X-Forwarded-URI %[path]%[\%[query]]\n",
+        "haproxy_frontend": "\n".join(frontend_lines) + "\n",
+        "haproxy_backend": "\n".join(backend_lines) + "\n",
+        "haproxy_authelia_backend": "backend be_authelia\n    mode http\n    server authelia authelia:9091 check\n",
         "authelia_access_control": access_fragment,
         "authelia_oidc_client": oidc_fragment,
         "requires_manual_merge": True,
