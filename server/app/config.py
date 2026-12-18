@@ -53,6 +53,7 @@ OIDC_ALLOWED_ALGORITHMS = _csv("OIDC_ALLOWED_ALGORITHMS", "RS256,ES256,PS256,EdD
 OIDC_ALLOW_INSECURE_HTTP = os.getenv("OIDC_ALLOW_INSECURE_HTTP", "0").strip().lower() in ("1", "true", "yes")
 
 SESSION_SECRET = os.getenv("SESSION_SECRET", "").strip()
+SERVICE_ENCRYPTION_KEY = os.getenv("SERVICE_ENCRYPTION_KEY", "").strip()
 SESSION_TTL_SECONDS = max(300, min(_int("SESSION_TTL_SECONDS", 43200), 604800))
 SESSION_COOKIE_NAME = "nas_panel_session"
 _secure_env = os.getenv("SESSION_COOKIE_SECURE", "auto").strip().lower()
