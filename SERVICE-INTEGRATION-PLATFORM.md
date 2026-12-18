@@ -302,3 +302,7 @@ HTTP API 使用 HttpOnly、Secure、SameSite Cookie 会话；WebSocket 通过同
 6. 新服务能自动获得域名、代理和默认策略；配置失败可查看原因并重试。
 7. 家庭成员只能访问授权服务，个人布局与资料互不干扰。
 8. 所有密钥不出现在浏览器、前端状态、公开 API 和日志中。
+
+
+## 账号与凭据隔离（已实现基础存储与 API）
+每个集成可以在 Manifest 中声明 `credential_modes` 与 `default_credential_mode`。默认 `per-user`：每个 NAS Panel 用户的服务账号、Cookie、Token 分开保存，并使用 service_id + user_id 派生加密密钥；`shared` 仅在服务/部署明确需要 NAS 统一账号时启用，只有管理员可维护。任何 API 都不回传已保存的凭据明文。后续适配器必须调用 `load_credentials(service_id, user_id)`，不得再回退到跨用户全局账号。旧原型数据库中已有的全局凭据会迁移为显式 `shared`，不会复制到每个用户。

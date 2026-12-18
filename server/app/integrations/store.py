@@ -1,24 +1,15 @@
-"""SQLite-backed service instances, encrypted credentials and per-service access checks."""
+"""SQLite-backed service instances, isolated credentials and access policies."""
 from __future__ import annotations
-
-import base64
-import hashlib
-import json
-import re
-import sqlite3
-import time
-import uuid
+import base64, hashlib, hmac, json, re, sqlite3, time, uuid
 from pathlib import Path
 from typing import Any
-
 from cryptography.fernet import Fernet, InvalidToken
-
 from .. import config
 from .detector import normalize_service_url
 from .registry import get_manifest
 
 _VISIBILITIES = {"admin", "members", "groups"}
-
+_CREDENTIAL_MODES = {"per-user", "shared"}
 
 def _connect() -> sqlite3.Connection:
     db = sqlite3.connect(str(config.AUTH_DB_PATH), timeout=10)
@@ -26,59 +17,60 @@ def _connect() -> sqlite3.Connection:
     db.execute("PRAGMA busy_timeout=10000")
     return db
 
-
 def initialize_store() -> None:
     path: Path = config.AUTH_DB_PATH
     path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
     with _connect() as db:
         db.execute("""
             CREATE TABLE IF NOT EXISTS services (
-                id TEXT PRIMARY KEY,
-                slug TEXT NOT NULL UNIQUE,
-                name TEXT NOT NULL,
-                icon TEXT NOT NULL,
-                adapter_id TEXT NOT NULL,
-                base_url TEXT NOT NULL,
-                public_url TEXT NOT NULL DEFAULT '',
-                visibility TEXT NOT NULL DEFAULT 'admin',
-                allowed_groups_json TEXT NOT NULL DEFAULT '[]',
-                settings_json TEXT NOT NULL DEFAULT '{}',
-                credentials_ciphertext TEXT,
-                health_state TEXT NOT NULL DEFAULT 'unknown',
-                health_status_code INTEGER,
-                health_checked_at INTEGER,
-                health_error TEXT,
-                created_by TEXT NOT NULL,
-                created_at INTEGER NOT NULL,
-                updated_at INTEGER NOT NULL
+                id TEXT PRIMARY KEY, slug TEXT NOT NULL UNIQUE, name TEXT NOT NULL,
+                icon TEXT NOT NULL, adapter_id TEXT NOT NULL, base_url TEXT NOT NULL,
+                public_url TEXT NOT NULL DEFAULT '', visibility TEXT NOT NULL DEFAULT 'admin',
+                allowed_groups_json TEXT NOT NULL DEFAULT '[]', settings_json TEXT NOT NULL DEFAULT '{}',
+                credentials_ciphertext TEXT, shared_credentials_ciphertext TEXT,
+                credential_mode TEXT NOT NULL DEFAULT 'per-user',
+                health_state TEXT NOT NULL DEFAULT 'unknown', health_status_code INTEGER,
+                health_checked_at INTEGER, health_error TEXT, created_by TEXT NOT NULL,
+                created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL
+            )
+        """)
+        columns = {row["name"] for row in db.execute("PRAGMA table_info(services)").fetchall()}
+        if "credential_mode" not in columns:
+            db.execute("ALTER TABLE services ADD COLUMN credential_mode TEXT NOT NULL DEFAULT 'per-user'")
+        if "shared_credentials_ciphertext" not in columns:
+            db.execute("ALTER TABLE services ADD COLUMN shared_credentials_ciphertext TEXT")
+        # Migrate old prototype-wide credentials explicitly as shared; never copy them to every user.
+        db.execute("""
+            UPDATE services SET credential_mode='shared',
+                shared_credentials_ciphertext=credentials_ciphertext,
+                credentials_ciphertext=NULL
+            WHERE credentials_ciphertext IS NOT NULL AND shared_credentials_ciphertext IS NULL
+        """)
+        db.execute("""
+            CREATE TABLE IF NOT EXISTS service_user_credentials (
+                service_id TEXT NOT NULL, user_id TEXT NOT NULL,
+                credentials_ciphertext TEXT NOT NULL, created_at INTEGER NOT NULL,
+                updated_at INTEGER NOT NULL, PRIMARY KEY (service_id, user_id),
+                FOREIGN KEY (service_id) REFERENCES services(id) ON DELETE CASCADE
             )
         """)
         db.execute("""
             CREATE TABLE IF NOT EXISTS service_audit_events (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                actor_id TEXT NOT NULL,
-                action TEXT NOT NULL,
-                service_id TEXT,
-                details_json TEXT NOT NULL DEFAULT '{}',
-                created_at INTEGER NOT NULL
+                id INTEGER PRIMARY KEY AUTOINCREMENT, actor_id TEXT NOT NULL,
+                action TEXT NOT NULL, service_id TEXT,
+                details_json TEXT NOT NULL DEFAULT '{}', created_at INTEGER NOT NULL
             )
         """)
-    try:
-        path.chmod(0o600)
-    except OSError:
-        pass
+    try: path.chmod(0o600)
+    except OSError: pass
 
-
-def _box() -> Fernet:
+def _box(scope: str) -> Fernet:
     secret = config.SERVICE_ENCRYPTION_KEY.encode("utf-8")
-    if len(secret) < 32:
-        raise ValueError("SERVICE_ENCRYPTION_KEY 未配置或长度不足 32 字节")
-    return Fernet(base64.urlsafe_b64encode(hashlib.sha256(secret).digest()))
+    if len(secret) < 32: raise ValueError("SERVICE_ENCRYPTION_KEY 未配置或长度不足 32 字节")
+    key = hmac.new(secret, scope.encode("utf-8"), hashlib.sha256).digest()
+    return Fernet(base64.urlsafe_b64encode(key))
 
-
-def _encrypt_credentials(credentials: dict[str, Any] | None) -> str | None:
-    if not credentials:
-        return None
+def _clean_credentials(credentials: Any) -> dict[str, str]:
     if not isinstance(credentials, dict) or len(credentials) > 40:
         raise ValueError("credentials 必须是最多 40 项的 JSON 对象")
     clean: dict[str, str] = {}
@@ -87,36 +79,21 @@ def _encrypt_credentials(credentials: dict[str, Any] | None) -> str | None:
             raise ValueError("凭据字段名格式无效")
         if not isinstance(value, str) or len(value) > 8192:
             raise ValueError("凭据值必须是长度不超过 8192 的字符串")
-        if value:
-            clean[key] = value
-    if not clean:
-        return None
+        if value: clean[key] = value
+    raw = json.dumps(clean, ensure_ascii=False, separators=(",", ":"), allow_nan=False).encode("utf-8")
+    if len(raw) > 65536: raise ValueError("凭据总长度超限")
+    return clean
+
+def _encrypt_credentials(credentials: Any, service_id: str, scope: str) -> str:
+    clean = _clean_credentials(credentials)
     raw = json.dumps(clean, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
-    if len(raw) > 65536:
-        raise ValueError("凭据总长度超限")
-    return _box().encrypt(raw).decode("ascii")
-
-
-def load_credentials(service_id: str) -> dict[str, str]:
-    with _connect() as db:
-        row = db.execute("SELECT credentials_ciphertext FROM services WHERE id=?", (service_id,)).fetchone()
-    if not row or not row["credentials_ciphertext"]:
-        return {}
-    try:
-        raw = _box().decrypt(row["credentials_ciphertext"].encode("ascii"))
-        value = json.loads(raw.decode("utf-8"))
-    except (InvalidToken, ValueError, UnicodeError, json.JSONDecodeError):
-        raise ValueError("服务凭据无法解密；请检查 SERVICE_ENCRYPTION_KEY") from None
-    return value if isinstance(value, dict) else {}
-
+    return _box("service:" + service_id + ":" + scope).encrypt(raw).decode("ascii")
 
 def _safe_settings(settings: Any) -> dict[str, Any]:
-    if settings is None:
-        return {}
+    if settings is None: return {}
     if not isinstance(settings, dict) or len(settings) > 80:
         raise ValueError("settings 必须是最多 80 项的 JSON 对象")
     forbidden = ("password", "secret", "token", "cookie", "credential", "api_key", "apikey")
-
     def inspect(value: Any) -> None:
         if isinstance(value, dict):
             for key, nested in value.items():
@@ -124,199 +101,227 @@ def _safe_settings(settings: Any) -> dict[str, Any]:
                     raise ValueError("敏感信息必须放在 credentials 字段，不能写入 settings")
                 inspect(nested)
         elif isinstance(value, list):
-            for nested in value:
-                inspect(nested)
-
+            for nested in value: inspect(nested)
     inspect(settings)
-    try:
-        raw = json.dumps(settings, ensure_ascii=False, separators=(",", ":"), allow_nan=False)
-    except (TypeError, ValueError):
-        raise ValueError("settings 必须是有效的 JSON 数据") from None
-    if len(raw.encode("utf-8")) > 32768:
-        raise ValueError("settings 总长度超限")
+    try: raw = json.dumps(settings, ensure_ascii=False, separators=(",", ":"), allow_nan=False)
+    except (TypeError, ValueError): raise ValueError("settings 必须是有效的 JSON 数据") from None
+    if len(raw.encode("utf-8")) > 32768: raise ValueError("settings 总长度超限")
     return settings
-
 
 def _slug(name: str, identifier: str) -> str:
     value = re.sub(r"[^a-z0-9]+", "-", name.lower()).strip("-")[:48]
     return value or "service-" + identifier[:8]
 
-
-def _audit(db: sqlite3.Connection, actor_id: str, action: str, service_id: str | None, details: dict[str, Any] | None = None) -> None:
-    db.execute(
-        "INSERT INTO service_audit_events(actor_id, action, service_id, details_json, created_at) VALUES (?, ?, ?, ?, ?)",
-        (actor_id, action, service_id, json.dumps(details or {}, ensure_ascii=False), int(time.time())),
-    )
-
+def _audit(db: sqlite3.Connection, actor_id: str, action: str, service_id: str | None,
+           details: dict[str, Any] | None = None) -> None:
+    db.execute("INSERT INTO service_audit_events(actor_id, action, service_id, details_json, created_at) VALUES (?, ?, ?, ?, ?)",
+               (actor_id, action, service_id, json.dumps(details or {}, ensure_ascii=False), int(time.time())))
 
 def _row(row: sqlite3.Row) -> dict[str, Any]:
+    mode = row["credential_mode"] if "credential_mode" in row.keys() else "per-user"
     return {
-        "id": row["id"],
-        "slug": row["slug"],
-        "name": row["name"],
-        "icon": row["icon"],
-        "adapter_id": row["adapter_id"],
-        "base_url": row["base_url"],
-        "public_url": row["public_url"] or None,
-        "url": row["public_url"] or row["base_url"],
-        "visibility": row["visibility"],
-        "allowed_groups": json.loads(row["allowed_groups_json"]),
-        "settings": json.loads(row["settings_json"]),
-        "credentials_configured": bool(row["credentials_ciphertext"]),
-        "health": {
-            "state": row["health_state"],
-            "status_code": row["health_status_code"],
-            "checked_at": row["health_checked_at"],
-            "error": row["health_error"],
-        },
-        "created_by": row["created_by"],
-        "created_at": row["created_at"],
-        "updated_at": row["updated_at"],
+        "id": row["id"], "slug": row["slug"], "name": row["name"], "icon": row["icon"],
+        "adapter_id": row["adapter_id"], "base_url": row["base_url"],
+        "public_url": row["public_url"] or None, "url": row["public_url"] or row["base_url"],
+        "visibility": row["visibility"], "allowed_groups": json.loads(row["allowed_groups_json"]),
+        "settings": json.loads(row["settings_json"]), "credential_mode": mode,
+        "credentials_configured": bool(row["shared_credentials_ciphertext"]) if mode == "shared" and "shared_credentials_ciphertext" in row.keys() else False,
+        "health": {"state": row["health_state"], "status_code": row["health_status_code"],
+                   "checked_at": row["health_checked_at"], "error": row["health_error"]},
+        "created_by": row["created_by"], "created_at": row["created_at"], "updated_at": row["updated_at"],
     }
 
-
 def can_access(service: dict[str, Any], user: dict[str, Any]) -> bool:
-    if user.get("role") == "admin":
-        return True
+    if user.get("role") == "admin": return True
     visibility = service.get("visibility", "admin")
-    if visibility == "members":
-        return user.get("role") == "member"
+    if visibility == "members": return user.get("role") == "member"
     if visibility == "groups":
-        groups = set(user.get("groups") or [])
-        return bool(groups.intersection(service.get("allowed_groups") or []))
+        return bool(set(user.get("groups") or []).intersection(service.get("allowed_groups") or []))
     return False
 
+def _has_credentials(service_id: str, service: dict[str, Any], user_id: str) -> bool:
+    with _connect() as db:
+        if service.get("credential_mode") == "shared":
+            row = db.execute("SELECT shared_credentials_ciphertext FROM services WHERE id=?", (service_id,)).fetchone()
+            return bool(row and row["shared_credentials_ciphertext"])
+        row = db.execute("SELECT 1 FROM service_user_credentials WHERE service_id=? AND user_id=?",
+                         (service_id, user_id)).fetchone()
+        return bool(row)
+
+def for_user(service: dict[str, Any], user: dict[str, Any]) -> dict[str, Any]:
+    result = dict(service)
+    result["credentials_configured"] = _has_credentials(service["id"], service, str(user.get("id") or ""))
+    if user.get("role") != "admin":
+        result.pop("base_url", None); result.pop("settings", None); result.pop("created_by", None)
+    return result
 
 def create_service(data: dict[str, Any], actor_id: str) -> dict[str, Any]:
+    if "credentials" in data:
+        raise ValueError("服务账号凭据必须通过独立的 credentials API 保存")
     name = str(data.get("name") or "").strip()
-    if not name or len(name) > 100:
-        raise ValueError("name 必须为 1 至 100 个字符")
+    if not name or len(name) > 100: raise ValueError("name 必须为 1 至 100 个字符")
     icon = str(data.get("icon") or "box").strip()
-    if not re.fullmatch(r"[A-Za-z0-9_-]{1,40}", icon):
-        raise ValueError("icon 格式无效")
+    if not re.fullmatch(r"[A-Za-z0-9_-]{1,40}", icon): raise ValueError("icon 格式无效")
     adapter_id = str(data.get("adapter_id") or "generic-http").strip()
-    if get_manifest(adapter_id) is None:
-        raise ValueError("未知的 integration adapter")
+    manifest = get_manifest(adapter_id)
+    if manifest is None: raise ValueError("未知的 integration adapter")
     base_url = normalize_service_url(data.get("base_url"))
     public_url = normalize_service_url(data["public_url"]) if data.get("public_url") else ""
     visibility = str(data.get("visibility") or "admin")
-    if visibility not in _VISIBILITIES:
-        raise ValueError("visibility 只能是 admin、members 或 groups")
+    if visibility not in _VISIBILITIES: raise ValueError("visibility 只能是 admin、members 或 groups")
+    credential_mode = str(data.get("credential_mode") or manifest.get("default_credential_mode") or "per-user")
+    allowed_modes = manifest.get("credential_modes", ["per-user", "shared"])
+    if credential_mode not in _CREDENTIAL_MODES or credential_mode not in allowed_modes:
+        raise ValueError("该集成不支持此账号隔离模式")
     groups = data.get("allowed_groups") or []
-    if not isinstance(groups, list) or len(groups) > 64 or any(not isinstance(item, str) or not item.strip() or len(item) > 128 for item in groups):
+    if not isinstance(groups, list) or len(groups) > 64 or any(not isinstance(x, str) or not x.strip() or len(x) > 128 for x in groups):
         raise ValueError("allowed_groups 必须是最多 64 个非空组名")
-    groups = sorted(set(item.strip() for item in groups))
-    if visibility == "groups" and not groups:
-        raise ValueError("visibility=groups 时必须配置 allowed_groups")
+    groups = sorted(set(x.strip() for x in groups))
+    if visibility == "groups" and not groups: raise ValueError("visibility=groups 时必须配置 allowed_groups")
     settings = _safe_settings(data.get("settings"))
-    ciphertext = _encrypt_credentials(data.get("credentials"))
-    identifier = uuid.uuid4().hex
-    slug = _slug(name, identifier)
-    now = int(time.time())
+    identifier = uuid.uuid4().hex; slug = _slug(name, identifier); now = int(time.time())
     with _connect() as db:
-        if db.execute("SELECT 1 FROM services WHERE slug=?", (slug,)).fetchone():
-            slug = slug + "-" + identifier[:6]
+        if db.execute("SELECT 1 FROM services WHERE slug=?", (slug,)).fetchone(): slug += "-" + identifier[:6]
         db.execute("""
-            INSERT INTO services (
-                id, slug, name, icon, adapter_id, base_url, public_url, visibility,
-                allowed_groups_json, settings_json, credentials_ciphertext,
-                created_by, created_at, updated_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            INSERT INTO services (id, slug, name, icon, adapter_id, base_url, public_url, visibility,
+                allowed_groups_json, settings_json, credential_mode, created_by, created_at, updated_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         """, (identifier, slug, name, icon, adapter_id, base_url, public_url, visibility,
-              json.dumps(groups), json.dumps(settings, ensure_ascii=False), ciphertext,
-              actor_id, now, now))
-        _audit(db, actor_id, "service.create", identifier, {"adapter_id": adapter_id, "visibility": visibility})
+              json.dumps(groups), json.dumps(settings, ensure_ascii=False), credential_mode, actor_id, now, now))
+        _audit(db, actor_id, "service.create", identifier,
+               {"adapter_id": adapter_id, "visibility": visibility, "credential_mode": credential_mode})
         row = db.execute("SELECT * FROM services WHERE id=?", (identifier,)).fetchone()
     return _row(row)
-
 
 def list_services(user: dict[str, Any]) -> list[dict[str, Any]]:
     with _connect() as db:
         rows = db.execute("SELECT * FROM services ORDER BY name COLLATE NOCASE, created_at").fetchall()
-    return [item for row in rows if can_access((item := _row(row)), user)]
-
+    result = []
+    for row in rows:
+        item = _row(row)
+        if can_access(item, user): result.append(for_user(item, user))
+    return result
 
 def get_service(service_id: str) -> dict[str, Any] | None:
     with _connect() as db:
         row = db.execute("SELECT * FROM services WHERE id=?", (service_id,)).fetchone()
     return _row(row) if row else None
 
+def get_service_for_user(service_id: str, user: dict[str, Any]) -> dict[str, Any] | None:
+    service = get_service(service_id)
+    if not service or not can_access(service, user): return None
+    return for_user(service, user)
 
 def update_service(service_id: str, data: dict[str, Any], actor_id: str) -> dict[str, Any] | None:
+    if "credentials" in data: raise ValueError("服务账号凭据必须通过独立的 credentials API 保存")
     current = get_service(service_id)
-    if not current:
-        return None
-    merged = {
-        **current,
-        "name": data.get("name", current["name"]),
-        "icon": data.get("icon", current["icon"]),
-        "adapter_id": data.get("adapter_id", current["adapter_id"]),
-        "base_url": data.get("base_url", current["base_url"]),
-        "public_url": data.get("public_url", current["public_url"]),
-        "visibility": data.get("visibility", current["visibility"]),
-        "allowed_groups": data.get("allowed_groups", current["allowed_groups"]),
-        "settings": data.get("settings", current["settings"]),
-    }
-    ciphertext = None
-    if "credentials" in data:
-        ciphertext = _encrypt_credentials(data.get("credentials"))
-    # Reuse create-time validation without creating a row by validating the normalized fields here.
+    if not current: return None
+    merged = {**current}
+    for key in ("name", "icon", "adapter_id", "base_url", "public_url", "visibility",
+                "allowed_groups", "settings", "credential_mode"):
+        if key in data: merged[key] = data[key]
     name = str(merged["name"]).strip()
-    if not name or len(name) > 100:
-        raise ValueError("name 必须为 1 至 100 个字符")
+    if not name or len(name) > 100: raise ValueError("name 必须为 1 至 100 个字符")
     icon = str(merged["icon"]).strip()
-    if not re.fullmatch(r"[A-Za-z0-9_-]{1,40}", icon):
-        raise ValueError("icon 格式无效")
-    if get_manifest(str(merged["adapter_id"])) is None:
-        raise ValueError("未知的 integration adapter")
+    if not re.fullmatch(r"[A-Za-z0-9_-]{1,40}", icon): raise ValueError("icon 格式无效")
+    manifest = get_manifest(str(merged["adapter_id"]))
+    if manifest is None: raise ValueError("未知的 integration adapter")
     base_url = normalize_service_url(merged["base_url"])
     public_url = normalize_service_url(merged["public_url"]) if merged["public_url"] else ""
     visibility = str(merged["visibility"])
-    if visibility not in _VISIBILITIES:
-        raise ValueError("visibility 只能是 admin、members 或 groups")
+    if visibility not in _VISIBILITIES: raise ValueError("visibility 只能是 admin、members 或 groups")
+    credential_mode = str(merged["credential_mode"])
+    if credential_mode not in _CREDENTIAL_MODES or credential_mode not in manifest.get("credential_modes", ["per-user", "shared"]):
+        raise ValueError("该集成不支持此账号隔离模式")
     groups = merged["allowed_groups"]
-    if not isinstance(groups, list) or len(groups) > 64 or any(not isinstance(item, str) or not item.strip() or len(item) > 128 for item in groups):
+    if not isinstance(groups, list) or len(groups) > 64 or any(not isinstance(x, str) or not x.strip() or len(x) > 128 for x in groups):
         raise ValueError("allowed_groups 格式无效")
-    groups = sorted(set(item.strip() for item in groups))
-    if visibility == "groups" and not groups:
-        raise ValueError("visibility=groups 时必须配置 allowed_groups")
-    settings = _safe_settings(merged["settings"])
-    now = int(time.time())
+    groups = sorted(set(x.strip() for x in groups))
+    if visibility == "groups" and not groups: raise ValueError("visibility=groups 时必须配置 allowed_groups")
+    settings = _safe_settings(merged["settings"]); now = int(time.time())
     with _connect() as db:
-        if "credentials" in data:
-            db.execute("""
-                UPDATE services SET name=?, icon=?, adapter_id=?, base_url=?, public_url=?, visibility=?,
-                    allowed_groups_json=?, settings_json=?, credentials_ciphertext=?, updated_at=? WHERE id=?
-            """, (name, icon, merged["adapter_id"], base_url, public_url, visibility, json.dumps(groups),
-                  json.dumps(settings, ensure_ascii=False), ciphertext, now, service_id))
-        else:
-            db.execute("""
-                UPDATE services SET name=?, icon=?, adapter_id=?, base_url=?, public_url=?, visibility=?,
-                    allowed_groups_json=?, settings_json=?, updated_at=? WHERE id=?
-            """, (name, icon, merged["adapter_id"], base_url, public_url, visibility, json.dumps(groups),
-                  json.dumps(settings, ensure_ascii=False), now, service_id))
-        _audit(db, actor_id, "service.update", service_id, {"visibility": visibility})
+        if credential_mode != "shared":
+            db.execute("UPDATE services SET shared_credentials_ciphertext=NULL WHERE id=?", (service_id,))
+        db.execute("""
+            UPDATE services SET name=?, icon=?, adapter_id=?, base_url=?, public_url=?, visibility=?,
+                allowed_groups_json=?, settings_json=?, credential_mode=?, updated_at=? WHERE id=?
+        """, (name, icon, merged["adapter_id"], base_url, public_url, visibility,
+              json.dumps(groups), json.dumps(settings, ensure_ascii=False), credential_mode, now, service_id))
+        _audit(db, actor_id, "service.update", service_id, {"visibility": visibility, "credential_mode": credential_mode})
         row = db.execute("SELECT * FROM services WHERE id=?", (service_id,)).fetchone()
     return _row(row)
 
+def save_credentials(service_id: str, user_id: str, credentials: Any, actor_id: str) -> bool:
+    service = get_service(service_id)
+    if not service: return False
+    clean = _clean_credentials(credentials); mode = service["credential_mode"]; now = int(time.time())
+    if mode == "shared":
+        encrypted = _encrypt_credentials(clean, service_id, "shared")
+        with _connect() as db:
+            db.execute("UPDATE services SET shared_credentials_ciphertext=?, updated_at=? WHERE id=?",
+                       (encrypted if clean else None, now, service_id))
+            _audit(db, actor_id, "service.credentials.shared", service_id)
+    else:
+        encrypted = _encrypt_credentials(clean, service_id, "user:" + user_id)
+        with _connect() as db:
+            if clean:
+                db.execute("""
+                    INSERT INTO service_user_credentials(service_id,user_id,credentials_ciphertext,created_at,updated_at)
+                    VALUES (?,?,?,?,?) ON CONFLICT(service_id,user_id) DO UPDATE SET
+                    credentials_ciphertext=excluded.credentials_ciphertext, updated_at=excluded.updated_at
+                """, (service_id, user_id, encrypted, now, now))
+            else:
+                db.execute("DELETE FROM service_user_credentials WHERE service_id=? AND user_id=?", (service_id, user_id))
+            _audit(db, actor_id, "service.credentials.user", service_id, {"user_id": user_id})
+    return True
+
+def delete_credentials(service_id: str, user_id: str, actor_id: str) -> bool:
+    service = get_service(service_id)
+    if not service: return False
+    with _connect() as db:
+        if service["credential_mode"] == "shared":
+            db.execute("UPDATE services SET shared_credentials_ciphertext=NULL, updated_at=? WHERE id=?",
+                       (int(time.time()), service_id))
+            _audit(db, actor_id, "service.credentials.shared.delete", service_id)
+        else:
+            db.execute("DELETE FROM service_user_credentials WHERE service_id=? AND user_id=?", (service_id, user_id))
+            _audit(db, actor_id, "service.credentials.user.delete", service_id, {"user_id": user_id})
+    return True
+
+def load_credentials(service_id: str, user_id: str | None = None) -> dict[str, str]:
+    service = get_service(service_id)
+    if not service: return {}
+    mode = service["credential_mode"]
+    if mode == "shared":
+        with _connect() as db:
+            row = db.execute("SELECT shared_credentials_ciphertext FROM services WHERE id=?", (service_id,)).fetchone()
+        ciphertext = row["shared_credentials_ciphertext"] if row else None; scope = "shared"
+    else:
+        if not user_id: return {}
+        with _connect() as db:
+            row = db.execute("SELECT credentials_ciphertext FROM service_user_credentials WHERE service_id=? AND user_id=?",
+                             (service_id, user_id)).fetchone()
+        ciphertext = row["credentials_ciphertext"] if row else None; scope = "user:" + user_id
+    if not ciphertext: return {}
+    try:
+        raw = _box("service:" + service_id + ":" + scope).decrypt(ciphertext.encode("ascii"))
+        value = json.loads(raw.decode("utf-8"))
+    except (InvalidToken, ValueError, UnicodeError, json.JSONDecodeError):
+        raise ValueError("服务凭据无法解密；请检查 SERVICE_ENCRYPTION_KEY") from None
+    return value if isinstance(value, dict) else {}
 
 def delete_service(service_id: str, actor_id: str) -> bool:
     with _connect() as db:
-        exists = db.execute("SELECT 1 FROM services WHERE id=?", (service_id,)).fetchone()
-        if not exists:
-            return False
+        if not db.execute("SELECT 1 FROM services WHERE id=?", (service_id,)).fetchone(): return False
         db.execute("DELETE FROM services WHERE id=?", (service_id,))
+        db.execute("DELETE FROM service_user_credentials WHERE service_id=?", (service_id,))
         _audit(db, actor_id, "service.delete", service_id)
     return True
 
-
 def record_health(service_id: str, result: dict[str, Any]) -> None:
-    now = int(time.time())
-    state = "healthy" if result.get("reachable") else "unhealthy"
+    now = int(time.time()); state = "healthy" if result.get("reachable") else "unhealthy"
     status = result.get("status_code")
     error = None if result.get("reachable") else str(result.get("error") or "service_unreachable")[:240]
     with _connect() as db:
-        db.execute("""
-            UPDATE services SET health_state=?, health_status_code=?, health_checked_at=?,
-                health_error=?, updated_at=? WHERE id=?
-        """, (state, status, now, error, now, service_id))
+        db.execute("""UPDATE services SET health_state=?, health_status_code=?, health_checked_at=?,
+            health_error=?, updated_at=? WHERE id=?""", (state, status, now, error, now, service_id))

@@ -107,3 +107,10 @@
 - 新增集成/服务管理 API；所有 API 受 OIDC 会话保护，服务创建、修改、删除、探测仅管理员可执行。
 - 当前仅 generic-http 的健康检查/打开入口可作为通用运行能力；其他集成先提供识别与能力模板，深度采集仍需逐个迁移至实例级凭据。
 - URL 校验阻止 localhost、云元数据地址及链路本地/保留 IP；探测关闭重定向并限制响应体。管理员仍只应添加可信服务地址，DNS 解析后实际连接可能受容器网络和 DNS 变更影响。
+
+## 服务账号隔离模型（2026-12-18）
+- [x] 服务级 `credential_mode`：默认 `per-user`，支持明确选择 `shared`；Manifest 声明每种集成允许的模式及默认值。
+- [x] 每用户凭据单独保存到 `service_user_credentials`，加密密钥按 service_id + user_id 派生；共享凭据独立存于服务记录。
+- [x] 凭据 API：获授权用户可保存/删除自己的每用户凭据；共享模式仅管理员可维护；任何 API 都不回传凭据明文。
+- [x] 普通成员读取服务资料时，服务端隐藏内部 base_url、settings 与创建者信息；保留浏览器入口 URL。
+- [ ] 将 Jellyfin、OpenSubsonic、qBittorrent 采集器逐个接到 instance_id + user_id 凭据加载器；完成多账号 Cookie/播放状态验证。

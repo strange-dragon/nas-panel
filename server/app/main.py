@@ -316,10 +316,43 @@ async def create_service(request: Request):
 
 @app.get("/api/services/{service_id}")
 async def get_service(service_id: str, request: Request):
-    service = service_store.get_service(service_id)
-    if not service or not service_store.can_access(service, request.state.user):
+    service = service_store.get_service_for_user(service_id, request.state.user)
+    if not service:
         return JSONResponse({"error": "service_not_found"}, status_code=404)
     return JSONResponse({"service": service})
+
+
+@app.put("/api/services/{service_id}/credentials")
+async def put_service_credentials(service_id: str, request: Request):
+    user = request.state.user
+    service = service_store.get_service(service_id)
+    if not service or not service_store.can_access(service, user):
+        return JSONResponse({"error": "service_not_found"}, status_code=404)
+    if service["credential_mode"] == "shared" and user.get("role") != "admin":
+        return JSONResponse({"error": "admin_required_for_shared_credentials"}, status_code=403)
+    try:
+        data = await request.json()
+    except Exception:
+        return JSONResponse({"error": "invalid_json"}, status_code=400)
+    if not isinstance(data, dict) or not isinstance(data.get("credentials"), dict):
+        return JSONResponse({"error": "credentials_object_required"}, status_code=400)
+    try:
+        service_store.save_credentials(service_id, user["id"], data["credentials"], user["id"])
+    except ValueError as exc:
+        return JSONResponse({"error": "invalid_credentials", "message": str(exc)}, status_code=400)
+    return JSONResponse({"ok": True, "credentials_configured": bool(data["credentials"])})
+
+
+@app.delete("/api/services/{service_id}/credentials")
+async def remove_service_credentials(service_id: str, request: Request):
+    user = request.state.user
+    service = service_store.get_service(service_id)
+    if not service or not service_store.can_access(service, user):
+        return JSONResponse({"error": "service_not_found"}, status_code=404)
+    if service["credential_mode"] == "shared" and user.get("role") != "admin":
+        return JSONResponse({"error": "admin_required_for_shared_credentials"}, status_code=403)
+    service_store.delete_credentials(service_id, user["id"], user["id"])
+    return JSONResponse({"ok": True})
 
 
 @app.patch("/api/services/{service_id}")
@@ -372,17 +405,15 @@ async def test_service(service_id: str, request: Request):
 
 @app.get("/api/services/{service_id}/overview")
 async def service_overview(service_id: str, request: Request):
-    service = service_store.get_service(service_id)
-    if not service or not service_store.can_access(service, request.state.user):
+    service = service_store.get_service_for_user(service_id, request.state.user)
+    if not service:
         return JSONResponse({"error": "service_not_found"}, status_code=404)
     manifest = integration_registry.get_manifest(service["adapter_id"])
     return JSONResponse({
-        "service": service,
-        "integration": manifest,
+        "service": service, "integration": manifest,
         "widgets": (manifest or {}).get("default_widgets", []),
         "data_status": "manifest-only" if (manifest or {}).get("implementation") != "ready" else "health-only",
     })
-
 
 
 @app.get("/api/media/jellyfin/{item_id}")

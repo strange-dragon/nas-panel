@@ -5,20 +5,22 @@ import type { PanelUser } from './auth';
 type Integration = {
   id: string; name: string; category: string; description: string;
   implementation: 'ready' | 'manifest-only' | string;
+  credential_modes: ('per-user' | 'shared')[];
+  default_credential_mode: 'per-user' | 'shared';
 };
 type ServiceRecord = {
   id: string; name: string; icon: string; adapter_id: string; url: string; base_url: string;
   public_url: string | null; visibility: 'admin' | 'members' | 'groups';
-  allowed_groups: string[]; credentials_configured: boolean;
+  allowed_groups: string[]; credential_mode: 'per-user' | 'shared'; credentials_configured: boolean;
   health: { state: 'healthy' | 'unhealthy' | 'unknown'; status_code: number | null; checked_at: number | null; error: string | null };
 };
 type ServiceForm = {
   name: string; base_url: string; public_url: string; adapter_id: string;
-  visibility: 'admin' | 'members' | 'groups'; allowed_groups: string;
+  visibility: 'admin' | 'members' | 'groups'; allowed_groups: string; credential_mode: 'per-user' | 'shared';
 };
 const emptyForm: ServiceForm = {
   name: '', base_url: '', public_url: '', adapter_id: 'generic-http',
-  visibility: 'admin', allowed_groups: '',
+  visibility: 'admin', allowed_groups: '', credential_mode: 'per-user',
 };
 
 async function api<T>(path: string, options: RequestInit = {}): Promise<T> {
@@ -57,6 +59,8 @@ export const ServiceCenter = ({ user }: { user: PanelUser }) => {
   const [form, setForm] = useState<ServiceForm>(emptyForm);
   const [discovery, setDiscovery] = useState<any>(null);
   const [discovering, setDiscovering] = useState(false);
+  const [credentialService, setCredentialService] = useState<ServiceRecord | null>(null);
+  const [credentialJson, setCredentialJson] = useState('{}');
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -94,6 +98,7 @@ export const ServiceCenter = ({ user }: { user: PanelUser }) => {
       name: service.name, base_url: service.base_url, public_url: service.public_url || '',
       adapter_id: service.adapter_id, visibility: service.visibility,
       allowed_groups: (service.allowed_groups || []).join(', '),
+      credential_mode: service.credential_mode || 'per-user',
     });
     setDiscovery(null); setFormOpen(true);
   };
@@ -105,7 +110,7 @@ export const ServiceCenter = ({ user }: { user: PanelUser }) => {
       });
       setDiscovery(result);
       if (result.adapter_id && integrationMap.has(result.adapter_id)) {
-        setForm((current) => ({ ...current, adapter_id: result.adapter_id }));
+        setForm((current) => ({ ...current, adapter_id: result.adapter_id, credential_mode: integrationMap.get(result.adapter_id)?.default_credential_mode || 'per-user' }));
       }
     } catch (e) {
       setError(e instanceof Error ? e.message : '探测服务失败');
@@ -122,7 +127,7 @@ export const ServiceCenter = ({ user }: { user: PanelUser }) => {
         visibility: form.visibility,
         allowed_groups: form.visibility === 'groups'
           ? form.allowed_groups.split(',').map((item) => item.trim()).filter(Boolean) : [],
-        icon: 'box',
+        icon: 'box', credential_mode: form.credential_mode,
       };
       await api(editingId ? '/api/services/' + encodeURIComponent(editingId) : '/api/services', {
         method: editingId ? 'PATCH' : 'POST', body: JSON.stringify(payload),
@@ -144,6 +149,31 @@ export const ServiceCenter = ({ user }: { user: PanelUser }) => {
     } finally {
       setTesting(null);
     }
+  };
+  const openCredentials = (service: ServiceRecord) => {
+    setCredentialService(service);
+    setCredentialJson('{}');
+  };
+  const saveCredentials = async () => {
+    if (!credentialService) return;
+    setError('');
+    let credentials: unknown;
+    try { credentials = JSON.parse(credentialJson); }
+    catch { setError('凭据必须是有效 JSON 对象'); return; }
+    if (!credentials || typeof credentials !== 'object' || Array.isArray(credentials)) {
+      setError('凭据必须是 JSON 对象，例如 {"username":"user","password":"..."}');
+      return;
+    }
+    setSaving(true);
+    try {
+      await api('/api/services/' + encodeURIComponent(credentialService.id) + '/credentials', {
+        method: 'PUT', body: JSON.stringify({ credentials }),
+      });
+      setCredentialService(null);
+      await load();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : '保存账号凭据失败');
+    } finally { setSaving(false); }
   };
   const remove = async (service: ServiceRecord) => {
     if (!window.confirm('确定删除服务「' + service.name + '」？此操作不会删除服务本身。')) return;
@@ -206,6 +236,7 @@ export const ServiceCenter = ({ user }: { user: PanelUser }) => {
                       className="block truncate text-[14px] font-semibold text-slate-100 hover:text-accent">{service.name}</a>
                     <div className="mt-1 truncate font-mono text-[10px] text-slate-500">{service.url}</div>
                     <div className="mt-2 flex flex-wrap items-center gap-1.5">
+                      <span className={'rounded-full border px-2 py-0.5 text-[10px] ' + (service.credentials_configured ? 'border-sky-500/20 bg-sky-500/10 text-sky-300' : 'border-slate-700 text-slate-600')}>{service.credentials_configured ? '账号已配置' : '未配置账号'}</span>
                       <span className={'rounded-full border px-2 py-0.5 text-[10px] ' + healthTone(health)}>{healthLabel(health)}</span>
                       <span className="rounded-full border border-slate-700/80 px-2 py-0.5 text-[10px] text-slate-500">{integration?.name || service.adapter_id}</span>
                     </div>
@@ -218,6 +249,13 @@ export const ServiceCenter = ({ user }: { user: PanelUser }) => {
                   </span>
                   {isAdmin && (
                     <div className="flex shrink-0 items-center gap-1">
+                      {(service.credential_mode === 'per-user' || isAdmin) && (
+                        <button type="button" title="配置当前账号的服务凭据" aria-label={'配置账号 ' + service.name}
+                          onClick={() => openCredentials(service)}
+                          className="focus-ring grid h-8 w-8 place-items-center rounded-lg text-slate-400 hover:bg-slate-800 hover:text-slate-200">
+                          <Icon name="key-round" className="h-4 w-4" />
+                        </button>
+                      )}
                       <button type="button" title="检测连通性" aria-label={'检测 ' + service.name}
                         onClick={() => void test(service)} disabled={testing === service.id}
                         className="focus-ring grid h-8 w-8 place-items-center rounded-lg text-slate-400 hover:bg-slate-800 hover:text-slate-200 disabled:opacity-40">
@@ -248,6 +286,44 @@ export const ServiceCenter = ({ user }: { user: PanelUser }) => {
         </div>
       )}
 
+      {credentialService && (user.role === 'admin' || credentialService.credential_mode === 'per-user') && (
+        <div className="fixed inset-0 z-[60] flex items-end justify-center bg-black/70 p-0 backdrop-blur-sm sm:items-center sm:p-4"
+          onMouseDown={(event) => { if (event.target === event.currentTarget) setCredentialService(null); }}>
+          <section role="dialog" aria-modal="true" aria-label="配置服务账号"
+            className="flex max-h-[88vh] w-full max-w-xl flex-col overflow-hidden rounded-t-2xl border border-slate-700 bg-slate-900 shadow-2xl sm:rounded-2xl">
+            <header className="flex items-center gap-2 border-b border-slate-800 px-5 py-4">
+              <Icon name="key-round" className="h-4 w-4 text-accent" />
+              <h2 className="text-[14px] font-medium text-slate-100">配置账号 · {credentialService.name}</h2>
+              <button type="button" onClick={() => setCredentialService(null)} aria-label="关闭"
+                className="focus-ring ml-auto grid h-7 w-7 place-items-center rounded-lg text-slate-500 hover:bg-slate-800 hover:text-slate-200">
+                <Icon name="x" className="h-4 w-4" />
+              </button>
+            </header>
+            <div className="space-y-3 overflow-y-auto p-5">
+              <p className="text-[11px] leading-5 text-slate-500">
+                {credentialService.credential_mode === 'shared'
+                  ? '这是 NAS 共享账号，保存后所有获授权成员都会使用此凭据。只有管理员可修改。'
+                  : '凭据只属于当前登录账号；其他家庭成员无法读取或覆盖。可使用 username、password、api_key、token、cookie 等键名。'}
+              </p>
+              <textarea value={credentialJson} onChange={(e) => setCredentialJson(e.target.value)}
+                spellCheck={false} rows={8}
+                placeholder={'{\n  "username": "your-account",\n  "password": "your-password"\n}'}
+                className="w-full rounded-xl border border-slate-700 bg-slate-950/70 p-3 font-mono text-[12px] leading-5 text-slate-100 outline-none focus:border-accent/60" />
+              <p className="text-[10px] leading-5 text-slate-600">
+                凭据通过 HTTPS 发送到 NAS 后端并加密存储；界面不会再次读取或回显已保存的明文。
+              </p>
+            </div>
+            <footer className="flex justify-end gap-2 border-t border-slate-800 px-5 py-3">
+              <button type="button" onClick={() => setCredentialService(null)}
+                className="focus-ring h-9 rounded-lg border border-slate-700 px-3.5 text-[12px] text-slate-300 hover:bg-slate-800">取消</button>
+              <button type="button" onClick={() => void saveCredentials()} disabled={saving}
+                className="focus-ring h-9 rounded-lg bg-accent px-4 text-[12px] font-semibold text-slate-950 hover:bg-accent/85 disabled:opacity-40">
+                {saving ? '保存中…' : '保存并加密'}
+              </button>
+            </footer>
+          </section>
+        </div>
+      )}
       {isAdmin && formOpen && (
         <div className="fixed inset-0 z-50 flex items-end justify-center bg-black/70 p-0 backdrop-blur-sm sm:items-center sm:p-4"
           onMouseDown={(event) => { if (event.target === event.currentTarget) setFormOpen(false); }}>
@@ -310,6 +386,19 @@ export const ServiceCenter = ({ user }: { user: PanelUser }) => {
                   <option value="members">所有家庭成员</option>
                   <option value="groups">指定用户组</option>
                 </select>
+              </label>
+              <label className="block">
+                <span className="mb-1.5 block text-[11px] text-slate-400">账号隔离模式</span>
+                <select value={form.credential_mode}
+                  onChange={(e) => updateForm('credential_mode', e.target.value as ServiceForm['credential_mode'])}
+                  className="h-10 w-full rounded-xl border border-slate-700 bg-slate-950/60 px-3 text-[12px] text-slate-100 outline-none focus:border-accent/60">
+                  {(integrationMap.get(form.adapter_id)?.credential_modes || ['per-user', 'shared']).map((mode) => (
+                    <option key={mode} value={mode}>{mode === 'per-user' ? '每用户独立账号（默认）' : 'NAS 共享账号'}</option>
+                  ))}
+                </select>
+                <span className="mt-1 block text-[10px] leading-5 text-slate-600">
+                  每用户独立模式下，每个获授权成员分别保存账号/Cookie；共享模式下，所有获授权成员共用管理员设置的服务账号。
+                </span>
               </label>
               {form.visibility === 'groups' && (
                 <label className="block">

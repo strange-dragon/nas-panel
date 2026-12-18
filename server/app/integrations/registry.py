@@ -19,6 +19,8 @@ _MANIFESTS: tuple[dict[str, Any], ...] = (
         "auth": {"modes": ["oidc", "trusted_proxy", "forward_auth", "local", "none"], "sso_guaranteed": False},
         "default_widgets": ["status", "open-link"],
         "default_access_policy": {"visibility": "admin", "allowed_groups": []},
+        "credential_modes": ["per-user","shared"],
+        "default_credential_mode": "per-user",
         "actions": [],
     },
     {
@@ -34,6 +36,8 @@ _MANIFESTS: tuple[dict[str, Any], ...] = (
         "auth": {"modes": ["oidc", "forward_auth", "local"], "sso_guaranteed": False},
         "default_widgets": ["status", "media-grid", "continue-watching", "open-link"],
         "default_access_policy": {"visibility": "members", "allowed_groups": []},
+        "credential_modes": ["per-user","shared"],
+        "default_credential_mode": "per-user",
         "actions": [],
     },
     {
@@ -49,6 +53,8 @@ _MANIFESTS: tuple[dict[str, Any], ...] = (
         "auth": {"modes": ["local", "forward_auth"], "sso_guaranteed": False},
         "default_widgets": ["status", "transfer-list", "open-link"],
         "default_access_policy": {"visibility": "admin", "allowed_groups": []},
+        "credential_modes": ["per-user","shared"],
+        "default_credential_mode": "per-user",
         "actions": [],
     },
     {
@@ -64,6 +70,8 @@ _MANIFESTS: tuple[dict[str, Any], ...] = (
         "auth": {"modes": ["local", "oidc"], "sso_guaranteed": False},
         "default_widgets": ["status", "album-grid", "open-link"],
         "default_access_policy": {"visibility": "members", "allowed_groups": []},
+        "credential_modes": ["per-user","shared"],
+        "default_credential_mode": "per-user",
         "actions": [],
     },
     {
@@ -79,6 +87,8 @@ _MANIFESTS: tuple[dict[str, Any], ...] = (
         "auth": {"modes": ["local", "forward_auth"], "sso_guaranteed": False},
         "default_widgets": ["container-list", "open-link"],
         "default_access_policy": {"visibility": "admin", "allowed_groups": []},
+        "credential_modes": ["shared"],
+        "default_credential_mode": "shared",
         "actions": [],
     },
     {
@@ -94,6 +104,8 @@ _MANIFESTS: tuple[dict[str, Any], ...] = (
         "auth": {"modes": ["local"], "sso_guaranteed": False},
         "default_widgets": ["game-library"],
         "default_access_policy": {"visibility": "members", "allowed_groups": []},
+        "credential_modes": ["per-user","shared"],
+        "default_credential_mode": "per-user",
         "actions": [],
     },
 )
