@@ -177,7 +177,7 @@ Immich、Nextcloud、Home Assistant、Dockge、Portainer 等作为后续适配�
 
 由于不同服务可能需要不同用户组策略，默认使用每个服务独立的 Authelia OIDC Client / authorization policy；不同服务的授权范围彼此隔离。不要把无法区分应用授权的域级 Forward Auth 当作所有服务的默认权限模型。
 
-Caddy 配置由 NAS Panel 根据服务注册表生成，更新前进行验证；生效失败回滚到上一次可用配置。Caddy Admin API 只在内网/专用容器网络可访问，不允许公网暴露。
+HAProxy 配置由 NAS Panel 根据服务注册表生成，先运行 haproxy -c 校验，再原子替换并受控 reload；失败时保留并恢复上一次有效配置。管理 Socket/Runtime API 只允许后端受信任网络访问。
 
 ## 8. 用户、权限与数据隔离
 
@@ -246,7 +246,7 @@ HTTP API 使用 HttpOnly、Secure、SameSite Cookie 会话；WebSocket 通过同
 
 - Docker 发现使用只读 Socket Proxy 白名单；前端绝不访问 Docker Socket。
 - Service URL 检测必须防 SSRF：阻止云元数据地址、非授权网段和危险协议；只访问已由管理员添加或明确允许的目标。
-- Caddy Admin API 和 身份服务管理界面与配置文件不暴露给普通用户；Authelia 没有本项目可依赖的 Provider 管理 API。
+- HAProxy 管理 Socket/Runtime API 和身份服务管理界面与配置文件不暴露给普通用户；Authelia 没有本项目可依赖的 Provider 管理 API。
 - 用户请求中不接受任意上游 URL 来做代理，防止开放代理。
 - 所有 API、WebSocket、图片代理、操作接口都要做身份及权限校验。
 - API Token 不出后端；错误日志必须脱敏。
@@ -257,14 +257,14 @@ HTTP API 使用 HttpOnly、Secure、SameSite Cookie 会话；WebSocket 通过同
 
 ### Phase 0：设计与部署基线
 - [x] 明确自动识别、适配器、动态 UI、SSO 和权限的边界。
-- [ ] 确认最终域名/DNS/TLS 前置配置及目标 NAS 上 Caddy、Authelia、Panel 的实际容器网络关系（静态示例已提供，仍需按真实域名落实）。
+- [ ] 确认最终域名/DNS/TLS 前置配置及目标 NAS 上 HAProxy、Authelia、Panel 的实际容器网络关系（静态示例已提供，仍需按真实域名落实）。
 
 ### Phase 1：安全与身份底座
 - [x] 去除单一 PANEL_TOKEN 作为用户认证方案。
 - [x] 建立 Authelia OIDC 登录、回调、HttpOnly 会话、当前用户和本地登出。
 - [x] 修复图片 URL/API Token 泄漏，增加服务端图片代理。
 - [x] HTTP、WebSocket、SSE、布局和个人资料接口统一鉴权。
-- [x] Authelia latest 浮动标签 静态配置、Secret 生成脚本、文件用户模板、Compose/Caddy 网络样例和 CI 配置校验。
+- [x] Authelia latest 浮动标签 静态配置、Secret 生成脚本、文件用户模板、Compose/HAProxy 网络样例和 CI 配置校验。
 - [ ] 实际部署后完成 HTTPS 登录、TOTP/MFA、UserInfo groups Claim 与多用户访问验收。
 
 ### Phase 2：服务注册与适配器框架
@@ -275,11 +275,11 @@ HTTP API 使用 HttpOnly、Secure、SameSite Cookie 会话；WebSocket 通过同
 - [ ] 更多适配器扩展与导入现有反向代理路由。
 
 ### Phase 3：自动认证与反向代理
-- [x] Authelia latest 浮动标签 OIDC Client 静态配置、Secret 初始化、Compose/Caddy 部署模板和 CI 配置校验。
+- [x] Authelia latest 浮动标签 OIDC Client 静态配置、Secret 初始化、Compose/HAProxy 部署模板和 CI 配置校验。
 - [x] 生成 Authelia OIDC Client 与 access_control 配置预览；静态配置由管理员检查合并，不假设存在 Provider 管理 API。
 - [x] 离线 CLI 生成 OIDC Client Secret Hash 与独立 0600 Secret 文件；管理员人工合并静态配置。
 - [ ] Panel API 自动化写入、Caddy 配置校验/应用与失败回滚。
-- [x] 生成 Caddyfile 服务路由片段与 Forward Auth / trusted proxy 模板。
+- [x] 生成 HAProxy frontend/backend 服务路由片段与 Authelia ForwardAuth / trusted proxy 模板。
 - [ ] Caddy 配置自动校验、应用及失败回滚。
 - [ ] 每服务独立访问策略和认证兼容性状态。
 - [ ] 为不能自动完成应用内部 SSO 的服务展示准确提示。
