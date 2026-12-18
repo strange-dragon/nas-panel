@@ -23,7 +23,8 @@
 - [x] 布局和紫微个人资料按 OIDC issuer + subject 隔离；快照缓存和紫微采集改为用户作用域
 - [x] Jellyfin / OpenSubsonic 封面 URL 不再暴露 API Key，改为服务端受保护图片代理
 - [x] 固定 PyJWT 版本并加入身份/会话/个人资料隔离单元测试
-- [ ] 运行构建和测试，验证 Authentik 实际登录/登出流程
+- [x] GitHub Actions 验证：Python compileall、后端 unittest、前端 npm ci + npm run build 全部通过（run 50236565225）
+- [ ] 使用实际 Authentik Provider 验证授权码登录、组映射、RP-Initiated Logout
 - [x] OIDC RP-Initiated Logout：服务端加密保存 ID Token，支持 end_session_endpoint，回跳 URL 限制为面板同源
 - [ ] 部署配置向导和正式生产部署文档
 - 注意：若身份提供商未公开 end_session_endpoint，则退出会安全降级为仅撤销 NAS Panel 本地会话。现有采集服务凭据仍为服务端全局配置。
