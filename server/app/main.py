@@ -9,16 +9,17 @@ from fastapi.responses import FileResponse, JSONResponse, RedirectResponse, Stre
 from . import auth, config
 from .user_routes import router as user_router
 from .service_routes import is_admin as _is_admin, router as service_router
+from .service_actions import router as service_actions_router
 from .snapshot import snapshot
 from .integrations import detector as service_detector
 from .integrations import registry as integration_registry
 from .integrations import store as service_store
 from .integrations import runtime as integration_runtime
-from .integrations import provisioning as service_provisioning
 
 app = FastAPI(title="NAS Panel API", version="1.1.0", docs_url=None, redoc_url=None, openapi_url=None)
 app.include_router(user_router)
 app.include_router(service_router)
+app.include_router(service_actions_router)
 
 
 @app.on_event("startup")
@@ -200,104 +201,6 @@ async def websocket_panel(ws: WebSocket):
         pass
 
 
-@app.put("/api/services/{service_id}/credentials")
-async def put_service_credentials(service_id: str, request: Request):
-    user = request.state.user
-    if request.headers.get("X-NAS-User-ID", user["id"]) != user["id"]:
-        return JSONResponse({"error": "service_user_mismatch"}, status_code=409)
-    service = service_store.get_service(service_id)
-    if not service or not service_store.can_access(service, user):
-        return JSONResponse({"error": "service_not_found"}, status_code=404)
-    if service["credential_mode"] == "shared" and user.get("role") != "admin":
-        return JSONResponse({"error": "admin_required_for_shared_credentials"}, status_code=403)
-    try:
-        data = await request.json()
-    except Exception:
-        return JSONResponse({"error": "invalid_json"}, status_code=400)
-    if not isinstance(data, dict) or not isinstance(data.get("credentials"), dict):
-        return JSONResponse({"error": "credentials_object_required"}, status_code=400)
-    if type(data.get("revision")) is not int or data["revision"] != service["revision"]:
-        return JSONResponse({"error": "service_changed", "message": "服务已变更，请刷新后重新填写凭据"}, status_code=409)
-    if auth.session_user(request.cookies.get(auth.SESSION_COOKIE)) != user:
-        return JSONResponse({"error": "unauthorized"}, status_code=401)
-    try:
-        if not service_store.save_credentials(service_id, user["id"], data["credentials"], user["id"],
-                                              expected_revision=service["revision"]):
-            return JSONResponse({"error": "service_not_found"}, status_code=404)
-        integration_runtime.clear_service_cache(service_id)
-    except service_store.ServiceChanged as exc:
-        return JSONResponse({"error": "service_changed", "message": str(exc)}, status_code=409)
-    except ValueError as exc:
-        return JSONResponse({"error": "invalid_credentials", "message": str(exc)}, status_code=400)
-    return JSONResponse({"ok": True, "credentials_configured": bool(data["credentials"])})
-
-
-@app.post("/api/services/{service_id}/credentials/verify-and-save")
-async def verify_and_save_credentials(service_id: str, request: Request):
-    user = request.state.user
-    if request.headers.get("X-NAS-User-ID") != user["id"]:
-        return JSONResponse({"error": "service_user_mismatch"}, status_code=409)
-    service = service_store.get_service(service_id)
-    if not service or not service_store.can_access(service, user):
-        return JSONResponse({"error": "service_not_found"}, status_code=404)
-    if service["credential_mode"] == "shared" and not _is_admin(user):
-        return JSONResponse({"error": "admin_required_for_shared_credentials"}, status_code=403)
-    try:
-        data = await request.json()
-    except Exception:
-        return JSONResponse({"error": "invalid_json"}, status_code=400)
-    if not isinstance(data, dict) or type(data.get("revision")) is not int or data["revision"] != service["revision"]:
-        return JSONResponse({"error": "service_changed", "message": "服务已变更，请重新打开向导"}, status_code=409)
-    try:
-        credentials = service_store.validate_draft_credentials(service["adapter_id"], data.get("credentials"))
-    except ValueError as exc:
-        return JSONResponse({"error": "invalid_credentials", "message": str(exc)}, status_code=400)
-    if auth.session_user(request.cookies.get(auth.SESSION_COOKIE)) != user:
-        return JSONResponse({"error": "unauthorized"}, status_code=401)
-    # Recheck before contacting any upstream, then again prior to committing.
-    current = service_store.get_service(service_id)
-    if not current or current["revision"] != service["revision"] or not service_store.can_access(current, user):
-        return JSONResponse({"error": "service_changed", "message": "服务已变更，请重新打开向导"}, status_code=409)
-    state = await integration_runtime.verify_draft_credentials(service, user, credentials)
-    if auth.session_user(request.cookies.get(auth.SESSION_COOKIE)) != user:
-        return JSONResponse({"error": "unauthorized"}, status_code=401)
-    current = service_store.get_service(service_id)
-    if not current or current["revision"] != service["revision"] or not service_store.can_access(current, user):
-        return JSONResponse({"error": "service_changed", "message": "服务已变更，请重新打开向导"}, status_code=409)
-    if state != "verified":
-        return JSONResponse({"ok": False, "verification": state, "saved": False})
-    try:
-        if not service_store.save_credentials(service_id, user["id"], credentials, user["id"],
-                                               expected_revision=service["revision"]):
-            return JSONResponse({"error": "service_not_found"}, status_code=404)
-        integration_runtime.clear_service_cache(service_id)
-    except service_store.ServiceChanged:
-        return JSONResponse({"error": "service_changed", "message": "服务已变更，请重新打开向导"}, status_code=409)
-    except ValueError:
-        return JSONResponse({"error": "credential_storage_failed"}, status_code=400)
-    return JSONResponse({"ok": True, "verification": "verified", "saved": True,
-                         "service": service_store.get_service_for_user(service_id, user)})
-
-
-@app.delete("/api/services/{service_id}/credentials")
-async def remove_service_credentials(service_id: str, request: Request):
-    user = request.state.user
-    service = service_store.get_service(service_id)
-    if not service or not service_store.can_access(service, user):
-        return JSONResponse({"error": "service_not_found"}, status_code=404)
-    if service["credential_mode"] == "shared" and user.get("role") != "admin":
-        return JSONResponse({"error": "admin_required_for_shared_credentials"}, status_code=403)
-    if request.query_params.get("revision") != str(service["revision"]):
-        return JSONResponse({"error": "service_changed", "message": "服务已变更，请刷新后重试"}, status_code=409)
-    try:
-        if not service_store.delete_credentials(service_id, user["id"], user["id"], expected_revision=service["revision"]):
-            return JSONResponse({"error": "service_not_found"}, status_code=404)
-    except service_store.ServiceChanged as exc:
-        return JSONResponse({"error": "service_changed", "message": str(exc)}, status_code=409)
-    integration_runtime.clear_service_cache(service_id)
-    return JSONResponse({"ok": True})
-
-
 @app.post("/api/services/{service_id}/test")
 async def test_service(service_id: str, request: Request):
     user = request.state.user
@@ -371,34 +274,6 @@ async def service_overview(service_id: str, request: Request):
         "data_fields": (manifest or {}).get("data_fields", []),
         "planned_widgets": (manifest or {}).get("planned_widgets", []),
     })
-
-
-@app.post("/api/services/{service_id}/provision/preview")
-async def preview_service_provisioning(service_id: str, request: Request):
-    """Return review-only HAProxy / Authelia fragments; never writes external config."""
-    user = request.state.user
-    if not _is_admin(user):
-        return JSONResponse({"error": "admin_required"}, status_code=403)
-    service = service_store.get_service(service_id)
-    if not service:
-        return JSONResponse({"error": "service_not_found"}, status_code=404)
-    try:
-        data = await request.json()
-    except Exception:
-        data = {}
-    auth_mode = data.get("auth_mode", "forward_auth") if isinstance(data, dict) else "forward_auth"
-    if request.headers.get("X-NAS-User-ID", user["id"]) != user["id"]:
-        return JSONResponse({"error": "service_user_mismatch"}, status_code=409)
-    if auth.session_user(request.cookies.get(auth.SESSION_COOKIE)) != user:
-        return JSONResponse({"error": "unauthorized"}, status_code=401)
-    current = service_store.get_service(service_id)
-    if not current or current["revision"] != service["revision"] or request.headers.get("X-NAS-Service-Revision", str(service["revision"])) != str(service["revision"]):
-        return JSONResponse({"error": "service_changed", "message": "服务已变更，请重新打开向导"}, status_code=409)
-    try:
-        result = service_provisioning.build_preview(service, str(auth_mode))
-    except ValueError as exc:
-        return JSONResponse({"error": "provisioning_preview_invalid", "message": str(exc)}, status_code=400)
-    return JSONResponse({"preview": result})
 
 
 @app.get("/api/services/{service_id}/media/{media_id}")

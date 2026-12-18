@@ -24,7 +24,8 @@ class RequestBodyError(ValueError):
         return JSONResponse(body, status_code=self.status)
 
 
-async def json_object(request: Request, *, limit: int, invalid_shape: str) -> dict[str, Any]:
+async def json_object(request: Request, *, limit: int, invalid_shape: str,
+                      allow_empty: bool = False) -> dict[str, Any]:
     # This runs after authorization; bound streamed bytes even without Content-Length.
     declared = request.headers.get("content-length")
     if declared is not None:
@@ -43,6 +44,8 @@ async def json_object(request: Request, *, limit: int, invalid_shape: str) -> di
             if len(body) + len(chunk) > limit:
                 raise RequestBodyError("request_body_too_large", 413)
             body.extend(chunk)
+        if allow_empty and not body:
+            return {}
         data = json.loads(body.decode("utf-8"))
         # Do not accept non-finite numbers, lone surrogates or deeply nested values;
         # none can safely be stored and returned as the application's JSON.

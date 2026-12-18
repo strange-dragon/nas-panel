@@ -41,7 +41,7 @@ export type DiscoveryResult = {
 
 export type DockerCandidate = { container_id: string; name: string; adapter_id: string; base_url: string };
 
-function object(value: unknown): value is Record<string, unknown> {
+export function object(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 function stringOrNull(value: unknown): value is string | null {
@@ -53,7 +53,7 @@ function numberOrNull(value: unknown): value is number | null {
 function allStrings(value: unknown): value is string[] {
   return Array.isArray(value) && value.every((item: unknown) => typeof item === 'string');
 }
-function isService(value: unknown): value is ServiceRecord {
+export function isService(value: unknown): value is ServiceRecord {
   if (!object(value) || !object(value.health)) return false;
   const { health } = value;
   return typeof value.id === 'string'
@@ -80,7 +80,7 @@ function isDiscovery(value: unknown): value is DiscoveryResult {
     && stringOrNull(value.version) && stringOrNull(value.title);
 }
 
-async function fetchJson(path: string, init: RequestInit = {}): Promise<unknown> {
+export async function fetchJson(path: string, init: RequestInit = {}): Promise<unknown> {
   const headers = new Headers(init.headers);
   headers.set('Accept', 'application/json');
   if (init.body) headers.set('Content-Type', 'application/json');

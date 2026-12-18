@@ -5,6 +5,8 @@ import { credentialProblem, routeModes, verificationLabel, type SetupVerificatio
 import type { PanelUser } from './auth';
 import { discoverHttpService, discoverLocalDocker, listRegisteredServices, saveRegisteredService } from './service-api';
 import type { DiscoveryResult, DockerCandidate, ServiceRecord, ServiceUpdate } from './service-api';
+import { previewServiceConfig, saveServiceCredentials, verifyServiceCredentials } from './service-actions-api';
+import type { ProvisionPreview } from './service-actions-api';
 
 type Integration = {
   id: string; name: string; category: string; description: string;
@@ -129,7 +131,7 @@ const ManifestWidgetRenderer = ({ widgets, data }: ManifestWidgetRendererProps) 
   );
 };
 
-const ProvisionFragments = ({ preview }: { preview: any }) => (
+const ProvisionFragments = ({ preview }: { preview: ProvisionPreview }) => (
 <div className="space-y-3">
                           {preview.warnings?.map((warning: string, index: number) => <p key={index} className="text-[10px] leading-5 text-amber-300">{warning}</p>)}
                           <div><div className="mb-1 text-[10px] text-slate-400">HAProxy global（仅配置一次）</div><pre className="max-h-32 overflow-auto rounded-lg border border-slate-800 bg-black/30 p-3 text-[10px] leading-5 text-slate-300">{preview.haproxy_global}</pre></div><div><div className="mb-1 text-[10px] text-slate-400">HAProxy frontend 公共头部（仅配置一次）</div><pre className="max-h-48 overflow-auto rounded-lg border border-slate-800 bg-black/30 p-3 text-[10px] leading-5 text-slate-300">{preview.haproxy_common}</pre></div><div><div className="mb-1 text-[10px] text-slate-400">HAProxy frontend 服务路由</div><pre className="max-h-48 overflow-auto rounded-lg border border-slate-800 bg-black/30 p-3 text-[10px] leading-5 text-slate-300">{preview.haproxy_frontend}</pre></div><div><div className="mb-1 text-[10px] text-slate-400">HAProxy backend 服务上游</div><pre className="max-h-40 overflow-auto rounded-lg border border-slate-800 bg-black/30 p-3 text-[10px] leading-5 text-slate-300">{preview.haproxy_backend}</pre></div><div><div className="mb-1 text-[10px] text-slate-400">Authelia backend（仅配置一次）</div><pre className="max-h-32 overflow-auto rounded-lg border border-slate-800 bg-black/30 p-3 text-[10px] leading-5 text-slate-300">{preview.haproxy_authelia_backend}</pre></div>
@@ -156,7 +158,7 @@ function ServiceSetup({ initial, integration, user, onClose, onChanged }: {
   const fields = integration?.credential_fields || [];
   const modes = routeModes(service.adapter_id, integration?.auth.modes || []);
   const [mode, setMode] = useState(modes.includes('forward_auth') ? 'forward_auth' : modes[0] || '');
-  const [preview, setPreview] = useState<any>(null);
+  const [preview, setPreview] = useState<ProvisionPreview | null>(null);
   const endpoint = '/api/services/' + encodeURIComponent(service.id);
   const headers = {'X-NAS-User-ID': user.id, 'X-NAS-Service-Revision': String(service.revision)};
   const run = async (action: () => Promise<void>) => {
@@ -175,20 +177,17 @@ function ServiceSetup({ initial, integration, user, onClose, onChanged }: {
     if (problem) { setError(problem); return; }
     return run(async () => {
       setVerification(null);
-      const result = await api<{verification: SetupVerification; saved: boolean; service?: ServiceRecord}>(
-        endpoint + '/credentials/verify-and-save', {method: 'POST', headers, body: JSON.stringify({revision: service.revision,
-          credentials: Object.fromEntries(Object.entries(values).filter(([, value]) => value.length > 0))})});
+      const credentials = Object.fromEntries(Object.entries(values).filter(([, value]) => value.length > 0));
+      const result = await verifyServiceCredentials(user.id, service, credentials);
       setVerification(result.verification);
-      if (result.saved && result.service) {
+      if (result.saved) {
         setService(result.service); setValues({}); setPreview(null); onChanged();
       }
     });
   };
   const generate = () => run(async () => {
     setPreview(null);
-    const result = await api<{preview: any}>(endpoint + '/provision/preview', {method: 'POST', headers,
-      body: JSON.stringify({auth_mode: mode})});
-    setPreview(result.preview);
+    setPreview(await previewServiceConfig(user.id, service, mode));
   });
   const move = (next: number) => { setError(''); setStep(next); };
   const close = () => { setValues({}); onClose(); };
@@ -290,7 +289,7 @@ export const ServiceCenter = ({ user }: { user: PanelUser }) => {
   const [loadingDetails, setLoadingDetails] = useState(false);
   const [detailsError, setDetailsError] = useState('');
   const [provisionMode, setProvisionMode] = useState<'forward_auth' | 'oidc' | 'trusted_proxy' | 'local'>('forward_auth');
-  const [provisionPreview, setProvisionPreview] = useState<any>(null);
+  const [provisionPreview, setProvisionPreview] = useState<ProvisionPreview | null>(null);
   const [provisionLoading, setProvisionLoading] = useState(false);
 
   const load = useCallback(async () => {
@@ -465,10 +464,7 @@ export const ServiceCenter = ({ user }: { user: PanelUser }) => {
   const previewProvisioning = async (service: ServiceRecord) => {
     setProvisionLoading(true); setProvisionPreview(null); setError('');
     try {
-      const result = await api<{ preview: any }>('/api/services/' + encodeURIComponent(service.id) + '/provision/preview', {
-        method: 'POST', headers: {'X-NAS-User-ID': user.id, 'X-NAS-Service-Revision': String(service.revision)}, body: JSON.stringify({ auth_mode: provisionMode }),
-      });
-      setProvisionPreview(result.preview);
+      setProvisionPreview(await previewServiceConfig(user.id, service, provisionMode));
     } catch (e) {
       setError(e instanceof Error ? e.message : '生成代理配置失败');
     } finally { setProvisionLoading(false); }
@@ -488,15 +484,13 @@ export const ServiceCenter = ({ user }: { user: PanelUser }) => {
     else if (Object.keys(credentials).length && !window.confirm('确定跳过验证并保存？凭据可能无效或无法连接。')) return;
     setSaving(true);
     try {
-      const endpoint = '/api/services/' + encodeURIComponent(credentialService.id) + '/credentials';
-      const result = await api<{saved?: boolean; verification?: SetupVerification}>(endpoint + (verify ? '/verify-and-save' : ''), {
-        method: verify ? 'POST' : 'PUT', headers: {'X-NAS-User-ID': user.id},
-        body: JSON.stringify({ credentials, revision: credentialService.revision }),
-      });
-      if (verify && !result.saved) {
-        setCredentialError(result.verification ? verificationLabel[result.verification] : '验证失败，未保存');
-        return;
-      }
+      if (verify) {
+        const result = await verifyServiceCredentials(user.id, credentialService, credentials);
+        if (!result.saved) {
+          setCredentialError(verificationLabel[result.verification]);
+          return;
+        }
+      } else await saveServiceCredentials(user.id, credentialService, credentials);
       setCredentialService(null); setCredentialValues({});
       await load();
     } catch (e) {
