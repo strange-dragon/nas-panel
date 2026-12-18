@@ -7,6 +7,9 @@ Only opaque game IDs and authenticated same-origin image URLs reach browsers.
 from __future__ import annotations
 
 import hashlib
+import time
+from datetime import date
+from threading import Lock
 import os
 import stat
 import xml.etree.ElementTree as ET
@@ -19,6 +22,9 @@ _ALLOWED_IMAGE_TYPES = {".jpg", ".jpeg", ".png", ".webp", ".gif"}
 _MAX_XML_BYTES = 8 * 1024 * 1024
 _MAX_IMAGE_BYTES = 12 * 1024 * 1024
 _MAX_GAMES = 50000
+_INDEX: dict[Path, tuple[float, list[dict], dict[str, dict]]] = {}
+_INDEX_LOCK = Lock()
+_INDEX_TTL = 10.0
 
 
 def _roots(settings: dict[str, Any] | None = None) -> tuple[Path, Path]:
@@ -77,7 +83,8 @@ def _iter_games(root: Path, library: Path):
             title = (game.findtext("name") or "").strip()[:200]
             if not title:
                 continue
-            game_id = hashlib.sha256((system + "\0" + title).encode("utf-8")).hexdigest()[:32]
+            rom = (game.findtext("path") or "").strip()
+            game_id = hashlib.sha256((system + "\0" + (rom or title)).encode("utf-8")).hexdigest()[:32]
             image = _image_path(library, xml_path.parent, game.findtext("image") or "")
             try:
                 playcount = max(0, int(game.findtext("playcount") or 0))
@@ -92,23 +99,43 @@ def _iter_games(root: Path, library: Path):
             }
 
 
+def _game_index(root: Path, library: Path) -> tuple[list[dict], dict[str, dict]]:
+    # One bounded index per configured library; artwork lookups do not reparse XML.
+    with _INDEX_LOCK:
+        cached = _INDEX.get(library)
+        if cached and time.monotonic() - cached[0] < _INDEX_TTL:
+            return cached[1], cached[2]
+        games = list(_iter_games(root, library))
+        by_id = {item["id"]: item for item in games}
+        if len(_INDEX) >= 4:
+            _INDEX.pop(next(iter(_INDEX)))
+        _INDEX[library] = (time.monotonic(), games, by_id)
+        return games, by_id
+
+
 def read_library(settings: dict[str, Any] | None = None, service_id: str = "") -> dict[str, Any]:
     root, library = _roots(settings)
-    games = list(_iter_games(root, library))
+    games, _ = _game_index(root, library)
     if not games:
         return {"adapter": "es-de", "state": "empty", "counts": {"games": 0}, "systems": [], "games": []}
-    games.sort(key=lambda item: (item["playcount"], item["lastplayed"]), reverse=True)
-    public_games = []
-    for game in games[:100]:
+    def public(game):
         item = {key: value for key, value in game.items() if not key.startswith("_")}
         if item["has_image"] and service_id:
             item["image_url"] = f"/api/services/{service_id}/media/{item['id']}"
-        public_games.append(item)
+        return item
+    ordered = sorted(games, key=lambda item: (item["playcount"], item["lastplayed"]), reverse=True)
+    played = [item for item in games if item["lastplayed"] and item["playcount"] > 0]
+    # ES-DE lastplayed has sortable timestamp form. Daily choice deterministic per date/library.
+    latest = max(played, key=lambda item: item["lastplayed"], default=None)
+    day = date.today().isoformat()
+    daily = min(games, key=lambda item: hashlib.sha256((day + item["id"]).encode()).digest())
     return {
         "adapter": "es-de", "state": "healthy",
         "counts": {"games": len(games), "played": sum(item["playcount"] for item in games)},
         "systems": sorted({item["system"] for item in games}),
-        "games": public_games,
+        "games": [public(item) for item in ordered[:100]],
+        "last_played": public(latest) if latest else None,
+        "daily_pick": public(daily),
     }
 
 
@@ -116,10 +143,9 @@ def find_game_image(game_id: str, settings: dict[str, Any] | None = None) -> Pat
     if len(game_id) != 32 or any(char not in "0123456789abcdef" for char in game_id):
         return None
     root, library = _roots(settings)
-    for game in _iter_games(root, library):
-        if game["id"] == game_id:
-            return game["_image"]
-    return None
+    _, indexed = _game_index(root, library)
+    game = indexed.get(game_id)
+    return game["_image"] if game else None
 
 
 def read_game_image(path: Path, settings: dict[str, Any]) -> bytes:

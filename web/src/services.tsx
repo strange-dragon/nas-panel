@@ -66,7 +66,7 @@ const ManifestWidgetRenderer = ({ widgets, data }: ManifestWidgetRendererProps) 
         {items.slice(0, 24).map((item: any, index: number) => (
           <article key={item.id || item.title || item.name || index}
             className={showImages ? "overflow-hidden rounded-xl border border-slate-800 bg-slate-950/50" : "flex items-center justify-between gap-3 rounded-lg border border-slate-800 px-3 py-2"}>
-            {showImages && item.image_url && <img src={item.image_url} alt="" loading="lazy" className="aspect-[4/3] w-full object-cover bg-slate-900" />}
+            {showImages && (item.image_url || item.img) && <img src={item.image_url || item.img} alt="" loading="lazy" className="aspect-[4/3] w-full object-cover bg-slate-900" />}
             <div className={showImages ? "p-2" : "min-w-0"}>
               <div className="truncate text-[12px] text-slate-200">{item.title || item.name || '—'}</div>
               <div className="mt-1 truncate text-[10px] text-slate-500">
@@ -98,9 +98,9 @@ const ManifestWidgetRenderer = ({ widgets, data }: ManifestWidgetRendererProps) 
         </div>
       )}
       {has('game-library') && Array.isArray(data.games) && renderCollection(data.games, '游戏库', true)}
-      {has('media-grid') && Array.isArray(data.media) && renderCollection(data.media, '媒体库', true)}
+      {has('media-grid') && Array.isArray(data.recent) && renderCollection(data.recent, '媒体库', true)}
       {has('album-grid') && Array.isArray(data.recent_albums) && renderCollection(data.recent_albums, '最近专辑', false)}
-      {has('continue-watching') && Array.isArray(data.continue_watching) && renderCollection(data.continue_watching, '继续观看', true)}
+      {has('continue-watching') && data.continue && renderCollection([data.continue], '继续观看', true)}
       {has('transfer-list') && Array.isArray(data.recent) && renderCollection(data.recent, '传输任务', false)}
       {has('container-list') && Array.isArray(data.containers) && renderCollection(data.containers, '容器', false)}
       {!['game-library', 'media-grid', 'album-grid', 'continue-watching', 'transfer-list', 'container-list'].some(has)

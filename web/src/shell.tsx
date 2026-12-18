@@ -7,6 +7,7 @@ import { Icon, Panel, Tile, GroupHead, Empty } from './primitives';
 import { usePanel, useSort } from './sort';
 import { INPUT_MODE_LABEL, INPUT_MODE_ICON, setInputMode, useInputMode } from './input';
 import { WIDGETS } from './widgets';
+import { BusinessScope } from './business-data';
 import type { Group } from './types';
 
 const Sidebar = ({ view, onView, onSearch, mode, onEdit, editing, inputMode, onHelp, user, onLogout }) => (
@@ -346,7 +347,7 @@ const Workspace = ({ view }) => {
   const editing = !!(panel && panel.edit);
 
   return (
-    <div className="grid grid-cols-1 gap-5 xl:grid-cols-3">
+    <BusinessScope view={view}><div className="grid grid-cols-1 gap-5 xl:grid-cols-3">
       {!groups.length && !editing && (
         <div className="xl:col-span-3">
           <Panel className="p-5">
@@ -371,7 +372,7 @@ const Workspace = ({ view }) => {
         {side.map((g, i) => <CardWrap key={g.id} group={g} index={i} total={side.length} zone="side" />)}
         {editing && <AddCardTile zone="side" />}
       </div>
-    </div>
+    </div></BusinessScope>
   );
 };
 

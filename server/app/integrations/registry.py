@@ -34,8 +34,7 @@ _MANIFESTS: tuple[dict[str, Any], ...] = (
         "health_check": {"method": "GET", "path": "/System/Info/Public", "expected_status": [200]},
         "capabilities": ["health", "open", "media-summary"],
         "auth": {"modes": ["oidc", "forward_auth", "local"], "sso_guaranteed": False},
-        "default_widgets": ["status", "open-link"],
-        "planned_widgets": ["media-grid", "continue-watching"],
+        "default_widgets": ["status", "open-link", "media-grid", "continue-watching"],
         "default_access_policy": {"visibility": "members", "allowed_groups": []},
         "credential_modes": ["per-user","shared"],
         "default_credential_mode": "per-user",
@@ -124,7 +123,7 @@ _CREDENTIAL_FIELDS = {
 }
 _DATA_FIELDS = {
     "generic-http": ["state", "status_code", "title"],
-    "jellyfin": ["state", "server", "account_state", "account", "library"],
+    "jellyfin": ["state", "server", "account_state", "account", "library", "recent", "continue"],
     "qbittorrent": ["state", "server", "counts", "recent"],
     "opensubsonic": ["state", "counts", "now", "recent_albums"],
     "docker": ["state", "containers"],
@@ -135,6 +134,7 @@ _DATA_FIELDS = {
 def _public_manifest(item: dict[str, Any]) -> dict[str, Any]:
     result = deepcopy(item)
     result["schema_version"] = 1
+    result["dashboard_view"] = {"media": "media", "games": "games", "music": "music", "downloads": "media"}.get(item["category"], "home")
     result["credential_fields"] = deepcopy(_CREDENTIAL_FIELDS.get(item["id"], []))
     result["data_fields"] = list(_DATA_FIELDS[item["id"]])
     result["planned_widgets"] = list(result.get("planned_widgets", []))

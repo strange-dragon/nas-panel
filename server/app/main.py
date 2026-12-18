@@ -544,6 +544,19 @@ async def service_media(service_id: str, media_id: str, request: Request):
     service = service_store.get_service(service_id)
     if not service or not service_store.can_access(service, request.state.user):
         return JSONResponse({"error": "service_not_found"}, status_code=404)
+    if service.get("adapter_id") == "jellyfin":
+        user = request.state.user
+        try:
+            image = await integration_runtime.jellyfin_artwork(service, user, media_id)
+        except (ValueError, service_store.ServiceChanged):
+            image = None
+        if auth.session_user(request.cookies.get(auth.SESSION_COOKIE)) != user:
+            return Response(status_code=401)
+        current = service_store.get_service(service_id)
+        if not image or current != service or not current or not service_store.can_access(current, user):
+            return Response(status_code=404)
+        raw, kind = image
+        return Response(raw, media_type=kind, headers={"cache-control": "no-store", "x-content-type-options": "nosniff"})
     if service.get("adapter_id") != "es-de":
         return JSONResponse({"error": "media_not_found"}, status_code=404)
     from .integrations import esde as esde_integration

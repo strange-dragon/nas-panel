@@ -41,6 +41,19 @@ class EsdeAdapterTests(unittest.TestCase):
         self.assertTrue(game["image_url"].startswith("/api/services/service-123/media/"))
         self.assertNotIn(str(self.cover), str(data))
 
+    def test_stable_rom_ids_and_daily_pick(self):
+        self.gamelist.write_text(
+            "<gameList><game><path>./a.rom</path><name>Same Name</name>"
+            "<playcount>1</playcount><lastplayed>20260101T000000</lastplayed></game>"
+            "<game><path>./b.rom</path><name>Same Name</name>"
+            "<playcount>2</playcount><lastplayed>20260201T000000</lastplayed></game></gameList>")
+        result = esde.read_library({}, "one")
+        self.assertEqual(len({row["id"] for row in result["games"]}), 2)
+        self.assertEqual(result["last_played"]["playcount"], 2)
+        self.assertEqual(result["daily_pick"]["id"], esde.read_library({}, "one")["daily_pick"]["id"])
+        with patch.object(esde, "_iter_games", side_effect=AssertionError("index should be reused")):
+            self.assertIsNone(esde.find_game_image(result["games"][0]["id"]))
+
     def test_image_lookup_is_confined_to_esde_root(self):
         game = esde.read_library({}, "service-123")["games"][0]
         self.assertEqual(esde.find_game_image(game["id"]), self.cover.resolve())

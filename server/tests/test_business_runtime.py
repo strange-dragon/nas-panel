@@ -1,0 +1,68 @@
+import unittest
+from unittest.mock import patch
+import httpx
+from app.integrations import runtime
+
+SID = "a" * 32
+USER = "b" * 32
+ITEM = "c" * 32
+SERVICE = {"id": SID, "base_url": "https://jellyfin.test", "revision": 1, "visibility": "members"}
+
+class BusinessRuntimeTests(unittest.IsolatedAsyncioTestCase):
+    async def test_jellyfin_uses_account_scoped_queries_and_whitelisted_fields(self):
+        seen = []
+        async def handler(req):
+            seen.append(req)
+            route = req.url.path
+            if route == "/System/Info/Public":
+                return httpx.Response(200,json={"ServerName":"Test","Version":"10.10","ProductName":"Jellyfin","Id":SID})
+            self.assertEqual(req.headers["X-Emby-Token"], "secret")
+            if route == "/Users/Me":
+                return httpx.Response(200,json={"Id":USER,"Name":"Family"})
+            self.assertEqual(route, f"/Users/{USER}/Items")
+            return httpx.Response(200,json={"Items":[{"Id":ITEM,"Name":"Movie","ImageTags":{"Primary":"tag"},"UserData":{"PlayedPercentage":45},"Path":"/private"}],"TotalRecordCount":1})
+        async def client(*args, **kwargs):
+            return httpx.AsyncClient(transport=httpx.MockTransport(handler))
+        with patch.object(runtime, "upstream_client", side_effect=client), patch.object(runtime.store, "load_credentials", return_value={"token":"secret"}):
+            result = await runtime._jellyfin(SERVICE, "user")
+        self.assertEqual(result["account_state"], "ready")
+        self.assertEqual(result["continue"]["progress"], 45)
+        self.assertEqual(result["recent"][0]["img"], f"/api/services/{SID}/media/{ITEM}")
+        self.assertNotIn("/private", str(result))
+        self.assertNotIn("secret", str(result))
+
+    async def test_artwork_requires_upstream_account_item_access(self):
+        seen = []
+        async def handler(req):
+            seen.append(req.url.path)
+            if req.url.path == "/Users/Me": return httpx.Response(200,json={"Id":USER})
+            return httpx.Response(403)
+        async def client(*args, **kwargs):
+            return httpx.AsyncClient(transport=httpx.MockTransport(handler))
+        with patch.object(runtime, "upstream_client", side_effect=client), patch.object(runtime.store,"load_credentials",return_value={"token":"secret"}):
+            image = await runtime.jellyfin_artwork(SERVICE, {"id":"user","role":"member"}, ITEM)
+            self.assertIsNone(image)
+            self.assertIsNone(await runtime.jellyfin_artwork(SERVICE, {"id":"user","role":"member"}, "../bad"))
+        self.assertEqual(seen, ["/Users/Me", f"/Users/{USER}/Items/{ITEM}"])
+
+    async def test_music_filters_other_users_and_key_mode_does_not_request_global_sessions(self):
+        seen = []
+        async def handler(req):
+            method = req.url.path.rsplit("/",1)[-1]
+            seen.append(method)
+            b = {"status":"ok"}
+            if method == "getNowPlaying.view":
+                b["nowPlaying"] = {"entry":[{"username":"family","title":"Mine"},{"username":"other","title":"Private"}]}
+            if method == "getAlbumList2.view":
+                b["albumList2"] = {"album":[{"name":"Album","artist":"Artist"}]}
+            return httpx.Response(200,json={"subsonic-response":b})
+        async def client(*args, **kwargs):
+            return httpx.AsyncClient(transport=httpx.MockTransport(handler))
+        with patch.object(runtime, "upstream_client", side_effect=client), patch.object(runtime.store,"load_credentials",return_value={"username":"family","password":"secret"}):
+            result = await runtime._opensubsonic(SERVICE, "user")
+        self.assertEqual(result["now"], [{"title":"Mine","artist":""}])
+        seen.clear()
+        with patch.object(runtime, "upstream_client", side_effect=client), patch.object(runtime.store,"load_credentials",return_value={"api_key":"secret"}):
+            result = await runtime._opensubsonic(SERVICE, "user")
+        self.assertEqual(result["now_state"], "unavailable")
+        self.assertNotIn("getNowPlaying.view", seen)

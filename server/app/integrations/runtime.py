@@ -3,6 +3,8 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import re
+import math
 import secrets
 import time
 from urllib.parse import quote
@@ -39,6 +41,32 @@ def _save_cache(service_id: str, user_id: str, revision: int, data: dict[str, An
 def clear_service_cache(service_id: str) -> None:
     for key in [key for key in _CACHE if key[0] == service_id]:
         _CACHE.pop(key, None)
+
+
+def _jellyfin_id(value: Any) -> str:
+    # Jellyfin item / user IDs are GUIDs; no arbitrary upstream paths.
+    value = str(value or "")
+    return value if re.fullmatch(r"[0-9a-fA-F]{32}|[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}", value) else ""
+
+
+def _jellyfin_item(item: dict, service_id: str, *, progress: bool = False) -> dict | None:
+    item_id = _jellyfin_id(item.get("Id"))
+    if not item_id or not item.get("Name"):
+        return None
+    row = {"id": service_id + ":" + item_id, "title": str(item["Name"])[:160],
+           "tag": "最近入库", "meta": str(item.get("ProductionYear") or "")[:10],
+           "desc": str(item.get("Overview") or "")[:500],
+           "img": f"/api/services/{service_id}/media/{item_id}" if (item.get("ImageTags") or {}).get("Primary") else ""}
+    rating = item.get("CommunityRating")
+    row["rating"] = round(rating, 1) if isinstance(rating, (int, float)) and math.isfinite(rating) else None
+    if progress:
+        try:
+            percent = float((item.get("UserData") or {}).get("PlayedPercentage") or 0)
+            row["progress"] = round(max(0, min(100, percent))) if math.isfinite(percent) else 0
+        except (TypeError, ValueError):
+            row["progress"] = 0
+        row["sub"] = "继续观看"
+    return row
 
 
 async def _jellyfin(service: dict[str, Any], user_id: str) -> dict[str, Any]:
@@ -78,21 +106,32 @@ async def _jellyfin(service: dict[str, Any], user_id: str) -> dict[str, Any]:
                 result["status_code"] = user_response.status_code
                 return result
             user = user_response.json()
-            user_id_from_service = str(user.get("Id") or "")
+            user_id_from_service = _jellyfin_id(user.get("Id"))
+            if not user_id_from_service:
+                result["account_state"] = "invalid_credentials"
+                return result
             result["account"] = {"name": str(user.get("Name") or "")[:80]}
-            if user_id_from_service:
-                items_response = await client.get(
-                    base + "/Users/" + quote(user_id_from_service, safe="") + "/Items",
-                    params={
-                        "Recursive": "true",
-                        "IncludeItemTypes": "Movie,Series",
-                        "Limit": 0,
-                    },
-                    headers=headers,
-                )
-                if items_response.status_code == 200:
-                    result["library"] = {"media_items": int((items_response.json() or {}).get("TotalRecordCount") or 0)}
-            result["account_state"] = "ready"
+            path = base + "/Users/" + user_id_from_service + "/Items"
+            common = {"Recursive": "true", "Fields": "Overview,UserData",
+                      "EnableImages": "true", "ImageTypeLimit": 1}
+            latest, resume = await asyncio.gather(
+                client.get(path, params={**common, "IncludeItemTypes": "Movie,Series",
+                    "SortBy": "DateCreated", "SortOrder": "Descending", "Limit": 12}, headers=headers),
+                client.get(path, params={**common, "Filters": "IsResumable",
+                    "IncludeItemTypes": "Movie,Episode", "SortBy": "DatePlayed",
+                    "SortOrder": "Descending", "Limit": 1}, headers=headers),
+            )
+            result["account_state"] = "ready" if latest.status_code == resume.status_code == 200 else "partial"
+            if latest.status_code == 200:
+                payload = latest.json()
+                records = payload.get("Items") or []
+                rows = [_jellyfin_item(it, service["id"]) for it in records[:12] if isinstance(it, dict)]
+                result["recent"] = [row for row in rows if row]
+                result["library"] = {"media_items": int(payload.get("TotalRecordCount") or 0)}
+            if resume.status_code == 200:
+                records = resume.json().get("Items") or []
+                result["continue"] = next((row for item in records[:1] if isinstance(item, dict)
+                    for row in [_jellyfin_item(item, service["id"], progress=True)] if row), None)
         except (httpx.HTTPError, ValueError, TypeError):
             result["account_state"] = "partial"
         return result
@@ -194,12 +233,20 @@ async def _opensubsonic(service: dict[str, Any], user_id: str) -> dict[str, Any]
             if ping is None:
                 return {"adapter": "opensubsonic", "state": "invalid_credentials"}
             albums = await call("getAlbumList2", {"type": "recent", "size": 8})
-            now = await call("getNowPlaying")
+            # getNowPlaying can return other users' sessions. Only select the authenticated
+            # username in salted-token mode; API keys do not establish a username here.
+            username = params.get("u")
+            now = await call("getNowPlaying") if username else None
             album_rows = ((albums or {}).get("albumList2") or {}).get("album") or []
             current = ((now or {}).get("nowPlaying") or {}).get("entry") or []
+            current = [item for item in current if isinstance(item, dict) and username
+                       and item.get("username") == username]
+            data_state = "ready" if albums is not None else "partial"
             return {
                 "adapter": "opensubsonic",
                 "state": "healthy",
+                "account_state": data_state,
+                "now_state": "ready" if now is not None else "unavailable",
                 "counts": {"recent_albums": len(album_rows), "now_playing": len(current)},
                 "now": [
                     {"title": str(item.get("title") or "")[:120], "artist": str(item.get("artist") or "")[:100]}
@@ -212,6 +259,42 @@ async def _opensubsonic(service: dict[str, Any], user_id: str) -> dict[str, Any]
             }
         except (httpx.HTTPError, ValueError, TypeError):
             return {"adapter": "opensubsonic", "state": "unreachable"}
+
+
+async def jellyfin_artwork(service: dict[str, Any], user: dict[str, Any], item_id: str) -> tuple[bytes, str] | None:
+    if not _jellyfin_id(item_id) or not store.can_access(service, user):
+        return None
+    credentials = store.load_credentials(service["id"], user["id"], expected_revision=service["revision"])
+    token = credentials.get("api_key") or credentials.get("token")
+    if not token:
+        return None
+    base = _base(service)
+    headers = {"X-Emby-Token": token}
+    try:
+        async with await upstream_client(base, timeout=_TIMEOUT, limit=4 * 1024 * 1024, credentials=True) as client:
+            me = await client.get(base + "/Users/Me", headers=headers)
+            if me.status_code != 200:
+                return None
+            account = _jellyfin_id(me.json().get("Id"))
+            if not account:
+                return None
+            item = await client.get(base + "/Users/" + account + "/Items/" + item_id, headers=headers)
+            if item.status_code != 200 or _jellyfin_id(item.json().get("Id")) != item_id:
+                return None
+            response = await client.get(base + "/Items/" + item_id + "/Images/Primary",
+                                        params={"maxHeight": 600, "maxWidth": 800}, headers=headers)
+            if response.status_code != 200:
+                return None
+            raw = response.content
+            kind = response.headers.get("content-type", "").split(";")[0].lower()
+            valid = ((kind == "image/jpeg" and raw.startswith(b"\xff\xd8\xff")) or
+                     (kind == "image/png" and raw.startswith(b"\x89PNG\r\n\x1a\n")) or
+                     (kind == "image/webp" and raw[:4] == b"RIFF" and raw[8:12] == b"WEBP"))
+            if valid and len(raw) <= 4 * 1024 * 1024:
+                return raw, kind
+    except (httpx.HTTPError, ValueError, TypeError, AttributeError):
+        pass
+    return None
 
 
 async def collect_service_data(service: dict[str, Any], user: dict[str, Any], refresh: bool = False) -> dict[str, Any]:

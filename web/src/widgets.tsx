@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useRef, useMemo, memo } from 'react';
 import { useLive } from './store';
+import { useBusinessData, businessEmpty } from './business-data';
 import { CONFIG } from './config';
 import { WIDGET_META } from './meta';
 import { usePanel } from './sort';
@@ -489,11 +490,12 @@ const ActivityPanel = ({ group }) => {
 
 const DockerPanel = ({ group }) => {
   const rows = useLive(group?.dataKey || 'docker') || [];
+  const sources = (useLive('services') || []).filter(s => s.adapter_id === 'docker');
   const running = rows.filter((r) => r.state === 'running').length;
   if (!rows.length) {
     return (
       <div className="p-5">
-        <Empty title="没有容器数据" desc="没有已授权且可用的 Docker 实例，请在服务中心检查。" hint={null} />
+        <Empty title={sources.some(s => s.data_state === 'healthy' || s.data_state === 'empty') ? "当前没有容器" : sources.length ? "Docker 数据暂不可用" : "没有已授权的 Docker 实例"} desc="可在服务中心检查连接或关联已有实例。" hint={null} />
       </div>
     );
   }
@@ -540,13 +542,14 @@ const DockerPanel = ({ group }) => {
 const TransferPanel = ({ group }) => {
   const d = useLive(group?.dataKey || 'transfers') || { clients: [] };
   const clients = d.clients || [];
+  const sources = (useLive('services') || []).filter(s => s.adapter_id === 'qbittorrent');
   // 总览由明细派生，不另存一份数字
   const all = clients.flatMap((c) => c.items);
   const active = all.length;
   const down = clients.reduce((n, c) => n + c.items.reduce((m, t) => m + t.speed, 0), 0);
 
   if (!active) {
-    return <div className="px-5 pb-5"><Empty title="当前没有下载任务" desc="qBittorrent 或 Aria2 有活动任务时，这里显示进度与速率。" /></div>;
+    return <div className="px-5 pb-5"><Empty title={sources.some(s => s.data_state === 'healthy') || CONFIG.live.mode === 'mock' ? "当前没有活动下载任务" : sources.length ? "下载数据暂不可用" : "没有已授权的下载实例"} desc={sources.some(s => s.data_state === 'credentials_required') ? "请先在服务中心配置凭据。" : "关联已有支持的下载服务后显示任务进度。"} /></div>;
   }
 
   return (
@@ -592,7 +595,8 @@ const ServiceGrid = ({ group }) => {
   const panel = usePanel();
   const live = useLive('services');
   const services = live || (CONFIG.live.mode === 'mock' ? CONFIG.services : []);
-  const items = services.filter((s) => group.id === 'apps' || s.group === group.id);
+  const items = services.filter((s) => group.id === 'apps' || s.group === group.id)
+    .slice().sort((a, b) => Number(!!b.favorite) - Number(!!a.favorite));
   const editing = !!(panel && panel.edit);
 
   return (
@@ -608,7 +612,7 @@ const ServiceGrid = ({ group }) => {
                 <Icon name={s.icon} className="h-4 w-4" strokeWidth={1.8} />
               </span>
               <span className="min-w-0 flex-1">
-                <span className="block truncate text-[12px] leading-tight text-slate-200">{s.name}</span>
+                <span className="block truncate text-[12px] leading-tight text-slate-200">{s.favorite ? "★ " : ""}{s.name}</span>
                 <span className={`mt-0.5 block truncate text-[10px] leading-tight ${s.status === 'down' ? 'text-rose-400' : 'text-slate-500'}`}>
                   {s.status === 'down' ? '离线' : s.status === 'up' ? '正常' : '状态待确认'}
                 </span>
@@ -642,7 +646,7 @@ const Placeholder = ({ group }) => {
 };
 
 const FeaturedCarousel = ({ group }) => {
-  const d = useLive(group?.dataKey || 'media');
+  const d = useBusinessData(group?.dataKey || 'media');
   const items = (d && d.featured) || [];
   const [i, setI] = useState(0);
   const [paused, setPaused] = useState(false);
@@ -655,16 +659,17 @@ const FeaturedCarousel = ({ group }) => {
     return () => clearTimeout(t);
   }, [i, paused, items.length]);
 
-  if (!items.length) return <div className="p-5"><Empty title="还没有片库数据" desc="接 Jellyfin 后，这里放推荐轮播。" /></div>;
-  const cur = items[Math.min(i, items.length - 1)];
+  if (!items.length) return <div className="p-5"><Empty title={businessEmpty(d, "还没有片库数据")} desc="最近入库内容由当前 Jellyfin 实例提供。" /></div>;
+  const activeIndex = Math.min(i, items.length - 1);
+  const cur = items[activeIndex];
 
   return (
     <div className="group/carousel relative h-[280px] overflow-hidden sm:h-[340px] lg:h-[400px]"
       onMouseEnter={() => setPaused(true)} onMouseLeave={() => setPaused(false)}>
       {items.map((it, k) => (
         <div key={it.id}
-          className={`absolute inset-0 transition-opacity duration-700 ${k === i ? 'z-10 opacity-100' : 'pointer-events-none z-0 opacity-0'}`}>
-          <img src={it.img} alt={it.title} className="absolute inset-0 h-full w-full object-cover" />
+          className={`absolute inset-0 transition-opacity duration-700 ${k === activeIndex ? 'z-10 opacity-100' : 'pointer-events-none z-0 opacity-0'}`}>
+          {it.img && <img loading="lazy" src={it.img} alt={it.title} className="absolute inset-0 h-full w-full object-cover" />}
           <div className="absolute inset-0 bg-gradient-to-r from-[#0a0f18] via-[#0a0f18]/75 to-transparent" />
           <div className="absolute inset-0 bg-gradient-to-t from-[#0a0f18] via-transparent to-transparent" />
         </div>
@@ -676,20 +681,16 @@ const FeaturedCarousel = ({ group }) => {
         </span>
         <h2 className="mt-3 text-[22px] font-bold leading-tight tracking-tight text-white md:text-[32px]">{cur.title}</h2>
         <div className="mt-2 flex items-center gap-2.5 text-[11px] text-slate-300 md:text-[12px]">
-          <span className="font-semibold text-amber-400">★ {cur.rating}</span>
+          <span className="font-semibold text-amber-400">{cur.rating != null ? '★ ' + cur.rating : ''}</span>
           <span className="h-3 w-px bg-slate-600" />
           <span>{cur.meta}</span>
         </div>
         <p className="mt-2 hidden max-w-lg text-[12px] leading-relaxed text-slate-400 sm:block">{cur.desc}</p>
         <div className="mt-4 flex flex-wrap gap-2.5">
-          <button type="button"
-            className="focus-ring flex items-center gap-2 rounded-xl bg-white px-4 py-2 text-[13px] font-semibold text-slate-900 transition-colors hover:bg-slate-200">
-            <Icon name="play" className="h-3.5 w-3.5" />继续播放
-          </button>
-          <button type="button"
-            className="focus-ring rounded-xl border border-white/15 bg-white/10 px-4 py-2 text-[13px] font-medium text-white backdrop-blur transition-colors hover:bg-white/15">
-            ＋ 加入片单
-          </button>
+          {d?.url && <a href={d.url} target="_blank" rel="noopener noreferrer"
+            className="focus-ring flex items-center gap-2 rounded-xl bg-white px-4 py-2 text-[13px] font-semibold text-slate-900">
+            <Icon name="play" className="h-3.5 w-3.5" />打开媒体服务
+          </a>}
         </div>
       </div>
 
@@ -706,7 +707,7 @@ const FeaturedCarousel = ({ group }) => {
           <div className="absolute bottom-4 right-4 z-20 flex items-center gap-1.5">
             {items.map((it, k) => (
               <button key={it.id} type="button" aria-label={`第 ${k + 1} 部`} onClick={() => setI(k)}
-                className={`h-1.5 rounded-full transition-all ${k === i ? 'w-4 bg-accent' : 'w-1.5 bg-white/30 hover:bg-white/50'}`} />
+                className={`h-1.5 rounded-full transition-all ${k === activeIndex ? 'w-4 bg-accent' : 'w-1.5 bg-white/30 hover:bg-white/50'}`} />
             ))}
           </div>
         </>
@@ -716,13 +717,13 @@ const FeaturedCarousel = ({ group }) => {
 };
 
 const ContinueWatching = ({ group }) => {
-  const d = useLive(group?.dataKey || 'media');
+  const d = useBusinessData(group?.dataKey || 'media');
   const c = d && d.continue;
-  if (!c) return <div className="p-5"><Empty title="没有播放记录" desc="Jellyfin 有进度大于 5% 的条目后出现。" /></div>;
+  if (!c) return <div className="p-5"><Empty title={businessEmpty(d, "没有播放记录")} desc="显示此服务账号的继续观看记录。" /></div>;
   return (
-    <a href="#jellyfin" className="group relative block min-h-[210px] overflow-hidden bg-slate-800">
-      <img src={c.img} alt={c.title}
-        className="absolute inset-0 h-full w-full object-cover opacity-55 transition duration-500 group-hover:scale-[1.03] group-hover:opacity-70" />
+    <a href={d?.url || "#services"} target={d?.url ? "_blank" : undefined} rel="noopener noreferrer" className="group relative block min-h-[210px] overflow-hidden bg-slate-800">
+      {c.img && <img src={c.img} alt={c.title}
+        className="absolute inset-0 h-full w-full object-cover opacity-55 transition duration-500 group-hover:scale-[1.03] group-hover:opacity-70" />}
       <div className="absolute inset-0 bg-gradient-to-t from-slate-950 via-slate-950/25 to-transparent" />
       <span className="absolute left-4 top-4 rounded-md bg-black/45 px-2 py-1 text-[10px] font-bold uppercase tracking-widest text-slate-200 backdrop-blur">
         上次观看
@@ -742,48 +743,49 @@ const ContinueWatching = ({ group }) => {
 };
 
 const RecentPosters = ({ group }) => {
-  const d = useLive(group?.dataKey || 'media');
-  const imgs = (d && d.recent) || [];
+  const d = useBusinessData(group?.dataKey || 'media');
+  const items = (d && d.recent) || [];
+  if (!items.length) return <div className="p-5"><Empty title={businessEmpty(d, "没有最近入库内容")} desc="仅显示当前实例授权片库。" hint={null} /></div>;
   return (
     <div className="nas-poster-grid min-h-0 flex-1 px-5 pb-5">
-      {imgs.map((src, k) => (
-        <a key={k} href="#jellyfin" className="focus-ring relative block min-h-0 overflow-hidden rounded-lg bg-slate-800">
-          <img src={src} alt={`海报 ${k + 1}`}
-            className="absolute inset-0 h-full w-full object-cover opacity-80 transition-opacity hover:opacity-100" />
-        </a>
-      ))}
+      {items.map((item, k) => {
+        const row = typeof item === 'string' ? {id: k, title: '海报 ' + (k + 1), img: item} : item;
+        return <a key={row.id} href={d?.url || "#services"} target={d?.url ? "_blank" : undefined} rel="noopener noreferrer"
+          className="focus-ring relative block min-h-0 overflow-hidden rounded-lg bg-slate-800">
+          {row.img && <img src={row.img} alt={row.title} loading="lazy" className="absolute inset-0 h-full w-full object-cover opacity-80" />}
+          <span className="absolute inset-x-0 bottom-0 bg-slate-950/80 p-2 text-xs text-slate-200 truncate">{row.title}</span>
+        </a>;
+      })}
     </div>
   );
 };
 
 const GameHero = ({ group }) => {
-  const d = useLive(group?.dataKey || 'games');
+  const d = useBusinessData(group?.dataKey || 'games');
   const h = d && d.hero;
-  if (!h) return <div className="p-5"><Empty title="没有游戏数据" desc="ES-DE 的 gamelist 就位后出现。" /></div>;
+  if (!h) return <div className="p-5"><Empty title={businessEmpty(d, "没有最近游玩记录")} desc="ES-DE gamelist 的最近游玩记录。" /></div>;
   return (
     <div className="relative h-full min-h-[300px] overflow-hidden lg:min-h-0">
-      <img src={h.img} alt={h.title} className="absolute inset-0 h-full w-full object-cover opacity-70" />
+      {h.img && <img src={h.img} alt={h.title} className="absolute inset-0 h-full w-full object-cover opacity-70" />}
       <div className="absolute inset-0 bg-gradient-to-r from-slate-950 via-slate-950/80 to-transparent" />
       <div className="relative flex h-full flex-col justify-end p-6">
-        <span className="text-[10px] font-bold uppercase tracking-wider text-accent">Last Played</span>
+        <span className="text-[10px] font-bold uppercase tracking-wider text-accent">最近游玩</span>
         <h3 className="mt-2 text-[26px] font-bold leading-tight text-white">{h.title}</h3>
         <div className="mt-2 flex flex-wrap items-center gap-3 text-[12px] text-slate-300">
-          <span className="flex items-center gap-1"><Icon name="clock" className="h-3.5 w-3.5" />{h.played} played</span>
+          <span className="flex items-center gap-1"><Icon name="clock" className="h-3.5 w-3.5" />{h.played} 次 · 本地共享游戏库</span>
           <span className="rounded-md bg-white/10 px-2 py-1 backdrop-blur-sm">{h.platform}</span>
         </div>
-        <button type="button"
-          className="focus-ring mt-4 flex w-max items-center gap-2 rounded-xl bg-accent px-5 py-2 text-[13px] font-semibold text-slate-950 transition-colors hover:bg-accent/85">
-          <Icon name="play" className="h-3.5 w-3.5" />Play Now
-        </button>
+        {d?.url && <a href={d.url} target="_blank" rel="noopener noreferrer"
+          className="focus-ring mt-4 w-max rounded-xl bg-accent px-5 py-2 text-xs font-semibold text-slate-950">打开游戏服务</a>}
       </div>
     </div>
   );
 };
 
 const GamePick = ({ group }) => {
-  const d = useLive(group?.dataKey || 'games');
+  const d = useBusinessData(group?.dataKey || 'games');
   const p = d && d.pick;
-  if (!p) return <div className="p-5"><Empty title="没有推荐" desc="每日推荐来自 ES-DE 的游玩时长与评分。" /></div>;
+  if (!p) return <div className="p-5"><Empty title={businessEmpty(d, "没有推荐")} desc="每天从当前游戏库稳定选取一款。" /></div>;
   return (
     <div className="flex min-h-0 flex-1 flex-col justify-between p-5">
       <div>
@@ -792,7 +794,7 @@ const GamePick = ({ group }) => {
         <p className="mt-1.5 line-clamp-3 text-[12px] leading-relaxed text-slate-400">{p.desc}</p>
       </div>
       <div className="relative mt-4 h-28 overflow-hidden rounded-xl">
-        <img src={p.img} alt={p.title} className="h-full w-full object-cover opacity-75" />
+        {p.img && <img src={p.img} alt={p.title} className="h-full w-full object-cover opacity-75" />}
         <div className="absolute inset-0 grid place-items-center bg-black/20">
           <Icon name="gamepad" className="h-7 w-7 text-white/80" />
         </div>
@@ -802,27 +804,27 @@ const GamePick = ({ group }) => {
 };
 
 const GameLibrary = ({ group }) => {
-  const d = useLive(group?.dataKey || 'games');
+  const d = useBusinessData(group?.dataKey || 'games');
   const list = (d && d.library) || [];
-  if (!list.length) return <div className="p-5"><Empty title="游戏库是空的" desc="接入 ES-DE 的 gamelist.xml 后自动填充。" /></div>;
+  if (!list.length) return <div className="p-5"><Empty title={businessEmpty(d, "游戏库是空的")} desc="接入 ES-DE 的 gamelist.xml 后自动填充。" /></div>;
   return (
     <div className="nas-poster-grid min-h-0 flex-1 px-5 pb-5">
       {list.map((g) => (
-        <a key={g.id} href={`#game-${g.id}`}
+        <div key={g.id}
           className="focus-ring group flex min-h-0 flex-col rounded-2xl border border-slate-800/80 bg-slate-900/50 p-2 transition duration-300 hover:-translate-y-1 hover:border-slate-700 hover:shadow-lg hover:shadow-purple-950/30">
           <span className="relative block min-h-0 flex-1 overflow-hidden rounded-xl bg-slate-800">
             {g.img ? <img src={g.img} alt={g.title}
               className="absolute inset-0 h-full w-full object-cover opacity-80 transition-opacity group-hover:opacity-100" /> : <span className="absolute inset-0 grid place-items-center text-xs text-slate-500">无封面</span>}
           </span>
           <span className="mt-2 block shrink-0 truncate px-1 text-[12px] text-slate-200">{g.title}</span>
-        </a>
+        </div>
       ))}
     </div>
   );
 };
 
 const MusicPlayer = ({ group }) => {
-  const d = useLive(group?.dataKey || 'music');
+  const d = useBusinessData(group?.dataKey || 'music');
   const n = d && d.now;
   const out = (d && d.output) || { volume: 60 };
   const [playing, setPlaying] = useState(true);
@@ -833,6 +835,11 @@ const MusicPlayer = ({ group }) => {
   useEffect(() => { if (n && typeof n.playing === 'boolean') setPlaying(n.playing); }, [n && n.playing]);
   useEffect(() => { if (n && typeof n.liked === 'boolean') setLiked(n.liked); }, [n && n.liked]);
 
+  if (CONFIG.live.mode !== 'mock') return <div className="flex flex-1 flex-col justify-center gap-4 p-5">
+    {n ? <><span className="text-xs text-accent">当前服务正在播放</span><h3 className="text-xl font-semibold text-slate-100">{n.title}</h3><p className="text-sm text-slate-400">{n.artist}</p></>
+      : <Empty title={businessEmpty(d, d?.now_state === 'unavailable' ? "当前账号的播放状态不可用" : "没有播放记录")} desc="仅展示能够确认属于此账号的会话。" hint={null} />}
+    {d?.url && <a href={d.url} target="_blank" rel="noopener noreferrer" className="focus-ring w-max rounded-xl bg-accent px-4 py-2 text-xs font-semibold text-slate-950">打开音乐服务</a>}
+  </div>;
   if (!n) return <div className="p-5"><Empty title="没有正在播放" desc="接 YesPlayMusic 或 mpd 后，这里放当前曲目。" /></div>;
 
   const btn = 'focus-ring grid place-items-center rounded-full text-slate-300 transition-colors hover:bg-slate-800/70 hover:text-white';
@@ -909,10 +916,11 @@ const MusicPlayer = ({ group }) => {
 };
 
 const MusicQueue = ({ group }) => {
-  const d = useLive(group?.dataKey || 'music');
+  const d = useBusinessData(group?.dataKey || 'music');
   const songs = (d && d.queue) || [];
   const lyrics = (d && d.lyrics) || [];
   const [tab, setTab] = useState('queue');
+  if (CONFIG.live.mode !== 'mock') return <div className="p-5"><Empty title="当前集成不提供播放队列或歌词" desc="请在音乐服务中查看。" hint={null} /></div>;
 
   return (
     <div className="flex min-h-[320px] flex-1 flex-col p-5 lg:min-h-0">
@@ -966,9 +974,9 @@ const MusicQueue = ({ group }) => {
 };
 
 const MusicOutput = ({ group }) => {
-  const d = useLive(group?.dataKey || 'music');
+  const d = useBusinessData(group?.dataKey || 'music');
   const o = (d && d.output) || null;
-  if (!o) return <div className="p-5"><Empty title="没有输出设备" desc="AirPlay / UPnP 设备会出现在这里。" /></div>;
+  if (!o) return <div className="p-5"><Empty title="当前集成不提供输出设备数据" desc="请在音乐服务中查看。" /></div>;
   return (
     <div className="p-5">
       <div className="truncate text-[13px] text-slate-200">{o.device}</div>
@@ -985,16 +993,16 @@ const MusicOutput = ({ group }) => {
 };
 
 const AlbumRow = ({ group }) => {
-  const d = useLive(group?.dataKey || 'music');
+  const d = useBusinessData(group?.dataKey || 'music');
   const list = (d && d.albums) || [];
-  if (!list.length) return <div className="p-5"><Empty title="没有专辑" desc="曲库扫描完成后出现。" /></div>;
+  if (!list.length) return <div className="p-5"><Empty title={businessEmpty(d, "没有专辑")} desc="当前服务账号的最近专辑。" /></div>;
   return (
     <div className="nas-poster-grid min-h-0 flex-1 px-5 pb-5">
       {list.map((a) => (
-        <a key={a.id} href="#music" className="focus-ring group flex min-h-0 min-w-0 flex-col">
+        <a key={a.id} href={d?.url || "#services"} target={d?.url ? "_blank" : undefined} rel="noopener noreferrer" className="focus-ring group flex min-h-0 min-w-0 flex-col">
           <span className="relative block min-h-0 flex-1 overflow-hidden rounded-xl bg-slate-800">
-            <img src={a.img} alt={a.title}
-              className="absolute inset-0 h-full w-full object-cover opacity-85 transition duration-300 group-hover:scale-[1.04] group-hover:opacity-100" />
+            {a.img ? <img src={a.img} alt={a.title}
+              className="absolute inset-0 h-full w-full object-cover opacity-85 transition duration-300 group-hover:scale-[1.04] group-hover:opacity-100" /> : <span className="absolute inset-0 grid place-items-center text-slate-500"><Icon name="music" className="h-8 w-8" /></span>}
           </span>
           <span className="mt-1.5 block shrink-0 truncate text-[11px] text-slate-200">{a.title}</span>
           <span className="block shrink-0 truncate text-[10px] text-slate-500">{a.artist}</span>

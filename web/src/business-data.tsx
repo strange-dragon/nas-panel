@@ -1,0 +1,50 @@
+import React, { createContext, useContext, useState } from 'react';
+import { useLive } from './store';
+import { CONFIG } from './config';
+
+type Instance = { id: string; name: string; url: string; state: string; [key: string]: any };
+export function resolveInstance(instances: Instance[], selected: string | null): Instance | null {
+  return instances.find(item => item.id === selected) || instances[0] || null;
+}
+const Selection = createContext<{ view: string; id: string | null }>({view: '', id: null});
+
+export function BusinessScope({ view, children }: { view: string; children: React.ReactNode }) {
+  const root = useLive(view);
+  const [choices, setChoices] = useState<Record<string, string>>({});
+  const instances: Instance[] = root?.instances || [];
+  const selected = resolveInstance(instances, choices[view]);
+  const business = ['media', 'music', 'games'].includes(view) && CONFIG.live.mode !== 'mock';
+  return <Selection.Provider value={{view, id: selected?.id || null}}>
+    {business && <div className="mb-5 flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-slate-800 bg-slate-900/50 px-4 py-3">
+      {selected ? <>
+        <label className="flex min-w-0 items-center gap-2 text-xs text-slate-400">
+          <span className="shrink-0">服务实例</span>
+          <select aria-label="服务实例" value={selected.id} onChange={e => setChoices(old => ({...old, [view]: e.target.value}))}
+            className="min-w-0 max-w-[240px] rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-slate-100">
+            {instances.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}
+          </select>
+        </label>
+        {selected.url && <a href={selected.url} target="_blank" rel="noopener noreferrer" className="focus-ring text-xs text-accent">打开服务</a>}
+      </> : <span className="text-xs text-slate-400">还没有当前账号可用的此类服务。<a href="#services" className="ml-2 text-accent">服务中心</a></span>}
+    </div>}
+    {children}
+  </Selection.Provider>;
+}
+
+export function useBusinessData(key: string) {
+  const root = useLive(key);
+  const selection = useContext(Selection);
+  if (CONFIG.live.mode === 'mock') return root;
+  if (!root?.instances) return null;
+  return resolveInstance(root.instances, selection.view === key ? selection.id : null);
+}
+
+const stateLabels: Record<string, string> = {
+  credentials_required: '尚未配置服务凭据', invalid_credentials: '服务凭据无效',
+  unreachable: '服务无法连接', unhealthy: '服务响应异常', unavailable: '数据暂不可用',
+  partial: '部分数据获取失败', auth_required: '服务需要认证', unknown: '等待检测',
+  redirect: '服务返回重定向', manifest_only: '当前集成尚未提供此能力',
+};
+export function businessEmpty(data: Instance | null, fallback: string) {
+  return !data ? '没有已授权或已配置的服务' : stateLabels[data.state] || fallback;
+}

@@ -94,6 +94,64 @@ class DashboardACLTests(unittest.TestCase):
             self.assertEqual(response.json()["transfers"]["clients"], [])
             self.assertEqual(collect.await_count, 1)
 
+    def test_business_instances_use_acl_and_never_fallback_to_another_account(self):
+        media = store.create_service({"name": "Family films", "base_url": "https://jellyfin.internal",
+                                     "public_url": "https://films.example.com", "adapter_id": "jellyfin",
+                                     "visibility": "members"}, self.admin["id"])
+        second = store.create_service({"name": "Second films", "base_url": "https://jellyfin2.internal",
+                                      "public_url": "https://films2.example.com", "adapter_id": "jellyfin",
+                                      "visibility": "groups", "allowed_groups": ["family"]}, self.admin["id"])
+        async def collect(service, user, **kwargs):
+            if service["adapter_id"] == "jellyfin":
+                return {"state": "healthy", "account_state": "ready", "recent": [
+                    {"id": service["id"] + ":same", "title": user["id"]}]}
+            return {"state": "credentials_required"}
+        with patch.object(runtime, "collect_service_data", side_effect=collect):
+            self.login(self.member)
+            payload = self.client.get("/api/panel").json()
+            instances = payload["media"]["instances"]
+            self.assertEqual({item["id"] for item in instances}, {media["id"], second["id"]})
+            self.assertEqual(len({item["recent"][0]["id"] for item in instances}), 2)
+            self.assertNotIn(self.secret["id"], str(payload))
+            self.assertNotIn("jellyfin.internal", str(payload))
+            store.update_service(second["id"], {"visibility": "admin"}, self.admin["id"])
+            self.login(self.other)
+            payload = self.client.get("/api/panel").json()
+            self.assertEqual(len(payload["media"]["instances"]), 1)
+            self.assertEqual(payload["media"]["instances"][0]["recent"][0]["title"], self.other["id"])
+            self.assertNotIn(self.member["id"], str(payload))
+
+    def test_business_failure_does_not_remove_authorized_instance_or_healthy_sibling(self):
+        first = store.create_service({"name":"Film A", "base_url":"https://a.internal",
+            "public_url":"https://a.example.com", "adapter_id":"jellyfin", "visibility":"members"}, self.admin["id"])
+        second = store.create_service({"name":"Film B", "base_url":"https://b.internal",
+            "public_url":"https://b.example.com", "adapter_id":"jellyfin", "visibility":"members"}, self.admin["id"])
+        self.login(self.member)
+        async def collect(service, user, **kwargs):
+            if service["id"] == first["id"]:
+                raise RuntimeError("private upstream error")
+            return {"state":"healthy", "account_state":"ready", "recent":[]}
+        with patch.object(runtime, "collect_service_data", side_effect=collect):
+            payload = self.client.get("/api/panel").json()
+        states = {row["id"]:row["state"] for row in payload["media"]["instances"]}
+        self.assertEqual(states, {first["id"]:"unavailable", second["id"]:"ready"})
+        self.assertNotIn("private upstream error", str(payload))
+
+    def test_jellyfin_artwork_requires_acl_and_rechecks_revision(self):
+        self.login(self.member)
+        self.assertEqual(self.client.get(f"/api/services/{self.secret['id']}/media/" + "a"*32).status_code, 404)
+        self.login(self.admin)
+        path = f"/api/services/{self.secret['id']}/media/" + "a"*32
+        with patch.object(runtime, "jellyfin_artwork", new_callable=AsyncMock, return_value=(b"image", "image/png")):
+            response = self.client.get(path)
+            self.assertEqual(response.status_code, 200)
+            self.assertEqual(response.headers["cache-control"], "no-store")
+        async def changed(service, user, item_id):
+            store.update_service(service["id"], {"name": "Renamed"}, user["id"])
+            return b"private", "image/png"
+        with patch.object(runtime, "jellyfin_artwork", side_effect=changed):
+            self.assertEqual(self.client.get(path).status_code, 404)
+
     def test_acl_change_during_collection_discarded(self):
         self.login(self.member)
         async def revoke(service, user, **kwargs):

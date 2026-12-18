@@ -10,7 +10,7 @@ from .collectors import system as sysc
 from .collectors import ziwei as zwc
 from .collectors import weather as wxc
 from .collectors import updates as updc
-from .integrations import store, runtime
+from .integrations import store, runtime, registry
 
 def _build_alerts(pools: list[dict], docker: list[dict], updates: dict | None = None) -> list[dict]:
     """告警只写「要人做什么」，由数据派生，不手写。"""
@@ -81,24 +81,30 @@ async def snapshot(force: bool = False, *, user: dict[str, Any]) -> dict[str, An
     result = await asyncio.to_thread(_host_snapshot, user)
     # Only use permission-filtered registry records. Keep internal configuration server-side.
     entries = store.list_services(user)
-    collected = []
-    for entry in entries:
+    favorites = {item["id"] for item in entries if item.get("favorite")}
+    # Bound parallel I/O so a single slow service cannot serialize all other adapters.
+    # No added worker/service; the existing adapter TTL still limits upstream load.
+    slots = asyncio.Semaphore(3)
+    async def collect(entry):
         sid = entry["id"]
         service = store.get_service(sid)
         if not service or not store.can_access(service, user):
-            continue
+            return None
         adapter = service["adapter_id"]
         data = {}
-        if adapter in {"docker", "qbittorrent", "es-de"}:
+        if adapter in {"docker", "qbittorrent", "es-de", "jellyfin", "opensubsonic"}:
             try:
-                data = await runtime.collect_service_data(service, user, refresh=force)
+                async with slots:
+                    data = await asyncio.wait_for(runtime.collect_service_data(service, user, refresh=force), 15)
             except Exception:
                 # A failed service must not break the dashboard or expose upstream error details.
                 data = {"state": "unavailable"}
-        collected.append((sid, service, data))
+        return sid, service, data
+    collected = [item for item in await asyncio.gather(*(collect(entry) for entry in entries)) if item is not None]
 
     # Check every instance after all awaited collection, not just immediately after its own I/O.
     services, docker, clients, games = [], [], [], []
+    media_instances, music_instances, game_instances = [], [], []
     for sid, service, data in collected:
         adapter = service["adapter_id"]
         current = store.get_service(sid)
@@ -106,12 +112,39 @@ async def snapshot(force: bool = False, *, user: dict[str, Any]) -> dict[str, An
             continue
         entry = store.for_user(current, user)
         state = data.get("state") or (entry.get("health") or {}).get("state")
+        manifest = registry.get_manifest(adapter) or {}
+        view = manifest.get("dashboard_view", "home")
         services.append({
             "id": sid, "name": entry["name"], "icon": entry["icon"],
             "url": entry.get("url") or "", "adapter_id": adapter,
-            "group": "media" if adapter == "jellyfin" else "apps",
+            "group": view if view != "home" else "apps",
+            "widgets": manifest.get("default_widgets", []),
+            "favorite": sid in favorites,
+            "data_state": data.get("account_state") or state or "unknown",
             "status": {"healthy": "up", "unhealthy": "down", "unreachable": "down"}.get(state, "unknown"),
         })
+        # Instances contain only collector-whitelisted fields; never return registry secrets.
+        summary = {"id": sid, "name": entry["name"], "url": entry.get("url") or "",
+                   "state": data.get("account_state") or state or "unknown"}
+        if adapter == "jellyfin":
+            recent = data.get("recent") or []
+            media_instances.append({**summary, "recent": recent,
+                                    "featured": recent[:3], "continue": data.get("continue"),
+                                    "library": data.get("library")})
+        elif adapter == "opensubsonic":
+            music_instances.append({**summary, "now_state": data.get("now_state", "unavailable"),
+                                    "now": (data.get("now") or [None])[0],
+                                    "albums": [{**album, "id": f"{sid}:{i}"}
+                                               for i, album in enumerate(data.get("recent_albums") or [])]})
+        elif adapter == "es-de":
+            def game_row(row):
+                if not row:
+                    return None
+                return {"id": sid + ":" + row["id"], "title": row["title"],
+                        "img": row.get("image_url"), "platform": row["system"],
+                        "played": row.get("playcount", 0), "lastplayed": row.get("lastplayed", "")}
+            game_instances.append({**summary, "library": [game_row(row) for row in data.get("games") or []],
+                                   "hero": game_row(data.get("last_played")), "pick": game_row(data.get("daily_pick"))})
         if data.get("state") != "healthy":
             continue
         if adapter == "docker":
@@ -130,8 +163,9 @@ async def snapshot(force: bool = False, *, user: dict[str, Any]) -> dict[str, An
     result.update({
         "docker": docker, "transfers": {"clients": clients},
         "activity": [], "alerts": _build_alerts(pools, docker, result["updates"]),
-        # Remaining media/playback data requires an instance-aware contract (R19).
-        "media": None, "games": {"library": games[:100]}, "music": None,
+        "media": {"instances": media_instances} if media_instances else None,
+        "games": {"library": games[:100], "instances": game_instances},
+        "music": {"instances": music_instances} if music_instances else None,
         "services": services,
         "generatedAt": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
     })

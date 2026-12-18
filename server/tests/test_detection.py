@@ -79,8 +79,9 @@ class DetectionTests(unittest.IsolatedAsyncioTestCase):
     def test_manifest_reports_implemented_not_planned_widgets(self):
         manifest = registry.get_manifest("jellyfin")
         self.assertEqual(manifest["schema_version"], 1)
-        self.assertIn("continue-watching", manifest["planned_widgets"])
-        self.assertNotIn("continue-watching", manifest["default_widgets"])
+        self.assertNotIn("continue-watching", manifest["planned_widgets"])
+        self.assertIn("continue-watching", manifest["default_widgets"])
+        self.assertEqual(manifest["dashboard_view"], "media")
         fields = registry.get_manifest("qbittorrent")["credential_fields"]
         self.assertEqual({field["key"] for field in fields}, {"username","password"})
         self.assertTrue(next(field for field in fields if field["key"] == "password")["secret"])
