@@ -3,6 +3,7 @@ name: Phase 1 Auth Foundation
 on:
   push:
     branches:
+      - main
       - feat/service-integration-platform
   pull_request:
     branches:
@@ -45,3 +46,21 @@ jobs:
       - name: Build frontend
         working-directory: web
         run: npm run build
+
+  authelia-config:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check bootstrap shell syntax
+        run: bash -n deploy/authelia/init.sh
+      - name: Generate isolated config and cryptographic fixtures
+        run: AUTHELIA_VERSION=4.39.28 ./deploy/authelia/init.sh auth.example.com panel.example.com
+      - name: Validate Authelia v4.39.28 configuration
+        run: |
+          docker run --rm \
+            --env X_AUTHELIA_CONFIG_FILTERS=template \
+            --volume "$PWD/deploy/authelia/config:/config:ro" \
+            authelia/authelia:4.39.28 \
+            authelia config validate --config /config/configuration.yml
+      - name: Validate Compose file
+        run: docker compose -f deploy/authelia/compose.yml config --quiet
