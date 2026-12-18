@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Icon } from './primitives';
-import { categoryLabels, filterServices } from './service-view';
+import { categoryLabels, filterServices, serviceCardAuth } from './service-view';
 import { routeModes, verificationLabel, type CredentialField, type SetupVerification } from './service-setup-state';
 import { CredentialDraftFields, useCredentialDraft } from './service-credential-fields';
 import type { PanelUser } from './auth';
@@ -618,6 +618,7 @@ export const ServiceCenter = ({ user }: { user: PanelUser }) => {
           {filteredServices.map((service) => {
             const integration = integrationMap.get(service.adapter_id);
             const health = service.health?.state || 'unknown';
+            const cardAuth = serviceCardAuth(service, integration);
             return (
               <article key={service.id} className="rounded-2xl border border-slate-800 bg-slate-900/55 p-4 transition-colors hover:border-slate-700">
                 <div className="flex items-start gap-3">
@@ -633,14 +634,17 @@ export const ServiceCenter = ({ user }: { user: PanelUser }) => {
                     )}
                     <div className="mt-1 truncate font-mono text-[10px] text-slate-500">{service.url || 'NAS Docker Socket'}</div>
                     <div className="mt-2 flex flex-wrap items-center gap-1.5">
-                      <span className={'rounded-full border px-2 py-0.5 text-[10px] ' + (service.credentials_configured ? 'border-sky-500/20 bg-sky-500/10 text-sky-300' : 'border-slate-700 text-slate-600')}>{integration?.credential_fields?.length ? (service.credentials_configured ? '账号已配置' : '未配置账号') : '无采集账号'}</span>
+                      <span className={'rounded-full border px-2 py-0.5 text-[10px] ' + (cardAuth.credentialConfigured ? 'border-sky-500/20 bg-sky-500/10 text-sky-300' : 'border-slate-700 text-slate-600')}>{cardAuth.collection}</span>
                       <span className={'rounded-full border px-2 py-0.5 text-[10px] ' + healthTone(health)}>{healthLabel(health)}</span>
                       <span className="rounded-full border border-slate-700/80 px-2 py-0.5 text-[10px] text-slate-500">{integration?.name || service.adapter_id}</span>
                     </div>
                     {integration && <p className="mt-2 text-[10px] leading-5 text-slate-500">
                       {integration.implementation === 'manifest-only' ? '集成模板' : '已提供集成'} · {integration.default_widgets.length ? '数据组件 ' + integration.default_widgets.length + ' 种' : '链接及状态'}
-                      {integration.auth.modes.length ? ' · 支持 ' + integration.auth.modes.map(mode => ({ oidc: 'OIDC', forward_auth: 'ForwardAuth', trusted_proxy: '可信代理', local: '应用登录' }[mode] || mode)).join(' / ') : ''}
                     </p>}
+                    <p className="mt-1 text-[10px] leading-5 text-slate-500">
+                      {cardAuth.browser}
+                      {cardAuth.supported.length ? ' · 适配器支持 ' + cardAuth.supported.join(' / ') : ''}
+                    </p>
                   </div>
                   <button type="button" disabled={favoritePending !== null} aria-pressed={!!service.favorite}
                     title={service.favorite ? '取消收藏' : '收藏服务'} aria-label={(service.favorite ? '取消收藏 ' : '收藏 ') + service.name}

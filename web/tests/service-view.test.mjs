@@ -19,3 +19,38 @@ test('service search and category/favorite filters compose without mutating sour
     assert.deepEqual(dockcgEntry([{adapter_id:'dockcg',url:'https://a.test'},{adapter_id:'dockcg',url:'https://b.test'}]),{href:'#services',external:false,label:'选择 Dockcg'});
   } finally { await server.close(); }
 });
+
+test('service cards distinguish current collection account scope from supported browser login', async (t) => {
+  const server = await createServer({ server: { middlewareMode: true, hmr: false },
+    optimizeDeps: { noDiscovery: true, include: [] }, appType: 'custom' });
+  t.after(() => server.close());
+  const { serviceCardAuth } = await server.ssrLoadModule('/src/service-view.ts');
+  const manifest = { credential_fields: [{ key: 'token' }], auth: { modes: ['oidc', 'forward_auth', 'local'] } };
+  const memberRecord = { url: 'https://public.example.test', credential_mode: 'per-user', credentials_configured: true };
+  const otherMemberRecord = { ...memberRecord, credentials_configured: false };
+  const shared = { ...memberRecord, credential_mode: 'shared' };
+  const sharedAfterModeChange = { ...shared, credentials_configured: false };
+
+  assert.deepEqual(serviceCardAuth(memberRecord, manifest), {
+    collection: '个人采集账号已配置', credentialConfigured: true, browser: '入口登录方式未确认',
+    supported: ['OIDC', 'ForwardAuth', '应用登录'],
+  });
+  assert.equal(serviceCardAuth(otherMemberRecord, manifest).collection, '个人采集账号未配置');
+  assert.equal(serviceCardAuth(shared, manifest).collection, '共享采集账号已配置');
+  assert.equal(serviceCardAuth(sharedAfterModeChange, manifest).collection, '共享采集账号未配置');
+  assert.equal(serviceCardAuth(sharedAfterModeChange, manifest).browser, '入口登录方式未确认');
+});
+
+test('service card does not infer an active login or credential status from missing capabilities', async (t) => {
+  const server = await createServer({ server: { middlewareMode: true, hmr: false },
+    optimizeDeps: { noDiscovery: true, include: [] }, appType: 'custom' });
+  t.after(() => server.close());
+  const { serviceCardAuth } = await server.ssrLoadModule('/src/service-view.ts');
+  const record = { url: '', credential_mode: 'shared', credentials_configured: true };
+  assert.deepEqual(serviceCardAuth(record, { credential_fields: [], auth: { modes: ['unknown', 'none'] } }), {
+    collection: '无采集账号', credentialConfigured: false, browser: '无浏览器入口', supported: ['无认证'],
+  });
+  assert.deepEqual(serviceCardAuth({ ...record, url: 'https://public.example.test' }), {
+    collection: '采集账号状态未知', credentialConfigured: false, browser: '入口登录方式未确认', supported: [],
+  });
+});
