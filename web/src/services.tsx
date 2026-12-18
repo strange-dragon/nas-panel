@@ -19,11 +19,11 @@ type ServiceRecord = {
 type ServiceForm = {
   name: string; base_url: string; public_url: string; adapter_id: string;
   visibility: 'admin' | 'members' | 'groups'; allowed_groups: string; authelia_groups: string;
-  credential_mode: 'per-user' | 'shared'; settings: Record<string, any>;
+  library_subdir: string; credential_mode: 'per-user' | 'shared'; settings: Record<string, any>;
 };
 const emptyForm: ServiceForm = {
   name: '', base_url: '', public_url: '', adapter_id: 'generic-http',
-  visibility: 'admin', allowed_groups: '', authelia_groups: '', credential_mode: 'per-user', settings: {},
+  visibility: 'admin', allowed_groups: '', authelia_groups: '', library_subdir: '.', credential_mode: 'per-user', settings: {},
 };
 
 async function api<T>(path: string, options: RequestInit = {}): Promise<T> {
@@ -176,6 +176,7 @@ export const ServiceCenter = ({ user }: { user: PanelUser }) => {
       adapter_id: service.adapter_id, visibility: service.visibility,
       allowed_groups: (service.allowed_groups || []).join(', '),
       authelia_groups: (service.settings?.authelia_groups || []).join(', '),
+      library_subdir: service.settings?.library_subdir || '.',
       credential_mode: service.credential_mode || 'per-user', settings: service.settings || {},
     });
     setDiscovery(null); setFormOpen(true);
@@ -215,7 +216,10 @@ export const ServiceCenter = ({ user }: { user: PanelUser }) => {
         visibility: form.visibility,
         allowed_groups: form.visibility === 'groups'
           ? form.allowed_groups.split(',').map((item) => item.trim()).filter(Boolean) : [],
-        settings: { ...form.settings, ...(form.visibility === 'members' ? { authelia_groups: form.authelia_groups.split(',').map((item) => item.trim()).filter(Boolean) } : {}) },
+        settings: { ...form.settings,
+          ...(form.visibility === 'members' ? { authelia_groups: form.authelia_groups.split(',').map((item) => item.trim()).filter(Boolean) } : {}),
+          ...(form.adapter_id === 'es-de' ? { library_subdir: form.library_subdir.trim() || '.' } : {}),
+        },
         icon: 'box', credential_mode: form.credential_mode,
       };
       await api(editingId ? '/api/services/' + encodeURIComponent(editingId) : '/api/services', {
@@ -593,6 +597,14 @@ export const ServiceCenter = ({ user }: { user: PanelUser }) => {
                   </span>
                 )}
               </div>
+              {form.adapter_id === 'es-de' && (
+                <label className="block">
+                  <span className="mb-1.5 block text-[11px] text-slate-400">ES-DE 库子目录（相对 ESDE_ROOT）</span>
+                  <input value={form.library_subdir} onChange={(e) => updateForm('library_subdir', e.target.value)}
+                    placeholder="." className="h-10 w-full rounded-xl border border-slate-700 bg-slate-950/60 px-3 font-mono text-[12px] text-slate-100 outline-none focus:border-accent/60" />
+                  <span className="mt-1 block text-[10px] leading-5 text-slate-600">只能使用 ESDE_ROOT 内的相对目录，不能填写绝对路径或 ..。</span>
+                </label>
+              )}
               <label className="block">
                 <span className="mb-1.5 block text-[11px] text-slate-400">集成类型</span>
                 <select value={form.adapter_id} onChange={(e) => {
