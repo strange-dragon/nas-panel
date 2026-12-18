@@ -75,22 +75,83 @@ bash ./create-oidc-client.sh jellyfin "Jellyfin" "https://media.example.com/sso/
 
 此步骤仍需管理员确认应用回调地址、应用侧 OIDC 设置和授权策略。Authelia 不提供本项目可依赖的动态 Client 管理 API，因此脚本不会自动修改配置或重启服务。
 
-## 4. Caddy 与网络
+## 4. HAProxy 与网络（默认反向代理）
 
-Compose 会创建 Docker 网络 `nas-panel-proxy`。Docker Caddy 和 NAS Panel 容器必须都加入此网络。示例 Caddyfile 假设服务名为 `authelia` 和 `nas-panel`：
+本项目默认使用 **HAProxy** 作为统一入口；Authelia 负责身份认证，NAS Panel 自己完成 OIDC 登录回调。HAProxy 不应在 Panel 域名前额外执行 ForwardAuth，否则会形成双重认证并可能拦截 OIDC 回调。
 
-```caddyfile
-auth.example.com {
-    reverse_proxy authelia:9091
-}
-panel.example.com {
-    reverse_proxy nas-panel:8788
-}
+Authelia 官方 HAProxy 集成有明确运行依赖：
+
+- HAProxy 2.2+，编译时启用 `USE_LUA=1`；
+- `haproxy-lua-http`，并安装其 Lua JSON 依赖；
+- `haproxy-auth-request` Lua 插件；
+- HAProxy 与 Authelia 加入同一 Docker 网络 `nas-panel-proxy`，内部访问 `http://authelia:9091`。
+
+不能只使用一个未启用 Lua 的普通 HAProxy 镜像。部署 HAProxy 时必须确认实际二进制的 Lua 支持和插件路径；启动前运行 `haproxy -c -f /usr/local/etc/haproxy/haproxy.cfg` 校验配置。
+
+HAProxy 的全局配置至少包含：
+
+```haproxy
+global
+    lua-prepend-path /usr/local/etc/haproxy/?/http.lua
+    lua-load /usr/local/etc/haproxy/auth-request.lua
+
+defaults
+    mode http
+    option httplog
 ```
 
-Authelia 的宿主机端口只绑定 `127.0.0.1:9091`；容器间优先使用网络地址 `authelia:9091`。不要把 9091 暴露到公网或局域网。若 Caddy 运行在宿主机，可直接使用 `127.0.0.1:9091`。
+HTTPS Frontend 示例（证书路径、域名及服务上游按实际环境替换）：
 
-若 Caddy 和 NAS Panel 由 Dockge 的其他 Stack 管理，在它们各自的 Compose 中引用该外部网络，而不是再次创建同名网络：
+```haproxy
+frontend fe_https
+    bind :443 ssl crt /usr/local/etc/haproxy/certs/
+    mode http
+
+    # 默认清除客户端伪造的转发头；若 HAProxy 前还有 Cloudflare 等代理，
+    # 必须改为只信任明确列出的代理源 IP，不要直接信任整个公网。
+    http-request del-header X-Forwarded-For
+    acl hdr-xff_exists req.hdr(X-Forwarded-For) -m found
+    http-request set-header X-Forwarded-For %[src] if !hdr-xff_exists
+    option forwardfor
+
+    http-request set-header X-Forwarded-Method %[method]
+    http-request set-var(req.scheme) str(https) if { ssl_fc }
+    http-request set-var(req.scheme) str(http) if !{ ssl_fc }
+    http-request set-header X-Forwarded-Proto %[var(req.scheme)]
+    http-request set-header X-Forwarded-Host %[req.hdr(Host)]
+    http-request set-var(req.questionmark) str(?) if { query -m found }
+    http-request set-header X-Forwarded-URI %[path]%[var(req.questionmark)]%[query]
+
+    acl host_authelia hdr(Host) -i auth.example.com
+    acl host_panel hdr(Host) -i panel.example.com
+    acl host_media hdr(Host) -i media.example.com
+    acl protected_media hdr(Host) -i media.example.com
+
+    # 仅保护需要 ForwardAuth 的服务；Panel 自己走 OIDC，不加此规则。
+    http-request lua.auth-intercept be_authelia /api/authz/forward-auth HEAD * remote-user,remote-groups,remote-name,remote-email - if protected_media
+    http-request deny if protected_media !{ var(txn.auth_response_successful) -m bool } { var(txn.auth_response_code) -m int 403 }
+    http-request redirect location %[var(txn.auth_response_location)] if protected_media !{ var(txn.auth_response_successful) -m bool }
+
+    use_backend be_authelia if host_authelia
+    use_backend be_panel if host_panel
+    use_backend be_media if host_media
+
+backend be_authelia
+    mode http
+    server authelia authelia:9091 check
+
+backend be_panel
+    mode http
+    server nas_panel nas-panel:8788 check
+
+backend be_media
+    mode http
+    acl set_cookie_exist var(req.auth_response_header.set_cookie) -m found
+    http-response set-header Set-Cookie %[var(req.auth_response_header.set_cookie)] if set_cookie_exist
+    server media jellyfin:8096 check
+```
+
+将 HAProxy、NAS Panel 和 Authelia 加入同一个外部网络：
 
 ```yaml
 networks:
@@ -99,14 +160,17 @@ networks:
     name: nas-panel-proxy
 
 services:
-  caddy:
-    networks:
-      - nas-panel-proxy
+  haproxy:
+    networks: [nas-panel-proxy]
+  nas-panel:
+    networks: [nas-panel-proxy]
 ```
 
-NAS Panel 容器也要加入同一个外部网络。反向代理上游地址分别使用 `authelia:9091` 和 NAS Panel 的容器服务名及端口。
+Authelia 的宿主机端口仍只绑定 `127.0.0.1:9091`；容器间通过 `authelia:9091` 通信。HAProxy 是 TLS 终止点时，必须正确设置转发头、清理不可信客户端提供的身份/转发头，并按官方指南配置可信上游代理 ACL。不要把 Docker 内部服务端口直接暴露公网。
 
-**不要在 `panel.example.com` 前面再套 Caddy `forward_auth`。** NAS Panel 自己完成 OIDC 授权，外层再加认证会造成双重登录并可能拦截 OIDC 回调。Caddy 要保留原始 Host 与 HTTPS scheme，令 Authelia Discovery 发布正确的 issuer。
+服务中心生成的 HAProxy 配置是**单服务片段**：`global` Lua 加载项、公共转发头处理和 `be_authelia` 后端只需配置一次；每个服务分别合并自己的 frontend ACL/use_backend 与 backend。应用片段前必须检查域名唯一性、上游网络可达性和访问策略。
+
+官方集成说明：[Authelia + HAProxy](https://www.authelia.com/integration/proxies/haproxy/)。HAProxy 的 ForwardAuth 依赖 Lua 插件；不能把它当成 HAProxy 内置原生指令。
 
 ## 5. 启动与校验
 
