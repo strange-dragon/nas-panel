@@ -809,6 +809,11 @@ const RecentPosters = ({ group }) => {
   );
 };
 
+const GamePartialNotice = ({ state, grid = false }: { state?: string; grid?: boolean }) =>
+  state === 'partial'
+    ? <p className={`${grid ? 'col-span-full ' : ''}text-xs text-amber-300`}>部分游戏库数据无法读取</p>
+    : null;
+
 const GameHero = ({ group }) => {
   const d = useBusinessData(group?.dataKey || 'games');
   const h = d && d.hero;
@@ -820,6 +825,7 @@ const GameHero = ({ group }) => {
       <div className="relative flex h-full flex-col justify-end p-6">
         <span className="text-[10px] font-bold uppercase tracking-wider text-accent">最近游玩</span>
         <h3 className="mt-2 text-[26px] font-bold leading-tight text-white">{h.title}</h3>
+        <GamePartialNotice state={d?.state} />
         <div className="mt-2 flex flex-wrap items-center gap-3 text-[12px] text-slate-300">
           <span className="flex items-center gap-1"><Icon name="clock" className="h-3.5 w-3.5" />{h.played} 次 · 本地共享游戏库</span>
           <span className="rounded-md bg-white/10 px-2 py-1 backdrop-blur-sm">{h.platform}</span>
@@ -840,6 +846,7 @@ const GamePick = ({ group }) => {
       <div>
         <span className="mb-1 block text-[10px] font-bold uppercase tracking-wider text-purple-300">Daily Pick</span>
         <h3 className="text-[19px] font-bold text-white">{p.title}</h3>
+        <GamePartialNotice state={d?.state} />
         <p className="mt-1.5 line-clamp-3 text-[12px] leading-relaxed text-slate-400">{p.desc}</p>
       </div>
       <div className="relative mt-4 h-28 overflow-hidden rounded-xl">
@@ -858,6 +865,7 @@ const GameLibrary = ({ group }) => {
   if (!list.length) return <div className="p-5"><Empty title={businessEmpty(d, "游戏库是空的")} desc="接入 ES-DE 的 gamelist.xml 后自动填充。" /></div>;
   return (
     <div className="nas-poster-grid min-h-0 flex-1 px-5 pb-5">
+      <GamePartialNotice state={d?.state} grid />
       {list.map((g) => (
         <div key={g.id}
           className="focus-ring group flex min-h-0 flex-col rounded-2xl border border-slate-800/80 bg-slate-900/50 p-2 transition duration-300 hover:-translate-y-1 hover:border-slate-700 hover:shadow-lg hover:shadow-purple-950/30">

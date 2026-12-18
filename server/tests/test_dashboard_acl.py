@@ -43,6 +43,28 @@ class DashboardACLTests(unittest.TestCase):
         self.client.cookies.set(auth.SESSION_COOKIE, token)
         return token
 
+    def test_esde_failed_index_is_not_an_empty_game_library(self):
+        root = Path(self.stack.enter_context(TemporaryDirectory()))
+        gamelist = root / "gamelists" / "snes" / "gamelist.xml"
+        gamelist.parent.mkdir(parents=True)
+        gamelist.write_text("<gameList><")
+        sid = store.create_service({"name": "Games", "adapter_id": "es-de",
+                                    "base_url": "https://games.example.com",
+                                    "public_url": "https://games.example.com",
+                                    "visibility": "groups", "allowed_groups": ["family"]},
+                                   self.admin["id"])["id"]
+        self.login(self.member)
+        with patch.object(config, "ESDE_ROOT", str(root)), patch.object(runtime, "_qbittorrent",
+                                                                       new_callable=AsyncMock,
+                                                                       return_value={"state": "empty"}):
+            response = self.client.get("/api/panel")
+        self.assertEqual(response.status_code, 200)
+        instance = response.json()["games"]["instances"][0]
+        self.assertEqual(instance["id"], sid)
+        self.assertEqual(instance["state"], "unavailable")
+        self.assertEqual(instance["library"], [])
+        self.assertNotIn(str(root), response.text)
+
     def test_service_favorites_are_isolated_and_acl_checked(self):
         self.login(self.member)
         sid = self.shared["id"]

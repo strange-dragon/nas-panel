@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import hashlib
 import time
+from dataclasses import dataclass
 from datetime import date
 from threading import Lock
 import os
@@ -22,7 +23,14 @@ _ALLOWED_IMAGE_TYPES = {".jpg", ".jpeg", ".png", ".webp", ".gif"}
 _MAX_XML_BYTES = 8 * 1024 * 1024
 _MAX_IMAGE_BYTES = 12 * 1024 * 1024
 _MAX_GAMES = 50000
-_INDEX: dict[Path, tuple[float, list[dict], dict[str, dict]]] = {}
+
+
+@dataclass
+class _Scan:
+    incomplete: bool = False
+
+
+_INDEX: dict[Path, tuple[float, list[dict], dict[str, dict], bool]] = {}
 _INDEX_LOCK = Lock()
 _INDEX_TTL = 10.0
 
@@ -65,20 +73,26 @@ def _image_path(root: Path, gamelist_dir: Path, raw: str) -> Path | None:
     return None
 
 
-def _iter_games(root: Path, library: Path):
+def _iter_games(library: Path, scan: _Scan):
     count = 0
     for xml_path in sorted(library.glob("gamelists/*/gamelist.xml")):
         try:
             resolved_xml = xml_path.resolve(strict=True)
             if not resolved_xml.is_relative_to(library) or resolved_xml.stat().st_size > _MAX_XML_BYTES:
+                scan.incomplete = True
                 continue
             tree = ET.parse(resolved_xml)
-        except (OSError, ET.ParseError, ValueError):
+            if tree.getroot().tag != "gameList":
+                scan.incomplete = True
+                continue
+        except (OSError, ET.ParseError, ValueError, LookupError):
+            scan.incomplete = True
             continue
         system = xml_path.parent.name[:80]
         for game in tree.getroot().findall("game"):
             count += 1
             if count > _MAX_GAMES:
+                scan.incomplete = True
                 return
             title = (game.findtext("name") or "").strip()[:200]
             if not title:
@@ -99,23 +113,26 @@ def _iter_games(root: Path, library: Path):
             }
 
 
-def _game_index(root: Path, library: Path) -> tuple[list[dict], dict[str, dict]]:
+def _game_index(library: Path) -> tuple[list[dict], dict[str, dict], bool]:
     # One bounded index per configured library; artwork lookups do not reparse XML.
     with _INDEX_LOCK:
         cached = _INDEX.get(library)
         if cached and time.monotonic() - cached[0] < _INDEX_TTL:
-            return cached[1], cached[2]
-        games = list(_iter_games(root, library))
+            return cached[1], cached[2], cached[3]
+        scan = _Scan()
+        games = list(_iter_games(library, scan))
         by_id = {item["id"]: item for item in games}
         if len(_INDEX) >= 4:
             _INDEX.pop(next(iter(_INDEX)))
-        _INDEX[library] = (time.monotonic(), games, by_id)
-        return games, by_id
+        _INDEX[library] = (time.monotonic(), games, by_id, scan.incomplete)
+        return games, by_id, scan.incomplete
 
 
 def read_library(settings: dict[str, Any] | None = None, service_id: str = "") -> dict[str, Any]:
-    root, library = _roots(settings)
-    games, _ = _game_index(root, library)
+    _, library = _roots(settings)
+    games, _, incomplete = _game_index(library)
+    if not games and incomplete:
+        return {"adapter": "es-de", "state": "unavailable", "systems": [], "games": []}
     if not games:
         return {"adapter": "es-de", "state": "empty", "counts": {"games": 0}, "systems": [], "games": []}
     def public(game):
@@ -130,8 +147,8 @@ def read_library(settings: dict[str, Any] | None = None, service_id: str = "") -
     day = date.today().isoformat()
     daily = min(games, key=lambda item: hashlib.sha256((day + item["id"]).encode()).digest())
     return {
-        "adapter": "es-de", "state": "healthy",
-        "counts": {"games": len(games), "played": sum(item["playcount"] for item in games)},
+        "adapter": "es-de", "state": "partial" if incomplete else "healthy",
+        **({} if incomplete else {"counts": {"games": len(games), "played": sum(item["playcount"] for item in games)}}),
         "systems": sorted({item["system"] for item in games}),
         "games": [public(item) for item in ordered[:100]],
         "last_played": public(latest) if latest else None,
@@ -142,8 +159,8 @@ def read_library(settings: dict[str, Any] | None = None, service_id: str = "") -
 def find_game_image(game_id: str, settings: dict[str, Any] | None = None) -> Path | None:
     if len(game_id) != 32 or any(char not in "0123456789abcdef" for char in game_id):
         return None
-    root, library = _roots(settings)
-    _, indexed = _game_index(root, library)
+    _, library = _roots(settings)
+    _, indexed, _ = _game_index(library)
     game = indexed.get(game_id)
     return game["_image"] if game else None
 

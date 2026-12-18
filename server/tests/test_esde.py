@@ -41,6 +41,39 @@ class EsdeAdapterTests(unittest.TestCase):
         self.assertTrue(game["image_url"].startswith("/api/services/service-123/media/"))
         self.assertNotIn(str(self.cover), str(data))
 
+    def test_valid_empty_index_reports_true_zero(self):
+        self.gamelist.write_text("<gameList/>")
+        result = esde.read_library()
+        self.assertEqual(result["state"], "empty")
+        self.assertEqual(result["counts"], {"games": 0})
+
+    def test_failed_xml_does_not_report_a_zero_total(self):
+        self.gamelist.write_text("<gameList><")
+        result = esde.read_library()
+        self.assertEqual(result["state"], "unavailable")
+        self.assertNotIn("counts", result)
+        self.assertNotIn(str(self.root), repr(result))
+        with patch.object(esde, "_iter_games", side_effect=AssertionError("cached failure should be reused")):
+            self.assertEqual(esde.read_library()["state"], "unavailable")
+
+    def test_partly_readable_library_does_not_report_a_total(self):
+        bad = self.gamelist.parent.parent / "bad" / "gamelist.xml"
+        bad.parent.mkdir()
+        bad.write_text("<unexpected/>")
+        result = esde.read_library()
+        self.assertEqual(result["state"], "partial")
+        self.assertEqual([game["title"] for game in result["games"]], ["Example Game"])
+        self.assertNotIn("counts", result)
+
+    def test_bounded_scan_does_not_report_a_total(self):
+        self.gamelist.write_text("<gameList><game><name>A</name></game>"
+                                 "<game><name>B</name></game></gameList>")
+        with patch.object(esde, "_MAX_GAMES", 1):
+            result = esde.read_library()
+        self.assertEqual(result["state"], "partial")
+        self.assertEqual(len(result["games"]), 1)
+        self.assertNotIn("counts", result)
+
     def test_stable_rom_ids_and_daily_pick(self):
         self.gamelist.write_text(
             "<gameList><game><path>./a.rom</path><name>Same Name</name>"
