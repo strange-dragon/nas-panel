@@ -20,7 +20,7 @@ class ProvisioningPreviewTests(unittest.TestCase):
     def test_forward_auth_preview_is_review_only_and_contains_no_secrets(self):
         result = build_preview(self._service())
         self.assertIn("lua.auth-intercept be_authelia /api/authz/forward-auth", result["haproxy_frontend"])
-        self.assertIn("server jellyfin http://jellyfin:8096 check", result["haproxy_backend"])
+        self.assertIn("server jellyfin jellyfin:8096 check", result["haproxy_backend"])
         self.assertIn('group:family', result["authelia_access_control"])
         self.assertFalse(result["applied"])
         self.assertTrue(result["requires_manual_merge"])
