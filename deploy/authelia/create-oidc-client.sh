@@ -30,6 +30,7 @@ if not valid:
     raise SystemExit("回调地址必须是有效 HTTPS URL，不能包含 userinfo 或 fragment。")
 PY
 
+[[ -f "$SCRIPT_DIR/config/configuration.yml" ]] || { echo "请先运行 ./init.sh 生成 Authelia 基础配置。" >&2; exit 1; }
 command -v docker >/dev/null 2>&1 || { echo "需要 Docker CLI；此脚本只运行一次性 Authelia CLI 容器，不启动服务。" >&2; exit 1; }
 command -v python3 >/dev/null 2>&1 || { echo "需要 Python 3。" >&2; exit 1; }
 
