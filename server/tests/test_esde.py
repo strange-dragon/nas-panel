@@ -45,6 +45,21 @@ class EsdeAdapterTests(unittest.TestCase):
         game = esde.read_library({}, "service-123")["games"][0]
         self.assertEqual(esde.find_game_image(game["id"]), self.cover.resolve())
 
+    def test_rejects_symlinked_artwork_outside_root(self):
+        outside = self.root.parent / (self.root.name + "-outside.png")
+        outside.write_bytes(b"not-private")
+        link = self.root / "downloaded_media" / "snes" / "covers" / "outside.png"
+        link.symlink_to(outside)
+        self.gamelist.write_text(
+            "<gameList><game><name>Outside Link</name>"
+            "<image>../../downloaded_media/snes/covers/outside.png</image>"
+            "</game></gameList>", encoding="utf-8"
+        )
+        game = esde.read_library({}, "service-123")["games"][0]
+        self.assertFalse(game["has_image"])
+        self.assertNotIn("image_url", game)
+        outside.unlink()
+
     def test_rejects_absolute_or_parent_library_subdirectories(self):
         for subdir in ("../outside", str(self.root.parent)):
             with self.subTest(subdir=subdir), self.assertRaises(ValueError):
