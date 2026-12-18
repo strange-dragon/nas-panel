@@ -264,11 +264,11 @@ const App = () => {
   // Transparent OIDC entry: an existing IdP session returns straight to the panel.
   // The identity provider only displays its credential/MFA screen when interaction is required.
   useEffect(() => {
-    if (!auth.loading && auth.configured && !auth.authenticated && !authError) {
+    if (!auth.loading && auth.configured && !auth.authenticated && !auth.autoLoginSuppressed && !authError) {
       const next = window.location.pathname + window.location.hash;
       window.location.replace('/api/auth/login?next=' + encodeURIComponent(next));
     }
-  }, [auth.loading, auth.configured, auth.authenticated, authError]);
+  }, [auth.loading, auth.configured, auth.authenticated, auth.autoLoginSuppressed, authError]);
 
   if (auth.loading || (auth.configured && !auth.authenticated && !authError)) {
     return <AuthScreen>
@@ -279,9 +279,11 @@ const App = () => {
   if (!auth.authenticated || !auth.user) {
     return <AuthScreen>
       <h1 className="text-xl font-semibold">
-        {auth.configured ? '暂时无法登录' : '面板尚未完成配置'}
+        {auth.autoLoginSuppressed ? '已退出登录' : auth.configured ? '暂时无法登录' : '面板尚未完成配置'}
       </h1>
-      {auth.configured ? (
+      {auth.autoLoginSuppressed ? (
+        <p className="mt-2 text-sm leading-6 text-slate-400">当前 NAS Panel 会话已结束。</p>
+      ) : auth.configured ? (
         <p className="mt-2 text-sm leading-6 text-slate-400">
           登录未能完成。请重试；如果问题持续存在，请联系面板管理员。
         </p>
@@ -304,17 +306,22 @@ const App = () => {
           {auth.error}
         </div>
       )}
-      {auth.configured && (
+      {auth.configured ? (
         <div className="mt-6 flex gap-2">
           <button type="button" onClick={auth.login}
             className="focus-ring flex-1 rounded-xl bg-accent px-4 py-3 text-sm font-semibold text-slate-950 transition-opacity hover:opacity-90">
-            重试登录
+            {auth.autoLoginSuppressed ? '重新进入面板' : '重试登录'}
           </button>
           <button type="button" onClick={auth.refresh}
             className="focus-ring rounded-xl border border-slate-700 px-4 py-3 text-sm text-slate-300 hover:bg-slate-800">
             刷新
           </button>
         </div>
+      ) : (
+        <button type="button" onClick={auth.refresh}
+          className="focus-ring mt-6 w-full rounded-xl border border-slate-700 px-4 py-3 text-sm text-slate-300 hover:bg-slate-800">
+          重新检查配置
+        </button>
       )}
     </AuthScreen>;
   }
