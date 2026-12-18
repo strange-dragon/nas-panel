@@ -685,7 +685,7 @@ const FeaturedCarousel = ({ group }) => {
     return () => clearTimeout(t);
   }, [i, paused, items.length]);
 
-  if (!items.length) return <div className="p-5"><Empty title={businessEmpty(d, "还没有片库数据")} desc="最近入库内容由当前 Jellyfin 实例提供。" /></div>;
+  if (!items.length) return <div className="p-5"><Empty title={businessEmpty(d, "还没有片库数据", d?.recent_state)} desc="最近入库内容由当前 Jellyfin 实例提供。" /></div>;
   const activeIndex = Math.min(i, items.length - 1);
   const cur = items[activeIndex];
 
@@ -745,7 +745,7 @@ const FeaturedCarousel = ({ group }) => {
 const ContinueWatching = ({ group }) => {
   const d = useBusinessData(group?.dataKey || 'media');
   const c = d && d.continue;
-  if (!c) return <div className="p-5"><Empty title={businessEmpty(d, "没有播放记录")} desc="显示此服务账号的继续观看记录。" /></div>;
+  if (!c) return <div className="p-5"><Empty title={businessEmpty(d, "没有播放记录", d?.continue_state)} desc="显示此服务账号的继续观看记录。" /></div>;
   return (
     <a href={d?.url || "#services"} target={d?.url ? "_blank" : undefined} rel="noopener noreferrer" className="group relative block min-h-[210px] overflow-hidden bg-slate-800">
       {c.img && <img src={c.img} alt={c.title}
@@ -771,7 +771,7 @@ const ContinueWatching = ({ group }) => {
 const RecentPosters = ({ group }) => {
   const d = useBusinessData(group?.dataKey || 'media');
   const items = (d && d.recent) || [];
-  if (!items.length) return <div className="p-5"><Empty title={businessEmpty(d, "没有最近入库内容")} desc="仅显示当前实例授权片库。" hint={null} /></div>;
+  if (!items.length) return <div className="p-5"><Empty title={businessEmpty(d, "没有最近入库内容", d?.recent_state)} desc="仅显示当前实例授权片库。" hint={null} /></div>;
   return (
     <div className="nas-poster-grid min-h-0 flex-1 px-5 pb-5">
       {items.map((item, k) => {

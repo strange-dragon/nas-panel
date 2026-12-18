@@ -3,7 +3,7 @@ from contextlib import redirect_stdout
 from io import StringIO
 import os
 from pathlib import Path
-from subprocess import CompletedProcess
+from subprocess import CompletedProcess, TimeoutExpired
 from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
@@ -67,6 +67,12 @@ class RunnerTests(unittest.TestCase):
                 self.assertEqual(runner.run_step("Check", command, self.target, env).status, status)
             run.assert_called_once_with(command, cwd=self.target, env=env, check=False)
 
+    def test_runner_timeout_is_a_failure(self):
+        command = ["node", "tools/browser_smoke.mjs"]
+        with patch.object(runner.subprocess, "run", side_effect=TimeoutExpired(command, 60)), redirect_stdout(StringIO()):
+            result = runner.run_step("Local browser fixture", command, self.target, {}, timeout=60)
+        self.assertEqual((result.status, result.detail), ("FAILED", "Exceeded 60s limit"))
+
     def test_exit_codes_do_not_paint_unrun_stages_as_passed(self):
         scenarios = [
             ([runner.Step("required", "PASSED"), runner.Step("optional", "SKIPPED", required=False)], 0),
@@ -105,3 +111,30 @@ class RunnerTests(unittest.TestCase):
             steps = runner.run_checks(self.target, {}, dependencies=True, compose=True)
         with redirect_stdout(StringIO()):
             self.assertEqual(runner.summarize(steps), 2)
+
+    def test_browser_fixture_is_opt_in_and_missing_prerequisites_skip(self):
+        none = runner.browser_check(self.target, {}, None, build_passed=True)
+        self.assertEqual((none.status, none.required), ('SKIPPED', False))
+        browser = runner.BrowserCheck("firefox", self.target / "no-browser", None)
+        missing_build = runner.browser_check(self.target, {}, browser, build_passed=False)
+        missing_browser = runner.browser_check(self.target, {}, browser, build_passed=True)
+        self.assertEqual((missing_build.status, missing_browser.status), ("SKIPPED", "SKIPPED"))
+        self.assertIn("build", missing_build.detail)
+        self.assertIn("browser-executable", missing_browser.detail)
+        with redirect_stdout(StringIO()):
+            self.assertEqual(runner.summarize([missing_browser]), 2)
+        self.assertTrue(missing_browser.required)
+
+    def test_browser_fixture_invokes_existing_tools_with_sandboxed_dist_and_deadline(self):
+        executable = self.target / "local-firefox"
+        executable.touch(mode=0o700)
+        browser = runner.BrowserCheck("firefox", executable, self.target / "playwright.mjs")
+        missing_module = runner.browser_check(self.target, {}, browser, build_passed=True)
+        self.assertEqual((missing_module.status, missing_module.required), ("SKIPPED", True))
+        browser.module.touch()
+        with patch.object(runner, "run_step", return_value=runner.Step("Local browser fixture", "PASSED")) as run:
+            self.assertEqual(runner.browser_check(self.target, {"HOME": "isolated"}, browser, build_passed=True).status, "PASSED")
+        run.assert_called_once_with("Local browser fixture", [
+            "node", "tools/browser_smoke.mjs", "firefox", str(executable), str(browser.module),
+            str(self.target / "web" / "dist"),
+        ], self.target, {"HOME": "isolated"}, timeout=60)

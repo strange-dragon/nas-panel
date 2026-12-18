@@ -206,7 +206,7 @@ const PanelApp = ({ user, onLogout }: { user: PanelUser; onLogout: () => Promise
           <MobileHeader onSearch={() => setSearch(true)} mode={mode}
             editing={edit} onEdit={layoutView ? () => setEdit((v) => !v) : undefined} user={user} onView={setView} view={view} />
           <div className="relative flex min-h-0 flex-1 flex-col">
-            <main className="flex-1 overflow-y-auto scroll-thin px-4 pb-28 pt-4 lg:px-6 lg:pb-8 lg:pt-6">
+            <main className="flex-1 overflow-y-auto scroll-thin px-4 pb-14 pt-4 lg:px-6 lg:pb-8 lg:pt-6">
               <div className="mx-auto w-full max-w-[1680px] 3xl:max-w-[1960px]">
 
                 {edit && layoutView && (
@@ -239,11 +239,11 @@ const PanelApp = ({ user, onLogout }: { user: PanelUser; onLogout: () => Promise
                   : <Workspace view={view} />}
               </div>
             </main>
-          <DragBar dir="up" />
-          <DragBar dir="down" />
+            <DragBar dir="up" />
+            <DragBar dir="down" />
           </div>
+          <BottomNav view={view} onView={setView} />
         </div>
-        <BottomNav view={view} onView={setView} />
         <CommandPalette open={search} onClose={() => setSearch(false)} onView={setView} />
         {renaming ? <CardRenameDialog key={dialog.groupId} initialTitle={dialog.title}
           trigger={dialog.trigger}

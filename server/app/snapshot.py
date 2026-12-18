@@ -153,6 +153,8 @@ async def snapshot(force: bool = False, *, user: dict[str, Any]) -> dict[str, An
             recent = data.get("recent") or []
             media_instances.append({**summary, "recent": recent,
                                     "featured": recent[:3], "continue": data.get("continue"),
+                                    "recent_state": data.get("recent_state"),
+                                    "continue_state": data.get("continue_state"),
                                     "library": data.get("library")})
         elif adapter in {"opensubsonic", "webmusic"}:
             music_instances.append({**summary, "now_state": data.get("now_state", "unavailable"),

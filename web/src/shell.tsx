@@ -99,7 +99,7 @@ const MobileHeader = ({ onSearch, mode, onEdit, editing, user, onView, view }) =
 );
 
 const BottomNav = ({ view, onView }) => (
-  <nav className="fixed inset-x-0 bottom-0 z-20 border-t border-slate-800/80 bg-[#0a0f18]/95 pb-[env(safe-area-inset-bottom)] backdrop-blur-md lg:hidden">
+  <nav aria-label="主导航" className="relative z-20 shrink-0 border-t border-slate-800/80 bg-[#0a0f18]/95 pb-[env(safe-area-inset-bottom)] backdrop-blur-md lg:hidden">
     <ul className="grid grid-cols-5">
       {CONFIG.nav.filter(n => n.id !== 'settings').map((n) => {
         const on = n.id === view;

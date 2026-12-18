@@ -20,7 +20,7 @@ SOURCE_SETS = {
     "tools/tests": {".py"},
 }
 STATIC_FILES = (
-    "tools/check_local.py",
+    "tools/check_local.py", "tools/browser_smoke.mjs",
     "web/package.json", "web/package-lock.json", "web/index.html",
     "web/tsconfig.json", "web/tsconfig.contracts.json", "web/vite.config.ts",
     "web/postcss.config.js", "web/tailwind.config.js",
@@ -35,6 +35,13 @@ class Step:
     status: str
     detail: str = ""
     required: bool = True
+
+
+@dataclass(frozen=True)
+class BrowserCheck:
+    engine: str
+    executable: Path | None
+    module: Path | None
 
 
 def _copy_source(root: Path, target: Path, relative: Path) -> None:
@@ -97,10 +104,14 @@ def fixture_env(target: Path) -> dict[str, str]:
     }
 
 
-def run_step(label: str, command: list[str], cwd: Path, env: dict[str, str], *, required: bool = True) -> Step:
+def run_step(label: str, command: list[str], cwd: Path, env: dict[str, str], *,
+             required: bool = True, timeout: float | None = None) -> Step:
     print(f"\n== {label} ==", flush=True)
     try:
-        result = subprocess.run(command, cwd=cwd, env=env, check=False)
+        options = {"timeout": timeout} if timeout is not None else {}
+        result = subprocess.run(command, cwd=cwd, env=env, check=False, **options)
+    except subprocess.TimeoutExpired as error:
+        return Step(label, "FAILED", f"Exceeded {error.timeout:g}s limit", required)
     except FileNotFoundError:
         return Step(label, "SKIPPED", f"Executable not found: {command[0]}", required)
     except OSError as error:
@@ -110,7 +121,26 @@ def run_step(label: str, command: list[str], cwd: Path, env: dict[str, str], *, 
     return Step(label, "PASSED", required=required)
 
 
-def run_checks(target: Path, env: dict[str, str], *, dependencies: bool, compose: bool) -> list[Step]:
+def browser_check(target: Path, env: dict[str, str], browser: BrowserCheck | None, build_passed: bool) -> Step:
+    label = "Local browser fixture"
+    if browser is None:
+        return Step(label, "SKIPPED", "Not requested; use --browser", required=False)
+    if not build_passed:
+        return Step(label, "SKIPPED", "A successful frontend build is required")
+    executable = browser.executable
+    module = browser.module or target / "web" / "node_modules" / "playwright" / "index.mjs"
+    if executable is None or not executable.is_file() or not os.access(executable, os.X_OK):
+        return Step(label, "SKIPPED", "Existing --browser-executable is required")
+    if not module.is_file():
+        return Step(label, "SKIPPED", "Existing Playwright module unavailable; use --playwright-module")
+    return run_step(label, [
+        "node", "tools/browser_smoke.mjs", browser.engine, str(executable.resolve()),
+        str(module.resolve()), str(target / "web" / "dist"),
+    ], target, env, timeout=60)
+
+
+def run_checks(target: Path, env: dict[str, str], *, dependencies: bool, compose: bool,
+               browser: BrowserCheck | None = None) -> list[Step]:
     server, web = target / "server", target / "web"
     steps = [
         run_step("Python version", [sys.executable, "--version"], target, env),
@@ -120,16 +150,21 @@ def run_checks(target: Path, env: dict[str, str], *, dependencies: bool, compose
     ]
     node = run_step("Node version", ["node", "--version"], web, env)
     steps.append(node)
+    build_passed = False
     if dependencies and node.status == "PASSED":
         tests = sorted(test.relative_to(web).as_posix() for test in (web / "tests").glob("*.test.mjs"))
         if tests:
             steps.append(run_step("Frontend unit and regression tests", ["node", "--test", "--test-concurrency=1", *tests], web, env))
         else:
             steps.append(Step("Frontend unit and regression tests", "FAILED", "No test files found"))
-        steps.append(run_step("Frontend typecheck and build", ["npm", "run", "build"], web, env))
+        build = run_step("Frontend typecheck and build", ["npm", "run", "build"], web, env)
+        steps.append(build)
+        build_passed = build.status == "PASSED"
     else:
         detail = "web/node_modules missing" if not dependencies else "Node unavailable"
         steps += [Step(label, "SKIPPED", detail) for label in ("Frontend unit and regression tests", "Frontend typecheck and build")]
+
+    steps.append(browser_check(target, env, browser, build_passed))
 
     deploy = target / "deploy" / "authelia"
     for script in ("init.sh", "create-oidc-client.sh"):
@@ -148,7 +183,7 @@ def run_checks(target: Path, env: dict[str, str], *, dependencies: bool, compose
     steps.extend((
         Step("Authelia native config validation", "SKIPPED", "No isolated rendered config check in this runner", required=False),
         Step("HAProxy native config validation", "SKIPPED", "No complete static config fixture in the project", required=False),
-        Step("Browser, real OIDC, and NAS deployment", "SKIPPED", "Require separate environment acceptance", required=False),
+        Step("Real OIDC, browser integration and NAS deployment", "SKIPPED", "Require separate environment acceptance", required=False),
     ))
     return steps
 
@@ -168,7 +203,13 @@ def summarize(steps: list[Step]) -> int:
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--compose", action="store_true", help="Also validate Compose syntax using already installed local Docker Compose")
+    parser.add_argument("--browser", choices=("chromium", "firefox"), help="Run the offline browser fixture with an installed engine")
+    parser.add_argument("--browser-executable", type=Path, help="Path to an existing browser executable")
+    parser.add_argument("--playwright-module", type=Path, help="Path to an existing Playwright entry point (e.g. index.mjs)")
     args = parser.parse_args()
+    if not args.browser and (args.browser_executable or args.playwright_module):
+        parser.error("--browser-executable and --playwright-module require --browser")
+    browser = BrowserCheck(args.browser, args.browser_executable, args.playwright_module) if args.browser else None
     with TemporaryDirectory(prefix="nas-panel-check-") as temporary:
         target = Path(temporary).resolve()
         try:
@@ -176,7 +217,7 @@ def main() -> int:
             env = fixture_env(target)
         except (OSError, ValueError) as error:
             return summarize([Step("Isolated test workspace", "FAILED", str(error))])
-        return summarize(run_checks(target, env, dependencies=dependencies, compose=args.compose))
+        return summarize(run_checks(target, env, dependencies=dependencies, compose=args.compose, browser=browser))
 
 
 if __name__ == "__main__":

@@ -213,6 +213,29 @@ class DashboardACLTests(unittest.TestCase):
         self.assertEqual(states, {first["id"]:"unavailable", second["id"]:"ready"})
         self.assertNotIn("private upstream error", str(payload))
 
+    def test_jellyfin_section_states_only_return_for_authorized_instance(self):
+        service = store.create_service({"name": "Family films", "adapter_id": "jellyfin",
+            "base_url": "https://library.internal.test", "public_url": "https://films.example.test",
+            "visibility": "groups", "allowed_groups": ["family"]}, self.admin["id"])
+
+        async def collect(candidate, user, refresh=False):
+            if candidate["id"] != service["id"]:
+                return {"state": "unavailable"}
+            self.assertEqual(user["id"], self.member["id"])
+            return {"state": "healthy", "account_state": "partial", "recent_state": "ready",
+                    "recent": [], "continue_state": "unreachable"}
+
+        with patch.object(runtime, "collect_service_data", side_effect=collect):
+            self.login(self.member)
+            member = self.client.get("/api/panel").json()["media"]["instances"][0]
+            self.assertEqual(member["id"], service["id"])
+            self.assertEqual(member["state"], "partial")
+            self.assertEqual((member["recent_state"], member["recent"]), ("ready", []))
+            self.assertEqual(member["continue_state"], "unreachable")
+            self.assertNotIn("library.internal", str(member))
+            self.login(self.other)
+            self.assertIsNone(self.client.get("/api/panel").json()["media"])
+
     def test_jellyfin_artwork_requires_acl_and_rechecks_revision(self):
         self.login(self.member)
         self.assertEqual(self.client.get(f"/api/services/{self.secret['id']}/media/" + "a"*32).status_code, 404)

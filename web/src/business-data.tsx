@@ -45,6 +45,11 @@ const stateLabels: Record<string, string> = {
   partial: '部分数据获取失败', auth_required: '服务需要认证', unknown: '等待检测',
   redirect: '服务返回重定向', manifest_only: '当前集成尚未提供此能力',
 };
-export function businessEmpty(data: Instance | null, fallback: string) {
-  return !data ? '没有已授权或已配置的服务' : stateLabels[data.state] || fallback;
+export function businessEmpty(data: Instance | null, fallback: string, sectionState?: unknown) {
+  if (!data) return '没有已授权或已配置的服务';
+  if (sectionState === 'ready') return fallback;
+  if (typeof sectionState === 'string' && Object.prototype.hasOwnProperty.call(stateLabels, sectionState)) {
+    return stateLabels[sectionState];
+  }
+  return Object.prototype.hasOwnProperty.call(stateLabels, data.state) ? stateLabels[data.state] : fallback;
 }

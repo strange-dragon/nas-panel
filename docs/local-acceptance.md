@@ -16,13 +16,27 @@ server/.venv/bin/python tools/check_local.py
 server/.venv/bin/python tools/check_local.py --compose
 ```
 
-此选项只运行 `docker compose version` 与 `docker compose … config --quiet`，使用单独的固定环境文件。它不启动容器，不需要登录 Registry。这里**不会**运行 Authelia、HAProxy 的原生配置校验，也不等同于浏览器、反代、OIDC 或真实 NAS 验收；需要另在隔离环境检查。CI 原有 latest 配置检查和触发规则未改。
+此选项只运行 `docker compose version` 与 `docker compose … config --quiet`，使用单独的固定环境文件。它不启动容器，不需要登录 Registry。这里**不会**运行 Authelia、HAProxy 的原生配置校验，也不等同于反代、OIDC 或真实 NAS 验收；需要另在隔离环境检查。CI 原有 latest 配置检查和触发规则未改。
+
+## 可选：离线浏览器冒烟测试
+
+如果本机已有 Playwright 与相匹配的浏览器，可用同一条验收命令增加浏览器阶段：
+
+```bash
+server/.venv/bin/python tools/check_local.py --browser firefox \
+  --browser-executable /path/to/existing/firefox \
+  --playwright-module /path/to/node_modules/playwright/index.mjs
+```
+
+Chromium 可将 `--browser firefox` 改为 `--browser chromium` 并指定对应的可执行文件。若 Playwright 已在 `web/node_modules`，可省略 `--playwright-module`。不会安装模块、下载浏览器或使用日常浏览器会话。只验收当次构建产物，临时模拟服务只在 `127.0.0.1` 的随机端口监听；页面请求不得离开该模拟服务，不需要真实配置、登录或外部字体。
+
+该阶段用模拟管理员/成员在 390、1440、2560 像素宽度检查设置页、审计入口权限、键盘确认和响应式溢出。它不测试真实 OIDC、代理设置或服务数据。如果指定浏览器阶段但缺失工具、构建未通过等，结果列为 `SKIPPED` 且不会算通过；能启动但实际检查失败为 `FAILED`。默认命令仍不运行浏览器，CI 不做改变。
 
 | 状态 / 退出码 | 含义 |
 |---|---|
 | `PASSED` | 该步骤实际执行，返回 0 |
 | `FAILED` | 该步骤执行或准备失败；只要有失败，整次返回 1 |
-| `SKIPPED` | 步骤未运行，并列出原因；必需步骤（包括显式要求的 Compose）跳过时返回 2 |
+| `SKIPPED` | 步骤未运行，并列出原因；必需步骤（包括显式要求的 Compose 或浏览器）跳过时返回 2 |
 | 整次返回 0 | 已执行的必需步骤全过；不代表跳过的可选项已通过 |
 
 提交验收记录时附上命令输出中实际的版本、结果和跳过项，不把本地未测的部署功能标成已验收。

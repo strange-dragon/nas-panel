@@ -69,20 +69,57 @@ def _jellyfin_item(item: dict, service_id: str, *, progress: bool = False) -> di
     item_id = _jellyfin_id(item.get("Id"))
     if not item_id or not item.get("Name"):
         return None
+    images = item.get("ImageTags")
     row = {"id": service_id + ":" + item_id, "title": str(item["Name"])[:160],
            "tag": "最近入库", "meta": str(item.get("ProductionYear") or "")[:10],
            "desc": str(item.get("Overview") or "")[:500],
-           "img": f"/api/services/{service_id}/media/{item_id}" if (item.get("ImageTags") or {}).get("Primary") else ""}
+           "img": f"/api/services/{service_id}/media/{item_id}" if isinstance(images, dict) and images.get("Primary") else ""}
     rating = item.get("CommunityRating")
     row["rating"] = round(rating, 1) if isinstance(rating, (int, float)) and math.isfinite(rating) else None
     if progress:
         try:
-            percent = float((item.get("UserData") or {}).get("PlayedPercentage") or 0)
+            user_data = item.get("UserData")
+            percent = float((user_data.get("PlayedPercentage") if isinstance(user_data, dict) else None) or 0)
             row["progress"] = round(max(0, min(100, percent))) if math.isfinite(percent) else 0
         except (TypeError, ValueError):
             row["progress"] = 0
         row["sub"] = "继续观看"
     return row
+
+
+async def _jellyfin_list(
+    client: httpx.AsyncClient, path: str, headers: dict[str, str], params: dict[str, str | int],
+    service_id: str, *, resume: bool = False,
+) -> tuple[str, list[dict], int | None]:
+    """Each account-scoped list has its own result; a failure is never a valid empty list."""
+    try:
+        response = await client.get(path, params=params, headers=headers)
+    except httpx.HTTPError:
+        return "unreachable", [], None
+    if response.status_code in {401, 403}:
+        return "auth_required", [], None
+    if response.status_code != 200:
+        return "unhealthy", [], None
+    try:
+        payload = response.json()
+    except ValueError:
+        return "unavailable", [], None
+    if not isinstance(payload, dict) or not isinstance(payload.get("Items"), list):
+        return "unavailable", [], None
+    items = payload["Items"][:1 if resume else 12]
+    rows = []
+    for item in items:
+        if not isinstance(item, dict):
+            continue
+        try:
+            row = _jellyfin_item(item, service_id, progress=resume)
+        except (OverflowError, TypeError, ValueError):
+            continue
+        if row:
+            rows.append(row)
+    count = payload.get("TotalRecordCount")
+    return ("ready" if len(rows) == len(items) else "partial", rows,
+            count if type(count) is int and count >= 0 else None)
 
 
 async def _jellyfin(service: dict[str, Any], user_id: str, credentials: dict[str, str] | None = None) -> dict[str, Any]:
@@ -123,7 +160,7 @@ async def _jellyfin(service: dict[str, Any], user_id: str, credentials: dict[str
                 result["status_code"] = user_response.status_code
                 return result
             user = user_response.json()
-            user_id_from_service = _jellyfin_id(user.get("Id"))
+            user_id_from_service = _jellyfin_id(user.get("Id")) if isinstance(user, dict) else ""
             if not user_id_from_service:
                 result["account_state"] = "invalid_credentials"
                 return result
@@ -132,23 +169,23 @@ async def _jellyfin(service: dict[str, Any], user_id: str, credentials: dict[str
             common = {"Recursive": "true", "Fields": "Overview,UserData",
                       "EnableImages": "true", "ImageTypeLimit": 1}
             latest, resume = await asyncio.gather(
-                client.get(path, params={**common, "IncludeItemTypes": "Movie,Series",
-                    "SortBy": "DateCreated", "SortOrder": "Descending", "Limit": 12}, headers=headers),
-                client.get(path, params={**common, "Filters": "IsResumable",
+                _jellyfin_list(client, path, headers, {**common, "IncludeItemTypes": "Movie,Series",
+                    "SortBy": "DateCreated", "SortOrder": "Descending", "Limit": 12}, service["id"]),
+                _jellyfin_list(client, path, headers, {**common, "Filters": "IsResumable",
                     "IncludeItemTypes": "Movie,Episode", "SortBy": "DatePlayed",
-                    "SortOrder": "Descending", "Limit": 1}, headers=headers),
+                    "SortOrder": "Descending", "Limit": 1}, service["id"], resume=True),
             )
-            result["account_state"] = "ready" if latest.status_code == resume.status_code == 200 else "partial"
-            if latest.status_code == 200:
-                payload = latest.json()
-                records = payload.get("Items") or []
-                rows = [_jellyfin_item(it, service["id"]) for it in records[:12] if isinstance(it, dict)]
-                result["recent"] = [row for row in rows if row]
-                result["library"] = {"media_items": int(payload.get("TotalRecordCount") or 0)}
-            if resume.status_code == 200:
-                records = resume.json().get("Items") or []
-                result["continue"] = next((row for item in records[:1] if isinstance(item, dict)
-                    for row in [_jellyfin_item(item, service["id"], progress=True)] if row), None)
+            recent_state, recent, count = latest
+            continue_state, continuing, _ = resume
+            result["recent_state"] = recent_state
+            result["continue_state"] = continue_state
+            result["account_state"] = "ready" if recent_state == continue_state == "ready" else "partial"
+            if recent_state in {"ready", "partial"}:
+                result["recent"] = recent
+                if count is not None:
+                    result["library"] = {"media_items": count}
+            if continue_state in {"ready", "partial"}:
+                result["continue"] = continuing[0] if continuing else None
         except (httpx.HTTPError, ValueError, TypeError):
             result["account_state"] = "partial"
         return result

@@ -13,5 +13,11 @@ test('selected business instance is always one of the current authorized instanc
     assert.equal(resolveInstance([], 'b'), null);
     assert.equal(businessEmpty(b, 'empty'), '尚未配置服务凭据');
     assert.equal(businessEmpty(a, 'empty'), 'empty');
+    const partial = {id:'p',name:'P',url:'',state:'partial'};
+    assert.equal(businessEmpty(partial, '没有最近入库内容', 'ready'), '没有最近入库内容');
+    assert.equal(businessEmpty(partial, '没有播放记录', 'unreachable'), '服务无法连接');
+    assert.equal(businessEmpty(partial, '没有播放记录', 'auth_required'), '服务需要认证');
+    assert.equal(businessEmpty(partial, '没有播放记录'), '部分数据获取失败');
+    assert.equal(businessEmpty(null, 'empty', 'ready'), '没有已授权或已配置的服务');
   } finally { await server.close(); }
 });

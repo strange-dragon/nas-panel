@@ -31,6 +31,65 @@ class BusinessRuntimeTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("/private", str(result))
         self.assertNotIn("secret", str(result))
 
+    async def test_jellyfin_recent_empty_is_independent_of_resume_network_failure(self):
+        requests = []
+        def handler(req):
+            path = req.url.path
+            if path == "/System/Info/Public":
+                return httpx.Response(200, json={"ServerName": "Fixture", "Version": "10.10",
+                                                 "ProductName": "Jellyfin", "Id": SID})
+            if path == "/Users/Me":
+                return httpx.Response(200, json={"Id": USER})
+            self.assertEqual(path, f"/Users/{USER}/Items")
+            requests.append(req.url.params.get("Filters"))
+            if req.url.params.get("Filters") == "IsResumable":
+                raise httpx.ReadTimeout("fixture", request=req)
+            return httpx.Response(200, json={"Items": [], "TotalRecordCount": 0})
+
+        async def client(*args, **kwargs):
+            return httpx.AsyncClient(transport=httpx.MockTransport(handler))
+
+        with patch.object(runtime, "upstream_client", side_effect=client):
+            result = await runtime._jellyfin(SERVICE, "user", {"token": "synthetic"})
+        self.assertCountEqual(requests, [None, "IsResumable"])
+        self.assertEqual(result["account_state"], "partial")
+        self.assertEqual(result["recent_state"], "ready")
+        self.assertEqual(result["recent"], [])
+        self.assertEqual(result["library"], {"media_items": 0})
+        self.assertEqual(result["continue_state"], "unreachable")
+        self.assertNotIn("continue", result)
+
+    async def test_jellyfin_resume_survives_malformed_or_denied_recent_query(self):
+        response = None
+        def handler(req):
+            path = req.url.path
+            if path == "/System/Info/Public":
+                return httpx.Response(200, json={"ServerName": "Fixture", "Version": "10.10",
+                                                 "ProductName": "Jellyfin", "Id": SID})
+            if path == "/Users/Me":
+                return httpx.Response(200, json={"Id": USER})
+            self.assertEqual(path, f"/Users/{USER}/Items")
+            if req.url.params.get("Filters") == "IsResumable":
+                return httpx.Response(200, json={"Items": [{"Id": ITEM, "Name": "Film",
+                                                          "UserData": {"PlayedPercentage": 45}}]})
+            return response
+
+        async def client(*args, **kwargs):
+            return httpx.AsyncClient(transport=httpx.MockTransport(handler))
+
+        with patch.object(runtime, "upstream_client", side_effect=client):
+            for reply, state in ((httpx.Response(200, json={"Items": "not-a-list"}), "unavailable"),
+                                 (httpx.Response(403), "auth_required")):
+                with self.subTest(state=state):
+                    response = reply
+                    result = await runtime._jellyfin(SERVICE, "user", {"token": "synthetic"})
+                    self.assertEqual(result["account_state"], "partial")
+                    self.assertEqual(result["recent_state"], state)
+                    self.assertNotIn("recent", result)
+                    self.assertNotIn("library", result)
+                    self.assertEqual(result["continue_state"], "ready")
+                    self.assertEqual(result["continue"]["progress"], 45)
+
     async def test_draft_verification_never_reads_saved_credentials_or_writes_cache(self):
         service = {**SERVICE, "adapter_id":"jellyfin"}
         user = {"id":"draft-user","role":"member"}
