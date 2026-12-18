@@ -358,5 +358,5 @@
 
 - R24.a / R25.a / R26.a / R27.b1 / R29.a：保留原卡片样式、现有 React/Tailwind 与 SQLite；未引入新框架、依赖或常驻服务。
 - 本地验收：Python 78 个测试通过；Node 2 个测试通过；Vite 生产构建通过；Icon props 类型修复后 TypeScript 历史错误从 146 降至 70，尚未全量通过。浏览器实际交互未完成：当前 Chromium 可执行文件缺失，Firefox 也未安装。
-- GitHub Actions：本批提交待 CI 验证；下次更新具体运行结果。
+- GitHub Actions：[运行 50260611436](https://github.com/strange-dragon/nas-panel/actions/runs/50260611436)（提交 5861b70）：backend、frontend、authelia-config 三个任务全部通过。
 - 下一批：R28/R19 实例级默认业务卡片与首页摘要，以及 R27.b2 注册后连接/凭据验证、路由预览；不覆盖用户自定义布局。
