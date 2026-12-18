@@ -163,6 +163,12 @@ Authelia 当前的 Discovery 文档没有发布 `end_session_endpoint`。NAS Pan
 
 **上游安全配置**：发现、健康检查和实例采集共享受限 HTTP transport，连接固定到已校验 IP 并保留 HTTP Host/TLS SNI，禁止环境代理及跟随重定向；单个请求有 12 秒总时限（DNS 单独 5 秒），发现响应上限 256 KiB、实例采集 2 MiB，仅接受 identity 内容编码。生产部署请填 `UPSTREAM_ALLOWED_CIDRS`（具体 NAS/Docker 网段待确认）；未填写不是完整网络隔离。默认不发送 HTTP 明文账号凭据，确需 HTTP-only 内网服务时必须明确设置可信 CIDR 和 `UPSTREAM_ALLOW_HTTP_CREDENTIALS=1`，否则需 HTTPS。当前双栈优先 IPv4，IPv6-only 可用，自动多地址失败回退待实现。ES-DE 实例图片限定自身库目录、Linux 文件描述符复核、类型与字节上限；旧全局图片路由继续禁用。
 
+**多开面板与 N150 负载（单个 ASGI worker）**：无人打开页面时不轮询。WebSocket 与 HTTP 轮询共享主机快指标（3 秒）、磁盘（60 秒）、本地 Docker 统计（15 秒）、系统更新（30 分钟）；天气采集入口间隔 60 秒，成功结果沿用原 10 分钟缓存。普通成员不会触发管理员主机采样。没有整页共享缓存，业务摘要仍按实例、当前用户及配置版本隔离；手动刷新至少间隔 1 秒才会重取同一份摘要。
+
+- 首页对各源并行等待，默认每源最多 1.5 秒（`PANEL_COLLECTION_BUDGET`，0.1–15）；慢源先返回缺测或其上次主机采样值，其他卡片照常更新。没有已知主机状态时不显示在线。服务详情接口最长等待 15 秒；阻塞式 Docker/ES-DE 本地工作在实际结束前仍占用名额，避免超时触发重复扫描。
+- 所有面板与详情合计最多 3 个活动适配器、24 个候位任务；只保留最近 256 份用户级摘要。通过受限 transport 的服务 HTTP 请求最多 6 个在途（`UPSTREAM_CONCURRENCY`，1–32）、每秒补充 12 个启动令牌（`UPSTREAM_STARTS_PER_SECOND`，1–100，允许首批突发）。以上不是针对整个 NAS 所有流量的限速；Docker Socket、外部天气等有独立采样策略。多 worker 不共享计数或内存缓存。
+- 在 `server/` 可运行 `python -m unittest discover -s tests -p test_sampling.py`，本地复验 1/2/5 个 WebSocket 连接和 HTTP 轮询。测试使用模拟采集源，不预测 N150 功耗或保证机械盘休眠。
+
 本地实时通道回归：在 `web/` 完成 `npm ci` 后执行 `node --test tests/live-store.test.mjs`（使用已有 Vite 与 Node 测试模块，不增加依赖）。
 
 ## 后端测试

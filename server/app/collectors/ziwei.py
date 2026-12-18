@@ -22,7 +22,6 @@ import httpx
 from .. import config, profile
 
 _cache: dict[str, Any] = {}
-_cache_at = 0.0
 _TTL = 1800.0  # 30 分钟（流日按天变，无需秒级）
 
 
@@ -32,7 +31,7 @@ def _cache_key(p: dict, today: str) -> str:
 
 def read_ziwei(user_id: str | None = None) -> dict[str, Any] | None:
     """返回当前用户的紫微「今日」卡数据；未配置或失败返回 None。"""
-    global _cache, _cache_at
+    global _cache
     if not config.ZIWEI_API or not user_id:
         return None
 
@@ -41,10 +40,11 @@ def read_ziwei(user_id: str | None = None) -> dict[str, Any] | None:
     if not p.get("configured"):
         return None
     today = _date.today().isoformat()
-    key = _cache_key(p, today)
+    key = (user_id, _cache_key(p, today))
     now = time.time()
-    if _cache.get("key") == key and (now - _cache_at) < _TTL:
-        return _cache.get("data")
+    cached = _cache  # Read key and value from the same immutable-by-replacement record.
+    if cached.get("key") == key and (now - cached["at"]) < _TTL:
+        return cached["data"]
 
     try:
         with httpx.Client(timeout=6.0) as client:
@@ -124,6 +124,5 @@ def read_ziwei(user_id: str | None = None) -> dict[str, Any] | None:
             "birth": f"{p['date']} {p['hour']}时 {p['gender']}",
         },
     }
-    _cache = {"key": key, "data": result}
-    _cache_at = now
+    _cache = {"key": key, "at": now, "data": result}
     return result

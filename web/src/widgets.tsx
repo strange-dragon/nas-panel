@@ -38,7 +38,7 @@ const StatusBar = () => {
           <div className="min-w-0">
             <div className="flex items-center gap-2">
               <span className="truncate text-sm font-semibold text-slate-100">NAS Status</span>
-              <Chip tone={sys.online === false ? 'danger' : 'ok'}>{sys.online === false ? 'Offline' : 'Online'}</Chip>
+              <Chip tone={sys.online === true ? 'ok' : sys.online === false ? 'danger' : 'neutral'}>{sys.online === true ? 'Online' : sys.online === false ? 'Offline' : '暂无采样'}</Chip>
             </div>
             <div className="mt-0.5 truncate font-mono text-[11px] text-slate-500">
               {sys.host || '—'} · uptime {sys.uptime || '--'}

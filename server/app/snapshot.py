@@ -6,6 +6,7 @@ import time
 from typing import Any
 
 from . import config
+from .sampling import coordinator
 from .collectors import system as sysc
 from .collectors import ziwei as zwc
 from .collectors import weather as wxc
@@ -40,33 +41,47 @@ def _build_alerts(pools: list[dict], docker: list[dict], updates: dict | None = 
     return out
 
 
-def _host_snapshot(user: dict[str, Any]) -> dict[str, Any]:
-    """Host diagnostics are admin-only by default; personal data is scoped by user."""
-    weather = wxc.read_weather()
-    ziwei = zwc.read_ziwei(user["id"])
-    if user.get("role") != "admin":
-        return {"system": {"restricted": True}, "monitor": {"cpu": [], "net": []},
-                "storage": {"pools": []}, "updates": None, "weather": weather, "ziwei": ziwei}
+def _fast_host() -> dict[str, Any]:
+    """Only the single-flight admin sampler updates the incremental history."""
     cpu = sysc.read_cpu()
     mem = sysc.read_mem()
     net = sysc.read_net()
-    storage = sysc.read_storage()
     sysc.push_history(cpu, net)
-    pools = storage.get("pools") or []
     return {
         "system": {
             "host": sysc.host_name(), "uptime": sysc.uptime_str(), "online": True,
             "cpu": cpu if cpu is not None else ((sysc.cpu_history() or [0])[-1]),
             "cores": __import__("psutil").cpu_count() or 1,
             "temp": sysc.read_temp(), "ram": mem,
-            "storage": {"used": round(sum(p.get("used", 0) for p in pools), 1),
-                        "total": round(sum(p.get("total", 0) for p in pools), 1)},
             "net": net or {"down": (sysc.net_history() or [0])[-1], "up": 0},
             "netCap": config.NET_CAP,
         },
         "monitor": {"cpu": sysc.cpu_history(), "net": sysc.net_history()},
-        "storage": storage, "updates": updc.read_updates(), "weather": weather, "ziwei": ziwei,
     }
+
+
+async def _host_snapshot(user: dict[str, Any]) -> dict[str, Any]:
+    # Never cache the assembled dashboard, restricted fields, or personal data together.
+    sample = coordinator().sample
+    calls = [sample("weather", wxc.read_weather, 60, None),
+             sample("ziwei", lambda: zwc.read_ziwei(user["id"]), 0, None, user_id=user["id"])]
+    if user.get("role") != "admin":
+        weather, ziwei = await asyncio.gather(*calls)
+        return {"system": {"restricted": True}, "monitor": {"cpu": [], "net": []},
+                "storage": {"pools": []}, "updates": None, "weather": weather, "ziwei": ziwei}
+    weather, ziwei, fast, storage, updates = await asyncio.gather(
+        *calls, sample("admin-fast", _fast_host, 3, {}),
+        sample("admin-storage", sysc.read_storage, 60, None),
+        sample("admin-updates", updc.read_updates, 1800, None))
+    # Copy the top-level dicts before enriching or attaching user-specific fields.
+    system = dict(fast.get("system") or {})
+    if storage is not None:
+        pools = storage.get("pools") or []
+        system["storage"] = {"used": round(sum(p.get("used", 0) for p in pools), 1),
+                             "total": round(sum(p.get("total", 0) for p in pools), 1)}
+    return {"system": system, "monitor": fast.get("monitor") or {"cpu": [], "net": []},
+            "storage": storage or {"pools": []}, "updates": updates,
+            "weather": weather, "ziwei": ziwei}
 
 
 async def snapshot(force: bool = False, *, user: dict[str, Any]) -> dict[str, Any]:
@@ -74,17 +89,13 @@ async def snapshot(force: bool = False, *, user: dict[str, Any]) -> dict[str, An
 
     Never fall back to deployment-wide credentials or sample business data.
     Do not cache an assembled snapshot across permission changes.
-    Adapter-level caching remains in runtime; explicit refresh bypasses that cache.
+    Explicit refresh revalidates adapters after a short anti-burst floor.
     """
     if not user.get("id"):
         raise ValueError("authenticated user required")
-    result = await asyncio.to_thread(_host_snapshot, user)
     # Only use permission-filtered registry records. Keep internal configuration server-side.
     entries = store.list_services(user)
     favorites = {item["id"] for item in entries if item.get("favorite")}
-    # Bound parallel I/O so a single slow service cannot serialize all other adapters.
-    # No added worker/service; the existing adapter TTL still limits upstream load.
-    slots = asyncio.Semaphore(3)
     async def collect(entry):
         sid = entry["id"]
         service = store.get_service(sid)
@@ -94,13 +105,14 @@ async def snapshot(force: bool = False, *, user: dict[str, Any]) -> dict[str, An
         data = {}
         if adapter in {"docker", "qbittorrent", "es-de", "jellyfin", "opensubsonic", "aria2", "webmusic", "dockcg", "metax"}:
             try:
-                async with slots:
-                    data = await asyncio.wait_for(runtime.collect_service_data(service, user, refresh=force), 15)
+                data = await asyncio.wait_for(runtime.collect_service_data(service, user, refresh=force),
+                                              config.PANEL_COLLECTION_BUDGET)
             except Exception:
                 # A failed service must not break the dashboard or expose upstream error details.
                 data = {"state": "unavailable"}
         return sid, service, data
-    collected = [item for item in await asyncio.gather(*(collect(entry) for entry in entries)) if item is not None]
+    result, rows = await asyncio.gather(_host_snapshot(user), asyncio.gather(*(collect(e) for e in entries)))
+    collected = [item for item in rows if item is not None]
 
     # Check every instance after all awaited collection, not just immediately after its own I/O.
     services, docker, clients, games = [], [], [], []

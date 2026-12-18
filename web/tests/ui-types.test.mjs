@@ -27,3 +27,15 @@ test('card edit controls render and tile keeps link/button/inert semantics', asy
     await server.close();
   }
 });
+
+test('status card does not report Online before the first host sample', async () => {
+  const server = await createServer({ server: { middlewareMode: true }, appType: 'custom' });
+  try {
+    const { WIDGETS } = await server.ssrLoadModule('/src/widgets.tsx');
+    const markup = renderToStaticMarkup(React.createElement(WIDGETS.statusbar));
+    assert.match(markup, /暂无采样/);
+    assert.doesNotMatch(markup, />Online</);
+  } finally {
+    await server.close();
+  }
+});

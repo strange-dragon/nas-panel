@@ -11,6 +11,7 @@ from urllib.parse import urlsplit
 import httpx
 
 from .. import config
+from ..sampling import Busy, coordinator
 from .detector import normalize_service_url, _resolve_and_check, _blocked_ip
 
 
@@ -35,7 +36,7 @@ class PinnedTransport(httpx.AsyncBaseTransport):
                                headers=headers, stream=request.stream,
                                extensions={**request.extensions, "sni_hostname": self.origin.host})
         try:
-            async with asyncio.timeout(self.deadline):
+            async with asyncio.timeout(self.deadline), coordinator().upstream():
                 response = await self.inner.handle_async_request(pinned)
                 try:
                     encoding = response.headers.get("content-encoding", "identity").strip().lower()
@@ -53,6 +54,8 @@ class PinnedTransport(httpx.AsyncBaseTransport):
                                           stream=httpx.ByteStream(bytes(body)), extensions=response.extensions)
                 finally:
                     await response.aclose()
+        except Busy:
+            raise httpx.RequestError("upstream queue full", request=request) from None
         except TimeoutError:
             raise httpx.RequestError("upstream deadline exceeded", request=request) from None
 

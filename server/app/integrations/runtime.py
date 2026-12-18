@@ -7,11 +7,13 @@ import re
 import math
 import secrets
 import time
+from collections import OrderedDict
 from urllib.parse import quote
 from typing import Any
 
 import httpx
 
+from ..sampling import Busy, coordinator
 from ..collectors import docker as docker_collector
 from . import detector
 from . import store
@@ -19,7 +21,9 @@ from .upstream import upstream_client
 from .owned_services import aria2_data, webmusic_data
 
 _TIMEOUT = httpx.Timeout(5.0, connect=3.0)
-_CACHE: dict[tuple[str, str], tuple[float, int, dict[str, Any]]] = {}
+_CACHE: OrderedDict[tuple[str, str], tuple[float, int, dict[str, Any]]] = OrderedDict()
+_CACHE_LIMIT = 256
+_COLLECTION_LIMIT = 15.0
 _CACHE_TTL = 8.0
 
 
@@ -27,19 +31,25 @@ def _base(service: dict[str, Any]) -> str:
     return str(service.get("base_url") or "").rstrip("/")
 
 
-def _cached(service_id: str, user_id: str, revision: int) -> dict[str, Any] | None:
+def _cached(service_id: str, user_id: str, revision: int, *, max_age: float | None = None) -> dict[str, Any] | None:
     value = _CACHE.get((service_id, user_id))
     if not value or value[1] != revision:
         return None
     data = value[2]
     ttl = 60 if data.get("adapter") in {"dockcg", "metax"} else 30 if data.get("adapter") == "webmusic" and data.get("now_state") == "unavailable" else _CACHE_TTL
+    if max_age is not None:
+        ttl = min(ttl, max_age)
     if time.monotonic() - value[0] < ttl:
+        _CACHE.move_to_end((service_id, user_id))
         return dict(value[2])
     return None
 
 
 def _save_cache(service_id: str, user_id: str, revision: int, data: dict[str, Any]) -> dict[str, Any]:
     _CACHE[(service_id, user_id)] = (time.monotonic(), revision, dict(data))
+    _CACHE.move_to_end((service_id, user_id))
+    while len(_CACHE) > _CACHE_LIMIT:
+        _CACHE.popitem(last=False)
     return data
 
 
@@ -345,10 +355,42 @@ async def collect_service_data(service: dict[str, Any], user: dict[str, Any], re
         if not current or current["revision"] != revision or not store.can_access(current, user):
             raise store.ServiceChanged("服务已变更，请重新采集")
     check_current()
-    if not refresh:
-        cached = _cached(service_id, user_id, revision)
-        if cached is not None:
-            return cached
+    # Manual refresh may bypass the normal TTL, not the short anti-burst floor.
+    cached = _cached(service_id, user_id, revision, max_age=1.0 if refresh else None)
+    if cached is not None:
+        return cached
+    state = coordinator()
+    deadline = asyncio.get_running_loop().time() + _COLLECTION_LIMIT
+
+    async def collect():
+        # Bound queueing separately. A slow blocking local adapter retains its slot
+        # until the actual worker returns, even when a caller times out.
+        async with asyncio.timeout_at(deadline):
+            await state.adapters.acquire()
+        try:
+            check_current()
+            if service["adapter_id"] in {"docker", "es-de"}:
+                result = await _collect_uncached(service, user_id, revision)
+            else:
+                # One budget for queueing and all async network steps, not per request.
+                async with asyncio.timeout_at(deadline):
+                    result = await _collect_uncached(service, user_id, revision)
+            check_current()
+            return _save_cache(service_id, user_id, revision, result)
+        finally:
+            state.adapters.release()
+
+    try:
+        task = state.flight(state.adapter_jobs, (service_id, user_id, revision), collect, 27)
+        result = await asyncio.wait_for(asyncio.shield(task), timeout=_COLLECTION_LIMIT)
+    except (Busy, TimeoutError):
+        result = {"adapter": service["adapter_id"], "state": "unavailable"}
+    check_current()
+    return dict(result)
+
+
+async def _collect_uncached(service: dict[str, Any], user_id: str, revision: int) -> dict[str, Any]:
+    service_id = service["id"]
     adapter = service["adapter_id"]
     if adapter == "jellyfin":
         result = await _jellyfin(service, user_id)
@@ -364,7 +406,11 @@ async def collect_service_data(service: dict[str, Any], user: dict[str, Any], re
         from . import esde
         result = await asyncio.to_thread(esde.read_library, service.get("settings") or {}, service_id)
     elif adapter == "docker":
-        result = {"adapter": "docker", **await asyncio.to_thread(docker_collector.read_docker_result)}
+        # This source is exclusively the local configured socket; no instance credentials
+        # or private fields are projected until collect_service_data rechecks its ACL.
+        local = await coordinator().sample("local-docker", docker_collector.read_docker_result, 15,
+                                           {"state": "unavailable", "containers": []}, retain_slot=True)
+        result = {"adapter": "docker", **local}
     elif adapter == "dockcg":
         try:
             probe = await detector.probe_service(service["base_url"], "dockcg", verify_selected=True)
@@ -388,5 +434,4 @@ async def collect_service_data(service: dict[str, Any], user: dict[str, Any], re
                   "status_code": probe.get("status_code"), "title": probe.get("title")}
     else:
         result = {"adapter": adapter, "state": "manifest_only"}
-    check_current()
-    return _save_cache(service_id, user_id, revision, result)
+    return result
