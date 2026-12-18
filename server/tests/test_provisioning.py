@@ -1,0 +1,53 @@
+"""Tests for safe Caddy / Authelia configuration previews."""
+from __future__ import annotations
+
+import unittest
+
+from app.integrations.provisioning import build_preview
+
+
+class ProvisioningPreviewTests(unittest.TestCase):
+    def _service(self, **overrides):
+        service = {
+            "id": "svc-1", "slug": "jellyfin", "name": "Jellyfin",
+            "adapter_id": "jellyfin", "base_url": "http://jellyfin:8096",
+            "public_url": "https://media.example.com", "visibility": "members",
+            "allowed_groups": [], "settings": {"authelia_groups": ["family"]},
+        }
+        service.update(overrides)
+        return service
+
+    def test_forward_auth_preview_is_review_only_and_contains_no_secrets(self):
+        result = build_preview(self._service())
+        self.assertIn("forward_auth authelia:9091", result["caddyfile"])
+        self.assertIn("reverse_proxy http://jellyfin:8096", result["caddyfile"])
+        self.assertIn('group:family', result["authelia_access_control"])
+        self.assertFalse(result["applied"])
+        self.assertTrue(result["requires_manual_merge"])
+        self.assertNotIn("client_secret", result["caddyfile"])
+
+    def test_oidc_preview_contains_explicit_placeholders(self):
+        result = build_preview(self._service(), "oidc")
+        self.assertIn("nas-panel-jellyfin", result["authelia_oidc_client"])
+        self.assertIn("REPLACE_WITH_APPLICATION_CALLBACK_URI", result["authelia_oidc_client"])
+        self.assertIn("REPLACE_WITH_AUTHELIA_CLI_HASH", result["authelia_oidc_client"])
+        self.assertNotIn("forward_auth", result["caddyfile"])
+
+    def test_admin_visibility_maps_to_admin_group(self):
+        result = build_preview(self._service(visibility="admin"), "forward_auth")
+        self.assertIn("group:nas-admins", result["authelia_access_control"])
+
+    def test_rejects_path_prefixes_and_docker_socket(self):
+        with self.assertRaises(ValueError):
+            build_preview(self._service(public_url="https://example.com/panel"))
+        with self.assertRaises(ValueError):
+            build_preview(self._service(adapter_id="docker", base_url="docker://local"))
+
+    def test_members_without_group_mapping_warns_instead_of_opening_access(self):
+        result = build_preview(self._service(settings={}), "forward_auth")
+        self.assertEqual(result["authelia_access_control"], "")
+        self.assertTrue(any("尚未映射" in item for item in result["warnings"]))
+
+
+if __name__ == "__main__":
+    unittest.main()
