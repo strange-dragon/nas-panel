@@ -15,7 +15,8 @@
 - [x] 实例凭据加密与 per-user/shared 混合模式；普通成员 API 不返回内部上游 URL 或私有 settings
 - [x] 动态服务中心 UI、服务探测/测试/编辑/删除、凭据管理和服务数据摘要
 - [x] Jellyfin、qBittorrent、OpenSubsonic、Docker 第一批实例级只读 Collector
-- [ ] 后续实施：ES-DE 本地文件采集、Docker 自动发现、Widget Renderer 扩展、Caddy 路由与 Authelia Client 配置生成/应用、完整多用户回归
+- [x] ES-DE 本地文件采集与 ACL 图片代理；Docker 标签式服务发现 API 和服务表单导入；Manifest 驱动的服务数据 Widget Renderer（指标、列表、媒体/游戏墙）。
+- [ ] 后续实施：Caddy 路由与 Authelia Client 配置生成/应用、完整多用户回归
 - 设计文档：`SERVICE-INTEGRATION-PLATFORM.md`
 - 合并目标：`main`；本阶段完成后删除功能分支，仓库只保留 `main`
 
@@ -123,9 +124,11 @@
 - [x] Docker：复用现有只读 Docker Socket 采集器，Manifest 限制为 shared 模式。
 - [x] `/api/services/{id}/data` 按 service ACL 与 user_id 加载数据，短 TTL 缓存按 service + user 双键隔离。
 - [x] ES-DE 实例级本地文件采集；图片通过服务 ACL 保护的媒体代理读取，限制文件根目录、扩展名和大小；其他业务操作保持只读，不提供远程管理命令。
+- [x] Docker 服务发现：仅处理显式 opt-in 标签、运行中容器和明确容器端口；管理员确认后导入表单，不自动创建服务。
+- [x] Manifest Widget Renderer：按适配器 default_widgets 渲染指标、列表、媒体墙和游戏墙。
 
 ## 文档及边界核对（2026-12-18）
 - [x] README 与部署文档统一 Authelia latest 浮动标签策略。
 - [x] 成员/组共享服务强制设置 public_url；普通成员 API 不回传内部 URL/组名。
 - [x] 修复 Docker Socket Collector 的 HTTP Client 生命周期，保证容器详情查询仍在客户端开启期间执行。
-- [ ] Caddy 路由编排、Authelia Client 自动生成/应用、Docker 自动发现、通用 Widget Renderer 及真实环境验收仍未完成。
+- [ ] Caddy 路由与 Authelia Client 配置生成/应用、真实环境验收仍未完成。
