@@ -133,6 +133,9 @@ export const ServiceCenter = ({ user }: { user: PanelUser }) => {
   const [serviceData, setServiceData] = useState<any>(null);
   const [loadingDetails, setLoadingDetails] = useState(false);
   const [detailsError, setDetailsError] = useState('');
+  const [provisionMode, setProvisionMode] = useState<'forward_auth' | 'oidc' | 'trusted_proxy' | 'local'>('forward_auth');
+  const [provisionPreview, setProvisionPreview] = useState<any>(null);
+  const [provisionLoading, setProvisionLoading] = useState(false);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -247,6 +250,17 @@ export const ServiceCenter = ({ user }: { user: PanelUser }) => {
     } finally {
       setLoadingDetails(false);
     }
+  };
+  const previewProvisioning = async (service: ServiceRecord) => {
+    setProvisionLoading(true); setProvisionPreview(null); setError('');
+    try {
+      const result = await api<{ preview: any }>('/api/services/' + encodeURIComponent(service.id) + '/provision/preview', {
+        method: 'POST', body: JSON.stringify({ auth_mode: provisionMode }),
+      });
+      setProvisionPreview(result.preview);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : '生成代理配置失败');
+    } finally { setProvisionLoading(false); }
   };
   const openCredentials = (service: ServiceRecord) => {
     setCredentialService(service);
@@ -427,6 +441,34 @@ export const ServiceCenter = ({ user }: { user: PanelUser }) => {
                     <span className="text-[10px] text-slate-600">{integrationMap.get(detailsService.adapter_id)?.name || detailsService.adapter_id}</span>
                   </div>
                   <ManifestWidgetRenderer widgets={integrationMap.get(detailsService.adapter_id)?.default_widgets || []} data={serviceData} />
+                  {isAdmin && (
+                    <section className="space-y-3 rounded-xl border border-slate-800 bg-slate-950/40 p-3">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="mr-auto text-[11px] font-medium text-slate-300">认证与反向代理配置</span>
+                        <select value={provisionMode} onChange={(event) => { setProvisionMode(event.target.value as typeof provisionMode); setProvisionPreview(null); }}
+                          className="h-8 rounded-lg border border-slate-700 bg-slate-900 px-2 text-[10px] text-slate-300">
+                          <option value="forward_auth">Forward Auth</option>
+                          <option value="oidc">原生 OIDC</option>
+                          <option value="trusted_proxy">可信代理身份头</option>
+                          <option value="local">保留应用本地登录</option>
+                        </select>
+                        <button type="button" onClick={() => void previewProvisioning(detailsService)} disabled={provisionLoading}
+                          className="focus-ring h-8 rounded-lg bg-accent px-3 text-[10px] font-semibold text-slate-950 disabled:opacity-40">
+                          {provisionLoading ? '生成中…' : '生成预览'}
+                        </button>
+                      </div>
+                      <p className="text-[10px] leading-5 text-slate-600">只生成配置片段，不会修改 Caddy 或 Authelia。需要管理员检查后手动合并；不会假设 Authelia 提供动态 Client 管理 API。</p>
+                      {provisionPreview && (
+                        <div className="space-y-3">
+                          {provisionPreview.warnings?.map((warning: string, index: number) => <p key={index} className="text-[10px] leading-5 text-amber-300">{warning}</p>)}
+                          <div><div className="mb-1 text-[10px] text-slate-400">Caddyfile</div><pre className="max-h-48 overflow-auto rounded-lg border border-slate-800 bg-black/30 p-3 text-[10px] leading-5 text-slate-300">{provisionPreview.caddyfile}</pre></div>
+                          {provisionPreview.authelia_access_control && <div><div className="mb-1 text-[10px] text-slate-400">Authelia access_control 片段</div><pre className="max-h-40 overflow-auto rounded-lg border border-slate-800 bg-black/30 p-3 text-[10px] leading-5 text-slate-300">{provisionPreview.authelia_access_control}</pre></div>}
+                          {provisionPreview.authelia_oidc_client && <div><div className="mb-1 text-[10px] text-slate-400">Authelia OIDC Client 片段</div><pre className="max-h-56 overflow-auto rounded-lg border border-slate-800 bg-black/30 p-3 text-[10px] leading-5 text-slate-300">{provisionPreview.authelia_oidc_client}</pre></div>}
+                          <p className="text-[10px] text-slate-500">状态：待人工合并 · 未应用</p>
+                        </div>
+                      )}
+                    </section>
+                  )}
                 </>
               )}
             </div>
