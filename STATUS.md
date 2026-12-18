@@ -10,11 +10,12 @@
 - [x] 明确认证边界：OIDC/SAML/LDAP、可信代理、Forward Auth、应用原生登录分别标记；不承诺所有服务都能免二次登录
 - [x] 明确基础设施：Authelia 作为 OIDC 身份提供商，Caddy 负责 HTTPS/反向代理，Panel 负责服务编排与用户授权
 - [x] 明确服务集成 Manifest、通用 Widget Renderer、SQLite 用户/服务数据模型、安全与验收要求
-- [x] Manifest 注册表：generic-http、Jellyfin、qBittorrent、OpenSubsonic、Docker、ES-DE；明确标注可用运行时与 manifest-only 阶段
-- [x] 管理员主动触发 HTTP 服务探测：限定单个指定 URL、只读探测、关闭自动重定向、限制响应体大小；拦截 localhost、云元数据和危险 IP
-- [x] SQLite 服务实例 CRUD、服务凭据 Fernet 加密、审计事件、管理员默认可见及 members/groups 授权
-- [x] `/api/integrations`、`/api/services`、discover、test、overview API；所有端点受登录会话保护，修改操作仅管理员
-- [ ] 后续实施：实例级 Collector 接线 → 动态服务中心 UI → Caddy / Authelia 自动配置 → 多用户隔离与真实环境验收
+- [x] Manifest 注册表：generic-http、Jellyfin、qBittorrent、OpenSubsonic、Docker、ES-DE；标明运行时/模板阶段与账号模式
+- [x] 管理员主动触发 HTTP 指纹探测、SQLite 服务实例 CRUD、服务级授权和审计；默认管理员可见
+- [x] 实例凭据加密与 per-user/shared 混合模式；普通成员 API 不返回内部上游 URL 或私有 settings
+- [x] 动态服务中心 UI、服务探测/测试/编辑/删除、凭据管理和服务数据摘要
+- [x] Jellyfin、qBittorrent、OpenSubsonic、Docker 第一批实例级只读 Collector
+- [ ] 后续实施：ES-DE 本地文件采集、Docker 自动发现、Widget Renderer 扩展、Caddy 路由与 Authelia Client 配置生成/应用、完整多用户回归
 - 设计文档：`SERVICE-INTEGRATION-PLATFORM.md`
 - 合并目标：`main`；本阶段完成后删除功能分支，仓库只保留 `main`
 
@@ -33,7 +34,7 @@
 - [x] CI 自动生成隔离测试密钥并校验 Authelia 配置与 Compose（无需启动服务）
 - [ ] 实际部署后验证 HTTPS OIDC 登录、TOTP/MFA、groups UserInfo 与多用户隔离
 - 注意：Authelia OIDC Provider 官方仍标记为 Open Beta；本项目需以真实 Authelia 实例验证。Authelia 未发布 end_session_endpoint 时只撤销 NAS Panel 本地会话，不会结束 Authelia SSO 会话；未实现 Back-Channel Logout。
-- 注意：若身份提供商未公开 end_session_endpoint，则退出会安全降级为仅撤销 NAS Panel 本地会话。现有采集服务凭据仍为服务端全局配置。
+- 注意：若身份提供商未公开 end_session_endpoint，则退出会安全降级为仅撤销 NAS Panel 本地会话。新服务中心凭据已按实例与用户隔离；旧首页采集器仍保留其原有环境变量凭据配置。
 - 本阶段部署前需要配置 `OIDC_*`、`PANEL_PUBLIC_ORIGIN` 与 `SESSION_SECRET`；未配置时面板保持登录页，不允许匿名访问。
 
 ## 真数据接入 — 已完成（2026-11-18 11:50）
@@ -105,7 +106,7 @@
 ## 服务集成平台第一批基础层（2026-12-18）
 - 新增服务 Manifest 目录、只读探测、服务实例数据库、加密凭据和服务级可见性控制。
 - 新增集成/服务管理 API；所有 API 受 OIDC 会话保护，服务创建、修改、删除、探测仅管理员可执行。
-- 当前仅 generic-http 的健康检查/打开入口可作为通用运行能力；其他集成先提供识别与能力模板，深度采集仍需逐个迁移至实例级凭据。
+- generic-http 提供健康检查/打开入口；Jellyfin、qBittorrent、OpenSubsonic、Docker 已有实例级只读摘要；ES-DE 仍为 manifest-only。
 - URL 校验阻止 localhost、云元数据地址及链路本地/保留 IP；探测关闭重定向并限制响应体。管理员仍只应添加可信服务地址，DNS 解析后实际连接可能受容器网络和 DNS 变更影响。
 
 ## 服务账号隔离模型（2026-12-18）
@@ -122,3 +123,9 @@
 - [x] Docker：复用现有只读 Docker Socket 采集器，Manifest 限制为 shared 模式。
 - [x] `/api/services/{id}/data` 按 service ACL 与 user_id 加载数据，短 TTL 缓存按 service + user 双键隔离。
 - [ ] ES-DE 本地文件采集和媒体封面代理的用户权限适配；其他业务操作保持只读，不提供远程管理命令。
+
+## 文档及边界核对（2026-12-18）
+- [x] README 与部署文档统一 Authelia latest 浮动标签策略。
+- [x] 成员/组共享服务强制设置 public_url；普通成员 API 不回传内部 URL/组名。
+- [x] 修复 Docker Socket Collector 的 HTTP Client 生命周期，保证容器详情查询仍在客户端开启期间执行。
+- [ ] Caddy 路由编排、Authelia Client 自动生成/应用、ES-DE 文件采集及真实环境验收仍未完成。

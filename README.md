@@ -78,7 +78,7 @@ WS 地址留空时按页面协议自动推导同源地址（https→wss）；也
 
 NAS Panel 默认使用 Authelia 作为后台 OIDC Provider。普通用户只访问 NAS Panel；未登录时面板自动发起 OIDC 跳转，已有 Authelia 会话可直接 SSO 返回。Authelia 管理界面和应用目录不会作为 NAS Panel 的用户入口。没有已有身份会话时，密码/MFA 页面仍是 OIDC 必需的认证交互。
 
-> **固定版本基线：** Authelia `4.39.28`，不使用 `latest`。该版本的 OIDC Provider 仍为 Open Beta；仓库 CI 验证固定版本的配置和模板，但真实浏览器登录/MFA 流程仍须部署后验收。官方文档：[OIDC Provider](https://www.authelia.com/configuration/identity-providers/openid-connect/provider/)、[OIDC Clients](https://www.authelia.com/configuration/identity-providers/openid-connect/clients/)、[Secrets](https://www.authelia.com/configuration/methods/secrets/)。
+> **浮动版本策略：** Authelia 默认使用 `authelia/authelia:latest`，Compose 设置 `pull_policy: always`；可通过 `AUTHELIA_IMAGE_TAG` 临时覆盖版本。执行 `docker compose pull authelia && docker compose up -d authelia` 才会更新正在运行的容器，单纯使用 latest 标签不会自动替换现有容器。CI 每周拉取 latest 并校验模板。Authelia OIDC Provider 仍为 Open Beta，真实浏览器登录/MFA 流程须部署后验收。官方文档：[OIDC Provider](https://www.authelia.com/configuration/identity-providers/openid-connect/provider/)、[OIDC Clients](https://www.authelia.com/configuration/identity-providers/openid-connect/clients/)、[Secrets](https://www.authelia.com/configuration/methods/secrets/)。
 
 **不需要启动 Authelia、Caddy 或 NAS Panel，也可以先生成全部配置与密钥。** 在 NAS 上执行：
 
@@ -94,7 +94,7 @@ cd deploy/authelia
 接着编辑 `deploy/authelia/config/users_database.yml` 添加家庭成员。用以下命令交互式生成 Argon2 密码摘要，密码不会直接写入 shell 命令行：
 
 ```bash
-docker run --rm -it authelia/authelia:4.39.28 authelia crypto hash generate argon2
+docker run --rm -it authelia/authelia:latest authelia crypto hash generate argon2
 ```
 
 管理员必须属于 `nas-admins` 组；其他已认证用户默认映射为普通成员。组名大小写必须与 `OIDC_ADMIN_GROUPS` 精确一致。OIDC Client 使用 Authorization Code + PKCE S256、RS256 ID Token 签名和 two-factor 授权策略；用户组、用户名和邮箱通过 UserInfo 返回，后端会核对 UserInfo `sub` 与已验签 ID Token 的 `sub` 一致。
@@ -129,7 +129,20 @@ Authelia 当前的 Discovery 文档没有发布 `end_session_endpoint`。NAS Pan
 - 布局和紫微个人资料按用户分开存储；旧版全局 `profile.json` 不会自动分配给某个家庭成员，避免把原有个人资料泄露给其他账号。
 - 旧版共享 LocalStorage 布局不会自动导入新用户空间；原键保留在浏览器中，可在确认归属后手工导出迁移。
 - 图片代理、HTTP API、SSE 和 WebSocket 都要求登录；WebSocket 使用同源 Cookie，校验 Origin。
-- 当前服务采集凭据仍属于 NAS 管理端配置；多用户级别的独立上游账号将在服务适配器阶段实现。
+- 服务中心的集成凭据默认按 NAS Panel 用户独立保存，并以 SERVICE_ENCRYPTION_KEY 加密；集成 Manifest 允许时，管理员也可明确选择 NAS 共享账号。Jellyfin、qBittorrent、OpenSubsonic 与 Docker 已接入实例级只读摘要；ES-DE 仍待实现。旧版首页采集器的环境变量配置仍保留，不代表已全部迁移为服务实例。
+
+## 动态服务中心
+
+顶部/侧栏的「服务」入口从服务实例数据库加载项目。管理员可手动关联现有 Web 服务、运行只读指纹探测、测试健康状态、设置访问范围，并查看适配器提供的数据摘要。普通成员只能看到管理员开放的项目；成员/组共享项目必须配置浏览器可访问的 public_url，API 不会把内部上游地址泄露给普通用户。
+
+账号隔离按每个适配器 Manifest 决定：
+- per-user（默认）：每名家庭成员各自保存上游账号、Token 或 Cookie；凭据按 service_id + user_id 加密隔离。
+- shared：只有管理员显式启用时，授权成员才共用 NAS 统一服务账号；只有管理员可维护共享凭据。
+- Docker Engine 使用 NAS 本地只读 Docker Socket，因此只允许 shared 模式。
+
+已接入只读摘要：Jellyfin 当前用户/片库，qBittorrent 速度/任务，OpenSubsonic 专辑/播放状态，Docker 容器状态。ES-DE 目前只有 Manifest，没有运行时采集。面板不提供任意服务代理，不把密码、Token、Cookie 或任务哈希发送到浏览器。
+
+主要 API：GET /api/integrations、POST /api/services/discover、服务 CRUD、POST /api/services/{id}/test、GET /api/services/{id}/data、PUT/DELETE /api/services/{id}/credentials。全都受 OIDC 会话保护，管理操作由后端检查角色和服务授权。
 
 ## 后端测试
 

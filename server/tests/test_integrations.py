@@ -59,6 +59,24 @@ class ServiceStoreTests(unittest.TestCase):
         self.assertEqual(store.load_credentials(service["id"],"admin-1"),{"api_key":"not-returned"})
         self.assertEqual(store.list_services(self.member),[])
 
+    def test_member_visible_service_requires_public_url_and_hides_internal_host(self):
+        with self.assertRaisesRegex(ValueError, "public_url"):
+            store.create_service({
+                "name": "Unsafe Public Service",
+                "base_url": "https://internal-only.example.com",
+                "visibility": "members",
+            }, "admin-1")
+        service = store.create_service({
+            "name": "Safe Public Service",
+            "base_url": "https://internal-only.example.com",
+            "public_url": "https://public.example.com",
+            "visibility": "members",
+        }, "admin-1")
+        member_view = store.get_service_for_user(service["id"], self.member)
+        self.assertEqual(member_view["url"], "https://public.example.com")
+        self.assertNotIn("internal-only.example.com", str(member_view))
+        self.assertNotIn("allowed_groups", member_view)
+
     def test_member_payload_redacts_internal_fields(self):
         service=store.create_service({"name":"Photos","base_url":"https://internal.example.com","public_url":"https://photos.example.com","visibility":"members","settings":{"theme":"dark"}},"admin-1")
         result=store.list_services(self.member)[0]
@@ -66,8 +84,8 @@ class ServiceStoreTests(unittest.TestCase):
         self.assertNotIn("base_url",result); self.assertNotIn("settings",result); self.assertNotIn("created_by",result)
 
     def test_member_and_group_visibility(self):
-        service=store.create_service({"name":"Family","base_url":"https://family.example.com","visibility":"members"},"admin-1")
-        grouped=store.create_service({"name":"Group","base_url":"https://group.example.com","visibility":"groups","allowed_groups":["family"]},"admin-1")
+        service=store.create_service({"name":"Family","base_url":"https://family.internal","public_url":"https://family.example.com","visibility":"members"},"admin-1")
+        grouped=store.create_service({"name":"Group","base_url":"https://group.internal","public_url":"https://group.example.com","visibility":"groups","allowed_groups":["family"]},"admin-1")
         self.assertEqual(len(store.list_services(self.member)),2)
         self.assertTrue(store.can_access(grouped,self.member))
         self.assertFalse(store.can_access(grouped,self.guest))
@@ -81,6 +99,16 @@ class ServiceStoreTests(unittest.TestCase):
         with patch.object(store.config,"SERVICE_ENCRYPTION_KEY",""):
             with self.assertRaisesRegex(ValueError,"SERVICE_ENCRYPTION_KEY"):
                 store.save_credentials(service["id"],"admin-1",{"token":"private"},"admin-1")
+
+    def test_switching_from_per_user_to_shared_removes_private_credentials(self):
+        service = store.create_service({
+            "name": "Mode Switch",
+            "base_url": "https://mode-switch.example.com",
+        }, "admin-1")
+        store.save_credentials(service["id"], "member-1", {"password": "private-user-password"}, "member-1")
+        store.update_service(service["id"], {"credential_mode": "shared"}, "admin-1")
+        self.assertEqual(store.load_credentials(service["id"], "member-1"), {})
+        self.assertFalse(store.for_user(service, self.member)["credentials_configured"])
 
     def test_switching_from_shared_to_per_user_clears_shared_credentials(self):
         service=store.create_service({"name":"Shared","base_url":"https://switch.example.com","credential_mode":"shared"},"admin-1")

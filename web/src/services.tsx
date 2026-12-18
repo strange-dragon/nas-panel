@@ -127,7 +127,7 @@ export const ServiceCenter = ({ user }: { user: PanelUser }) => {
     try {
       const payload = {
         name: form.name.trim(), base_url: form.base_url.trim(),
-        public_url: form.public_url.trim() || null, adapter_id: form.adapter_id,
+        public_url: form.public_url.trim() || (form.visibility !== 'admin' ? form.base_url.trim() : null), adapter_id: form.adapter_id,
         visibility: form.visibility,
         allowed_groups: form.visibility === 'groups'
           ? form.allowed_groups.split(',').map((item) => item.trim()).filter(Boolean) : [],
@@ -483,7 +483,7 @@ export const ServiceCenter = ({ user }: { user: PanelUser }) => {
                 <span className="mb-1.5 block text-[11px] text-slate-400">浏览器打开地址（可选）</span>
                 <input value={form.public_url} onChange={(e) => updateForm('public_url', e.target.value)} type="url"
                   placeholder="留空则使用服务端地址" className="h-10 w-full rounded-xl border border-slate-700 bg-slate-950/60 px-3 font-mono text-[12px] text-slate-100 outline-none focus:border-accent/60" />
-                <span className="mt-1 block text-[10px] leading-5 text-slate-600">例如 Docker 网络中的内部服务地址不可被浏览器直接访问时，填 NAS 域名或局域网地址。</span>
+                <span className="mt-1 block text-[10px] leading-5 text-slate-600">向成员或用户组开放时必须提供浏览器可访问地址；留空则仅管理员可见。服务端不会向普通成员返回内部地址。</span>
               </label>
               <div className="flex flex-wrap items-center gap-2">
                 <button type="button" onClick={() => void discover()} disabled={discovering || !form.base_url.trim() || form.adapter_id === 'docker'}

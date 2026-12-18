@@ -264,31 +264,32 @@ HTTP API 使用 HttpOnly、Secure、SameSite Cookie 会话；WebSocket 通过同
 - [x] 建立 Authelia OIDC 登录、回调、HttpOnly 会话、当前用户和本地登出。
 - [x] 修复图片 URL/API Token 泄漏，增加服务端图片代理。
 - [x] HTTP、WebSocket、SSE、布局和个人资料接口统一鉴权。
-- [x] Authelia v4.39.28 静态配置、Secret 生成脚本、文件用户模板、Compose/Caddy 网络样例和 CI 配置校验。
+- [x] Authelia latest 浮动标签 静态配置、Secret 生成脚本、文件用户模板、Compose/Caddy 网络样例和 CI 配置校验。
 - [ ] 实际部署后完成 HTTPS 登录、TOTP/MFA、UserInfo groups Claim 与多用户访问验收。
 
 ### Phase 2：服务注册与适配器框架
-- [ ] SQLite 数据模型及迁移。
-- [ ] 服务注册表、适配器 Registry、发现器和健康检查。
-- [ ] 迁移 Docker、qBittorrent、Jellyfin、OpenSubsonic、ES-DE 现有采集能力。
-- [ ] 未知应用的 Generic Web App 兜底。
+- [x] SQLite 服务实例及用户凭据数据模型、兼容迁移和审计记录。
+- [x] Manifest 注册表、HTTP 指纹探测、健康检查和 Generic Web App 兜底。
+- [x] Jellyfin、qBittorrent、OpenSubsonic、Docker 的第一批实例级只读 Collector。
+- [ ] ES-DE 本地文件采集；Docker Compose 自动发现和更多适配器扩展。
 
 ### Phase 3：自动认证与反向代理
-- [x] Authelia v4.39.28 OIDC Client 静态配置、Secret 初始化、Compose/Caddy 部署模板和 CI 配置校验。
+- [x] Authelia latest 浮动标签 OIDC Client 静态配置、Secret 初始化、Compose/Caddy 部署模板和 CI 配置校验。
 - [ ] 后续服务集成自动化：生成 OIDC Client 配置片段并由管理员确认应用；不假设存在 Provider 管理 API。
 - [ ] Caddy 路由生成、验证、应用、失败回滚。
 - [ ] 每服务独立访问策略和认证兼容性状态。
 - [ ] 为不能自动完成应用内部 SSO 的服务展示准确提示。
 
 ### Phase 4：动态服务中心与默认 UI
-- [ ] 从数据库动态加载服务列表，不再依赖静态 CONFIG.services。
-- [ ] 集成 Manifest 驱动服务详情页、默认卡片和 Widget。
-- [ ] 服务发现/关联/测试/保存向导。
+- [x] 服务中心从数据库动态加载服务列表，不再依赖静态 CONFIG.services。
+- [ ] 完整 Manifest Widget Renderer、首页小组件自动布局与用户覆盖层。
+- [x] 管理员手动关联、HTTP 探测、测试、保存和权限设置；Docker 自动发现/路由导入待实现。
 - [ ] 保留现有拖拽布局和键鼠/手柄导航，并支持按用户保存。
 
 ### Phase 5：多用户隔离与回归
-- [ ] 用户布局、个人资料、收藏和偏好隔离。
-- [ ] 管理员/成员/访客权限回归。
+- [x] 用户布局和个人资料按 OIDC issuer + subject 隔离。
+- [x] 服务级 admin/member/group 基础 ACL、per-user/shared 凭据存储及成员内部 URL 脱敏。
+- [ ] 收藏/播放历史等上游服务账号端到端隔离、访客权限与全量安全回归。
 - [ ] 直接访问上游端口、越权 API、WebSocket、图片代理和 SSRF 测试。
 - [ ] 390px、1440px、2560px UI 检查及 Docker/Dockge 部署验证。
 
@@ -310,3 +311,7 @@ HTTP API 使用 HttpOnly、Secure、SameSite Cookie 会话；WebSocket 通过同
 
 ## 第一批运行时采集器
 已接通 Jellyfin（公共服务器信息 + 当前用户 Token 的账户/片库摘要）、qBittorrent（独立登录会话和任务/速度摘要）、OpenSubsonic（用户级 API Key 或 salted token、专辑/正在播放摘要）与 Docker（复用现有只读 Docker Socket 采集器）。这些采集仅返回白名单字段，不返回服务密码、Cookie、Token、哈希或原始响应。ES-DE 继续保持 manifest-only，等待本地文件路径与 ROM 库权限模型设计。
+
+
+## 服务中心和运行时采集状态
+已具备服务实例列表/编辑、可见范围设置、服务账号隔离模式、加密凭据管理、健康测试与数据摘要 UI。成员/组开放服务必须指定可由浏览器访问的 public_url，禁止向普通用户泄漏 internal base_url。Jellyfin、qBittorrent、OpenSubsonic、Docker 提供第一批只读数据采集。Caddy 自动路由、Authelia OIDC Client 自动生成/应用、ES-DE 文件采集和完整 Widget Renderer 仍待后续实施。

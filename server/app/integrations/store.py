@@ -160,7 +160,12 @@ def for_user(service: dict[str, Any], user: dict[str, Any]) -> dict[str, Any]:
     result = dict(service)
     result["credentials_configured"] = _has_credentials(service["id"], service, str(user.get("id") or ""))
     if user.get("role") != "admin":
-        result.pop("base_url", None); result.pop("settings", None); result.pop("created_by", None)
+        result.pop("base_url", None)
+        result.pop("settings", None)
+        result.pop("created_by", None)
+        result.pop("allowed_groups", None)
+        # Never expose an internal service hostname to ordinary users.
+        result["url"] = service.get("public_url") or ""
     return result
 
 def create_service(data: dict[str, Any], actor_id: str) -> dict[str, Any]:
@@ -177,6 +182,8 @@ def create_service(data: dict[str, Any], actor_id: str) -> dict[str, Any]:
     public_url = normalize_service_url(data["public_url"]) if data.get("public_url") else ""
     visibility = str(data.get("visibility") or "admin")
     if visibility not in _VISIBILITIES: raise ValueError("visibility 只能是 admin、members 或 groups")
+    if visibility != "admin" and not public_url:
+        raise ValueError("向成员或用户组开放服务时，必须设置浏览器可访问的 public_url")
     credential_mode = str(data.get("credential_mode") or manifest.get("default_credential_mode") or "per-user")
     allowed_modes = manifest.get("credential_modes", ["per-user", "shared"])
     if credential_mode not in _CREDENTIAL_MODES or credential_mode not in allowed_modes:
@@ -238,6 +245,8 @@ def update_service(service_id: str, data: dict[str, Any], actor_id: str) -> dict
     public_url = normalize_service_url(merged["public_url"]) if merged["public_url"] else ""
     visibility = str(merged["visibility"])
     if visibility not in _VISIBILITIES: raise ValueError("visibility 只能是 admin、members 或 groups")
+    if visibility != "admin" and not public_url:
+        raise ValueError("向成员或用户组开放服务时，必须设置浏览器可访问的 public_url")
     credential_mode = str(merged["credential_mode"])
     if credential_mode not in _CREDENTIAL_MODES or credential_mode not in manifest.get("credential_modes", ["per-user", "shared"]):
         raise ValueError("该集成不支持此账号隔离模式")
