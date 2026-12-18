@@ -106,7 +106,7 @@
 ## 服务集成平台第一批基础层（2026-12-18）
 - 新增服务 Manifest 目录、只读探测、服务实例数据库、加密凭据和服务级可见性控制。
 - 新增集成/服务管理 API；所有 API 受 OIDC 会话保护，服务创建、修改、删除、探测仅管理员可执行。
-- generic-http 提供健康检查/打开入口；Jellyfin、qBittorrent、OpenSubsonic、Docker 已有实例级只读摘要；ES-DE 仍为 manifest-only。
+- generic-http 提供健康检查/打开入口；Jellyfin、qBittorrent、OpenSubsonic、Docker 已有实例级只读摘要；ES-DE 已接入本地游戏库与 ACL 图片代理。
 - URL 校验阻止 localhost、云元数据地址及链路本地/保留 IP；探测关闭重定向并限制响应体。管理员仍只应添加可信服务地址，DNS 解析后实际连接可能受容器网络和 DNS 变更影响。
 
 ## 服务账号隔离模型（2026-12-18）
@@ -122,10 +122,10 @@
 - [x] OpenSubsonic：支持每用户 API Key，或密码 salted-token 认证；只返回播放/专辑摘要。
 - [x] Docker：复用现有只读 Docker Socket 采集器，Manifest 限制为 shared 模式。
 - [x] `/api/services/{id}/data` 按 service ACL 与 user_id 加载数据，短 TTL 缓存按 service + user 双键隔离。
-- [ ] ES-DE 本地文件采集和媒体封面代理的用户权限适配；其他业务操作保持只读，不提供远程管理命令。
+- [x] ES-DE 实例级本地文件采集；图片通过服务 ACL 保护的媒体代理读取，限制文件根目录、扩展名和大小；其他业务操作保持只读，不提供远程管理命令。
 
 ## 文档及边界核对（2026-12-18）
 - [x] README 与部署文档统一 Authelia latest 浮动标签策略。
 - [x] 成员/组共享服务强制设置 public_url；普通成员 API 不回传内部 URL/组名。
 - [x] 修复 Docker Socket Collector 的 HTTP Client 生命周期，保证容器详情查询仍在客户端开启期间执行。
-- [ ] Caddy 路由编排、Authelia Client 自动生成/应用、ES-DE 文件采集及真实环境验收仍未完成。
+- [ ] Caddy 路由编排、Authelia Client 自动生成/应用、Docker 自动发现、通用 Widget Renderer 及真实环境验收仍未完成。
