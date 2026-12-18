@@ -79,9 +79,11 @@ WS 地址留空时按页面协议自动推导同源地址（https→wss）；也
 1. 在 Authentik 创建 OAuth2/OpenID Provider，并附加 Application。
 2. Redirect URI 使用面板公开地址的 `/api/auth/callback`，例如 `https://panel.example.com/api/auth/callback`；Post Logout Redirect URI 加入 `https://panel.example.com/`。
 3. 把 Provider 的精确 Issuer、Client ID、Client Secret 填入 `server/.env`。
-4. 执行 `openssl rand -hex 32` 生成 `SESSION_SECRET`，并设置 `PANEL_PUBLIC_ORIGIN`。
-5. 在 Authentik 创建 `nas-admins` Group，并将管理员加入；`OIDC_ADMIN_GROUPS=nas-admins` 会将该组映射为面板管理员，其余已认证用户为 member。
-6. 重启后端并访问面板。登录密码只在 Authentik 页面输入。
+4. 将 `https://panel.example.com/` 加入该 Provider 的 Post Logout Redirect URI 列表。
+5. 执行 `openssl rand -hex 32` 生成 `SESSION_SECRET`，并设置 `PANEL_PUBLIC_ORIGIN`。
+6. 在 Authentik 创建 `nas-admins` Group，并将管理员加入；`OIDC_ADMIN_GROUPS=nas-admins` 会将该组映射为面板管理员，其余已认证用户为 member。
+7. 如需点击 NAS Panel「退出」时同时结束 Authentik 主会话，将 Provider 的 Invalidation Flow 设为 `default-invalidation-flow`。Authentik 默认的 `default-provider-invalidation-flow` 只结束当前应用 Provider 会话，不会结束 Authentik 主会话。
+8. 重启后端并访问面板。登录密码只在 Authentik 页面输入。
 
 首次配置示例见 `server/.env.example`。生产环境要求 HTTPS；HTTP 仅允许明确启用后用于 localhost 开发。退出时优先使用 OIDC Discovery 提供的 `end_session_endpoint` 执行 Authentik 单点登出；若身份提供商未暴露该端点，则退化为仅撤销 NAS Panel 本地会话。ID Token 仅在服务端使用 SESSION_SECRET 派生密钥加密后保存。
 
