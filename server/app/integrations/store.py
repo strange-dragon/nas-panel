@@ -63,6 +63,13 @@ def initialize_store() -> None:
             )
         """)
         db.execute("""
+            CREATE TABLE IF NOT EXISTS service_favorites (
+                user_id TEXT NOT NULL, service_id TEXT NOT NULL,
+                PRIMARY KEY (user_id, service_id),
+                FOREIGN KEY (service_id) REFERENCES services(id) ON DELETE CASCADE
+            )
+        """)
+        db.execute("""
             CREATE TABLE IF NOT EXISTS service_audit_events (
                 id INTEGER PRIMARY KEY AUTOINCREMENT, actor_id TEXT NOT NULL,
                 action TEXT NOT NULL, service_id TEXT,
@@ -220,11 +227,27 @@ def create_service(data: dict[str, Any], actor_id: str) -> dict[str, Any]:
 def list_services(user: dict[str, Any]) -> list[dict[str, Any]]:
     with _connect() as db:
         rows = db.execute("SELECT * FROM services ORDER BY name COLLATE NOCASE, created_at").fetchall()
+        favorites = {row["service_id"] for row in db.execute(
+            "SELECT service_id FROM service_favorites WHERE user_id=?", (user["id"],))}
     result = []
     for row in rows:
         item = _row(row)
-        if can_access(item, user): result.append(for_user(item, user))
+        if can_access(item, user): result.append({**for_user(item, user), "favorite": item["id"] in favorites})
     return result
+
+def set_favorite(service_id: str, user: dict[str, Any], favorite: bool) -> bool:
+    with _connect() as db:
+        db.execute("BEGIN IMMEDIATE")
+        row = db.execute("SELECT * FROM services WHERE id=?", (service_id,)).fetchone()
+        if not row or not can_access(_row(row), user):
+            return False
+        if favorite:
+            db.execute("INSERT OR IGNORE INTO service_favorites(user_id, service_id) VALUES (?,?)",
+                       (user["id"], service_id))
+        else:
+            db.execute("DELETE FROM service_favorites WHERE user_id=? AND service_id=?",
+                       (user["id"], service_id))
+    return True
 
 def get_service(service_id: str) -> dict[str, Any] | None:
     with _connect() as db:
@@ -234,7 +257,10 @@ def get_service(service_id: str) -> dict[str, Any] | None:
 def get_service_for_user(service_id: str, user: dict[str, Any]) -> dict[str, Any] | None:
     service = get_service(service_id)
     if not service or not can_access(service, user): return None
-    return for_user(service, user)
+    with _connect() as db:
+        favorite = db.execute("SELECT 1 FROM service_favorites WHERE user_id=? AND service_id=?",
+                              (user["id"], service_id)).fetchone()
+    return {**for_user(service, user), "favorite": bool(favorite)}
 
 def update_service(service_id: str, data: dict[str, Any], actor_id: str) -> dict[str, Any] | None:
     if "credentials" in data: raise ValueError("服务账号凭据必须通过独立的 credentials API 保存")
@@ -356,6 +382,7 @@ def delete_service(service_id: str, actor_id: str) -> bool:
     with _connect() as db:
         db.execute("BEGIN IMMEDIATE")
         if not db.execute("SELECT 1 FROM services WHERE id=?", (service_id,)).fetchone(): return False
+        db.execute("DELETE FROM service_favorites WHERE service_id=?", (service_id,))
         db.execute("DELETE FROM services WHERE id=?", (service_id,))
         db.execute("DELETE FROM service_user_credentials WHERE service_id=?", (service_id,))
         _audit(db, actor_id, "service.delete", service_id)

@@ -27,7 +27,8 @@ const CONFIG = {
     { id: 'media', name: '影视', icon: 'film' },
     { id: 'games', name: '游戏', icon: 'gamepad' },
     { id: 'music', name: '音乐', icon: 'music' },
-    { id: 'services', name: '服务', icon: 'boxes' },
+    { id: 'services', name: '服务中心', icon: 'boxes' },
+    { id: 'settings', name: '系统设置', icon: 'settings' },
   ],
 
   // zone: full=跨全宽 / primary=主列 / side=侧列

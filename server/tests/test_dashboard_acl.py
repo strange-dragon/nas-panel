@@ -43,6 +43,33 @@ class DashboardACLTests(unittest.TestCase):
         self.client.cookies.set(auth.SESSION_COOKIE, token)
         return token
 
+    def test_service_favorites_are_isolated_and_acl_checked(self):
+        self.login(self.member)
+        sid = self.shared["id"]
+        url = f"/api/services/{sid}/favorite"
+        headers = {"origin": config.PANEL_PUBLIC_ORIGIN, "X-NAS-User-ID": self.member["id"]}
+        self.assertEqual(self.client.put(url, headers=headers, json={"favorite": True}).status_code, 200)
+        self.assertEqual(self.client.put(url, headers=headers, json={"favorite": True}).status_code, 200)
+        self.assertTrue(self.client.get("/api/services").json()["services"][0]["favorite"])
+        self.assertTrue(self.client.get(f"/api/services/{sid}").json()["service"]["favorite"])
+        self.assertEqual(self.client.put(url, headers=headers, json={"favorite": "true"}).status_code, 400)
+        self.assertEqual(self.client.put(f"/api/services/{self.secret['id']}/favorite", headers=headers, json={"favorite": True}).status_code, 404)
+        self.login(self.admin)
+        self.assertEqual(self.client.put(url, headers=headers, json={"favorite": False}).status_code, 409)
+        self.assertFalse(next(x for x in self.client.get("/api/services").json()["services"] if x["id"] == sid)["favorite"])
+        self.login(self.other)
+        self.assertEqual(self.client.put(url, headers={**headers, "X-NAS-User-ID": self.other["id"]}, json={"favorite": True}).status_code, 404)
+        self.login(self.member)
+        self.assertEqual(self.client.put(url, headers=headers, json={"favorite": False}).status_code, 200)
+        self.assertFalse(self.client.get("/api/services").json()["services"][0]["favorite"])
+        self.assertEqual(self.client.put(url, headers=headers, json={"favorite": True}).status_code, 200)
+        store.update_service(sid, {"visibility": "admin"}, self.admin["id"])
+        self.assertEqual(self.client.get("/api/services").json()["services"], [])
+        self.assertEqual(self.client.put(url, headers=headers, json={"favorite": True}).status_code, 404)
+        self.assertTrue(store.delete_service(sid, self.admin["id"]))
+        with store._connect() as db:
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM service_favorites").fetchone()[0], 0)
+
     def test_dashboard_never_uses_global_credentials_and_filters_registry(self):
         self.login(self.member)
         with patch.object(runtime, "collect_service_data", new_callable=AsyncMock) as collect:

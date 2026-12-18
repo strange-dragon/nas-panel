@@ -341,6 +341,24 @@ async def get_service(service_id: str, request: Request):
     return JSONResponse({"service": service})
 
 
+@app.put("/api/services/{service_id}/favorite")
+async def put_service_favorite(service_id: str, request: Request):
+    user = request.state.user
+    if request.headers.get("X-NAS-User-ID") != user["id"]:
+        return JSONResponse({"error": "favorite_user_mismatch"}, status_code=409)
+    try:
+        data = await request.json()
+    except Exception:
+        return JSONResponse({"error": "invalid_json"}, status_code=400)
+    if not isinstance(data, dict) or type(data.get("favorite")) is not bool:
+        return JSONResponse({"error": "favorite_boolean_required"}, status_code=400)
+    if auth.session_user(request.cookies.get(auth.SESSION_COOKIE)) != user:
+        return JSONResponse({"error": "unauthorized"}, status_code=401)
+    if not service_store.set_favorite(service_id, user, data["favorite"]):
+        return JSONResponse({"error": "service_not_found"}, status_code=404)
+    return JSONResponse({"ok": True, "favorite": data["favorite"]})
+
+
 @app.put("/api/services/{service_id}/credentials")
 async def put_service_credentials(service_id: str, request: Request):
     user = request.state.user

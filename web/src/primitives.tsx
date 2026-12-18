@@ -55,7 +55,7 @@ const ICON_PATHS = {
   text:        ['<line x1="21" y1="6" x2="3" y2="6"/>','<line x1="15" y1="12" x2="3" y2="12"/>','<line x1="17" y1="18" x2="3" y2="18"/>'],
 };
 
-const Icon = memo(function Icon({ name, className = 'w-5 h-5', strokeWidth = 2 }) {
+const Icon = memo(function Icon({ name, className = 'w-5 h-5', strokeWidth = 2 }: { name: string; className?: string; strokeWidth?: number }) {
   const paths = ICON_PATHS[name] || ICON_PATHS.box;
   return (
     <svg className={className} viewBox="0 0 24 24" fill="none" stroke="currentColor"

@@ -1,5 +1,6 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Icon } from './primitives';
+import { categoryLabels, filterServices } from './service-view';
 import type { PanelUser } from './auth';
 
 type Integration = {
@@ -12,7 +13,7 @@ type Integration = {
   credential_fields: { key: string; label: string; secret: boolean }[];
 };
 type ServiceRecord = {
-  id: string; revision: number; name: string; icon: string; adapter_id: string; url: string; base_url: string;
+  id: string; revision: number; favorite?: boolean; name: string; icon: string; adapter_id: string; url: string; base_url: string;
   public_url: string | null; visibility: 'admin' | 'members' | 'groups';
   allowed_groups: string[]; credential_mode: 'per-user' | 'shared'; credentials_configured: boolean;
   health: { state: 'healthy' | 'unhealthy' | 'unknown' | 'auth_required' | 'redirect'; status_code: number | null; checked_at: number | null; error: string | null };
@@ -34,6 +35,7 @@ async function api<T>(path: string, options: RequestInit = {}): Promise<T> {
   if (options.body && !headers.has('Content-Type')) headers.set('Content-Type', 'application/json');
   const response = await fetch(path, { ...options, headers, credentials: 'same-origin', cache: 'no-store' });
   const data = await response.json().catch(() => ({}));
+  if (response.status === 401) window.dispatchEvent(new Event('nas:auth-expired'));
   if (!response.ok) throw new Error(String(data.message || data.error || ('HTTP ' + response.status)));
   return data as T;
 }
@@ -119,6 +121,13 @@ export const ServiceCenter = ({ user }: { user: PanelUser }) => {
   const isAdmin = user.role === 'admin';
   const [services, setServices] = useState<ServiceRecord[]>([]);
   const [integrations, setIntegrations] = useState<Integration[]>([]);
+  const [query, setQuery] = useState('');
+  const [category, setCategory] = useState('');
+  const [favoritesOnly, setFavoritesOnly] = useState(false);
+  const [favoritePending, setFavoritePending] = useState<string | null>(null);
+  const [step, setStep] = useState(0);
+  const [formError, setFormError] = useState('');
+  const loadVersion = useRef(0);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [saving, setSaving] = useState(false);
@@ -143,6 +152,7 @@ export const ServiceCenter = ({ user }: { user: PanelUser }) => {
   const [provisionLoading, setProvisionLoading] = useState(false);
 
   const load = useCallback(async () => {
+    const version = ++loadVersion.current;
     setLoading(true);
     setError('');
     try {
@@ -150,12 +160,13 @@ export const ServiceCenter = ({ user }: { user: PanelUser }) => {
         api<{ services: ServiceRecord[] }>('/api/services'),
         api<{ integrations: Integration[] }>('/api/integrations'),
       ]);
+      if (version !== loadVersion.current) return;
       setServices(serviceResult.services || []);
       setIntegrations(integrationResult.integrations || []);
     } catch (e) {
-      setError(e instanceof Error ? e.message : '读取服务列表失败');
+      if (version === loadVersion.current) setError(e instanceof Error ? e.message : '读取服务列表失败');
     } finally {
-      setLoading(false);
+      if (version === loadVersion.current) setLoading(false);
     }
   }, []);
   useEffect(() => { void load(); }, [load]);
@@ -164,15 +175,31 @@ export const ServiceCenter = ({ user }: { user: PanelUser }) => {
     () => new Map(integrations.map((item) => [item.id, item])),
     [integrations],
   );
+  const categories = [...new Set(services.map(service => integrationMap.get(service.adapter_id)?.category || 'general'))].sort();
+  const filteredServices = filterServices(services, integrationMap, query, category, favoritesOnly);
+  const toggleFavorite = async (service: ServiceRecord) => {
+    setFavoritePending(service.id); setError('');
+    try {
+      await api('/api/services/' + encodeURIComponent(service.id) + '/favorite', {
+        method: 'PUT', headers: { 'X-NAS-User-ID': user.id },
+        body: JSON.stringify({ favorite: !service.favorite }),
+      });
+      await load();
+    } catch (e) { setError(e instanceof Error ? e.message : '收藏保存失败'); }
+    finally { setFavoritePending(null); }
+  };
   const updateForm = (key: keyof ServiceForm, value: string) => {
+    setFormError('');
     setForm((current) => ({ ...current, [key]: value }));
     if (key === 'base_url') setDiscovery(null);
   };
 
   const openCreate = () => {
+    setStep(0); setFormError(''); setDockerCandidates([]);
     setEditingRecord(null); setEditingId(null); setForm({ ...emptyForm }); setDiscovery(null); setFormOpen(true);
   };
   const openEdit = (service: ServiceRecord) => {
+    setStep(0); setFormError(''); setDockerCandidates([]);
     setEditingRecord(service); setEditingId(service.id);
     setForm({
       name: service.name, base_url: service.base_url, public_url: service.public_url || '',
@@ -207,7 +234,35 @@ export const ServiceCenter = ({ user }: { user: PanelUser }) => {
       setError(e instanceof Error ? e.message : 'Docker 自动发现失败');
     } finally { setDiscoveringDocker(false); }
   };
+  const validateConnection = () => {
+    if (!form.name.trim() || !form.base_url.trim()) return '请填写服务名称和服务端地址。';
+    if (form.adapter_id === 'docker') return form.base_url.trim() === 'docker://local' ? '' : 'Docker 集成必须使用 docker://local。';
+    try {
+      const url = new URL(form.base_url.trim());
+      if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password) throw new Error();
+    } catch { return '请填写有效的 HTTP(S) 地址；Docker 可选择本地 Socket。'; }
+    return '';
+  };
+  const validatePermissions = () => {
+    if (form.visibility !== 'admin' && !form.public_url.trim()) return '向成员开放时必须设置浏览器访问地址。';
+    if (form.public_url.trim()) {
+      try {
+        const url = new URL(form.public_url.trim());
+        if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password) throw new Error();
+      } catch { return '浏览器访问地址必须为 HTTP(S) URL。'; }
+    }
+    if (form.visibility === 'groups' && !form.allowed_groups.split(',').some(group => group.trim())) return '请填写至少一个允许的用户组。';
+    return '';
+  };
+  const nextStep = () => {
+    const problem = step === 0 ? validateConnection() : validatePermissions();
+    setFormError(problem);
+    if (!problem) { setError(''); setStep(current => Math.min(2, current + 1)); }
+  };
   const save = async () => {
+    const problem = validateConnection() || validatePermissions();
+    if (problem) { setFormError(problem); return; }
+
     const reset = !!editingRecord && (form.base_url.trim() !== editingRecord.base_url
       || form.adapter_id !== editingRecord.adapter_id || form.credential_mode !== editingRecord.credential_mode);
     if (reset && !window.confirm('修改上游地址、适配器或账号模式将清除该服务所有用户的旧账号凭据，需要重新填写。确定继续？')) return;
@@ -231,7 +286,7 @@ export const ServiceCenter = ({ user }: { user: PanelUser }) => {
       });
       setFormOpen(false); setEditingId(null); await load();
     } catch (e) {
-      setError(e instanceof Error ? e.message : '保存服务失败');
+      setFormError(e instanceof Error ? e.message : '保存服务失败');
     } finally {
       setSaving(false);
     }
@@ -340,11 +395,29 @@ export const ServiceCenter = ({ user }: { user: PanelUser }) => {
 
       {error && <div role="alert" className="rounded-xl border border-rose-500/25 bg-rose-500/10 px-4 py-3 text-[12px] text-rose-200">{error}</div>}
 
+      <div className="flex flex-wrap items-center gap-2">
+        <label className="flex min-w-[180px] flex-1 items-center gap-2 rounded-xl border border-slate-700 bg-slate-950/40 px-3">
+          <Icon name="search" className="h-4 w-4 text-slate-500" />
+          <input aria-label="搜索服务" value={query} onChange={e => setQuery(e.target.value)}
+            placeholder="搜索名称或类型" className="h-10 min-w-0 flex-1 bg-transparent text-sm text-slate-100 outline-none" />
+        </label>
+        <select aria-label="服务分类" value={category} onChange={e => setCategory(e.target.value)}
+          className="h-10 rounded-xl border border-slate-700 bg-slate-900 px-3 text-xs text-slate-200">
+          <option value="">全部分类</option>
+          {categories.map(group => <option key={group} value={group}>{categoryLabels[group] || group}</option>)}
+          {category && !categories.includes(category) && <option value={category}>{categoryLabels[category] || category}</option>}
+        </select>
+        <button type="button" aria-pressed={favoritesOnly} onClick={() => setFavoritesOnly(value => !value)}
+          className={'focus-ring flex h-10 items-center gap-2 rounded-xl border px-3 text-xs ' + (favoritesOnly ? 'border-accent/50 bg-accent/10 text-accent' : 'border-slate-700 text-slate-300')}>
+          <Icon name="star" className="h-4 w-4" />收藏 ({services.filter(item => item.favorite).length})
+        </button>
+        <span className="text-xs text-slate-500" aria-live="polite">{filteredServices.length} / {services.length} 项</span>
+      </div>
       {loading ? (
         <div className="rounded-2xl border border-slate-800 bg-slate-900/50 px-5 py-12 text-center text-[12px] text-slate-500">正在读取服务…</div>
-      ) : services.length ? (
+      ) : filteredServices.length ? (
         <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-3">
-          {services.map((service) => {
+          {filteredServices.map((service) => {
             const integration = integrationMap.get(service.adapter_id);
             const health = service.health?.state || 'unknown';
             return (
@@ -366,7 +439,17 @@ export const ServiceCenter = ({ user }: { user: PanelUser }) => {
                       <span className={'rounded-full border px-2 py-0.5 text-[10px] ' + healthTone(health)}>{healthLabel(health)}</span>
                       <span className="rounded-full border border-slate-700/80 px-2 py-0.5 text-[10px] text-slate-500">{integration?.name || service.adapter_id}</span>
                     </div>
+                    {integration && <p className="mt-2 text-[10px] leading-5 text-slate-500">
+                      {integration.implementation === 'manifest-only' ? '集成模板' : '已提供集成'} · {integration.default_widgets.length ? '数据组件 ' + integration.default_widgets.length + ' 种' : '链接及状态'}
+                      {integration.auth.modes.length ? ' · 支持 ' + integration.auth.modes.map(mode => ({ oidc: 'OIDC', forward_auth: 'ForwardAuth', trusted_proxy: '可信代理', local: '应用登录' }[mode] || mode)).join(' / ') : ''}
+                    </p>}
                   </div>
+                  <button type="button" disabled={favoritePending !== null} aria-pressed={!!service.favorite}
+                    title={service.favorite ? '取消收藏' : '收藏服务'} aria-label={(service.favorite ? '取消收藏 ' : '收藏 ') + service.name}
+                    onClick={() => void toggleFavorite(service)}
+                    className={'focus-ring grid h-8 w-8 shrink-0 place-items-center rounded-lg hover:bg-slate-800 disabled:opacity-50 ' + (service.favorite ? 'text-amber-300' : 'text-slate-500')}>
+                    <Icon name="star" className="h-4 w-4" />
+                  </button>
                 </div>
                 <div className="mt-4 flex items-center justify-between gap-2 border-t border-slate-800 pt-3">
                   <span className="truncate text-[10px] text-slate-600">
@@ -414,8 +497,8 @@ export const ServiceCenter = ({ user }: { user: PanelUser }) => {
       ) : (
         <div className="rounded-2xl border border-dashed border-slate-700 bg-slate-900/30 px-5 py-16 text-center">
           <Icon name="boxes" className="mx-auto h-8 w-8 text-slate-600" />
-          <h2 className="mt-3 text-[14px] font-medium text-slate-300">暂时没有可见服务</h2>
-          <p className="mt-1 text-[12px] text-slate-500">{isAdmin ? '添加第一个服务入口，或先探测 NAS 上的现有服务。' : '管理员尚未向当前账号授权任何服务。'}</p>
+          <h2 className="mt-3 text-[14px] font-medium text-slate-300">{services.length ? '没有匹配的服务' : '暂时没有可见服务'}</h2>
+          <p className="mt-1 text-[12px] text-slate-500">{services.length ? '试试其他分类、搜索词或取消收藏筛选。' : isAdmin ? '添加第一个服务入口，或先探测 NAS 上的现有服务。' : '管理员尚未向当前账号授权任何服务。'}</p>
         </div>
       )}
 
@@ -545,7 +628,14 @@ export const ServiceCenter = ({ user }: { user: PanelUser }) => {
                 <Icon name="x" className="h-4 w-4" />
               </button>
             </header>
+            {!editingId && <ol className="grid grid-cols-3 gap-2 border-b border-slate-800 px-5 py-3 text-[11px]">
+              {['关联与识别', '权限与账号', '确认注册'].map((label, index) => <li key={label} aria-current={step === index ? 'step' : undefined}
+                className={step === index ? 'font-semibold text-accent' : step > index ? 'text-slate-300' : 'text-slate-500'}>{index + 1}. {label}</li>)}
+            </ol>}
             <div className="flex-1 space-y-4 overflow-y-auto p-5">
+              {formError && <p role="alert" className="rounded-lg bg-rose-500/10 p-3 text-xs text-rose-200">{formError}</p>}
+              {error && <p role="alert" className="text-xs text-rose-200">{error}</p>}
+              {(editingId || step === 0) && <>
               <label className="block">
                 <span className="mb-1.5 block text-[11px] text-slate-400">服务名称</span>
                 <input value={form.name} onChange={(e) => updateForm('name', e.target.value)} maxLength={100}
@@ -556,12 +646,6 @@ export const ServiceCenter = ({ user }: { user: PanelUser }) => {
                 <input value={form.base_url} onChange={(e) => updateForm('base_url', e.target.value)} type="url"
                   placeholder={form.adapter_id === 'docker' ? 'docker://local（使用 NAS Docker Socket）' : 'http://192.168.1.10:8096'} className="h-10 w-full rounded-xl border border-slate-700 bg-slate-950/60 px-3 font-mono text-[12px] text-slate-100 outline-none focus:border-accent/60" />
                 <span className="mt-1 block text-[10px] leading-5 text-slate-600">允许内网服务地址；禁止 localhost、云元数据地址和危险 IP。探测不会跟随重定向。</span>
-              </label>
-              <label className="block">
-                <span className="mb-1.5 block text-[11px] text-slate-400">浏览器打开地址（可选）</span>
-                <input value={form.public_url} onChange={(e) => updateForm('public_url', e.target.value)} type="url"
-                  placeholder="留空则使用服务端地址" className="h-10 w-full rounded-xl border border-slate-700 bg-slate-950/60 px-3 font-mono text-[12px] text-slate-100 outline-none focus:border-accent/60" />
-                <span className="mt-1 block text-[10px] leading-5 text-slate-600">向成员或用户组开放时必须提供浏览器可访问地址；留空则仅管理员可见。服务端不会向普通成员返回内部地址。</span>
               </label>
               <div className="space-y-2 rounded-xl border border-slate-800 bg-slate-950/40 p-3">
                 <div className="flex flex-wrap items-center justify-between gap-2">
@@ -635,6 +719,14 @@ export const ServiceCenter = ({ user }: { user: PanelUser }) => {
                   ))}
                 </select>
               </label>
+              </>}
+              {(editingId || step === 1) && <>
+              <label className="block">
+                <span className="mb-1.5 block text-[11px] text-slate-400">浏览器打开地址（可选）</span>
+                <input value={form.public_url} onChange={(e) => updateForm('public_url', e.target.value)} type="url"
+                  placeholder="留空则使用服务端地址" className="h-10 w-full rounded-xl border border-slate-700 bg-slate-950/60 px-3 font-mono text-[12px] text-slate-100 outline-none focus:border-accent/60" />
+                <span className="mt-1 block text-[10px] leading-5 text-slate-600">向成员或用户组开放时必须提供浏览器可访问地址；留空则仅管理员可见。服务端不会向普通成员返回内部地址。</span>
+              </label>
               <label className="block">
                 <span className="mb-1.5 block text-[11px] text-slate-400">服务可见范围</span>
                 <select value={form.visibility} onChange={(e) => updateForm('visibility', e.target.value as ServiceForm['visibility'])}
@@ -672,17 +764,31 @@ export const ServiceCenter = ({ user }: { user: PanelUser }) => {
                   <span className="mt-1 block text-[10px] leading-5 text-slate-600">用于生成 HAProxy ForwardAuth 对应的 Authelia 组策略；请填写与 users_database.yml 一致的组名。</span>
                 </label>
               )}
-              <div className="rounded-xl border border-slate-800 bg-slate-950/40 px-3 py-2.5 text-[10px] leading-5 text-slate-500">
-                目前先建立服务注册与通用连通性检测。各类服务的登录凭据与专用数据采集器仍在后续适配；不会把管理员的全局 API Key 暗中复用给其他成员。
-              </div>
+              </>}
+              {!editingId && step === 2 && <div className="space-y-3 rounded-xl border border-slate-700 bg-slate-950/50 p-4 text-xs text-slate-300">
+                <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-4 gap-y-3">
+                  <dt className="text-slate-500">服务名称</dt><dd className="break-all">{form.name}</dd>
+                  <dt className="text-slate-500">集成类型</dt><dd>{integrationMap.get(form.adapter_id)?.name || form.adapter_id}</dd>
+                  <dt className="text-slate-500">服务端地址</dt><dd className="break-all">{form.base_url}</dd>
+                  <dt className="text-slate-500">打开地址</dt><dd className="break-all">{form.public_url || '默认地址'}</dd>
+                  <dt className="text-slate-500">可见范围</dt><dd>{visibilityLabel(form.visibility)}{form.visibility === 'groups' ? ' · ' + form.allowed_groups : ''}</dd>
+                  <dt className="text-slate-500">账号模式</dt><dd>{form.credential_mode === 'per-user' ? '每用户独立' : '共享'}</dd>
+                  <dt className="text-slate-500">连接探测</dt><dd>{discovery?.requestedUrl === form.base_url ? (discovery.reachable ? '已响应（不代表凭据有效）' : '未响应') : '尚未探测'}</dd>
+                </dl>
+                <p className="leading-5 text-slate-400">保存仅注册服务，之后可在服务卡片中测试连接、设置凭据及预览认证与路由建议；不会自动修改 HAProxy 或 Authelia。</p>
+              </div>}
             </div>
             <footer className="flex items-center justify-end gap-2 border-t border-slate-800 px-5 py-3">
               <button type="button" onClick={() => setFormOpen(false)}
                 className="focus-ring h-9 rounded-lg border border-slate-700 px-3.5 text-[12px] text-slate-300 hover:bg-slate-800">取消</button>
-              <button type="button" onClick={() => void save()} disabled={saving || !form.name.trim() || !form.base_url.trim() || (form.visibility !== 'admin' && !form.public_url.trim()) || (form.visibility === 'groups' && !form.allowed_groups.trim())}
-                className="focus-ring h-9 rounded-lg bg-accent px-4 text-[12px] font-semibold text-slate-950 hover:bg-accent/85 disabled:cursor-not-allowed disabled:opacity-40">
-                {saving ? '保存中…' : '保存服务'}
-              </button>
+              {!editingId && step > 0 && <button type="button" disabled={saving} onClick={() => { setStep(value => value - 1); setFormError(''); }}
+                className="focus-ring h-9 rounded-lg border border-slate-700 px-3 text-xs text-slate-300">上一步</button>}
+              {!editingId && step < 2 ? <button type="button" disabled={discovering || discoveringDocker} onClick={nextStep}
+                className="focus-ring h-9 rounded-lg bg-accent px-4 text-xs font-semibold text-slate-950 disabled:opacity-40">下一步</button> :
+                <button type="button" onClick={() => void save()} disabled={saving}
+                  className="focus-ring h-9 rounded-lg bg-accent px-4 text-xs font-semibold text-slate-950 disabled:opacity-40">
+                  {saving ? '保存中…' : '保存服务'}
+                </button>}
             </footer>
           </section>
         </div>

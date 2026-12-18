@@ -40,12 +40,12 @@ const Sidebar = ({ view, onView, onSearch, mode, onEdit, editing, inputMode, onH
       <kbd className="ml-auto rounded border border-slate-700 px-1 font-mono text-[10px] text-slate-500">⌘K</kbd>
     </button>
 
-    <button type="button" onClick={onEdit}
+    {onEdit && <button type="button" onClick={onEdit}
       className={`focus-ring mt-2 flex items-center gap-2 rounded-xl px-3 py-2 text-[12px] transition-colors
         ${editing ? 'accent-soft text-accent' : 'text-slate-500 hover:bg-slate-800/40 hover:text-slate-300'}`}>
       <Icon name="edit" className="h-3.5 w-3.5" />
       <span>{editing ? '退出编辑' : '编辑面板'}</span>
-    </button>
+    </button>}
 
     <div className="mt-auto">
       <button type="button" onClick={onHelp} title="操作方式与快捷键"
@@ -71,7 +71,7 @@ const Sidebar = ({ view, onView, onSearch, mode, onEdit, editing, inputMode, onH
   </aside>
 );
 
-const MobileHeader = ({ onSearch, mode, onEdit, editing, user, onLogout }) => (
+const MobileHeader = ({ onSearch, mode, onEdit, editing, user, onView, view }) => (
   <header className="sticky top-0 z-20 flex items-center gap-3 border-b border-slate-800/70 bg-[#0a0f18]/90 px-4 py-3 backdrop-blur-md lg:hidden">
     <span className="grid h-8 w-8 place-items-center rounded-xl bg-accent/10 text-accent">
       <Icon name="server" className="h-[18px] w-[18px]" />
@@ -79,18 +79,19 @@ const MobileHeader = ({ onSearch, mode, onEdit, editing, user, onLogout }) => (
     <span className="truncate text-[14px] font-semibold text-slate-100">{CONFIG.meta.name}</span>
     {mode === 'mock' && <span className="font-mono text-[9px] tracking-wider text-slate-600">DEMO</span>}
     <div className="ml-auto flex items-center gap-2">
-      <button type="button" onClick={onEdit} aria-label={editing ? '退出编辑' : '编辑面板'}
+      {onEdit && <button type="button" onClick={onEdit} aria-label={editing ? '退出编辑' : '编辑面板'}
         className={`focus-ring grid h-9 w-9 place-items-center rounded-xl border transition-colors ${
           editing ? 'border-accent/50 bg-accent/10 text-accent' : 'border-slate-800 text-slate-400'}`}>
         <Icon name={editing ? 'check' : 'edit'} className="h-4 w-4" />
-      </button>
+      </button>}
       <button type="button" onClick={onSearch} aria-label="搜索服务"
         className="focus-ring grid h-9 w-9 place-items-center rounded-xl border border-slate-800 text-slate-400">
         <Icon name="search" className="h-4 w-4" />
       </button>
-      <button type="button" onClick={() => void onLogout()} aria-label={'退出登录：' + (user?.name || user?.username || '')}
-        className="focus-ring rounded-xl border border-slate-800 px-2.5 py-2 text-[11px] text-slate-400 hover:bg-slate-800 hover:text-slate-200">
-        退出
+      <button type="button" onClick={() => onView('settings')} aria-label={'系统设置：' + (user?.name || user?.username || '')}
+        aria-current={view === 'settings' ? 'page' : undefined}
+        className={'focus-ring grid h-9 w-9 place-items-center rounded-full border text-sm ' + (view === 'settings' ? 'border-accent text-accent' : 'border-slate-800 text-slate-300')}>
+        {(user?.name || user?.username || '?').slice(0, 1).toUpperCase()}
       </button>
     </div>
   </header>
@@ -99,7 +100,7 @@ const MobileHeader = ({ onSearch, mode, onEdit, editing, user, onLogout }) => (
 const BottomNav = ({ view, onView }) => (
   <nav className="fixed inset-x-0 bottom-0 z-20 border-t border-slate-800/80 bg-[#0a0f18]/95 pb-[env(safe-area-inset-bottom)] backdrop-blur-md lg:hidden">
     <ul className="grid grid-cols-5">
-      {CONFIG.nav.map((n) => {
+      {CONFIG.nav.filter(n => n.id !== 'settings').map((n) => {
         const on = n.id === view;
         return (
           <li key={n.id}>

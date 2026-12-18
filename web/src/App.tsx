@@ -7,6 +7,7 @@ import { useDragSort, PanelCtx, SortCtx, DragBar, H_NEIGHBOR } from './sort';
 import { useInputMode, useInput } from './input';
 import { Icon } from './primitives';
 import { ServiceCenter } from './services';
+import { SettingsPage } from './settings';
 import {
   Sidebar, MobileHeader, BottomNav, CommandPalette, AddCardDialog, HelpOverlay, Workspace,
 } from './shell';
@@ -127,6 +128,10 @@ const PanelApp = ({ user, onLogout }: { user: PanelUser; onLogout: () => Promise
     return () => window.removeEventListener('hashchange', onHash);
   }, []);
 
+  const layoutView = view !== 'services' && view !== 'settings';
+  useEffect(() => {
+    if (!layoutView) { setEdit(false); setDialog(null); setCarry(null); }
+  }, [layoutView]);
   const [help, setHelp] = useState(false);
   const inputMode = useInputMode();
 
@@ -189,16 +194,16 @@ const PanelApp = ({ user, onLogout }: { user: PanelUser; onLogout: () => Promise
       <SortCtx.Provider value={dragSort}>
       <div className="relative flex h-full">
         <Sidebar view={view} onView={setView} onSearch={() => setSearch(true)} mode={mode}
-          editing={edit} onEdit={() => setEdit((v) => !v)}
+          editing={edit} onEdit={layoutView ? () => setEdit((v) => !v) : undefined}
           inputMode={inputMode} onHelp={() => setHelp(true)} user={user} onLogout={onLogout} />
         <div className="relative z-10 flex min-w-0 flex-1 flex-col">
           <MobileHeader onSearch={() => setSearch(true)} mode={mode}
-            editing={edit} onEdit={() => setEdit((v) => !v)} user={user} onLogout={onLogout} />
+            editing={edit} onEdit={layoutView ? () => setEdit((v) => !v) : undefined} user={user} onView={setView} view={view} />
           <div className="relative flex min-h-0 flex-1 flex-col">
             <main className="flex-1 overflow-y-auto scroll-thin px-4 pb-28 pt-4 lg:px-6 lg:pb-8 lg:pt-6">
               <div className="mx-auto w-full max-w-[1680px] 3xl:max-w-[1960px]">
 
-                {edit && (
+                {edit && layoutView && (
                   <div className="sticky top-0 z-30 mb-4 flex flex-wrap items-center gap-x-3 gap-y-2 rounded-2xl border border-accent/25 bg-[#0d1420]/95 px-4 py-2.5 backdrop-blur">
                     <Icon name="edit" className="h-4 w-4 shrink-0 text-accent" />
                     <span className="text-[12px] font-medium text-slate-200">编辑模式</span>
@@ -221,7 +226,10 @@ const PanelApp = ({ user, onLogout }: { user: PanelUser; onLogout: () => Promise
                   </div>
                 )}
 
-                {view === 'services' ? <ServiceCenter user={user} /> : <Workspace view={view} />}
+                {view === 'services' ? <ServiceCenter user={user} /> : view === 'settings' ?
+                  <SettingsPage user={user} mode={mode} onServices={() => setView('services')}
+                    onLogout={onLogout} onExport={exportConfig} onReset={resetConfig} isDefault={layout.isDefault} />
+                  : <Workspace view={view} />}
               </div>
             </main>
           <DragBar dir="up" />
