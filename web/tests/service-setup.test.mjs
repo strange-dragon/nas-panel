@@ -25,3 +25,30 @@ test('setup validation rejects incomplete or ambiguous credentials and non-HTTP 
     assert.match(verificationLabel.invalid_credentials,/未保存/);
   } finally { await server.close(); }
 });
+
+test('credential choices follow the declared complete field sets and isolate their submissions', async (t) => {
+  const server = await createServer({ server: { middlewareMode: true, hmr: false },
+    optimizeDeps: { noDiscovery: true, include: [] }, appType: 'custom' });
+  t.after(() => server.close());
+  const { credentialChoices, credentialProblem, selectedCredentials } = await server.ssrLoadModule('/src/service-setup-state.ts');
+  const fields = [
+    { key: 'token', label: '兼容令牌', secret: true },
+    { key: 'api_key', label: 'API Key', secret: true },
+    { key: 'username', label: '用户名', secret: false },
+    { key: 'password', label: '密码', secret: true },
+  ];
+  const choices = credentialChoices('opensubsonic', fields, [
+    ['api_key'], ['username', 'password'], ['password', 'username'], ['not_declared'], ['token', 'token'],
+  ]);
+  assert.deepEqual(choices.map(choice => [choice.id, choice.label]), [
+    ['api_key', 'API Key'], ['password,username', '用户名 + 密码'],
+  ]);
+  assert.deepEqual(selectedCredentials(choices[0], { api_key: 'canned-next', token: 'canned-old', username: 'canned-old' }),
+    { api_key: 'canned-next' });
+  assert.deepEqual(selectedCredentials(undefined, { api_key: 'canned-old' }), {});
+  assert.notEqual(credentialProblem('opensubsonic', { username: 'canned-partial' }, [['username', 'password']]), '');
+  assert.equal(credentialProblem('future-adapter', { api_key: 'canned-value' }, [['api_key']]), '');
+  assert.deepEqual(credentialChoices('jellyfin', fields, undefined).map(choice => choice.id), ['token', 'api_key']);
+  assert.deepEqual(credentialChoices('jellyfin', fields, []), []);
+  assert.notEqual(credentialProblem('webmusic', { token: '  ' }), '');
+});

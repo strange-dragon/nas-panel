@@ -1,6 +1,8 @@
 import React, { useState, useEffect, useRef, useMemo, memo } from 'react';
 import { useLive } from './store';
 import { sourceMessage } from './source-status';
+import type { PanelSourceMeta } from './source-status';
+import { formatWeatherMetric, readWeatherCard } from './weather-data';
 import { activeTransferCount, summarizeTransfers } from './transfer-data';
 import { isBirthGender, isBirthSchool, loadBirthProfile, saveBirthProfile } from './profile-api';
 import type { BirthFields } from './profile-api';
@@ -155,17 +157,22 @@ const ResourcePanel = ({ group }) => {
   );
 };
 
-const WeatherPanel = ({ group }) => {
-  const dataKey = group?.dataKey || 'weather';
-  const w = useLive(dataKey);
+const WeatherPanel = ({ group }: { group?: Group }) => {
+  const dataKey = typeof group?.dataKey === 'string' && group.dataKey ? group.dataKey : 'weather';
+  const raw = useLive(dataKey);
   const weatherState = useLive('sourceStatus')?.weather;
-  if (!w) return <div className="p-5"><Empty title={(dataKey === 'weather' && sourceMessage(weatherState, '天气')) || '没有天气数据'} desc={null} hint={null} /></div>;
+  return <WeatherCard raw={raw} source={dataKey === 'weather' ? weatherState : undefined} />;
+};
+
+export function WeatherCard({ raw, source }: { raw: unknown; source?: PanelSourceMeta | null }) {
+  const w = readWeatherCard(raw);
+  if (!w) return <div className="p-5"><Empty title={sourceMessage(source, '天气') || '没有天气数据'} desc={null} hint={null} /></div>;
   // 预报是可选的：后端不给就只剩「当前」两栏，卡片不会留一块空框
-  const fc = Array.isArray(w.forecast) ? w.forecast.slice(0, 7) : [];
+  const fc = w.forecast;
   // sm 档的容量只够一个「当前温度 + 湿度/AQI」；最高最低在预报里每天都写着，留到 md 再出
   const metrics = [
-    ['湿度', `${w.humidity}%`, ''], ['AQI', w.aqi, ''],
-    ['最高', `${w.high}°`, 'nas-only-md'], ['最低', `${w.low}°`, 'nas-only-md'],
+    ['湿度', formatWeatherMetric(w.humidity, '%'), ''], ['AQI', formatWeatherMetric(w.aqi), ''],
+    ['最高', formatWeatherMetric(w.high, '°'), 'nas-only-md'], ['最低', formatWeatherMetric(w.low, '°'), 'nas-only-md'],
   ];
   return (
     <div className={`nas-w flex-1 px-5 pb-5 ${fc.length ? 'has-fc' : ''}`}>
@@ -175,10 +182,10 @@ const WeatherPanel = ({ group }) => {
           <div className="min-w-0">
             <div className="truncate text-[11px] text-slate-500">{w.city}</div>
             <div className="mt-2 flex items-baseline gap-2">
-              <span className="text-[34px] font-semibold leading-none tracking-tight text-slate-100">{w.temp}°</span>
-              <span className="text-[13px] text-slate-300">{w.cond}</span>
+              <span className="text-[34px] font-semibold leading-none tracking-tight text-slate-100">{formatWeatherMetric(w.temp, '°')}</span>
+              <span className="text-[13px] text-slate-300">{w.cond ?? '—'}</span>
             </div>
-            <div className="nas-only-md mt-2 truncate font-mono text-[10px] text-slate-600">更新于 {w.updated}</div>
+            {w.updated && <div className="nas-only-md mt-2 truncate font-mono text-[10px] text-slate-600">更新于 {w.updated}</div>}
           </div>
           <Icon name="cloud" className="h-10 w-10 shrink-0 text-accent/55" strokeWidth={1.4} />
         </div>
@@ -204,9 +211,9 @@ const WeatherPanel = ({ group }) => {
             {fc.map((d) => (
               <div key={d.day} className="nas-w-day">
                 <div className="text-[10px] text-slate-500">{d.day}</div>
-                <div className="mt-1 truncate text-[11px] text-slate-300">{d.cond}</div>
+                <div className="mt-1 truncate text-[11px] text-slate-300">{d.cond ?? '—'}</div>
                 <div className="mt-1 truncate font-mono text-[11px] text-slate-200">
-                  {d.hi}°<span className="text-slate-600"> / {d.lo}°</span>
+                  {formatWeatherMetric(d.hi, '°')}<span className="text-slate-600"> / {formatWeatherMetric(d.lo, '°')}</span>
                 </div>
               </div>
             ))}
@@ -215,7 +222,7 @@ const WeatherPanel = ({ group }) => {
       )}
     </div>
   );
-};
+}
 
 const HOUR_OPTIONS = [
   [0, '早子'], [1, '丑'], [2, '寅'], [3, '卯'], [4, '辰'], [5, '巳'],

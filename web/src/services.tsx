@@ -1,7 +1,8 @@
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Icon } from './primitives';
 import { categoryLabels, filterServices } from './service-view';
-import { credentialProblem, routeModes, verificationLabel, type SetupVerification } from './service-setup-state';
+import { routeModes, verificationLabel, type CredentialField, type SetupVerification } from './service-setup-state';
+import { CredentialDraftFields, useCredentialDraft } from './service-credential-fields';
 import type { PanelUser } from './auth';
 import { discoverHttpService, discoverLocalDocker, listRegisteredServices, saveRegisteredService } from './service-api';
 import type { DiscoveryResult, DockerCandidate, ServiceRecord, ServiceUpdate } from './service-api';
@@ -17,7 +18,8 @@ type Integration = {
   default_credential_mode: 'per-user' | 'shared';
   default_widgets: string[];
   auth: { modes: string[]; sso_guaranteed: boolean };
-  credential_fields: { key: string; label: string; secret: boolean }[];
+  credential_fields: CredentialField[];
+  credential_combinations?: string[][];
 };
 type ServiceForm = {
   name: string; base_url: string; public_url: string; adapter_id: string;
@@ -161,7 +163,7 @@ export function ServiceSetup({ initial, integration, user, trigger, fallbackFocu
   const [error, setError] = useState('');
   const [connection, setConnection] = useState<string | null>(null);
   const [verification, setVerification] = useState<SetupVerification | null>(null);
-  const [values, setValues] = useState<Record<string, string>>({});
+  const draft = useCredentialDraft(user.id, service.id, service.adapter_id, integration);
   const fields = integration?.credential_fields || [];
   const modes = routeModes(service.adapter_id, integration?.auth.modes || []);
   const [mode, setMode] = useState(modes.includes('forward_auth') ? 'forward_auth' : modes[0] || '');
@@ -200,15 +202,13 @@ export function ServiceSetup({ initial, integration, user, trigger, fallbackFocu
     onChanged();
   });
   const verify = () => {
-    const problem = credentialProblem(service.adapter_id, values);
-    if (problem) { setError(problem); return; }
+    if (!draft.ready) { setError(draft.problem); return; }
     return run(async () => {
       setVerification(null);
-      const credentials = Object.fromEntries(Object.entries(values).filter(([, value]) => value.length > 0));
-      const result = await verifyServiceCredentials(user.id, service, credentials);
+      const result = await verifyServiceCredentials(user.id, service, draft.credentials);
       setVerification(result.verification);
       if (result.saved) {
-        setService(result.service); setValues({}); setPreview(null); onChanged();
+        setService(result.service); draft.reset(); setPreview(null); onChanged();
       }
     });
   };
@@ -217,7 +217,7 @@ export function ServiceSetup({ initial, integration, user, trigger, fallbackFocu
     setPreview(await previewServiceConfig(user.id, service, mode));
   });
   const move = (next: number) => { setError(''); setStep(next); };
-  const close = () => { if (!busy) { setValues({}); onClose(); } };
+  const close = () => { if (!busy) { draft.reset(); onClose(); } };
   const stateText = verification ? verificationLabel[verification] : service.credentials_configured ? '已保存凭据（本次未验证）' : '未配置凭据';
   return (
     <dialog ref={modal} role="dialog" aria-modal="true" aria-label={'服务配置向导 · ' + service.name}
@@ -255,14 +255,9 @@ export function ServiceSetup({ initial, integration, user, trigger, fallbackFocu
           {step === 1 && <>
             {fields.length ? <>
               <p>凭据验证通过后才加密保存，失败不会覆盖旧凭据。{service.credential_mode === 'shared' ? '共享账号将供已授权成员使用。' : '只设置当前 NAS 用户的服务账号，其他成员独立配置。'}</p>
-              {fields.map(field => <label key={field.key} className="block">
-                <span className="mb-1.5 block text-slate-400">{field.label}</span>
-                <input type={field.secret ? 'password' : 'text'} autoComplete={field.secret ? 'new-password' : 'off'} maxLength={8192}
-                  disabled={busy} value={values[field.key] || ''} onChange={e => { setVerification(null); setError(''); setValues(old => ({...old, [field.key]: e.target.value})); }}
-                  className="h-10 w-full rounded-xl border border-slate-700 bg-slate-950/70 px-3 text-slate-100 outline-none focus:border-accent/60" />
-              </label>)}
+              <CredentialDraftFields draft={draft} disabled={busy} onEdit={() => { setVerification(null); setError(''); }} />
               <p aria-live="polite" className={verification === 'verified' ? 'text-emerald-300' : 'text-slate-400'}>{stateText}</p>
-              <button type="button" disabled={busy || !Object.values(values).some(Boolean)} onClick={() => void verify()} className={setupPrimary}>{busy ? '验证中…' : '验证并加密保存'}</button>
+              <button type="button" disabled={busy || !draft.ready} onClick={() => void verify()} className={setupPrimary}>{busy ? '验证中…' : '验证并加密保存'}</button>
             </> : <p>此集成不需要采集账号，可直接进入下一步。</p>}
           </>}
           {step === 2 && <>
@@ -323,7 +318,6 @@ export const ServiceCenter = ({ user }: { user: PanelUser }) => {
   const [dockerCandidates, setDockerCandidates] = useState<DockerCandidate[]>([]);
   const [discoveringDocker, setDiscoveringDocker] = useState(false);
   const [credentialService, setCredentialService] = useState<ServiceRecord | null>(null);
-  const [credentialValues, setCredentialValues] = useState<Record<string, string>>({});
   const [credentialError, setCredentialError] = useState('');
   const [detailsService, setDetailsService] = useState<ServiceRecord | null>(null);
   const [serviceData, setServiceData] = useState<ServiceSummary | null>(null);
@@ -359,6 +353,8 @@ export const ServiceCenter = ({ user }: { user: PanelUser }) => {
     () => new Map(integrations.map((item) => [item.id, item])),
     [integrations],
   );
+  const credentialDraft = useCredentialDraft(user.id, credentialService?.id, credentialService?.adapter_id || '',
+    credentialService ? integrationMap.get(credentialService.adapter_id) : undefined);
   const categories = [...new Set(services.map(service => integrationMap.get(service.adapter_id)?.category || 'general'))].sort();
   const filteredServices = filterServices(services, integrationMap, query, category, favoritesOnly);
   const toggleFavorite = async (service: ServiceRecord) => {
@@ -529,27 +525,26 @@ export const ServiceCenter = ({ user }: { user: PanelUser }) => {
   };
   const openCredentials = (service: ServiceRecord) => {
     setCredentialService(service);
-    setCredentialError(''); setCredentialValues({});
+    setCredentialError(''); credentialDraft.reset();
   };
-  const saveCredentials = async (verify: boolean) => {
+  const closeCredentials = () => { setCredentialService(null); credentialDraft.reset(); };
+  const saveCredentials = async (action: 'verify' | 'save' | 'clear') => {
     if (!credentialService) return;
     setCredentialError('');
-    const credentials = Object.fromEntries(Object.entries(credentialValues).filter(([, value]) => value.length > 0));
-    if (verify) {
-      const problem = credentialProblem(credentialService.adapter_id, credentials);
-      if (problem) { setCredentialError(problem); return; }
-    } else if (!Object.keys(credentials).length && !window.confirm('确定清除该服务已保存的账号凭据？')) return;
-    else if (Object.keys(credentials).length && !window.confirm('确定跳过验证并保存？凭据可能无效或无法连接。')) return;
+    if (action !== 'clear' && !credentialDraft.ready) { setCredentialError(credentialDraft.problem); return; }
+    if (action === 'clear' && !window.confirm('确定清除该服务已保存的账号凭据？')) return;
+    if (action === 'save' && !window.confirm('确定跳过验证并保存？凭据可能无效或无法连接。')) return;
+    const credentials = action === 'clear' ? {} : credentialDraft.credentials;
     setSaving(true);
     try {
-      if (verify) {
+      if (action === 'verify') {
         const result = await verifyServiceCredentials(user.id, credentialService, credentials);
         if (!result.saved) {
           setCredentialError(verificationLabel[result.verification]);
           return;
         }
       } else await saveServiceCredentials(user.id, credentialService, credentials);
-      setCredentialService(null); setCredentialValues({});
+      closeCredentials();
       await load();
     } catch (e) {
       setCredentialError(e instanceof Error ? e.message : '保存账号凭据失败');
@@ -779,13 +774,13 @@ export const ServiceCenter = ({ user }: { user: PanelUser }) => {
       )}
       {credentialService && (user.role === 'admin' || credentialService.credential_mode === 'per-user') && (
         <div className="fixed inset-0 z-[60] flex items-end justify-center bg-black/70 p-0 backdrop-blur-sm sm:items-center sm:p-4"
-          onMouseDown={(event) => { if (event.target === event.currentTarget && !saving) { setCredentialService(null); setCredentialValues({}); } }}>
+          onMouseDown={(event) => { if (event.target === event.currentTarget && !saving) closeCredentials(); }}>
           <section role="dialog" aria-modal="true" aria-label="配置服务账号"
             className="flex max-h-[88vh] w-full max-w-xl flex-col overflow-hidden rounded-t-2xl border border-slate-700 bg-slate-900 shadow-2xl sm:rounded-2xl">
             <header className="flex items-center gap-2 border-b border-slate-800 px-5 py-4">
               <Icon name="key-round" className="h-4 w-4 text-accent" />
               <h2 className="text-[14px] font-medium text-slate-100">配置账号 · {credentialService.name}</h2>
-              <button type="button" onClick={() => { setCredentialService(null); setCredentialValues({}); }} disabled={saving} aria-label="关闭"
+              <button type="button" onClick={closeCredentials} disabled={saving} aria-label="关闭"
                 className="focus-ring ml-auto grid h-7 w-7 place-items-center rounded-lg text-slate-500 hover:bg-slate-800 hover:text-slate-200">
                 <Icon name="x" className="h-4 w-4" />
               </button>
@@ -797,27 +792,20 @@ export const ServiceCenter = ({ user }: { user: PanelUser }) => {
                   : '凭据只保存在当前面板账号下；上游账号本身是否隔离取决于应用权限。其他家庭成员无法读取或覆盖。'}
               </p>
               {credentialError && <p role="alert" className="rounded-lg bg-rose-500/10 p-3 text-xs text-rose-200">{credentialError}</p>}
-              {(integrationMap.get(credentialService.adapter_id)?.credential_fields || []).map(field => (
-                <label key={field.key} className="block">
-                  <span className="mb-1.5 block text-[11px] text-slate-400">{field.label}</span>
-                  <input type={field.secret ? 'password' : 'text'} value={credentialValues[field.key] || ''}
-                    autoComplete={field.secret ? 'new-password' : 'off'} maxLength={8192}
-                    disabled={saving} onChange={e => { setCredentialError(''); setCredentialValues(current => ({ ...current, [field.key]: e.target.value })); }}
-                    className="h-10 w-full rounded-xl border border-slate-700 bg-slate-950/70 px-3 text-[12px] text-slate-100 outline-none focus:border-accent/60" />
-                </label>
-              ))}
+              <CredentialDraftFields draft={credentialDraft} disabled={saving} onEdit={() => setCredentialError('')} />
               <p className="text-[10px] text-slate-500">保存将替换该账号全部旧字段；留空全部字段并确认可清除凭据。</p>
               <p className="text-[10px] leading-5 text-slate-600">
                 凭据通过 HTTPS 发送到 NAS 后端并加密存储；界面不会再次读取或回显已保存的明文。
               </p>
             </div>
             <footer className="flex justify-end gap-2 border-t border-slate-800 px-5 py-3">
-              <button type="button" disabled={saving} onClick={() => { setCredentialService(null); setCredentialValues({}); }}
+              <button type="button" disabled={saving} onClick={closeCredentials}
                 className="focus-ring h-9 rounded-lg border border-slate-700 px-3.5 text-[12px] text-slate-300 hover:bg-slate-800">取消</button>
-              <button type="button" onClick={() => void saveCredentials(false)} disabled={saving} className={setupButton}>
-                {Object.values(credentialValues).some(Boolean) ? '仅保存（不验证）' : '清除凭据'}
+              <button type="button" onClick={() => void saveCredentials(credentialDraft.hasValues ? 'save' : 'clear')}
+                disabled={saving || (credentialDraft.hasValues && !credentialDraft.ready)} className={setupButton}>
+                {credentialDraft.hasValues ? '仅保存（不验证）' : '清除凭据'}
               </button>
-              <button type="button" onClick={() => void saveCredentials(true)} disabled={saving || !Object.values(credentialValues).some(Boolean)} className={setupPrimary}>
+              <button type="button" onClick={() => void saveCredentials('verify')} disabled={saving || !credentialDraft.ready} className={setupPrimary}>
                 {saving ? '处理中…' : '验证并加密保存'}
               </button>
             </footer>
