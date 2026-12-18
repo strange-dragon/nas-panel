@@ -1,13 +1,12 @@
 """Safe, read-only ES-DE library access for service instances.
 
-The configured ESDE_ROOT is the only filesystem trust boundary. A service may
-select a relative subdirectory, but neither XML image paths nor symlinks may
-escape that root. Browser clients receive opaque IDs, never host file paths.
+ESDE_ROOT is the filesystem trust boundary. Services may select a relative
+library subdirectory; XML image paths and symlinks cannot escape that root.
+Only opaque game IDs and authenticated same-origin image URLs reach browsers.
 """
 from __future__ import annotations
 
 import hashlib
-import mimetypes
 import xml.etree.ElementTree as ET
 from pathlib import Path
 from typing import Any
@@ -20,21 +19,24 @@ _MAX_IMAGE_BYTES = 12 * 1024 * 1024
 _MAX_GAMES = 50000
 
 
-def _root_for(settings: dict[str, Any] | None = None) -> Path:
+def _roots(settings: dict[str, Any] | None = None) -> tuple[Path, Path]:
     configured = str(config.ESDE_ROOT or "").strip()
     if not configured:
         raise ValueError("ESDE_ROOT 未配置")
-    root = Path(configured).expanduser().resolve(strict=True)
-    if not root.is_dir():
-        raise ValueError("ES-DE 根目录不可用")
-    subdir = str((settings or {}).get("library_subdir") or ".").strip()
-    relative = Path(subdir)
-    if relative.is_absolute() or any(part == ".." for part in relative.parts):
-        raise ValueError("library_subdir 必须是 ESDE_ROOT 内的相对目录")
-    library = (root / relative).resolve(strict=True)
-    if not library.is_dir() or not library.is_relative_to(root):
-        raise ValueError("ES-DE 目录必须位于 ESDE_ROOT 内")
-    return library
+    try:
+        root = Path(configured).expanduser().resolve(strict=True)
+        if not root.is_dir():
+            raise ValueError("ES-DE 根目录不可用")
+        subdir = str((settings or {}).get("library_subdir") or ".").strip()
+        relative = Path(subdir)
+        if relative.is_absolute() or any(part == ".." for part in relative.parts):
+            raise ValueError("library_subdir 必须是 ESDE_ROOT 内的相对目录")
+        library = (root / relative).resolve(strict=True)
+        if not library.is_dir() or not library.is_relative_to(root):
+            raise ValueError("ES-DE 目录必须位于 ESDE_ROOT 内")
+        return root, library
+    except OSError:
+        raise ValueError("ES-DE 根目录或库目录不可用") from None
 
 
 def _image_path(root: Path, gamelist_dir: Path, raw: str) -> Path | None:
@@ -79,27 +81,28 @@ def _iter_games(root: Path, library: Path):
             except (TypeError, ValueError):
                 playcount = 0
             yield {
-                "id": game_id,
-                "title": title,
-                "system": system,
+                "id": game_id, "title": title, "system": system,
                 "playcount": playcount,
                 "rating": (game.findtext("rating") or "")[:20],
                 "lastplayed": (game.findtext("lastplayed") or "")[:40],
-                "has_image": image is not None,
-                "_image": image,
+                "has_image": image is not None, "_image": image,
             }
 
 
-def read_library(settings: dict[str, Any] | None = None) -> dict[str, Any]:
-    root = _root_for(settings)
-    games = list(_iter_games(root, root))
+def read_library(settings: dict[str, Any] | None = None, service_id: str = "") -> dict[str, Any]:
+    root, library = _roots(settings)
+    games = list(_iter_games(root, library))
     if not games:
         return {"adapter": "es-de", "state": "empty", "counts": {"games": 0}, "systems": [], "games": []}
     games.sort(key=lambda item: (item["playcount"], item["lastplayed"]), reverse=True)
-    public_games = [{key: value for key, value in game.items() if not key.startswith("_")} for game in games[:100]]
+    public_games = []
+    for game in games[:100]:
+        item = {key: value for key, value in game.items() if not key.startswith("_")}
+        if item["has_image"] and service_id:
+            item["image_url"] = f"/api/services/{service_id}/media/{item['id']}"
+        public_games.append(item)
     return {
-        "adapter": "es-de",
-        "state": "healthy",
+        "adapter": "es-de", "state": "healthy",
         "counts": {"games": len(games), "played": sum(item["playcount"] for item in games)},
         "systems": sorted({item["system"] for item in games}),
         "games": public_games,
@@ -109,8 +112,8 @@ def read_library(settings: dict[str, Any] | None = None) -> dict[str, Any]:
 def find_game_image(game_id: str, settings: dict[str, Any] | None = None) -> Path | None:
     if len(game_id) != 32 or any(char not in "0123456789abcdef" for char in game_id):
         return None
-    root = _root_for(settings)
-    for game in _iter_games(root, root):
+    root, library = _roots(settings)
+    for game in _iter_games(root, library):
         if game["id"] == game_id:
             return game["_image"]
     return None
