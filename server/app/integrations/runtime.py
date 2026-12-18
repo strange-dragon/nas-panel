@@ -227,7 +227,7 @@ async def collect_service_data(service: dict[str, Any], user: dict[str, Any], re
         result = await _opensubsonic(service, user_id)
     elif adapter == "es-de":
         from . import esde
-        result = await asyncio.to_thread(esde.read_library, service.get("settings") or {})
+        result = await asyncio.to_thread(esde.read_library, service.get("settings") or {}, service_id)
     elif adapter == "docker":
         containers = await asyncio.to_thread(docker_collector.read_docker)
         result = {"adapter": "docker", "state": "healthy" if containers else "unknown", "containers": containers}
