@@ -1,5 +1,7 @@
 import React, { useState, useEffect, useRef, useMemo, memo } from 'react';
 import { useLive } from './store';
+import { isBirthGender, isBirthSchool, loadBirthProfile, saveBirthProfile } from './profile-api';
+import type { BirthFields } from './profile-api';
 import { useBusinessData, businessEmpty } from './business-data';
 import { CONFIG } from './config';
 import { WIDGET_META } from './meta';
@@ -206,25 +208,32 @@ const HOUR_OPTIONS = [
 const SIHUA_OPTIONS = [['feixing', '飞星'], ['quanshu', '全书'], ['zhongzhou', '中州']];
 
 /** 我的生辰配置弹层：存到后端 profile，保存后刷新页面让 WS 推新盘。 */
-const BirthDialog = ({ onClose }) => {
-  const [form, setForm] = useState(null);
+const BirthDialog = ({ onClose }: { onClose: () => void }) => {
+  const [form, setForm] = useState<BirthFields | null>(null);
+  const [userId, setUserId] = useState('');
   const [err, setErr] = useState('');
   const [saving, setSaving] = useState(false);
   useEffect(() => {
-    fetch('/api/profile/birth').then((r) => r.json()).then((d) => {
-      setForm({ date: d.date || '1994-8-17', hour: d.hour ?? 7, gender: d.gender || '男', sihua: d.sihua || 'feixing' });
-    }).catch(() => setErr('读取生辰配置失败'));
+    const controller = new AbortController();
+    loadBirthProfile(controller.signal).then((profile) => {
+      if (controller.signal.aborted) return;
+      setUserId(profile.userId);
+      setForm(profile.fields);
+    }).catch((error: unknown) => {
+      if (!controller.signal.aborted) setErr(error instanceof Error ? error.message : '读取生辰配置失败');
+    });
+    return () => controller.abort();
   }, []);
   const save = async () => {
+    if (!form || !userId || saving) return;
     setSaving(true); setErr('');
     try {
-      const r = await fetch('/api/profile/birth', {
-        method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(form),
-      });
-      const d = await r.json();
-      if (!r.ok) { setErr(d.error || '保存失败'); setSaving(false); return; }
+      await saveBirthProfile(userId, form);
       window.location.reload();
-    } catch (e) { setErr('网络错误：' + String(e)); setSaving(false); }
+    } catch (error) {
+      setErr(error instanceof Error ? error.message : '保存生辰配置失败');
+      setSaving(false);
+    }
   };
   return (
     <div className="nas-birth-mask" onMouseDown={(e) => { if (e.target === e.currentTarget) onClose(); }}>
@@ -236,7 +245,7 @@ const BirthDialog = ({ onClose }) => {
           </div>
           <button onClick={onClose} className="rounded-lg px-2 py-1 text-amber-700/70 hover:bg-amber-900/20 hover:text-amber-300" aria-label="关闭">✕</button>
         </div>
-        {!form ? <div className="py-6 text-center text-[12px] text-amber-700/60">加载中…</div> : (
+        {!form ? <div className="py-6 text-center text-[12px] text-amber-700/60">{err || '加载中…'}</div> : (
           <div className="space-y-4">
             <label className="block">
               <span className="mb-1.5 block text-[11px] tracking-wider text-amber-700/70">公历生日</span>
@@ -253,7 +262,7 @@ const BirthDialog = ({ onClose }) => {
               </label>
               <label className="block">
                 <span className="mb-1.5 block text-[11px] tracking-wider text-amber-700/70">性别</span>
-                <select value={form.gender} onChange={(e) => setForm({ ...form, gender: e.target.value })}
+                <select value={form.gender} onChange={(e) => isBirthGender(e.target.value) && setForm({ ...form, gender: e.target.value })}
                         className="nas-birth-input w-full rounded-xl">
                   <option value="男">男</option><option value="女">女</option>
                 </select>
@@ -261,7 +270,7 @@ const BirthDialog = ({ onClose }) => {
             </div>
             <label className="block">
               <span className="mb-1.5 block text-[11px] tracking-wider text-amber-700/70">四化口径</span>
-              <select value={form.sihua} onChange={(e) => setForm({ ...form, sihua: e.target.value })}
+              <select value={form.sihua} onChange={(e) => isBirthSchool(e.target.value) && setForm({ ...form, sihua: e.target.value })}
                       className="nas-birth-input w-full rounded-xl">
                 {SIHUA_OPTIONS.map(([v, l]) => <option key={v} value={v}>{l}</option>)}
               </select>

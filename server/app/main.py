@@ -3,12 +3,11 @@ from __future__ import annotations
 
 import asyncio
 import json
-import os
-from pathlib import Path
 from fastapi import FastAPI, Request, Response, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse, JSONResponse, RedirectResponse, StreamingResponse
 
-from . import auth, config, profile
+from . import auth, config
+from .user_routes import router as user_router
 from .collectors.docker import discover_web_services as dockc_discover_web_services
 from .snapshot import snapshot
 from .integrations import detector as service_detector
@@ -18,6 +17,7 @@ from .integrations import runtime as integration_runtime
 from .integrations import provisioning as service_provisioning
 
 app = FastAPI(title="NAS Panel API", version="1.1.0", docs_url=None, redoc_url=None, openapi_url=None)
+app.include_router(user_router)
 
 
 @app.on_event("startup")
@@ -197,79 +197,6 @@ async def websocket_panel(ws: WebSocket):
             await asyncio.sleep(config.SNAPSHOT_INTERVAL)
     except (WebSocketDisconnect, RuntimeError, OSError):
         pass
-
-
-def _user_data_dir(user: dict) -> Path:
-    user_id = str(user.get("id") or "")
-    if len(user_id) != 64 or any(char not in "0123456789abcdef" for char in user_id):
-        raise ValueError("Invalid authenticated user scope")
-    directory = config.DATA_DIR / "users" / user_id
-    directory.mkdir(parents=True, exist_ok=True)
-    return directory
-
-
-def _atomic_json_write(path: Path, data: dict) -> None:
-    temporary = path.with_suffix(path.suffix + ".tmp")
-    with open(temporary, "w", encoding="utf-8") as file:
-        json.dump(data, file, ensure_ascii=False, indent=2)
-        file.write("\n")
-    try:
-        os.chmod(temporary, 0o600)
-    except OSError:
-        pass
-    os.replace(temporary, path)
-
-
-@app.get("/api/layout")
-async def get_layout(request: Request):
-    path = _user_data_dir(request.state.user) / "layout.json"
-    try:
-        with open(path, "r", encoding="utf-8") as file:
-            data = json.load(file)
-        if not isinstance(data, dict) or not isinstance(data.get("groups"), list) or not isinstance(data.get("services"), list):
-            raise ValueError("Invalid layout")
-        return JSONResponse(data)
-    except FileNotFoundError:
-        return JSONResponse({"groups": None, "services": None})
-    except (OSError, ValueError, json.JSONDecodeError):
-        return JSONResponse({"groups": None, "services": None})
-
-
-@app.put("/api/layout")
-async def put_layout(request: Request):
-    if request.headers.get("X-NAS-User-ID") != request.state.user["id"]:
-        return JSONResponse({"error": "layout_user_mismatch"}, status_code=409)
-    try:
-        data = await request.json()
-    except Exception:
-        return JSONResponse({"error": "invalid json"}, status_code=400)
-    if not isinstance(data, dict) or not isinstance(data.get("groups"), list) or not isinstance(data.get("services"), list):
-        return JSONResponse({"error": "groups/services required"}, status_code=400)
-    if auth.session_user(request.cookies.get(auth.SESSION_COOKIE)) != request.state.user:
-        return JSONResponse({"error": "unauthorized"}, status_code=401)
-    try:
-        _atomic_json_write(_user_data_dir(request.state.user) / "layout.json", data)
-    except (OSError, ValueError):
-        return JSONResponse({"error": "layout_save_failed"}, status_code=500)
-    return JSONResponse({"ok": True, "groups": len(data["groups"]), "services": len(data["services"])})
-
-
-@app.get("/api/profile/birth")
-async def get_birth(request: Request):
-    return JSONResponse(profile.load(request.state.user["id"]))
-
-
-@app.put("/api/profile/birth")
-async def put_birth(request: Request):
-    try:
-        data = await request.json()
-    except Exception:
-        return JSONResponse({"error": "invalid json"}, status_code=400)
-    try:
-        saved = profile.save(data, request.state.user["id"])
-    except ValueError as exc:
-        return JSONResponse({"error": str(exc)}, status_code=400)
-    return JSONResponse({"ok": True, **saved})
 
 
 def _is_admin(user: dict) -> bool:

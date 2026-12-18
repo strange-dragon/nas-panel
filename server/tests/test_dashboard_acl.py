@@ -377,7 +377,7 @@ class DashboardACLTests(unittest.TestCase):
 
     def test_layout_write_cannot_cross_accounts_after_cookie_switch(self):
         self.login(self.other)
-        with patch("app.main._atomic_json_write") as write, patch("app.main._user_data_dir") as directory:
+        with patch("app.user_routes._atomic_json_write") as write, patch("app.user_routes._user_data_dir") as directory:
             payload = {"groups": [], "services": []}
             headers = {"origin": config.PANEL_PUBLIC_ORIGIN, "X-NAS-User-ID": self.member["id"]}
             response = self.client.put("/api/layout", json=payload, headers=headers)

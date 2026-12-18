@@ -169,6 +169,8 @@ Authelia 当前的 Discovery 文档没有发布 `end_session_endpoint`。NAS Pan
 - 所有面板与详情合计最多 3 个活动适配器、24 个候位任务；只保留最近 256 份用户级摘要。通过受限 transport 的服务 HTTP 请求最多 6 个在途（`UPSTREAM_CONCURRENCY`，1–32）、每秒补充 12 个启动令牌（`UPSTREAM_STARTS_PER_SECOND`，1–100，允许首批突发）。以上不是针对整个 NAS 所有流量的限速；Docker Socket、外部天气等有独立采样策略。多 worker 不共享计数或内存缓存。
 - 在 `server/` 可运行 `python -m unittest discover -s tests -p test_sampling.py`，本地复验 1/2/5 个 WebSocket 连接和 HTTP 轮询。测试使用模拟采集源，不预测 N150 功耗或保证机械盘休眠。
 
+**账户数据 API**：`PUT /api/layout` 限 256 KiB，`groups` / `services` 分别最多 256 / 512 个对象；允许空数组，保留原有布局扩展字段。`GET /api/profile/birth` 返回当前账号的 `X-NAS-User-ID` 响应头，`PUT` 必须带回该账号标识（换账号的旧表单应重新打开），并限制 4 KiB；`hour` 必须是 0–12 的 JSON 整数。两者格式错误返回 400，体积超限返回 413，账号不匹配返回 409。
+
 本地实时通道回归：在 `web/` 完成 `npm ci` 后执行 `node --test tests/live-store.test.mjs`（使用已有 Vite 与 Node 测试模块，不增加依赖）。
 
 ## 后端测试
