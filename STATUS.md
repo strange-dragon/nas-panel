@@ -64,7 +64,7 @@
   改动：默认拒绝；对每个路由明确允许组及未匹配拒绝，按配置映射管理员、成员、指定组；不认识/不支持的 auth mode 禁止应用；保留独立的原生 OIDC 与 ForwardAuth 规则，原生 OIDC 的组授权由应用落实。确认真实域名后配置可保护必要子域的 Session 范围，不扩大到不可信站点。  
   验收：真实 Authelia 策略检查和双用户访问矩阵通过，未授权、未知域、认证服务异常均拒绝；不能绕过 HAProxy 直连敏感后端。
   - [x] R04.a：默认 deny、每域显式拒绝及组映射（管理员沿用 OIDC_ADMIN_GROUPS）、缺少映射/不支持的 Adapter 认证模式拒绝预览；Cookie 域必须明确匹配，初始化可选第三个父域参数（默认仅认证域），不扩展未知信任范围。HAProxy 片段清理身份头、失败兜底拒绝、显式端口/TLS 主机验证和 Cookie 响应头追加；README 更新。配置字符串测试通过。
-  - [x] R04.a1：Actions #98 后端、前端通过；Authelia latest 校验失败（default deny 且无 rules）。基础模板补认证域显式 deny 规则，不降低默认策略，新增静态回归；真正配置重验随本轮 CI。
+  - [x] R04.a1：Actions #98 后端、前端通过；Authelia latest 校验失败（default deny 且无 rules）。基础模板补认证域显式 deny 规则，不降低默认策略，新增静态回归；Actions #99 已通过 Authelia latest 配置及 Compose 校验。
   - [ ] R04.b：实际域名/组映射、HAProxy/Lua 二进制配置检查、Authelia 配置校验、双用户登录及失败闭环；完整入口默认拒绝依 R09，未实际应用任何配置。
 
 - [ ] **R05｜统一上游 HTTP 安全边界（进行中）**  
@@ -211,9 +211,10 @@
 | 2026-12-18 | R04.a | `provisioning.py`、`config.py`、`deploy/authelia/{configuration.example.yml,init.sh,README.md}`、`test_provisioning.py`：默认 deny / 显式组映射及 Cookie 域、失败拒绝、身份头清理、后端端口及 TLS 主机验证；参考 [Authelia 官方访问规则](https://www.authelia.com/configuration/security/access-control/)、[HAProxy 集成](https://www.authelia.com/integration/proxies/haproxy/)、[Cookie 域](https://www.authelia.com/configuration/session/introduction/)。配置字符串/shell 语法测试通过，HAProxy/Docker 二进制缺失，实际代理未验收。 |
 | 2026-12-18 | R05.a | `integrations/upstream.py`、`detector.py`、`runtime.py`、`config.py`、`.env.example`、`test_upstream.py`、README：HTTPX 固定已校验 IP 并保留 SNI/Host；限时限量、CIDR 及 HTTP 明文凭据安全开关。真实本地 TLS 证书主机名正反例、模拟大小/慢响应/跨源、特殊地址测试通过；真实网段及多地址回退/并发限制待验/实现。 |
 | 2026-12-18 | R06.a | `main.py`、`integrations/esde.py`、`test_dashboard_acl.py`、`test_esde.py`：静态白名单、未知 API 404、图片实例目录/格式/长度和会话 ACL 复核；本轮后端锁定依赖 66/66、Python 编译通过、Vite 构建及 Node 实时通信 1/1 通过；Jellyfin/音乐图片和真实环境验收未完成。 |
-| 2026-12-18 | R04.a1 | Actions [#98](https://github.com/strange-dragon/nas-panel/actions/runs/50257092408)：backend、frontend 成功，Authelia config validate 失败：default deny 不允许 rules 为空；Compose 校验被跳过。基础模板增加认证域 deny 规则，README 说明并加入回归。不改变 OIDC/ForwardAuth 边界；本地无 Authelia/Docker CLI，待本轮 CI 再验证。 |
+| 2026-12-18 | R04.a1 | Actions [#98](https://github.com/strange-dragon/nas-panel/actions/runs/50257092408)：backend、frontend 成功，Authelia config validate 失败：default deny 不允许 rules 为空；Compose 校验被跳过。基础模板增加认证域 deny 规则，README 说明并加入回归。不改变 OIDC/ForwardAuth 边界；本地无 Authelia/Docker CLI；后续 Actions #99 配置和 Compose 校验均通过。 |
 | 2026-12-18 | R13.a / R27.a | `detector.py`、`main.py`、`runtime.py`、`store.py`、`collectors/docker.py`、`services.tsx`、`test_detection.py`、`test_dashboard_acl.py`：产品签名、健康/认证状态、选定 Adapter 专用检测、Docker 空列表/ES-DE 空库、采用识别结果需用户操作。真实版本/稳定 DNS、完整配置向导待实施。 |
 | 2026-12-18 | R14.a | `registry.py`、`store.py`、`main.py`、`services.tsx`、README 及回归：Manifest 元数据、计划 Widget 区分、认证模式及凭据字段表单、具体 Adapter 字段校验。后端 requirements 安装后 77/77、compileall、Vite build、Node 实时通信 1/1 通过；TS 146 条历史错误，无新增计数；未做真实服务/浏览器验收，无新增依赖或服务。 |
+| 2026-12-18 | CI #99 | [Actions #99](https://github.com/strange-dragon/nas-panel/actions/runs/50259421908)（代码提交 `851c19d12d1473940c5ed95b0fb2c441e97fc63b`）：backend、frontend、authelia-config 全部成功；Authelia latest 配置和 Compose 校验通过。真实 HAProxy/Lua 与 NAS 多用户集成仍未验收。仅更新台账并跳过重复 CI。 |
 
 
 ---
