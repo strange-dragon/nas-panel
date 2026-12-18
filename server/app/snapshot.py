@@ -92,7 +92,7 @@ async def snapshot(force: bool = False, *, user: dict[str, Any]) -> dict[str, An
             return None
         adapter = service["adapter_id"]
         data = {}
-        if adapter in {"docker", "qbittorrent", "es-de", "jellyfin", "opensubsonic", "aria2", "webmusic", "dockcg"}:
+        if adapter in {"docker", "qbittorrent", "es-de", "jellyfin", "opensubsonic", "aria2", "webmusic", "dockcg", "metax"}:
             try:
                 async with slots:
                     data = await asyncio.wait_for(runtime.collect_service_data(service, user, refresh=force), 15)
@@ -121,7 +121,7 @@ async def snapshot(force: bool = False, *, user: dict[str, Any]) -> dict[str, An
             "widgets": manifest.get("default_widgets", []),
             "favorite": sid in favorites,
             "data_state": data.get("account_state") or state or "unknown",
-            **({"scope": "web_only"} if adapter == "dockcg" else {}),
+            **({"scope": "web_only"} if adapter == "dockcg" else {"scope": "identity_only"} if adapter == "metax" else {}),
             "status": {"healthy": "up", "unhealthy": "down", "unreachable": "down"}.get(state, "unknown"),
         })
         # Instances contain only collector-whitelisted fields; never return registry secrets.

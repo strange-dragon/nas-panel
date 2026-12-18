@@ -66,6 +66,34 @@ class DetectionTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result["health_state"], "redirect")
         self.assertEqual(len(result["checked_paths"]), 1)
 
+    async def test_metax_identity_only_and_generic_root_reuse(self):
+        calls = []
+        def handler(req):
+            calls.append((req.method, req.url.path))
+            if req.url.path == "/":
+                return httpx.Response(200, json={"data":{"app":"metaX","version":"v0.1.0-abc123","private":"do-not-return"}})
+            return httpx.Response(404)
+        result = await self.probe(handler)
+        self.assertEqual(result["adapter_id"], "metax")
+        self.assertEqual(result["version"], "v0.1.0-abc123")
+        self.assertNotIn("do-not-return", str(result))
+        calls.clear()
+        self.assertTrue((await self.probe(handler,"metax",True))["matched"])
+        self.assertEqual(calls,[("GET","/")])
+        for payload in ({"data":{"app":"other","version":"v0.1.0"}},
+                        {"data":{"app":"metaX","version":"<script>"}},
+                        {"app":"metaX","version":"v0.1.0"}):
+            result = await self.probe(lambda req: httpx.Response(200,json=payload),"metax",True)
+            self.assertFalse(result["matched"])
+            self.assertEqual(result["health_state"],"unhealthy")
+        calls.clear()
+        def generic(req):
+            calls.append(req.url.path)
+            return httpx.Response(200,text="other") if req.url.path == "/" else httpx.Response(404)
+        self.assertEqual((await self.probe(generic))["adapter_id"],"generic-http")
+        self.assertEqual(calls.count("/"),1)
+        self.assertTrue(detector.fingerprint("metax",200,"application/json",'{"data":{"app":"metaX","version":"unknown"}}')[0])
+
     async def test_dockcg_manifest_not_generic_spa_or_dockge(self):
         manifest = {"name":"Dockcg","short_name":"Dockcg","start_url":"/","display":"standalone",
                     "icons":[{"src":"icon-192x192.png"},{"src":"icon-512x512.png"}]}

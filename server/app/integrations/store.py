@@ -164,7 +164,7 @@ def _row(row: sqlite3.Row) -> dict[str, Any]:
     return {
         "id": row["id"], "slug": row["slug"], "name": row["name"], "icon": row["icon"],
         "adapter_id": row["adapter_id"], "base_url": row["base_url"],
-        "public_url": row["public_url"] or None, "url": row["public_url"] or ("" if row["adapter_id"] == "docker" else row["base_url"]),
+        "public_url": row["public_url"] or None, "url": "" if row["adapter_id"] == "metax" else row["public_url"] or ("" if row["adapter_id"] == "docker" else row["base_url"]),
         "visibility": row["visibility"], "allowed_groups": json.loads(row["allowed_groups_json"]),
         "settings": json.loads(row["settings_json"]), "credential_mode": mode,
         "credentials_configured": bool(row["shared_credentials_ciphertext"]) if mode == "shared" and "shared_credentials_ciphertext" in row.keys() else False,
@@ -176,7 +176,7 @@ def _row(row: sqlite3.Row) -> dict[str, Any]:
 
 def can_access(service: dict[str, Any], user: dict[str, Any]) -> bool:
     if user.get("role") == "admin": return True
-    if service.get("adapter_id") == "dockcg": return False
+    if service.get("adapter_id") in {"dockcg", "metax"}: return False
     visibility = service.get("visibility", "admin")
     if visibility == "members": return user.get("role") == "member"
     if visibility == "groups":
@@ -219,6 +219,8 @@ def create_service(data: dict[str, Any], actor_id: str) -> dict[str, Any]:
     visibility = str(data.get("visibility") or "admin")
     if visibility not in _VISIBILITIES: raise ValueError("visibility 只能是 admin、members 或 groups")
     if adapter_id == "dockcg" and visibility != "admin": raise ValueError("Dockcg 管理入口仅允许管理员访问")
+    if adapter_id == "metax" and (visibility != "admin" or public_url):
+        raise ValueError("metaX 仅允许管理员监测，不提供浏览器打开地址")
     if visibility != "admin" and not public_url:
         raise ValueError("向成员或用户组开放服务时，必须设置浏览器可访问的 public_url")
     credential_mode = str(data.get("credential_mode") or manifest.get("default_credential_mode") or "per-user")
@@ -304,6 +306,8 @@ def update_service(service_id: str, data: dict[str, Any], actor_id: str) -> dict
     visibility = str(merged["visibility"])
     if visibility not in _VISIBILITIES: raise ValueError("visibility 只能是 admin、members 或 groups")
     if merged["adapter_id"] == "dockcg" and visibility != "admin": raise ValueError("Dockcg 管理入口仅允许管理员访问")
+    if merged["adapter_id"] == "metax" and (visibility != "admin" or public_url):
+        raise ValueError("metaX 仅允许管理员监测，不提供浏览器打开地址")
     if visibility != "admin" and not public_url:
         raise ValueError("向成员或用户组开放服务时，必须设置浏览器可访问的 public_url")
     credential_mode = str(merged["credential_mode"])
@@ -350,8 +354,8 @@ def save_credentials(service_id: str, user_id: str, credentials: Any, actor_id: 
         if expected_revision is not None and service["revision"] != expected_revision:
             raise ServiceChanged("服务已变更，请刷新后重新填写凭据")
         fields = (get_manifest(service["adapter_id"]) or {}).get("credential_fields", [])
-        if service["adapter_id"] == "dockcg" and clean:
-            raise ValueError("Dockcg 集成不保存管理账号或 Token")
+        if service["adapter_id"] in {"dockcg", "metax"} and clean:
+            raise ValueError("当前集成不保存账号或 Token")
         if fields and not set(clean).issubset({field["key"] for field in fields}):
             raise ValueError("凭据字段不属于该适配器声明的字段")
         if service["credential_mode"] == "shared":

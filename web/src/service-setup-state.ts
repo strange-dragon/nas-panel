@@ -23,6 +23,6 @@ export function credentialProblem(adapter: string, values: Record<string, string
   return combinations[adapter]?.includes(keys) ? '' : '请选择一种完整的账号凭据组合，不要混用 Token 和账号密码。';
 }
 export function routeModes(adapter: string, modes: string[]): string[] {
-  return adapter === 'docker' || adapter === 'es-de' || adapter === 'aria2' || adapter === 'dockcg' ? [] :
+  return adapter === 'docker' || adapter === 'es-de' || adapter === 'aria2' || adapter === 'dockcg' || adapter === 'metax' ? [] :
     modes.filter(mode => ['forward_auth', 'oidc', 'trusted_proxy', 'local'].includes(mode));
 }

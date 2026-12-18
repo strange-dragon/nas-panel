@@ -173,6 +173,9 @@
   - [x] R20.d：Dockcg 管理入口（管理员专属）、PWA Manifest 产品指纹与 Web 可达性，既有 Docker 卡片提供管理链接；本机 Docker 详情从已有容器清单统计 Compose 项目/运行数/无项目容器，不等同于 Dockcg 远端堆栈。
   - [ ] R20.e：真实 Dockcg Web/多实例和 Docker Engine 验收；远端资源摘要需 Dockcg 专用只读授权接口或经确认的受限集成，暂不保存全权限管理会话、执行写入或改变 Dockcg 仓库。
 
+  - [x] R20.f：metaX 后端身份识别、版本及只读连通性；管理员专属，无浏览器打开地址、凭据、抓取请求或代理配置；metaX-jellyfin 保持 Jellyfin 插件使用，不注册虚假独立服务。
+  - [ ] R20.g：真实 metaX 后端版本和 Jellyfin 插件连通性验收；数据源/插件运行监控无独立可靠授权接口时不声称已完成。
+
 - [ ] **R21｜代理配置事务化应用**（待确认管理通道，依赖 R04/R05/R08/R09）  
   现有 preview 明确 applied=false。先完善确定性多实例配置渲染、域名冲突检查、OIDC callback 与 secret/hash 生命周期（已有 create-oidc-client.sh 只做人工准备），再设计管理员确认 diff、临时文件、合并校验、原子替换、受控 reload、健康自检和自动回滚。禁止让公开 Panel 任意执行命令/写宿主机配置；如需新增独立 helper/管理服务先确认。  
   验收：无效配置、域名冲突、并发变更、reload 失败、重启均保留最后已知可用配置，密钥不出日志/UI。
@@ -419,3 +422,12 @@
 - 原 Docker Engine 采集复用 /containers/json 清单，读取标准 com.docker.compose.project 标签，统计全清单容器总数、运行中数、Compose 项目数、无项目标签数，最多展示 24 个项目和原有 24 个容器详情。无新增 Docker 请求、无全路径/环境/原始标签输出；仅从有容器记录的本机 Docker 项目统计，不包含未部署堆栈、远端 Agent 及 Dockcg 全局资源。Docker 本机数据继续使用原实例 ACL；不会因 Dockcg 未授权/离线而冒用或复制其数据。
 - 本地：Python 3.12 compileall、100/100 unittest 通过（FastAPI 0.141.1 / httpx 0.28.1 / PyJWT 2.13.0 / psutil 7.2.2，非全部锁定版本，TLS fixture 有连接重置日志但无失败）；Node v24.24.0 typecheck、Vite 6.4.6 build、5/5 前端测试通过。新增三项后端回归验证真实 PWA 指纹/错误产品、本机完整列表计数无额外请求、管理员 ACL 和无凭据；前端扩展管理链接及路由禁用测试。GitHub Actions：[运行 50302379265](https://github.com/strange-dragon/nas-panel/actions/runs/50302379265)（提交 89c0820）：backend、frontend、authelia-config 全部通过。
 - 未修改 Dockcg 仓库、未新增依赖或服务，不改变 HAProxy/Authelia。真实环境、九尺寸和 Firefox/遥控器交互待验收。远端 Dockcg 资源只读接口若需新增，先确认接口授权策略；下一批继续审查 metaX / metaX-jellyfin 的已公开接口。
+
+
+## R20 metaX 后端可达性接入（2026-12-18）
+
+- 仓库依据：[metaX README @ 4b362d5](https://github.com/strange-dragon/metaX/blob/4b362d547bc123a60e57978b43d4c27091ac1688/README.md)、同提交 `cmd/metax-server/main.go`；[metaX-jellyfin README @ 1b7d6c4](https://github.com/strange-dragon/metaX-jellyfin/blob/1b7d6c4b3f506b3a37941020e20d76c7f1436c8f/README.md)。后端 API 无认证，默认 Docker 端口 18080；插件并非独立 Web 服务。README 明确根路径身份结构及 /v1/metax/status 用途，服务路由源码路径未取得，因此仅依据已记录契约测试根身份，不查询 /v1/metax/status、数据源或插件状态。
+- R20.f：metaX Manifest 只定义 status，GET / 的 JSON data.app 必须等于 metaX，版本为限制长度的版本字符串或文档中的 unknown；不向客户端透传原始响应。通用探测复用根响应，不增加成功根请求次数。后台状态复用 SSRF/DNS pinning、读取限制、实例 ACL/revision，60 秒 TTL；只保存连通性与版本，不触发抓取、不复制 Jellyfin 已有业务数据、不修改两个 metaX 仓库。
+- 管理员专属：禁止 members/groups、public_url 与非空凭据，返回空浏览器入口，禁用反代生成；服务中心隐藏无关配置，显示后端可达及版本/诊断范围。无 SSO 承诺。服务的实际网络暴露仍由部署环境决定，Panel ACL 不保护外部直接连接。
+- 本地 Python 3.12 compileall、102/102 unittest 通过（FastAPI 0.141.1 / httpx 0.28.1 / PyJWT 2.13.0 / psutil 7.2.2，非全部锁定版本，既有 TLS fixture 连接重置日志无测试失败）；Node v24.24.0 typecheck、Vite 6.4.6 build、5/5 前端测试通过。新增身份/错误产品/响应白名单/根请求复用与管理员 ACL、禁止公开地址及账号、缓存复用回归。本批未新增依赖或服务；真实 NAS、插件、Firefox/多尺寸界面待验收。
+- 下一阶段：自有服务基础只读接入已覆盖本轮明确的仓库，R20 仍待真实验收；优先回到 R17.b API 契约、类型和安全回归，或尚未完成的 P0/P1 项。无需新增代理/服务。

@@ -16,6 +16,8 @@ test('setup validation rejects incomplete or ambiguous credentials and non-HTTP 
     assert.notEqual(credentialProblem('aria2',{token:'token:secret'}),'');
     assert.equal(credentialProblem('webmusic',{token:'draft'}),'');
     assert.notEqual(credentialProblem('webmusic',{token:'draft',password:'other'}),'');
+    assert.deepEqual(routeModes('metax',['local','forward_auth']),[]);
+    assert.notEqual(credentialProblem('metax',{token:'secret'}),'');
     assert.deepEqual(routeModes('dockcg',['local','forward_auth']),[]);
     assert.deepEqual(routeModes('aria2',['local','forward_auth']),[]);
     assert.deepEqual(routeModes('docker',['local','forward_auth']),[]);

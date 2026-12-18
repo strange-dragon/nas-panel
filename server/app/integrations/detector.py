@@ -109,7 +109,7 @@ async def _read_limited(client: httpx.AsyncClient, url: str, params: dict[str, s
 
 
 _VERSION = re.compile(r"v?\d+\.\d+(?:\.\d+){0,2}(?:[-+~][A-Za-z0-9.+~-]+)?", re.ASCII)
-_HTTP_ADAPTERS = ("jellyfin", "qbittorrent", "opensubsonic", "webmusic", "aria2", "dockcg", "generic-http")
+_HTTP_ADAPTERS = ("jellyfin", "qbittorrent", "opensubsonic", "webmusic", "aria2", "dockcg", "metax", "generic-http")
 
 
 def fingerprint(candidate: str, status: int, content_type: str, body: str) -> tuple[bool, str | None, str]:
@@ -156,6 +156,16 @@ def fingerprint(candidate: str, status: int, content_type: str, body: str) -> tu
                 if isinstance(error, dict) and error.get("message") == "Unauthorized":
                     # Generic RPC auth error is not proof of product identity.
                     return False, None, "auth_required"
+    if candidate == "metax" and status == 200 and content_type == "application/json":
+        try:
+            payload = json.loads(body)
+        except ValueError:
+            payload = None
+        info = payload.get("data") if isinstance(payload, dict) else None
+        if isinstance(info, dict) and info.get("app") == "metaX":
+            version = info.get("version")
+            if isinstance(version, str) and len(version) <= 80 and (version == "unknown" or _VERSION.fullmatch(version)):
+                return True, version, "healthy"
     if candidate == "dockcg" and status == 200 and content_type in {"application/json", "application/manifest+json"}:
         try:
             manifest = json.loads(body)
@@ -195,6 +205,7 @@ async def probe_service(value: Any, adapter_hint: str | None = None, *, verify_s
         result["adapter_hint"] = adapter_hint
     timeout = httpx.Timeout(4.0, connect=3.0)
     async with await upstream_client(base, timeout=timeout, limit=262144) as client:
+        root_response = None
         for candidate in candidates:
             path = get_manifest(candidate)["health_check"]["path"]
             params = {"u": "nas-panel", "v": "1.16.1", "c": "nas-panel", "f": "json"} if candidate == "opensubsonic" else None
@@ -203,8 +214,12 @@ async def probe_service(value: Any, adapter_hint: str | None = None, *, verify_s
                     endpoint = base if base.endswith("/jsonrpc") else base + path
                     response = await client.post(endpoint, json={"jsonrpc": "2.0", "id": "nas-panel-probe", "method": "aria2.getVersion", "params": []})
                     status, content_type, body = response.status_code, response.headers.get("content-type", "").split(";")[0].lower(), response.text
+                elif path == "/" and root_response is not None:
+                    status, content_type, body = root_response
                 else:
                     status, content_type, body = await _read_limited(client, base + path, params)
+                    if path == "/":
+                        root_response = status, content_type, body
             except (httpx.HTTPError, OSError):
                 result["checked_paths"].append({"path": path, "status_code": None})
                 continue

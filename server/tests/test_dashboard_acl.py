@@ -121,6 +121,33 @@ class DashboardACLTests(unittest.TestCase):
             self.assertEqual(payload["media"]["instances"][0]["recent"][0]["title"], self.other["id"])
             self.assertNotIn(self.member["id"], str(payload))
 
+    def test_metax_identity_is_admin_only_without_credentials_or_public_url(self):
+        draft = {"name":"metaX","base_url":"http://metax.internal:18080","adapter_id":"metax"}
+        service = store.create_service(draft,self.admin["id"])
+        self.assertEqual(service["url"],"")
+        for invalid in ({"visibility":"members"}, {"public_url":"https://meta.example.com"}):
+            with self.assertRaises(ValueError):
+                store.create_service({**draft,**invalid},self.admin["id"])
+            with self.assertRaises(ValueError):
+                store.update_service(service["id"],invalid,self.admin["id"])
+        with self.assertRaises(ValueError):
+            store.save_credentials(service["id"],self.admin["id"],{"token":"test"},self.admin["id"])
+        self.assertFalse(store.can_access({**service,"visibility":"members"},self.member))
+        self.login(self.member)
+        self.assertEqual(self.client.get(f"/api/services/{service['id']}/data").status_code,404)
+        self.assertNotIn(service["id"],self.client.get("/api/panel").text)
+        self.login(self.admin)
+        with patch.object(runtime.detector,"probe_service",new=AsyncMock(return_value={"health_state":"healthy","matched":True,"reachable":True,"status_code":200,"version":"v0.1.0"})) as probe, patch.object(runtime.store,"load_credentials",side_effect=AssertionError("must not load credentials")):
+            result = self.client.get(f"/api/services/{service['id']}/data")
+            self.assertEqual(result.status_code,200)
+            self.assertEqual(result.json()["data"],{"adapter":"metax","state":"healthy","scope":"identity_only","status_code":200,"server":{"version":"v0.1.0"}})
+            result = self.client.get("/api/panel").json()
+            row = next(item for item in result["services"] if item["id"] == service["id"])
+            self.assertEqual(row["scope"],"identity_only")
+            self.assertEqual(row["url"],"")
+            self.assertEqual(row["status"],"up")
+            probe.assert_awaited_once_with(draft["base_url"],"metax",verify_selected=True)
+
     def test_dockcg_management_entry_is_admin_only_and_never_collects_credentials(self):
         service = store.create_service({"name":"Dockcg","base_url":"https://dockcg.internal","adapter_id":"dockcg"},self.admin["id"])
         with self.assertRaises(ValueError):

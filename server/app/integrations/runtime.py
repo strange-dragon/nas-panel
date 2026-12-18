@@ -32,7 +32,7 @@ def _cached(service_id: str, user_id: str, revision: int) -> dict[str, Any] | No
     if not value or value[1] != revision:
         return None
     data = value[2]
-    ttl = 60 if data.get("adapter") == "dockcg" else 30 if data.get("adapter") == "webmusic" and data.get("now_state") == "unavailable" else _CACHE_TTL
+    ttl = 60 if data.get("adapter") in {"dockcg", "metax"} else 30 if data.get("adapter") == "webmusic" and data.get("now_state") == "unavailable" else _CACHE_TTL
     if time.monotonic() - value[0] < ttl:
         return dict(value[2])
     return None
@@ -372,6 +372,16 @@ async def collect_service_data(service: dict[str, Any], user: dict[str, Any], re
                       "status_code": probe.get("status_code"), "scope": "web_only"}
         except (ValueError, httpx.HTTPError, TimeoutError):
             result = {"adapter": "dockcg", "state": "unreachable", "scope": "web_only"}
+    elif adapter == "metax":
+        result = {"adapter": "metax", "state": "unreachable", "scope": "identity_only"}
+        try:
+            probe = await detector.probe_service(service["base_url"], "metax", verify_selected=True)
+            result.update(state=probe["health_state"] if probe["reachable"] else "unreachable",
+                          status_code=probe.get("status_code"))
+            if probe["matched"] and probe.get("version"):
+                result["server"] = {"version": probe["version"]}
+        except (ValueError, httpx.HTTPError, TimeoutError):
+            pass
     elif adapter == "generic-http":
         probe = await detector.probe_service(service["base_url"], "generic-http", verify_selected=True)
         result = {"adapter": "generic-http", "state": probe["health_state"],
