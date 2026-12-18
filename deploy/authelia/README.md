@@ -8,7 +8,7 @@
 - 用户不会看到应用目录或管理后台；需要密码/MFA 时浏览器才跳转到 Authelia 认证页。认证页面是 OIDC 必需步骤。
 - 默认使用独立的 `auth.example.com` 子域名。登录时浏览器地址栏会显示该域名。没有默认采用同域名子路径隐藏方式，因为 Authelia 将子路径部署列为高级配置，不建议一般部署采用。
 - 单实例使用本地 SQLite 保存 consent、TOTP 等身份数据；不要让多个 Authelia 实例同时使用同一个 SQLite 文件。
-- Authelia OIDC Provider 仍标注为 Open Beta。仓库 CI 会验证固定版本配置与模板，但实际浏览器登录/MFA 流程仍须在部署后验收。
+- Authelia OIDC Provider 仍标注为 Open Beta。仓库 CI 会验证当前 latest 镜像配置与模板，但实际浏览器登录/MFA 流程仍须在部署后验收。
 
 ## 1. 生成配置与密钥
 
@@ -34,7 +34,7 @@
 模板不包含默认账号和共享密码。先为每个家庭成员生成 Argon2 密码摘要：
 
 ```bash
-docker run --rm -it authelia/authelia:4.39.28 authelia crypto hash generate argon2
+docker run --rm -it authelia/authelia:latest authelia crypto hash generate argon2
 ```
 
 把摘要写入 `config/users_database.yml`：
@@ -108,4 +108,8 @@ Compose 使用 Authelia 内置 healthcheck，不覆盖它。文件通知会写�
 
 Authelia 使用单实例 SQLite 和内存 Session。重启容器会清除 Authelia 浏览器登录会话（用户需重新认证），但 OIDC consent 和 TOTP 注册保存在 SQLite。需要高可用/多实例时再评估 Redis 与 PostgreSQL。
 
-版本 `4.39.28` 固定在 Compose 与 CI。升级时同步修改 Compose 镜像标签、`init.sh` 默认版本和 CI 镜像，然后先跑配置校验。
+Compose 默认使用浮动标签 `authelia/authelia:latest`，并设置 `pull_policy: always`；每次执行 Compose 部署更新时会先检查上游镜像。若需临时回退，可在 Compose 环境中设置 `AUTHELIA_IMAGE_TAG`。
+
+容器运行期间不会因为上游发布新镜像而自动替换自身。更新时执行 `docker compose pull authelia && docker compose up -d authelia`；SQLite 数据与密钥位于挂载目录，不会随容器重建删除。此模板不默认安装自动更新器，避免身份认证服务未经检查就被自动升级。
+
+CI 每周使用 `latest` 镜像重新渲染并校验配置，提前发现上游配置格式变化。

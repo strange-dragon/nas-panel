@@ -14,6 +14,9 @@ from fastapi.staticfiles import StaticFiles
 from . import auth, config, profile
 from .collectors import music as music_collector
 from .snapshot import snapshot
+from .integrations import detector as service_detector
+from .integrations import registry as integration_registry
+from .integrations import store as service_store
 
 app = FastAPI(title="NAS Panel API", version="1.1.0", docs_url=None, redoc_url=None, openapi_url=None)
 
@@ -21,6 +24,7 @@ app = FastAPI(title="NAS Panel API", version="1.1.0", docs_url=None, redoc_url=N
 @app.on_event("startup")
 async def startup() -> None:
     auth.initialize_store()
+    service_store.initialize_store()
 
 
 @app.middleware("http")
@@ -255,6 +259,129 @@ async def put_birth(request: Request):
     except Exception:
         pass
     return JSONResponse({"ok": True, **saved})
+
+
+def _is_admin(user: dict) -> bool:
+    return user.get("role") == "admin"
+
+
+@app.get("/api/integrations")
+async def list_integrations(request: Request):
+    return JSONResponse({"integrations": integration_registry.list_manifests()})
+
+
+@app.post("/api/services/discover")
+async def discover_service(request: Request):
+    if not _is_admin(request.state.user):
+        return JSONResponse({"error": "admin_required"}, status_code=403)
+    try:
+        data = await request.json()
+    except Exception:
+        return JSONResponse({"error": "invalid_json"}, status_code=400)
+    if not isinstance(data, dict) or not isinstance(data.get("url"), str):
+        return JSONResponse({"error": "url_required"}, status_code=400)
+    try:
+        result = await service_detector.probe_service(data["url"], data.get("adapter_id"))
+    except ValueError as exc:
+        return JSONResponse({"error": "unsafe_or_invalid_service_url", "message": str(exc)}, status_code=400)
+    return JSONResponse(result)
+
+
+@app.get("/api/services")
+async def list_services(request: Request):
+    return JSONResponse({"services": service_store.list_services(request.state.user)})
+
+
+@app.post("/api/services")
+async def create_service(request: Request):
+    user = request.state.user
+    if not _is_admin(user):
+        return JSONResponse({"error": "admin_required"}, status_code=403)
+    try:
+        data = await request.json()
+    except Exception:
+        return JSONResponse({"error": "invalid_json"}, status_code=400)
+    if not isinstance(data, dict):
+        return JSONResponse({"error": "json_object_required"}, status_code=400)
+    adapter_id = str(data.get("adapter_id") or "generic-http")
+    if not integration_registry.get_manifest(adapter_id):
+        return JSONResponse({"error": "unknown_adapter"}, status_code=400)
+    try:
+        service = service_store.create_service(data, user["id"])
+    except ValueError as exc:
+        return JSONResponse({"error": "invalid_service", "message": str(exc)}, status_code=400)
+    return JSONResponse({"ok": True, "service": service}, status_code=201)
+
+
+@app.get("/api/services/{service_id}")
+async def get_service(service_id: str, request: Request):
+    service = service_store.get_service(service_id)
+    if not service or not service_store.can_access(service, request.state.user):
+        return JSONResponse({"error": "service_not_found"}, status_code=404)
+    return JSONResponse({"service": service})
+
+
+@app.patch("/api/services/{service_id}")
+async def patch_service(service_id: str, request: Request):
+    user = request.state.user
+    if not _is_admin(user):
+        return JSONResponse({"error": "admin_required"}, status_code=403)
+    try:
+        data = await request.json()
+    except Exception:
+        return JSONResponse({"error": "invalid_json"}, status_code=400)
+    if not isinstance(data, dict):
+        return JSONResponse({"error": "json_object_required"}, status_code=400)
+    if "adapter_id" in data and not integration_registry.get_manifest(str(data["adapter_id"])):
+        return JSONResponse({"error": "unknown_adapter"}, status_code=400)
+    try:
+        service = service_store.update_service(service_id, data, user["id"])
+    except ValueError as exc:
+        return JSONResponse({"error": "invalid_service", "message": str(exc)}, status_code=400)
+    if not service:
+        return JSONResponse({"error": "service_not_found"}, status_code=404)
+    return JSONResponse({"ok": True, "service": service})
+
+
+@app.delete("/api/services/{service_id}")
+async def remove_service(service_id: str, request: Request):
+    user = request.state.user
+    if not _is_admin(user):
+        return JSONResponse({"error": "admin_required"}, status_code=403)
+    if not service_store.delete_service(service_id, user["id"]):
+        return JSONResponse({"error": "service_not_found"}, status_code=404)
+    return JSONResponse({"ok": True})
+
+
+@app.post("/api/services/{service_id}/test")
+async def test_service(service_id: str, request: Request):
+    user = request.state.user
+    if not _is_admin(user):
+        return JSONResponse({"error": "admin_required"}, status_code=403)
+    service = service_store.get_service(service_id)
+    if not service:
+        return JSONResponse({"error": "service_not_found"}, status_code=404)
+    try:
+        result = await service_detector.probe_service(service["base_url"], service["adapter_id"])
+    except ValueError as exc:
+        return JSONResponse({"error": "unsafe_or_invalid_service_url", "message": str(exc)}, status_code=400)
+    service_store.record_health(service_id, result)
+    return JSONResponse({"ok": bool(result.get("reachable")), "result": result})
+
+
+@app.get("/api/services/{service_id}/overview")
+async def service_overview(service_id: str, request: Request):
+    service = service_store.get_service(service_id)
+    if not service or not service_store.can_access(service, request.state.user):
+        return JSONResponse({"error": "service_not_found"}, status_code=404)
+    manifest = integration_registry.get_manifest(service["adapter_id"])
+    return JSONResponse({
+        "service": service,
+        "integration": manifest,
+        "widgets": (manifest or {}).get("default_widgets", []),
+        "data_status": "manifest-only" if (manifest or {}).get("implementation") != "ready" else "health-only",
+    })
+
 
 
 @app.get("/api/media/jellyfin/{item_id}")

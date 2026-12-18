@@ -3,7 +3,7 @@ set -Eeuo pipefail
 umask 077
 
 SCRIPT_DIR="$(CDPATH= cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
-AUTHELIA_VERSION="${AUTHELIA_VERSION:-4.39.28}"
+AUTHELIA_IMAGE_TAG="${AUTHELIA_IMAGE_TAG:-latest}"
 AUTH_DOMAIN="${1:-auth.example.com}"
 PANEL_DOMAIN="${2:-panel.example.com}"
 
@@ -14,8 +14,8 @@ if ! is_domain "$AUTH_DOMAIN" || ! is_domain "$PANEL_DOMAIN" || [[ "$AUTH_DOMAIN
   echo "用法：$0 <Authelia 域名> <NAS Panel 域名>（两个不同的 FQDN）" >&2
   exit 2
 fi
-if [[ ! "$AUTHELIA_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-  echo "AUTHELIA_VERSION 必须是固定版本号，例如 4.39.28。" >&2
+if [[ ! "$AUTHELIA_IMAGE_TAG" =~ ^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$ ]]; then
+  echo "AUTHELIA_IMAGE_TAG 格式无效。" >&2
   exit 2
 fi
 command -v docker >/dev/null 2>&1 || { echo "需要 Docker CLI；这里只运行一次性 CLI 容器，不会启动服务。" >&2; exit 1; }
@@ -44,7 +44,7 @@ openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:3072 -out "$TMP_DIR/conf
 chmod 600 "$TMP_DIR/config/secrets/oidc_private_key.pem"
 
 echo "使用 Authelia CLI 生成 OIDC Client Secret（只运行工具容器，不启动服务）..."
-if ! HASH_OUTPUT="$(docker run --rm --pull=missing "authelia/authelia:$AUTHELIA_VERSION" authelia crypto hash generate pbkdf2 --variant sha512 --random --random.length 72 --random.charset rfc3986)"; then
+if ! HASH_OUTPUT="$(docker run --rm --pull=always "authelia/authelia:$AUTHELIA_IMAGE_TAG" authelia crypto hash generate pbkdf2 --variant sha512 --random --random.length 72 --random.charset rfc3986)"; then
   echo "Authelia CLI 生成 Client Secret 失败。" >&2
   exit 1
 fi

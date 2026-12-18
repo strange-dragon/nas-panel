@@ -1,0 +1,115 @@
+"""Built-in integration manifests; runtime adapters are enabled independently."""
+from __future__ import annotations
+
+from copy import deepcopy
+from typing import Any
+
+
+_MANIFESTS: tuple[dict[str, Any], ...] = (
+    {
+        "id": "generic-http",
+        "name": "通用 Web 服务",
+        "version": "1.0.0",
+        "category": "general",
+        "description": "任何可通过 HTTP(S) 访问的服务。提供连通性、健康状态和打开入口。",
+        "implementation": "ready",
+        "detection": ["http-title", "http-status", "favicon"],
+        "health_check": {"method": "GET", "path": "/", "expected_status": [200, 204, 301, 302, 401, 403]},
+        "capabilities": ["health", "open"],
+        "auth": {"modes": ["oidc", "trusted_proxy", "forward_auth", "local", "none"], "sso_guaranteed": False},
+        "default_widgets": ["status", "open-link"],
+        "default_access_policy": {"visibility": "admin", "allowed_groups": []},
+        "actions": [],
+    },
+    {
+        "id": "jellyfin",
+        "name": "Jellyfin",
+        "version": "1.0.0",
+        "category": "media",
+        "description": "Jellyfin 媒体服务器。当前可识别公开服务指纹；深度媒体数据后续复用现有采集器并迁移到实例凭据。",
+        "implementation": "manifest-only",
+        "detection": ["GET /System/Info/Public"],
+        "health_check": {"method": "GET", "path": "/System/Info/Public", "expected_status": [200]},
+        "capabilities": ["health", "open", "media-library"],
+        "auth": {"modes": ["oidc", "forward_auth", "local"], "sso_guaranteed": False},
+        "default_widgets": ["status", "media-grid", "continue-watching", "open-link"],
+        "default_access_policy": {"visibility": "members", "allowed_groups": []},
+        "actions": [],
+    },
+    {
+        "id": "qbittorrent",
+        "name": "qBittorrent",
+        "version": "1.0.0",
+        "category": "downloads",
+        "description": "qBittorrent WebUI。自动识别版本端点；管理数据适配器将在凭据按实例隔离后接入。",
+        "implementation": "manifest-only",
+        "detection": ["GET /api/v2/app/version"],
+        "health_check": {"method": "GET", "path": "/api/v2/app/version", "expected_status": [200, 401, 403]},
+        "capabilities": ["health", "open", "transfer-jobs"],
+        "auth": {"modes": ["local", "forward_auth"], "sso_guaranteed": False},
+        "default_widgets": ["status", "transfer-list", "open-link"],
+        "default_access_policy": {"visibility": "admin", "allowed_groups": []},
+        "actions": [],
+    },
+    {
+        "id": "opensubsonic",
+        "name": "OpenSubsonic",
+        "version": "1.0.0",
+        "category": "music",
+        "description": "OpenSubsonic / Navidrome 兼容服务。当前提供服务识别，音乐数据接入后续迁移为实例级凭据。",
+        "implementation": "manifest-only",
+        "detection": ["GET /rest/ping.view"],
+        "health_check": {"method": "GET", "path": "/rest/ping.view", "expected_status": [200]},
+        "capabilities": ["health", "open", "music-library"],
+        "auth": {"modes": ["local", "oidc"], "sso_guaranteed": False},
+        "default_widgets": ["status", "album-grid", "open-link"],
+        "default_access_policy": {"visibility": "members", "allowed_groups": []},
+        "actions": [],
+    },
+    {
+        "id": "docker",
+        "name": "Docker Engine",
+        "version": "1.0.0",
+        "category": "infrastructure",
+        "description": "Docker Engine 由服务端只读采集器访问，不提供面向浏览器的 Docker Socket 代理。",
+        "implementation": "manifest-only",
+        "detection": ["docker-engine-api"],
+        "health_check": {"method": "socket", "path": "/_ping", "expected_status": [200]},
+        "capabilities": ["health", "container-inventory"],
+        "auth": {"modes": ["local", "forward_auth"], "sso_guaranteed": False},
+        "default_widgets": ["container-list", "open-link"],
+        "default_access_policy": {"visibility": "admin", "allowed_groups": []},
+        "actions": [],
+    },
+    {
+        "id": "es-de",
+        "name": "ES-DE",
+        "version": "1.0.0",
+        "category": "games",
+        "description": "从管理员指定的本地 gamelist.xml 读取游戏库；不对外发起网络探测。",
+        "implementation": "manifest-only",
+        "detection": ["local-gamelist"],
+        "health_check": {"method": "filesystem", "path": "gamelist.xml"},
+        "capabilities": ["game-library"],
+        "auth": {"modes": ["local"], "sso_guaranteed": False},
+        "default_widgets": ["game-library"],
+        "default_access_policy": {"visibility": "members", "allowed_groups": []},
+        "actions": [],
+    },
+)
+
+
+def list_manifests() -> list[dict[str, Any]]:
+    """Return isolated copies so callers cannot mutate the process registry."""
+    return deepcopy(list(_MANIFESTS))
+
+
+def get_manifest(adapter_id: str) -> dict[str, Any] | None:
+    for item in _MANIFESTS:
+        if item["id"] == adapter_id:
+            return deepcopy(item)
+    return None
+
+
+def manifest_ids() -> set[str]:
+    return {item["id"] for item in _MANIFESTS}

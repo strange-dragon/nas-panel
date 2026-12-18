@@ -9,6 +9,8 @@ on:
     branches:
       - main
       - feat/service-integration-platform
+  schedule:
+    - cron: '17 5 * * 1'
 
 permissions:
   contents: read
@@ -54,13 +56,13 @@ jobs:
       - name: Check bootstrap shell syntax
         run: bash -n deploy/authelia/init.sh
       - name: Generate isolated config and cryptographic fixtures
-        run: AUTHELIA_VERSION=4.39.28 ./deploy/authelia/init.sh auth.example.com panel.example.com
-      - name: Validate Authelia v4.39.28 configuration
+        run: AUTHELIA_IMAGE_TAG=latest ./deploy/authelia/init.sh auth.example.com panel.example.com
+      - name: Validate Authelia latest configuration
         run: |
-          docker run --rm \
+          docker run --rm --pull=always \
             --env X_AUTHELIA_CONFIG_FILTERS=template \
             --volume "$PWD/deploy/authelia/config:/config:ro" \
-            authelia/authelia:4.39.28 \
+            authelia/authelia:latest \
             authelia config validate --config /config/configuration.yml
       - name: Validate Compose file
         run: docker compose -f deploy/authelia/compose.yml config --quiet

@@ -45,7 +45,7 @@ NAS Panel 从「静态卡片 + 手工配置入口」升级为「服务集成平�
 首次部署进入 Setup Wizard，完成一次基础设施配置：
 
 - NAS Panel 管理员与初始化安全设置。
-- Authelia 地址、OIDC Provider 核心配置、OIDC Client 配置文件管理方式；Authelia 使用静态配置文件管理 Client，本项目不假设存在 Provider 管理 API。首版部署配置固定 Authelia v4.39.28，使用文件用户后端、SQLite 和本地 Secret 文件。
+- Authelia 地址、OIDC Provider 核心配置、OIDC Client 配置文件管理方式；Authelia 使用静态配置文件管理 Client，本项目不假设存在 Provider 管理 API。首版部署配置默认跟随 Authelia Docker Hub 的 latest 标签（允许通过 AUTHELIA_IMAGE_TAG 临时覆盖），使用文件用户后端、SQLite 和本地 Secret 文件；CI 每周校验 latest 配置，部署更新仍需拉取并重建容器。
 - 基础域名、服务域名规则，例如 `{slug}.apps.example.net`。
 - 内网 DNS / 公网 DNS 与 HTTPS 证书验证方式。
 - Caddy 内部管理 API 地址；只允许 NAS Panel 后端所在的受信任容器网络访问。
