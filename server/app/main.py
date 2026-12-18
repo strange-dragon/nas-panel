@@ -451,7 +451,7 @@ async def service_overview(service_id: str, request: Request):
 
 @app.post("/api/services/{service_id}/provision/preview")
 async def preview_service_provisioning(service_id: str, request: Request):
-    """Return review-only Caddy / Authelia fragments; never writes external config."""
+    """Return review-only HAProxy / Authelia fragments; never writes external config."""
     user = request.state.user
     if not _is_admin(user):
         return JSONResponse({"error": "admin_required"}, status_code=403)

@@ -2,7 +2,7 @@
 
 > Vite + React 18 + TypeScript 前端 + FastAPI 后端。前端由 3668 行单文件按模块拆分而来，版式/CSS/逻辑逐字保留；后端由已验证的 BFF 移植，数据契约不变。
 >
-> **目标架构**：本项目正演进为自动化服务集成平台，支持服务识别、适配器驱动 UI、统一身份认证和多用户隔离。设计基线见 [SERVICE-INTEGRATION-PLATFORM.md](SERVICE-INTEGRATION-PLATFORM.md)。第一阶段 OIDC 身份底座已实现；默认身份提供商为 Authelia。
+> **目标架构**：本项目正演进为自动化服务集成平台，支持服务识别、适配器驱动 UI、统一身份认证和多用户隔离。设计基线见 [SERVICE-INTEGRATION-PLATFORM.md](SERVICE-INTEGRATION-PLATFORM.md)。第一阶段 OIDC 身份底座已实现；默认身份提供商为 Authelia，反向代理为 HAProxy。**当前复审结论、待修复问题、验收标准与逐项开发进度见 [STATUS.md](STATUS.md)。** 完整生产部署与真实多用户整链路仍待验收。
 
 ## 目录
 
@@ -48,7 +48,7 @@ npm install
 npm run dev               # http://localhost:5173
 ```
 
-生产环境只需后端：**前端构建产物 `web/dist` 由 FastAPI 同源托管**，访问 `http://<host>:8788/` 即可，无跨域问题。`npm run build` 会更新 dist。
+**前端构建产物 `web/dist` 由 FastAPI 同源托管**。本地可访问 `http://<host>:8788/` 检查启动状态；生产环境需要按 OIDC 配置使用 HTTPS 公开地址，经 HAProxy 访问。`npm run build` 会更新 dist。完整部署及验收仍见 `STATUS.md`。
 
 ## 数据通道
 
@@ -155,5 +155,5 @@ python -m unittest discover -s tests -v
 ## 部署提示
 
 - 2 核 2G 环境跑 FastAPI + 这些采集器内存占用很低，无需额外调优。
-- 若前端域名与 API 不同源，需配反向代理把 `/api` 和 `/api/ws` 转发到后端，WS 需代理支持 upgrade（HAProxy/Nginx 均可支持）。
+- 若前端域名与 API 不同源，需配反向代理把 `/api` 和 `/api/ws` 转发到后端，WS 需代理支持 upgrade（由 HAProxy 承担）。
 - 前端版式规范见 `CARD-SPEC.md`，项目进度见 `STATUS.md`。

@@ -5,6 +5,174 @@
 > 历史交付：`nas-panel-framework.html`（单文件 SPA，file:// 可跑，版式基线已迁入 web/）
 > 规范：`CARD-SPEC.md`　启动/接入说明：`README.md`
 
+## 2026-12-18 全项目复审与后续实施台账（当前，以本节为准）
+
+**审查基线：** `main@f19a95882401e0588880941ba6844f1ebd74a1c3`。以整个 Git 文件树为范围，核对现行 Python/TS 源码、测试、配置、Compose、部署脚本、CI、架构/历史文档；旧 HTML 和 BFF 原型仅作迁移/遗留检查，不再作为运行入口。本轮只做复审、文档与已获批准的旧代理残留清理，不实现下面的新功能，不改变任何服务选型。
+
+### 1. 方案结论及边界
+
+- **保留已经确认的技术栈**：HAProxy（统一 HTTPS/反向代理）、Authelia（OIDC/ForwardAuth）、FastAPI、React + TypeScript、SQLite。单机 Intel N150 优先轻量、少常驻进程、低磁盘/CPU 唤醒，不为了拆分而微服务化；无需把家用 NAS 设计成分布式平台。
+- **一个数据/权限入口**：Service Registry 是已关联服务的唯一真源，Collector/Adapter 从实例配置、授权与凭据服务读取；首页、各业务页、搜索、服务中心、图片和 WS/SSE 不可各自绕行。系统指标与个人指标分开采集、缓存和授权。
+- **统一认证不等于万能 SSO**：应用真正支持 OIDC 或可信身份头时才能免二次登录；ForwardAuth 仅保护入口。Panel 的每用户凭据隔离也不能替上游创造多账号、片库隔离或独立播放状态。对能力不足的服务保留原生登录或显式共享，由用户确认，禁止宣称已经实现免登录。
+- **部署分步**：先解决权限、密钥、真实数据和端到端验证，再做自动代理写入。HAProxy 与 Authelia 保留静态人工部署作为可用降级。代理或认证故障宁可拒绝，也不自动放行。
+- **选型确认门槛**：已有技术栈内的修复可依台账逐项做；新增独立服务、第三方组件/镜像/关键库选型或更换技术栈，先提交候选方案、资源开销/性能、运维与安全代价，等用户明确同意后才实施。不默认加数据库/缓存/队列/其他代理/额外监控服务；未经确认的方案只能列“待确认”。现有服务的适配器不意味着部署新服务。
+- **交付状态**：当前属于可运行的工程基础 + 部分只读 Adapter + 配置预览原型。尚未证明真实 Authelia/HAProxy 多用户整链路，也未提供完整 NAS Panel + HAProxy 可部署镜像/Compose。不得把静态配置预览、原型 UI 或单元测试通过标为生产可用。
+
+### 2. 复审验证基线
+
+| 项目 | 本次结果 |
+|---|---|
+| Git 文件树/源码核对 | 71 个受版本控制文件；读取全部文本，重点审查 68 个源码、配置、测试、文档文件，另核对锁文件及 2 个历史 HTML 是否有旧代理内容 |
+| Python 编译 + unittest | 本地源码副本 `python -m compileall -q app tests`、`python -m unittest discover -s tests -v`：45/45 通过；使用环境预装依赖，非 requirements 锁定版本（如 FastAPI 0.141.1 与锁定 0.115.6 不同、PyJWT 2.13.0 与锁定 2.15.1 不同），不能替代干净安装验证 |
+| 补充复现 | 临时 SQLite、TestClient、模拟上游；确认 R01、R02、R03、R04、R12 的具体问题。没有访问真实 NAS 或真实服务账号，没有改动生产数据 |
+| Shell | 两个 Authelia 初始化/Client 脚本 `bash -n` 通过（仅语法） |
+| 前端 | npm 离线缓存缺失（yallist 等），未能本地重建或执行 tsc；现有 CI 的历史 Vite build 成功不等同于本轮重新验证 |
+| 入口/部署 | 本地无 Docker/HAProxy 二进制，未执行 Compose、haproxy -c、Lua 加载、真实 OIDC/MFA/ForwardAuth；需在具备条件的本地/测试 NAS 上验证，避免消耗 Action 反复试错 |
+| 官方资料 | [Authelia HAProxy 集成](https://www.authelia.com/integration/proxies/haproxy/)、[访问控制](https://www.authelia.com/configuration/security/access-control/)、[Session Cookie domain](https://www.authelia.com/configuration/session/introduction/)、[Docker daemon 安全](https://docs.docker.com/engine/security/) |
+
+### 3. 优先级及实施清单（逐个功能验收）
+
+状态约定：`[ ] 待实施` / `[ ] 进行中` / `[ ] 待确认` / `[ ] 待环境验收` / `[x] 已完成`。每项保留固定 ID。**P0 上线阻断，P1 核心可用性/性能，P2 功能补全与维护。** “已复现”表示隔离环境实际观察到；“代码确认”表示源码直接显示缺陷；“风险待验证”不表示已证实真实环境被利用。所有未完成事项均未修复。
+
+#### P0 · 安全、认证、数据隔离（先解决，不开放公网）
+
+- [ ] **R01｜统一首页、服务中心和媒体权限（已复现）**  
+  证据：`server/app/snapshot.py:64-119` 直接使用全局 Docker/Jellyfin/qBittorrent/音乐/游戏采集器，不经过 Service ACL；`main.py:134-192,502-545` 仅检查登录，不校验具体实例权限，旧封面代理使用管理员环境变量 Key。模拟 member 对 admin 服务 API 获 404，但 /api/panel 仍返回模拟私有媒体与 Docker 信息。前端 `layout.tsx:124-151`、`widgets.tsx:592` 仍用静态服务入口。  
+  改动：全部实例数据与封面从当前用户可见服务派生，去掉旧全局凭据回退；系统/主机状态单独定义管理员及公开字段；静态入口禁止绕过。迁移时不得静默把旧账号共享给成员。  
+  验收：匿名、管理员、普通成员、不同用户组在 HTTP/WS/SSE/图片/搜索/首页均符合相同 ACL；未授权实例的数据、内部 URL、标识和封面不可见；A/B 两用户片库/播放记录用不同账号。
+
+- [ ] **R02｜实时会话、撤销、组权限与 OIDC 完整性（已复现）**  
+  证据：`main.py:140-192` WS/SSE 只在连接建立时认证，持续循环使用旧 user；测试中撤销数据库 token 后 WS 仍发送第二条消息。`auth.py:146-209` 会话保存登录时 role/groups，身份组变更至会话过期前不会更新；`auth.py:225-232` state 消费 SELECT/DELETE 未做原子取用；`373-380` 合并 UserInfo 覆盖了注释声称要保护的标准声明。  
+  改动：长连接定期校验会话及权限版本并立即断开失效连接；定义并实现角色撤销传播上限，原子消费 state，仅合并允许的用户资料声明；限制登录流量、无效 session 清理、回调失败保留合理的原会话行为。会话过期与 Authelia 退出的区别必须明确。  
+  验收：过期/注销/禁用用户/改组后在设定上限内停止推送、阻止管理请求；state 重放/并发回调、nonce、issuer、aud、azp、JWKS 轮换、UserInfo 组字段及真实登录/MFA 回归。
+
+- [ ] **R03｜凭据绑定上游与服务缓存失效（已复现）**  
+  证据：`integrations/store.py:230-272` 更改 base_url 或 adapter_id 仍保留凭据；`main.py:372-401` PATCH/DELETE 不调用清缓存；`runtime.py:18-40,213-240` 仅 service_id + user_id 缓存。隔离测试确认改目标后旧凭据还可读取，已有数据缓存仍返回旧结果。  
+  改动：上游来源/适配器变更需确认且清除/重新绑定旧凭据；权限、settings、账号模式、删除和凭据变化同步失效缓存，避免并发旧采集回写；模式变更破坏性明确提示。  
+  验收：服务改址/换 Adapter 后不得把旧 token 发送给新目标；单独改名不误删；修改 ACL、删除和换账号后在途数据不复活，审计不记明文。
+
+- [ ] **R04｜代理 ACL 默认拒绝及会话域（代码确认 + 部分已复现）**  
+  证据：`deploy/authelia/configuration.example.yml:22-37` 默认 two_factor，未命中组规则时仍要求 MFA 而非拒绝；Cookie domain 指向 auth.example.com，无法覆盖同级业务域的 ForwardAuth。`provisioning.py:77-98` admin 组硬编码 nas-admins，测试使用 custom-admin 时生成仍为 nas-admins；members 无映射只警告仍生成路由；Panel admin 一律可访问，与代理组未必一致。  
+  改动：默认拒绝；对每个路由明确允许组及未匹配拒绝，按配置映射管理员、成员、指定组；不认识/不支持的 auth mode 禁止应用；保留独立的原生 OIDC 与 ForwardAuth 规则，原生 OIDC 的组授权由应用落实。确认真实域名后配置可保护必要子域的 Session 范围，不扩大到不可信站点。  
+  验收：真实 Authelia 策略检查和双用户访问矩阵通过，未授权、未知域、认证服务异常均拒绝；不能绕过 HAProxy 直连敏感后端。
+
+- [ ] **R05｜统一上游 HTTP 安全边界（代码确认）**  
+  证据：`detector.py:24-86,107-138` 仅探测前做 DNS 检查，实际请求重新解析；`store.py:111-116` 持久化只做字符串/字面 IP 校验；`runtime.py:43-210` 运行时直接使用 base_url，未统一 DNS/IP 检查；多数 API 请求无总字节/总时长上限。管理员注册可信服务的约束不能替代网络防护。  
+  改动：同一验证过的连接策略覆盖发现、健康、采集、图片；限制可访问的 NAS 网段/目标（需配置，兼容 LAN IPv4/IPv6、Docker DNS）、解析与实际连接一致、关闭不可信重定向和环境代理、限定请求频率/并发/响应长度；凭据跨不可信网络禁止明文或明确受信环境。  
+  验收：模拟 DNS 变化、IPv4 映射 IPv6、元数据/回环/链路本地、超大/慢响应、重定向，均受限；允许的 LAN/Docker 服务正常。
+
+- [ ] **R06｜静态托管与图片代理边界（风险待验证）**  
+  证据：`main.py:554-564` 通配 SPA 路由拼接路径后直接 FileResponse，未显式验证 resolve 后位于 dist；`502-545` 旧上游图片无流式大小限制、仅 image/* MIME 判断。框架路径归一化不应作为唯一保证。  
+  改动：只提供 dist 内允许文件，拒绝路径/符号链接逸出；替换旧媒体代理为 R01 的 ACL 代理，白名单安全格式、限长/限时、错误处理。  
+  验收：临时目录边界测试；不返回 dist 之外文件、敏感配置、非图片或超大响应；未知 API 返回正确 JSON 404 而非 SPA。
+
+- [ ] **R07｜同一浏览器切换账号，取消旧异步任务（代码确认/待前端复现）**  
+  证据：`web/src/store.ts:118-178` stop 清 interval/Map 但未取消在途 fetch，旧轮询可能在新账号启动后 push；`layout.tsx:163-193` 未清理 600ms 保存定时器/在途请求，注销或切账号时可能用新会话上传 A 的布局；`services.tsx:29-36` 不统一派发 401 过期事件。  
+  改动：以 user/session generation 绑定 store 与所有异步任务，AbortController 取消旧请求，注销先停止/清理；布局保存只允许相同会话并处理冲突；所有 API 统一 401/403 与错误状态。  
+  验收：延迟响应下 A 退出 B 登录、页面卸载、双 Tab 布局修改，新账号不收到旧账号数据/写入，失效会话不继续显示旧数据。
+
+- [ ] **R08｜Docker 权限隔离（待确认具体部署方式）**  
+  证据：`config.py:66-67` 默认原生 Docker socket；`collectors/docker.py:12-19` 直接访问 daemon。当前代码只 GET 不等于进程只读权限，socket 即便 bind mount :ro 也不限制 Docker API 动作。  
+  改动建议：默认禁用 Docker 采集直到明确配置；设计最小权限的受限只读访问方式，比较已有宿主机只读采集方式与独立限制组件（如需新组件必须用户确认）。不把 Docker/HAProxy 管理 socket 暴露给 Web 或任意请求。  
+  验收：不授予 Panel 任意 Docker 控制能力、只暴露必需指标；权限被拒时面板明确提示而非伪造空列表；未授权成员看不到容器清单。
+
+#### P1 · 核心部署、性能、数据真实性和工程可靠性
+
+- [ ] **R09｜HAProxy + Authelia + Panel 可部署最小闭环**  
+  证据：文件树仅有 `deploy/authelia/compose.yml`，无 Panel Dockerfile、HAProxy 构建/Compose；`provisioning.py:60-64,124-141` 为片段，未生成完整 frontend/defaults/TLS/超时；无端口时上游 server 行缺省明确端口；缺完整 ForwardAuth Set-Cookie 处理与身份头安全验证；后端地址来自 Docker IP 时重建会变。  
+  改动：基于已确认 HAProxy/Authelia/Panel 提供适合 Dockge 的完整 Compose、持久化路径、健康/readiness、最小权限与启动顺序，按官方集成落实 HAProxy Lua 与依赖、TLS 校验/SNI、默认拒绝、转发头和 Cookie；只让实际支持的应用使用相应认证模式。具体 HAProxy 镜像、Lua 依赖来源及版本、证书签发/更新方式、网络/域名方案先确认，不能自行引入新服务。  
+  验收：干净环境可构建运行，`docker compose config`、`haproxy -c`、Authelia config validate、实际浏览器登录/MFA、WebSocket、内外 IPv4/IPv6、证书错误与容器重启均测试；不要求真实业务凭据才能启动基础环境。不把示例配置默认暴露公网。
+
+- [ ] **R10｜共享低频采样 + 用户数据独立缓存（N150 性能关键）**  
+  证据：`main.py:146,175` 每个 SSE/WS 客户端每轮 force=True；`snapshot.py:64-79,122-133` 串行采集全部服务并绕过缓存，多个浏览器放大 Docker stats、磁盘和 API 请求；`system.py:21-83,146-165` 全局历史/前次计数无同步，多个线程的采样节奏相互破坏。  
+  改动：单进程共享主机采样器（不新增服务），快指标按 3s 基线，磁盘/容器/天气/紫微等按成本分别 TTL、有并发上限和 single-flight；用户媒体/下载按 instance+user+权限版本隔离；闲置时降频，使用 bounded cache，超时/失败只影响单数据源。  
+  验收：1、2、5 客户端不会让共享源请求量线性增长；图表时间点一致、慢服务不阻塞主机指标；N150 实测空闲/播放/游戏期间 CPU、内存、线程、请求量和 HDD standby 影响，定量门槛依据基线与用户确认，不虚报性能数字。
+
+- [ ] **R11｜生产数据与演示数据严格分离**  
+  证据：`snapshot.py:79-117` 未配置/故障/空列表时回退 `content.json` 示例（媒体、天气、游戏、音乐、紫微、告警/活动/服务）；`web/src/config.ts` 静态服务及 mock，生产可能被误认为真实。  
+  改动：demo 仅显式开发模式；生产区分未配置、未授权、真实空、不可达、陈旧，返回 source/last_success/diagnostic；不展示假在播/假影片/假告警，不泄漏内部 URL。历史数据可按时限展示且明确过期。  
+  验收：断开服务、无记录、401/403、未配置均正确显示；无假数据和无故唤醒 HDD 的兜底图片请求。
+
+- [ ] **R12｜修复现有 Collector 的确定性缺陷与系统适配（部分已复现）**  
+  证据：`collectors/music.py:23-31` 使用未定义的 config.MUSIC_AUTH（本地调用抛 AttributeError），`main.py:533` 封面同样受影响；旧 API key 模式带 username 与新 runtime 模式不同；`collectors/transfers.py:10-57` 全局 SID；`collectors/updates.py:29-38` 仅 apt，不适合 CachyOS/Arch；`collectors/system.py:60-132` 叠加所有非 lo 网卡，按挂载点计容量，Docker bridge/Btrfs 子卷有重复统计风险，容器视角也未必是宿主机。  
+  改动：R01 后保留单一实例采集实现，修正 OpenSubsonic 参数与错误处理；支持已用 OS 的只读更新检测（不自动更新软件包）；可配置主网卡、数据盘与温度传感器；以设备/文件系统去重并区分 GiB/GB、TB 的口径。  
+  验收：CachyOS + KDE、Debian 环境（适用时）分别检验；N150、NVMe + HDD、容器桥接网络的真实指标对照系统工具；不自动刷新包索引、不执行升级、不默认扫描休眠数据盘。
+
+- [ ] **R13｜发现/健康检查按 Adapter 契约而不是猜测**  
+  证据：`detector.py:114-169` 任意 /api/v2/app/version 200/401/403 被认定为 qBittorrent（普通认证网关可误判）；任何低于 500 的响应含 404 被记 reachable；adapter_hint 只警告；`main.py:404-422` ES-DE 也走 HTTP 探测而非本地库；Docker 空容器列表被当 unknown；`collectors/docker.py:85-115` 以临时 IPv4 容器 IP 为主。  
+  改动：按 Manifest 的检测证据/预期状态定义 reachable 与 authenticated/healthy；可信且高置信才自动推荐，否则人工选；专用 ES-DE filesystem、Docker ping 健康检测；发现优先同网络稳定 DNS/别名并保留手工 IP 和 IPv6，不进行全网扫描。  
+  验收：通用 401/403/404、反向代理登录页、错误服务、空库、Docker 空列表/重建和真实各 Adapter fixtures。
+
+- [ ] **R14｜账号模型与 Adapter/Manifest 契约收敛**  
+  证据：`registry.py` 声明 Jellyfin media-grid/continue-watching，`runtime.py:43-97` 只返回基本信息/片库数量；`main.py:438-449` ready Adapter overview 仍标 health-only；前端 `services.tsx:53-112,458-462` 部分组件硬编码、统一列出所有 auth mode；qBit 每用户 SID != 上游多用户隔离。  
+  改动：Manifest 版本化、声明 settings/凭据字段/可用认证/支持的数据与 Widget schema；服务端校验、前端只展示有效能力；配置账号表单使用密码/Token 专用字段，不让普通用户填写任意 JSON；明确 per-user 保存、shared 账号和真实上游权限能力的差别。  
+  验收：每个声明的 capability 都有实现及契约测试或标未实现；无效组合前后端拒绝；空数据与无能力不混淆。
+
+- [ ] **R15｜SQLite、密钥、用户文件和备份恢复**  
+  证据：`store.py:14-18,20-65` 每次连接同步且无显式关闭 context manager、未启用 FK、迁移分散；`auth.py:111-143`/store 使用同一 SQLite；`main.py:204-213`/profile.py 固定 tmp 文件并发写可能冲突；`profile.py:8-14` 数据目录独立硬编码；无密钥轮换/版本化迁移/备份恢复测试。  
+  改动：沿用 SQLite，统一连接、事务、并发策略、schema 版本与迁移、数据根目录；安全备份 DB、用户布局/资料、配置、密钥；独立 session/credential key，轮换与恢复流程，凭据不可静默丢失；用户数据及过期 sessions/audit 有容量治理。  
+  验收：旧版升级保留用户隔离；并发保存、外键/回滚测试；备份恢复后登录和服务凭据正常；错误密钥可诊断并禁止自动覆写。
+
+- [ ] **R16｜前端实时连接与布局可靠性**  
+  证据：`web/src/store.ts:93-147` WS 断开仅切 poll，无自动重连；retry 的间隔在 setInterval 建立时固定，慢请求可重叠，后台 tab WS 继续采集；`layout.tsx:163-193` 远程布局错误静默，空 groups 不加载，保存无版本控制。  
+  改动：有上限的退避及自动恢复 WS，轮询单飞，后台降频，明确连接/更新时间；统一布局 schema/版本、完整空布局、保存状态及多终端冲突策略；保留现有九规格/编辑/键盘/遥控的卡片约束。  
+  验收：断网重连/代理重启/后台恢复/慢响应/空布局/两端修改，面板不重复请求、不回弹、不丢配置。
+
+- [ ] **R17｜类型、模块拆分、错误与接口规范**  
+  证据：`main.py` 约 560 行手工 request.json/散落权限判断，Settings 校验较宽；`web/src/services.tsx` 约 46KB、`widgets.tsx` 约 55KB，any/error 分支多；`tsconfig.json` strict=false、noImplicitAny=false；`web/package.json` build 只 vite build。  
+  改动：维持 FastAPI/React，不整体重写；按 auth/services/provisioning/media/collector router 与领域模块拆分，使用已有 Pydantic 定义请求、响应和长度/枚举/嵌套上限，统一 4xx/5xx、超时与日志脱敏；逐步严格 TS、可维护组件与 API client。  
+  验收：异常 JSON、非预期上游 payload、超限、并发、状态码与 types 回归；新增接口契约和 typecheck，现有视觉不退化。
+
+- [ ] **R18｜本地优先测试 + CI 成本治理**  
+  证据：已有 45 单测主要为 store/helper/配置字符串，无真实代理配置校验、API 权限矩阵、WS/SSE 撤销或前端端到端测试；`.github/workflows/phase1-auth.yml:3-13,19-68` 仍含已删除功能分支触发约束，每次 push 和周计划跑多个 job；旧分支删除 workflow 已无当前用途。  
+  改动：先建立本地统一验收命令（编译、单测、前端 typecheck/build、配置校验和关键 API/WS 测试），锁定依赖版本按实际安装验证；必要集成测试可配置运行，文档提交避免非必要 job，保留 latest 上游兼容检查与真实版本记录；是否修改 CI 调度按用户额度偏好在实施时确认。  
+  验收：每次功能先本地通过，集中提交；单测、前端、HAProxy Lua/config、Authelia 配置分别有明确验证；测试不依赖真实服务密钥，记录未运行项，不用 Action 试错。浏览器回归重视 Firefox、390px/1440px/2560px 与键盘交互。
+
+#### P2 · 业务功能与后续自动化（依赖 P0/P1）
+
+- [ ] **R19｜首页与影视/下载/游戏/音乐卡片全部使用真实实例**（依赖 R01、R11、R14）  
+  完成 Jellyfin 的继续观看、最近入库、当前用户片库/图片；qBittorrent 的授权范围内传输列表；ES-DE 最近玩/游戏库/每日推荐（明确规则，稳定游戏 ID，XML 建索引，图片不要每次遍历整个库）；音乐现有实例的会话/专辑，沿用既有卡片框架。  
+  验收：多实例选择、空/错/无授权状态完善，媒体/游戏 ID 不冲突、切账号不串数据。
+
+- [ ] **R20｜实际自有 NAS 服务适配**（待确认具体服务/接口）  
+  Aria2 与用户自己的 webMusic/YesPlayMusic 业务接口目前未见实现；不要假定它们有 OIDC 或兼容 OpenSubsonic。先核对用户已在运行的版本、接口、授权能力及是否需要双向操作；再分别实现只读摘要、链接及可选控制，暂不安装任何新服务，不默认引入其他音乐服务器。  
+  验收：针对用户真实版本的 mock/本地验证，以及登录/播放/下载数据权限；需真正部署/新增依赖前另行确认。
+
+- [ ] **R21｜代理配置事务化应用**（待确认管理通道，依赖 R04/R05/R08/R09）  
+  现有 preview 明确 applied=false。先完善确定性多实例配置渲染、域名冲突检查、OIDC callback 与 secret/hash 生命周期（已有 create-oidc-client.sh 只做人工准备），再设计管理员确认 diff、临时文件、合并校验、原子替换、受控 reload、健康自检和自动回滚。禁止让公开 Panel 任意执行命令/写宿主机配置；如需新增独立 helper/管理服务先确认。  
+  验收：无效配置、域名冲突、并发变更、reload 失败、重启均保留最后已知可用配置，密钥不出日志/UI。
+
+- [ ] **R22｜审计、诊断、轻量运行维护**  
+  证据：`store.py:123-126` 已记录基础 CRUD 审计但未有查询 API/清理；健康记录只有手动 test 更新；`main.py:548-551` health 永远 ok，不表示 readiness。  
+  改动：管理员可查看脱敏审计、每服务最后成功和故障原因，健康/就绪分开，磁盘日志限额、备份/恢复文档；先用现有应用能力，无需额外监控堆栈。  
+  验收：服务下线/认证错误/数据库不可用可辨识，日志无秘密，不增加持续高频探测。
+
+- [ ] **R23｜交互、布局与文档整理**  
+  保留原视觉和 9 规格；服务中心改成清晰的实例/认证/可见性/数据能力界面，修复后台任务、移动/Firefox 操作、输入校验/确认；清理历史 BFF/HTML 与旧架构文档的入口或移入 archive（先确认需保留的设计历史），解决原台账已知的触屏自动滚动/重命名/list 框架任务。  
+  验收：桌面/移动/手柄关键流程回归；README 仅引导现行部署，历史原型不可作为生产启动路径。
+
+- [x] **R00｜已获批准的旧反向代理残留清理**（本轮唯一代码/文件清理）  
+  文件树发现遗留部署示例及 `server/app/main.py:454` 过时 docstring；本次删除旧模板并校正注释，运行架构仍为 HAProxy。此项不代表完成 R09。
+
+### 4. 执行顺序和更新规则
+
+1. 推荐下一项 **R01**：先建立授权一致性回归并完成旧数据路径切换；随后 R02/R03/R07。R04/R05/R06/R08 并入上线前安全门槛，未完成前禁止宣称可公网生产使用。
+2. P0 后推进 R09、R10、R11、R12、R13/R14，保障“能部署、低开销、显示真实数据”，再做持久层/接口/前端测试及功能页。
+3. R18 的测试从第一项起同步补齐，不等到所有功能做完。R21 代理自动化置于真实静态部署安全验收之后。
+4. **每实现一个功能必须同时更新 STATUS.md 本节对应 ID**（不另建分支）；开始标进行中，完成时填写修改文件、验收命令/实际结果、未测项、日期、必要的依赖/选型确认、关联提交或回归编号。实现但未真实环境验证，标“待环境验收”，不得提前勾选。新增发现分配新 ID，不覆盖旧证据；复审原任务后必要时拆成 Rxx.a 等子项。
+5. 使用同一提交纳入功能代码、测试与本台账；多个独立且已本地验证的小任务可集中提交，减少 CI 消耗；不得通过多次试错 push 代替本地验证。只在 main 开发，不擅自创建分支。
+6. **完成条件**：代码实现 + 安全/功能回归 + 文档 + 验收实际证据。需用户选型、真实服务地址、账号或环境才能继续时，列阻塞项并向用户确认，不扩大范围。
+7. 下方原有阶段 checklist 和日期日志是历史记录；与本复审不一致时以本节为准（例如“OIDC/采集/代理示例已完成”仅代表原阶段代码存在，并非整体安全或生产部署已验收）。
+
+### 5. 实施日志（每个功能完成后追加）
+
+| 日期 | ID | 变更、测试及状态 |
+|---|---|---|
+| 2026-12-18 | REVIEW / R00 | 全量文件树复审，45 项后端单测、Python 编译和 shell 语法通过；隔离补充复现 R01/R02/R03/R04/R12；删除已确认不使用的旧代理示例并更新注释；前端缺离线依赖、真实 HAProxy/Authelia 与 NAS 未验收。其余事项待后续逐个实施。 |
+
+
+---
+
 ## 自动化服务集成平台 — 第一批基础层已实现（2026-12-18）
 - [x] 明确目标：页面关联已有服务后自动识别、测试、匹配 Adapter、生成默认 UI 和认证配置
 - [x] 明确认证边界：OIDC/SAML/LDAP、可信代理、Forward Auth、应用原生登录分别标记；不承诺所有服务都能免二次登录
