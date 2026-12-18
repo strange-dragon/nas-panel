@@ -57,7 +57,25 @@ users:
 
 默认只有 `nas-admins` 组用户映射为 NAS Panel 管理员；其他已认证用户是普通成员。组名大小写必须与 `OIDC_ADMIN_GROUPS` 精确一致。Client 的 `authorization_policy: two_factor` 要求第二因子；TOTP 默认启用，界面显示名称为 NAS Panel。
 
-## 3. Caddy 与网络
+## 3. 为已识别服务生成 OIDC Client
+
+服务中心的「生成预览」会给出带占位符的 OIDC Client YAML。等目标应用的回调地址确定后，可在没有 Authelia 服务运行的情况下，用一次性 CLI 容器生成正式 Secret Hash：
+
+```bash
+bash ./create-oidc-client.sh <service-slug> <client-name> <https-redirect-uri>
+```
+
+示例：
+
+```bash
+bash ./create-oidc-client.sh jellyfin "Jellyfin" "https://media.example.com/sso/OID/redirect"
+```
+
+脚本默认使用 `authelia/authelia:latest`，只运行 `authelia crypto hash generate`，不会启动或要求连接 Authelia。它会在 `config/clients/` 生成 YAML 片段，并将原始 Client Secret 单独保存为权限 0600 的文件。将 YAML 列表项人工合并到 `configuration.yml` 的 `identity_providers.oidc.clients`，再把原始 Secret 配置到目标应用。脚本拒绝覆盖同名文件；不要提交 `config/clients/`。
+
+此步骤仍需管理员确认应用回调地址、应用侧 OIDC 设置和授权策略。Authelia 不提供本项目可依赖的动态 Client 管理 API，因此脚本不会自动修改配置或重启服务。
+
+## 4. Caddy 与网络
 
 Compose 会创建 Docker 网络 `nas-panel-proxy`。Docker Caddy 和 NAS Panel 容器必须都加入此网络。示例 Caddyfile 假设服务名为 `authelia` 和 `nas-panel`：
 
@@ -90,7 +108,7 @@ NAS Panel 容器也要加入同一个外部网络。反向代理上游地址分�
 
 **不要在 `panel.example.com` 前面再套 Caddy `forward_auth`。** NAS Panel 自己完成 OIDC 授权，外层再加认证会造成双重登录并可能拦截 OIDC 回调。Caddy 要保留原始 Host 与 HTTPS scheme，令 Authelia Discovery 发布正确的 issuer。
 
-## 4. 启动与校验
+## 5. 启动与校验
 
 确认 Panel 的 `server/.env` 已合并环境变量，用户文件至少有一个 `nas-admins` 管理员，然后：
 
@@ -102,7 +120,7 @@ docker compose -f compose.yml exec authelia authelia config validate --config /c
 
 Compose 使用 Authelia 内置 healthcheck，不覆盖它。文件通知会写入 `config/notification.txt`，不会发送电子邮件；由于尚未配置 SMTP，密码修改和自助重置在模板中关闭。需要邮件时再配置 SMTP 并启用相关流程。
 
-## 5. 备份与维护
+## 6. 备份与维护
 
 一起备份整个 `deploy/authelia/config/`、NAS Panel 的 `server/.env` 和 `server/data/auth.sqlite3`。不要丢失 Authelia storage encryption key 与 Panel `SESSION_SECRET`。
 
