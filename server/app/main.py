@@ -438,6 +438,35 @@ async def service_overview(service_id: str, request: Request):
     })
 
 
+@app.get("/api/services/{service_id}/media/{media_id}")
+async def service_media(service_id: str, media_id: str, request: Request):
+    """Serve service-owned artwork only after checking the caller's service ACL."""
+    service = service_store.get_service(service_id)
+    if not service or not service_store.can_access(service, request.state.user):
+        return JSONResponse({"error": "service_not_found"}, status_code=404)
+    if service.get("adapter_id") != "es-de":
+        return JSONResponse({"error": "media_not_found"}, status_code=404)
+    from .integrations import esde as esde_integration
+    try:
+        image_path = await asyncio.to_thread(
+            esde_integration.find_game_image, media_id, service.get("settings") or {}
+        )
+    except ValueError:
+        return JSONResponse({"error": "media_not_found"}, status_code=404)
+    if not image_path:
+        return Response(status_code=404)
+    media_type = {
+        ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".png": "image/png",
+        ".webp": "image/webp", ".gif": "image/gif",
+    }.get(image_path.suffix.lower())
+    if not media_type:
+        return Response(status_code=404)
+    return FileResponse(
+        str(image_path), media_type=media_type,
+        headers={"cache-control": "private, max-age=300", "x-content-type-options": "nosniff"},
+    )
+
+
 @app.get("/api/media/jellyfin/{item_id}")
 async def jellyfin_image(item_id: str, height: int = 600):
     """Proxy Jellyfin artwork without returning its API key to the browser."""
