@@ -40,6 +40,13 @@
 - [x] DOM 序 = 视觉序，拖拽落点自洽；幂等验证通过，拖后不回弹
 - [x] 三档（390/1440/2560）× 四视图零溢出；构造 3+4+1+2+1 空洞场景实测回填正确
 
+### 推送 GitHub（私有）— 已完成（2026-12-18 11:xx）
+- [x] 新增 `.gitignore`：排除 `web/node_modules`、`server/.venv`、`web/dist`、`server/.env`、`__pycache__`、`work/.cache`、`.workbuddy`
+- [x] `git init` + 首提交 `7b2b590`（46 文件）；敏感配置只留 `.env.example` 模板
+- [x] `gh repo create nas-panel --private --source=. --push` → https://github.com/strange-dragon/nas-panel
+- [x] 核验：visibility=PRIVATE、local/remote HEAD 一致 `7b2b590`、远程 52 文件无真实 `.env`/依赖/`dist`/`.workbuddy`
+- 备注：clone 后按 README 跑 `npm install && npm run build` 生成 `web/dist`，后端 `pip install -r requirements.txt` 后 `uvicorn` 启动
+
 ### 紫微今日宜忌口语化映射 — 已完成（2026-11-18 15:xx）
 - [x] 定位问题：`daily()` 宜忌只有古文 `text`（判据库 `song:null`），前端第 363 行直接贴原文
 - [x] 新增固定查表 `work/criteria/_sihua_modern.json`：四化本义→现代口语 `brief`+`modern`，原文 `text` 留作依据；属查表释义，非新断语、非预测
