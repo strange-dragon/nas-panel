@@ -394,5 +394,5 @@
 - R17.a / R18：TypeScript 当前配置下 70 条诊断清零，不放宽 tsconfig，不添加类型忽略；沿用既有 React/TypeScript 及运行时依赖。补齐卡片编辑栏四个布局函数导入，修正焦点 DOM 元素、配置、可选组件属性、交互回调及订阅清理类型；保留卡片的链接、按钮与编辑态不跳转行为。
 - 新增 `npm run typecheck`，`npm run build` 必须先通过类型检查；既有 frontend CI job 运行全部前端测试（不修改触发条件或增加 job）。
 - 本地 Node v24.24.0：typecheck、Vite 6.4.6 生产构建、5/5 前端测试通过（新增编辑栏渲染与 Tile 交互语义回归）。Python 3.12：compileall、90/90 后端 unittest 通过（FastAPI 0.141.1 / httpx 0.28.1 / PyJWT 2.13.0 / psutil 7.2.2，非全部锁定版本；测试中有 TLS 连接重置日志但无失败）。
-- 既有 strict=false/noImplicitAny=false 保持不变，本次并非全项目严格模式迁移。真实 Firefox、移动端、遥控器/手柄及 NAS/代理环境仍待验收。GitHub Actions 待本次提交结果。
+- 既有 strict=false/noImplicitAny=false 保持不变，本次并非全项目严格模式迁移。真实 Firefox、移动端、遥控器/手柄及 NAS/代理环境仍待验收。GitHub Actions：[运行 50298353446](https://github.com/strange-dragon/nas-panel/actions/runs/50298353446)（提交 56424c1）：backend、frontend（含 5 项前端测试和强制 typecheck）、authelia-config 三项全部通过。
 - 下一阶段：R20 实际服务接口核对，或后续 R17.b 严格类型与 API 契约；新增/替换服务或关键依赖须先确认。
