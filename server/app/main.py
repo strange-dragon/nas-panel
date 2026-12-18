@@ -14,6 +14,7 @@ from fastapi.staticfiles import StaticFiles
 
 from . import auth, config, profile
 from .collectors import music as music_collector
+from .collectors.docker import discover_web_services as dockc_discover_web_services
 from .snapshot import snapshot
 from .integrations import detector as service_detector
 from .integrations import registry as integration_registry
@@ -286,6 +287,15 @@ async def discover_service(request: Request):
         result = await service_detector.probe_service(data["url"], data.get("adapter_id"))
     except ValueError as exc:
         return JSONResponse({"error": "unsafe_or_invalid_service_url", "message": str(exc)}, status_code=400)
+    return JSONResponse(result)
+
+
+@app.get("/api/services/discover/docker")
+async def discover_docker_services(request: Request):
+    """Admin-only, opt-in Docker label discovery. This endpoint never auto-registers services."""
+    if not _is_admin(request.state.user):
+        return JSONResponse({"error": "admin_required"}, status_code=403)
+    result = await asyncio.to_thread(dockc_discover_web_services)
     return JSONResponse(result)
 
 
