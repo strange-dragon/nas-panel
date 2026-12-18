@@ -81,19 +81,21 @@ def _docker_service_candidate(container: dict[str, Any]) -> dict[str, Any] | Non
     if not 1 <= port <= 65535 or container.get("State") != "running":
         return None
     networks = ((container.get("NetworkSettings") or {}).get("Networks") or {})
-    addresses = sorted({
-        str(item.get("IPAddress") or "").strip()
-        for item in networks.values()
-        if isinstance(item, dict) and item.get("IPAddress")
-    })
-    if not addresses:
-        return None
     import ipaddress
-    try:
-        address = ipaddress.ip_address(addresses[0])
-    except ValueError:
-        return None
-    if address.is_loopback or address.is_link_local or address.is_multicast or address.is_unspecified:
+    ordered_networks = sorted(networks.items(), key=lambda pair: (pair[0] != "nas-panel-proxy", pair[0]))
+    address = None
+    for _, network in ordered_networks:
+        if not isinstance(network, dict) or not network.get("IPAddress"):
+            continue
+        try:
+            candidate = ipaddress.ip_address(str(network["IPAddress"]).strip())
+        except ValueError:
+            continue
+        if candidate.is_loopback or candidate.is_link_local or candidate.is_multicast or candidate.is_unspecified or candidate.is_reserved:
+            continue
+        address = candidate
+        break
+    if address is None:
         return None
     names = container.get("Names") or []
     name = str(labels.get("nas-panel.name") or (names[0].lstrip("/") if names else container.get("Id", "")[:12]))[:100]
@@ -110,6 +112,7 @@ def _docker_service_candidate(container: dict[str, Any]) -> dict[str, Any] | Non
         "image": str(container.get("Image") or "")[:160],
         "networks": sorted(str(key)[:80] for key in networks.keys()),
         "source": "docker-label",
+        "network_note": "请确认 NAS Panel 与该容器加入同一 Docker 网络；优先选择 nas-panel-proxy。",
     }
 
 
