@@ -13,9 +13,9 @@
 - [ ] 后续实施：身份与安全底座 → 服务注册/Adapter → 认证与代理自动配置 → 动态服务中心 → 多用户隔离测试
 - 设计文档：`SERVICE-INTEGRATION-PLATFORM.md`
 - 当前代码仍是原型；本节表示设计完成，不表示 SSO、自动发现或动态服务 UI 已实现
-- 开发分支：`feat/service-integration-platform`
+- 合并目标：`main`；本阶段完成后删除功能分支，仓库只保留 `main`
 
-## Phase 1 · OIDC 身份底座（开发中，2026-12-18）
+## Phase 1 · OIDC 身份底座（代码与静态部署配置完成，待真实实例验收；2026-12-18）
 - [x] 添加 Authelia OIDC 授权码 + PKCE（S256）登录、state/nonce 校验、JWKS ID Token 验签及 UserInfo 用户组读取
 - [x] 建立 SQLite 服务端会话；浏览器只持有 HttpOnly Cookie，会话摘要使用 SESSION_SECRET 做 HMAC
 - [x] 增加 /api/auth/me、login、callback、logout；加入当前用户资料及登录/未配置界面
@@ -23,7 +23,7 @@
 - [x] 布局和紫微个人资料按 OIDC issuer + subject 隔离；快照缓存和紫微采集改为用户作用域
 - [x] Jellyfin / OpenSubsonic 封面 URL 不再暴露 API Key，改为服务端受保护图片代理
 - [x] 固定 PyJWT 版本并加入身份/会话/个人资料隔离单元测试
-- [ ] GitHub Actions 最新整合验证：Python、前端与 Authelia v4.39.28 配置校验
+- [x] GitHub Actions 整合验证：Python 编译、后端单元测试、前端构建、Authelia v4.39.28 Secret 模板渲染和配置校验、Compose 校验全部通过（run 50240377685）
 - [ ] 使用实际 Authelia Provider 验证授权码登录与组映射；Authelia 当前未发布 end_session_endpoint，RP-Initiated Logout 不适用
 - [x] 通用 OIDC RP-Initiated Logout：Provider 发布 end_session_endpoint 时才启用；Authelia 当前不支持该端点
 - [x] Authelia v4.39.28 独立配置模板、Compose、Caddy 反向代理示例、Secret 初始化脚本和文件用户模板

@@ -72,6 +72,22 @@ panel.example.com {
 
 Authelia 的宿主机端口只绑定 `127.0.0.1:9091`；容器间优先使用网络地址 `authelia:9091`。不要把 9091 暴露到公网或局域网。若 Caddy 运行在宿主机，可直接使用 `127.0.0.1:9091`。
 
+若 Caddy 和 NAS Panel 由 Dockge 的其他 Stack 管理，在它们各自的 Compose 中引用该外部网络，而不是再次创建同名网络：
+
+```yaml
+networks:
+  nas-panel-proxy:
+    external: true
+    name: nas-panel-proxy
+
+services:
+  caddy:
+    networks:
+      - nas-panel-proxy
+```
+
+NAS Panel 容器也要加入同一个外部网络。反向代理上游地址分别使用 `authelia:9091` 和 NAS Panel 的容器服务名及端口。
+
 **不要在 `panel.example.com` 前面再套 Caddy `forward_auth`。** NAS Panel 自己完成 OIDC 授权，外层再加认证会造成双重登录并可能拦截 OIDC 回调。Caddy 要保留原始 Host 与 HTTPS scheme，令 Authelia Discovery 发布正确的 issuer。
 
 ## 4. 启动与校验

@@ -257,13 +257,15 @@ HTTP API 使用 HttpOnly、Secure、SameSite Cookie 会话；WebSocket 通过同
 
 ### Phase 0：设计与部署基线
 - [x] 明确自动识别、适配器、动态 UI、SSO 和权限的边界。
-- [ ] 确认域名/DNS/TLS 前置配置模型及 Authelia、Caddy、Panel 网络关系。
+- [ ] 确认最终域名/DNS/TLS 前置配置及目标 NAS 上 Caddy、Authelia、Panel 的实际容器网络关系（静态示例已提供，仍需按真实域名落实）。
 
 ### Phase 1：安全与身份底座
-- [ ] 去除单一 PANEL_TOKEN 作为用户认证方案。
-- [ ] 建立 Authelia OIDC 登录、回调、HttpOnly 会话、当前用户和登出。
-- [ ] 修复图片 URL/API Token 泄漏，增加服务端图片代理。
-- [ ] HTTP、WebSocket、SSE、布局和个人资料接口统一鉴权。
+- [x] 去除单一 PANEL_TOKEN 作为用户认证方案。
+- [x] 建立 Authelia OIDC 登录、回调、HttpOnly 会话、当前用户和本地登出。
+- [x] 修复图片 URL/API Token 泄漏，增加服务端图片代理。
+- [x] HTTP、WebSocket、SSE、布局和个人资料接口统一鉴权。
+- [x] Authelia v4.39.28 静态配置、Secret 生成脚本、文件用户模板、Compose/Caddy 网络样例和 CI 配置校验。
+- [ ] 实际部署后完成 HTTPS 登录、TOTP/MFA、UserInfo groups Claim 与多用户访问验收。
 
 ### Phase 2：服务注册与适配器框架
 - [ ] SQLite 数据模型及迁移。

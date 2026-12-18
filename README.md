@@ -99,7 +99,7 @@ docker run --rm -it authelia/authelia:4.39.28 authelia crypto hash generate argo
 
 管理员必须属于 `nas-admins` 组；其他已认证用户默认映射为普通成员。组名大小写必须与 `OIDC_ADMIN_GROUPS` 精确一致。OIDC Client 使用 Authorization Code + PKCE S256、RS256 ID Token 签名和 two-factor 授权策略；用户组、用户名和邮箱通过 UserInfo 返回，后端会核对 UserInfo `sub` 与已验签 ID Token 的 `sub` 一致。
 
-完整部署、Caddy 路由、网络连接、配置校验、备份和通知方式见 [deploy/authelia/README.md](deploy/authelia/README.md)。Compose 将 Authelia 的宿主机端口绑定到 `127.0.0.1:9091`；Docker Caddy 和 NAS Panel 应加入 `nas-panel-proxy` 网络。不要在 Panel 域名前再叠加 Caddy `forward_auth`，否则会造成双重认证并可能拦截 OIDC 回调。
+完整部署、Caddy 路由、网络连接、配置校验、备份和通知方式见 [deploy/authelia/README.md](deploy/authelia/README.md)。Authelia 的独立 Compose 使用 `deploy/authelia/compose.yml`；NAS Panel 只需合并 `server/.env.example` 对应配置，不依赖其容器编排。Compose 将 Authelia 的宿主机端口绑定到 `127.0.0.1:9091`；Docker Caddy 和 NAS Panel 应加入 `nas-panel-proxy` 网络。Dockge 多 Stack 场景使用 `external: true` 引用同一网络。不要在 Panel 域名前再叠加 Caddy `forward_auth`，否则会造成双重认证并可能拦截 OIDC 回调。
 
 Authelia 当前的 Discovery 文档没有发布 `end_session_endpoint`。NAS Panel 的退出会立即撤销本地 HttpOnly Session，但不会注销 Authelia 自己的 SSO 会话；用户主动重新进入时可能再次直接 SSO。本项目未实现 Authelia Back-Channel Logout。
 
