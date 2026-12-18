@@ -16,7 +16,8 @@
 - [x] 动态服务中心 UI、服务探测/测试/编辑/删除、凭据管理和服务数据摘要
 - [x] Jellyfin、qBittorrent、OpenSubsonic、Docker 第一批实例级只读 Collector
 - [x] ES-DE 本地文件采集与 ACL 图片代理；Docker 标签式服务发现 API 和服务表单导入；Manifest 驱动的服务数据 Widget Renderer（指标、列表、媒体/游戏墙）。
-- [ ] 后续实施：Caddy 路由与 Authelia Client 配置生成/应用、完整多用户回归
+- [x] Caddyfile 与 Authelia access_control / OIDC Client 预览生成及管理界面；静态配置由管理员检查合并。
+- [ ] 后续实施：Caddy 配置自动校验/应用与失败回滚、OIDC Client Secret Hash 自动生成/持久化、完整多用户回归
 - 设计文档：`SERVICE-INTEGRATION-PLATFORM.md`
 - 合并目标：`main`；本阶段完成后删除功能分支，仓库只保留 `main`
 
