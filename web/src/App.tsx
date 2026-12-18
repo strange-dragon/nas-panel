@@ -8,6 +8,8 @@ import { useInputMode, useInput } from './input';
 import { Icon } from './primitives';
 import { ServiceCenter } from './services';
 import { LayoutStatus, SettingsPage } from './settings';
+import { CardRenameDialog } from './card-rename-dialog';
+import type { Group } from './types';
 import {
   Sidebar, MobileHeader, BottomNav, CommandPalette, AddCardDialog, HelpOverlay, Workspace,
 } from './shell';
@@ -34,6 +36,7 @@ const PanelApp = ({ user, onLogout }: { user: PanelUser; onLogout: () => Promise
   const [search, setSearch] = useState(false);
   const [edit, setEdit] = useState(false);
   const [dialog, setDialog] = useState(null);
+  const renaming = dialog?.mode === 'rename';
   const [carry, setCarry] = useState(null);       // 搬运模式：{ id, zone, index, name }
   const carryRef = useRef(null);
   carryRef.current = carry;
@@ -147,9 +150,10 @@ const PanelApp = ({ user, onLogout }: { user: PanelUser; onLogout: () => Promise
       if (help) { setHelp(false); return; }
       if (edit) { setEdit(false); }
     },
-    onSearch: () => setSearch((v) => !v),
-    onHelp: () => setHelp((v) => !v),
+    onSearch: () => { if (!renaming) setSearch((v) => !v); },
+    onHelp: () => { if (!renaming) setHelp((v) => !v); },
     onPage: (d) => {
+      if (renaming) return;
       const i = CONFIG.nav.findIndex((n) => n.id === view);
       const next = CONFIG.nav[(i + d + CONFIG.nav.length) % CONFIG.nav.length];
       if (next) setView(next.id);
@@ -158,11 +162,11 @@ const PanelApp = ({ user, onLogout }: { user: PanelUser; onLogout: () => Promise
 
   useEffect(() => {
     const onKey = (e) => {
-      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') { e.preventDefault(); setSearch((v) => !v); }
+      if (!renaming && (e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') { e.preventDefault(); setSearch((v) => !v); }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, []);
+  }, [renaming]);
 
   const ctx = useMemo(() => ({
     ...layout,
@@ -171,6 +175,8 @@ const PanelApp = ({ user, onLogout }: { user: PanelUser; onLogout: () => Promise
     view,
     carryId: carry && carry.id,
     openAdd: (zone) => setDialog({ mode: 'widget', zone }),
+    openRename: (group: Group, trigger: HTMLElement) =>
+      setDialog({ mode: 'rename', groupId: group.id, title: group.name || '', trigger }),
     canManageServices: user.role === 'admin',
     openAddService: () => { setEdit(false); setView('services'); },
   }), [layout, edit, view, carry, user.role, setView]);
@@ -239,7 +245,11 @@ const PanelApp = ({ user, onLogout }: { user: PanelUser; onLogout: () => Promise
         </div>
         <BottomNav view={view} onView={setView} />
         <CommandPalette open={search} onClose={() => setSearch(false)} onView={setView} />
-        {dialog && <AddCardDialog state={dialog} onClose={() => setDialog(null)} />}
+        {renaming ? <CardRenameDialog key={dialog.groupId} initialTitle={dialog.title}
+          trigger={dialog.trigger}
+          onClose={() => setDialog(null)}
+          onRename={(name) => layout.patchGroup(dialog.groupId, { name })} />
+          : dialog && <AddCardDialog state={dialog} onClose={() => setDialog(null)} />}
         <HelpOverlay open={help} onClose={() => setHelp(false)} inputMode={inputMode} />
         {carry && (
           <MoveHint name={carry.name} onDone={() => endCarry(true)} onCancel={() => endCarry(false)} />

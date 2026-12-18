@@ -8,7 +8,7 @@ from typing import Any
 import psutil
 
 from . import config
-from .sampling import coordinator
+from .sampling import Observation, coordinator
 from .collectors import system as sysc
 from .collectors import ziwei as zwc
 from .collectors import weather as wxc
@@ -66,28 +66,33 @@ def _fast_host() -> dict[str, Any]:
 
 
 async def _host_snapshot(user: dict[str, Any]) -> dict[str, Any]:
-    # Never cache the assembled dashboard, restricted fields, or personal data together.
-    sample = coordinator().sample
-    calls = [sample("weather", wxc.read_weather, 60, None),
-             sample("ziwei", lambda: zwc.read_ziwei(user["id"]), 0, None, user_id=user["id"])]
+    # Status metadata is projected alongside values, never a shared assembled view.
+    state = coordinator()
+    calls = [state.observe("weather", wxc.read_weather, 600, stale_for=1800, enabled=config.WEATHER_ENABLE),
+             state.sample("ziwei", lambda: zwc.read_ziwei(user["id"]), 0, None, user_id=user["id"])]
     if user.get("role") != "admin":
         weather, ziwei = await asyncio.gather(*calls)
+        restricted = Observation("restricted").metadata()
         return {"system": {"restricted": True}, "monitor": {"cpu": [], "net": []},
-                "storage": {"pools": []}, "updates": None, "weather": weather, "ziwei": ziwei}
+                "storage": {"pools": []}, "updates": None, "weather": weather.data, "ziwei": ziwei,
+                "sourceStatus": {"system": restricted, "storage": restricted, "updates": restricted,
+                                 "weather": weather.metadata()}}
     weather, ziwei, fast, storage, updates = await asyncio.gather(
-        *calls, sample("admin-fast", _fast_host, 3, {}),
-        sample("admin-storage", sysc.read_storage, 60, None),
-        sample("admin-updates", updc.read_updates, 1800, None))
-    # Copy the top-level dicts before enriching or attaching user-specific fields.
-    system = dict(fast.get("system") or {})
-    if storage is not None:
-        pools = storage.get("pools") or []
+        *calls, state.observe("admin-fast", _fast_host, 3, stale_for=30),
+        state.observe("admin-storage", sysc.read_storage, 60, stale_for=300),
+        state.observe("admin-updates", updc.read_updates, 1800, stale_for=1800, enabled=config.UPDATES_ENABLE))
+    # Copy top-level values before enriching them; expired measurements never appear as live values.
+    fast_data = fast.data or {}
+    system = dict(fast_data.get("system") or {})
+    if storage.data is not None:
+        pools = storage.data.get("pools") or []
         system["storage"] = {"used": round(sum(p.get("used", 0) for p in pools), 1),
                              "total": round(sum(p.get("total", 0) for p in pools), 1)}
-    return {"system": system, "monitor": fast.get("monitor") or {"cpu": [], "net": []},
-            "storage": storage or {"pools": []}, "updates": updates,
-            "weather": weather, "ziwei": ziwei}
-
+    return {"system": system, "monitor": fast_data.get("monitor") or {"cpu": [], "net": []},
+            "storage": storage.data or {"pools": []}, "updates": updates.data,
+            "weather": weather.data, "ziwei": ziwei,
+            "sourceStatus": {"system": fast.metadata(), "storage": storage.metadata(),
+                             "updates": updates.metadata(), "weather": weather.metadata()}}
 
 async def snapshot(force: bool = False, *, user: dict[str, Any]) -> dict[str, Any]:
     """Build the dashboard from the same service ACL used by the service center.

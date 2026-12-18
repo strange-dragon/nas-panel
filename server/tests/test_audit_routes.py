@@ -1,0 +1,151 @@
+"""Recent audit events: synthetic fixtures, real admin authentication and SQLite."""
+import asyncio
+from contextlib import closing
+from pathlib import Path
+import sqlite3
+from tempfile import TemporaryDirectory
+import unittest
+from unittest.mock import patch
+
+import httpx
+
+from app import audit_routes, auth, config, main
+from app.integrations import store
+
+
+class AuditRoutesTests(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        root = Path(self.enterContext(TemporaryDirectory()))
+        self.db = root / "private fixture?.sqlite3"
+        self.enterContext(patch.multiple(config, AUTH_DB_PATH=self.db,
+                                         SESSION_SECRET="audit-test-secret-only", PANEL_PUBLIC_ORIGIN="https://panel.test"))
+        self.enterContext(patch.object(auth, "is_configured", return_value=True))
+        await main.startup()
+        self.admin = {"id": "a" * 64, "role": "admin"}
+        self.member = {"id": "b" * 64, "role": "member"}
+        self.admin_token = auth.create_session(self.admin, "")
+        self.member_token = auth.create_session(self.member, "")
+        self.client = httpx.AsyncClient(transport=httpx.ASGITransport(app=main.app), base_url="https://panel.test")
+        self.addAsyncCleanup(self.client.aclose)
+
+    def get_audit(self, token=None, params=None):
+        headers = {"cookie": f"{auth.SESSION_COOKIE}={token}"} if token else {}
+        return self.client.get(audit_routes.AUDIT_PATH, params=params, headers=headers)
+
+    def add_events(self, count):
+        with closing(sqlite3.connect(self.db)) as db, db:
+            db.executemany("""
+                INSERT INTO service_audit_events(actor_id, action, service_id, details_json, created_at)
+                VALUES (?, 'service.update', ?, '{}', 123)
+            """, [(self.admin["id"], "c" * 32)] * count)
+
+    async def test_anonymous_and_member_rejected_before_reading(self):
+        with patch.object(audit_routes, "_read_page", side_effect=AssertionError):
+            for token, status, message in ((None, 401, "unauthorized"), (self.member_token, 403, "admin_required")):
+                response = await self.get_audit(token)
+                self.assertEqual(response.status_code, status)
+                self.assertEqual(response.json(), {"error": message})
+                self.assertEqual(response.headers["cache-control"], "no-store")
+
+    async def test_page_count_cursor_and_new_events_do_not_repeat_or_skip_old_events(self):
+        self.add_events(105)
+        first = (await self.get_audit(self.admin_token)).json()
+        self.assertEqual(first["count"], 50)
+        self.assertEqual(first["next_before"], "56")
+        self.assertEqual([event["id"] for event in first["events"]], list(map(str, range(105, 55, -1))))
+        self.add_events(1)
+        second = (await self.get_audit(self.admin_token, {"limit": 100, "before": first["next_before"]})).json()
+        self.assertEqual(second["count"], 55)
+        self.assertIsNone(second["next_before"])
+        self.assertEqual([event["id"] for event in second["events"]], list(map(str, range(55, 0, -1))))
+        self.assertEqual((await self.get_audit(self.admin_token, {"before": "1"})).json(),
+                         {"events": [], "count": 0, "next_before": None})
+
+    async def test_projection_excludes_details_and_masks_malformed_legacy_data(self):
+        service = store.create_service({"name": "Not in audit response", "base_url": "https://only.internal.test",
+                                        "adapter_id": "jellyfin"}, self.admin["id"])
+        with closing(sqlite3.connect(self.db)) as db, db:
+            db.execute("""
+                INSERT INTO service_audit_events(actor_id, action, service_id, details_json, created_at)
+                VALUES (?, 'service.credentials.user', ?, ?, 1700000000)
+            """, (self.member["id"], service["id"], '{"token":"test-not-for-output","password":"synthetic"}'))
+            db.execute("""
+                INSERT INTO service_audit_events(actor_id, action, service_id, details_json, created_at)
+                VALUES (?, ?, ?, ?, ?)
+            """, ("private-address", "unknown:synthetic-secret", "home/path", "malformed", "not-for-output"))
+        response = await self.get_audit(self.admin_token)
+        self.assertEqual(response.status_code, 200)
+        events = response.json()["events"]
+        self.assertEqual(events[0], {"id": "3", "actor_id": None, "action": "unknown",
+                                     "service_id": None, "created_at": None})
+        self.assertEqual(events[1], {"id": "2", "actor_id": self.member["id"], "action": "service.credentials.user",
+                                     "service_id": service["id"], "created_at": 1700000000})
+        self.assertEqual(events[2]["action"], "service.create")
+        for private in ("details_json", "synthetic", "not-for-output", "only.internal", "home/path", "private-address"):
+            self.assertNotIn(private, response.text)
+        self.assertEqual(response.headers["cache-control"], "no-store")
+
+    async def test_invalid_pagination_has_no_echo_and_does_not_start_query(self):
+        samples = [
+            {"limit": "0"}, {"limit": "101"}, {"limit": "2.5"}, {"limit": "synthetic"},
+            {"before": "-1"}, {"before": "9223372036854775808"}, {"before": "9" * 100},
+            [("before", "2"), ("before", "3")], [("limit", "1"), ("limit", "2")],
+        ]
+        with patch.object(audit_routes, "_read_page", side_effect=AssertionError):
+            for params in samples:
+                with self.subTest(params=params):
+                    response = await self.get_audit(self.admin_token, params)
+                    self.assertEqual(response.status_code, 400)
+                    self.assertEqual(response.json(), {"error": "invalid_audit_pagination"})
+
+    async def test_query_and_even_expired_session_check_do_not_write(self):
+        self.add_events(2)
+        expired = auth.create_session(self.admin, "")
+        with closing(sqlite3.connect(self.db)) as db, db:
+            db.execute("UPDATE auth_sessions SET expires_at = 0 WHERE token_hash = ?", (auth._hash(expired),))
+        snapshot = self.db.read_bytes()
+        self.assertEqual((await self.get_audit(expired)).status_code, 401)
+        self.assertEqual((await self.get_audit(self.admin_token)).status_code, 200)
+        self.assertEqual(self.db.read_bytes(), snapshot)
+
+    async def test_revoked_session_drops_events_read_in_flight(self):
+        self.add_events(2)
+        original = audit_routes._read_page
+
+        def read_and_revoke(*args):
+            page = original(*args)
+            auth.revoke_session(self.admin_token)
+            return page
+
+        with patch.object(audit_routes, "_read_page", side_effect=read_and_revoke):
+            response = await self.get_audit(self.admin_token)
+        self.assertEqual(response.status_code, 401)
+        self.assertEqual(response.json(), {"error": "unauthorized"})
+
+    async def test_sqlite_wal_reads_while_a_writer_holds_an_uncommitted_change(self):
+        self.add_events(1)
+        with closing(sqlite3.connect(self.db, timeout=1)) as writer:
+            self.assertEqual(writer.execute("PRAGMA journal_mode=WAL").fetchone(), ("wal",))
+            writer.execute("BEGIN IMMEDIATE")
+            writer.execute("""
+                INSERT INTO service_audit_events(actor_id, action, service_id, details_json, created_at)
+                VALUES (?, 'service.delete', NULL, '{}', 124)
+            """, (self.admin["id"],))
+            replies = await asyncio.wait_for(asyncio.gather(*(self.get_audit(self.admin_token) for _ in range(5))), timeout=1)
+            for response in replies:
+                self.assertEqual(response.status_code, 200)
+                self.assertEqual([e["id"] for e in response.json()["events"]], ["1"])
+            writer.commit()
+        self.assertEqual([e["id"] for e in (await self.get_audit(self.admin_token)).json()["events"]], ["2", "1"])
+
+    async def test_db_error_is_redacted_and_does_not_change_liveness(self):
+        with closing(sqlite3.connect(self.db)) as db, db:
+            db.execute("DROP TABLE service_audit_events")
+        response = await self.get_audit(self.admin_token)
+        self.assertEqual(response.status_code, 503)
+        self.assertEqual(response.json(), {"error": "audit_unavailable"})
+        self.assertEqual((await self.client.get("/api/health")).status_code, 200)
+        self.db.unlink()
+        response = await self.get_audit(self.admin_token)
+        self.assertEqual((response.status_code, response.json()), (503, {"error": "audit_unavailable"}))
+        self.assertFalse(self.db.exists())

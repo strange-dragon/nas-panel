@@ -109,12 +109,17 @@ def _token_cipher() -> Fernet:
 
 
 @contextmanager
-def _db():
-    db = sqlite3.connect(str(config.AUTH_DB_PATH), timeout=10)
+def _db(*, read_only: bool = False):
+    if read_only:
+        uri = f"{config.AUTH_DB_PATH.absolute().as_uri()}?mode=ro"
+        db = sqlite3.connect(uri, uri=True, timeout=0.075)
+    else:
+        db = sqlite3.connect(str(config.AUTH_DB_PATH), timeout=10)
     db.row_factory = sqlite3.Row
     try:
         yield db
-        db.commit()
+        if not read_only:
+            db.commit()
     except Exception:
         db.rollback()
         raise
@@ -191,16 +196,17 @@ async def end_session_url(token: str | None) -> str | None:
     })
 
 
-def session_user(token: str | None) -> dict[str, Any] | None:
+def session_user(token: str | None, *, read_only: bool = False) -> dict[str, Any] | None:
     if not token or len(token) > 256:
         return None
     now = int(time.time())
-    with _db() as db:
+    with _db(read_only=read_only) as db:
         row = db.execute("SELECT user_json, expires_at FROM auth_sessions WHERE token_hash=?", (_hash(token),)).fetchone()
         if not row:
             return None
         if int(row["expires_at"]) <= now:
-            db.execute("DELETE FROM auth_sessions WHERE token_hash=?", (_hash(token),))
+            if not read_only:
+                db.execute("DELETE FROM auth_sessions WHERE token_hash=?", (_hash(token),))
             return None
     try:
         user = json.loads(row["user_json"])

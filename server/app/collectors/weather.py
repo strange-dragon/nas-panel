@@ -3,7 +3,7 @@
 字段直接对齐前端 WeatherPanel：
   city / temp / cond / high / low / humidity / aqi / updated / forecast[{day,cond,hi,lo}]
 AQI 走 Open-Meteo 的 air-quality 端点（同免 key）；拿不到就置 None，前端不显示。
-未启用或无网络时返回 None，由 snapshot 回退到 content.json 静态示例。
+未启用或无网络时返回 None，不使用静态示例。新鲜度和缓存由快照采样器统一管理。
 """
 from __future__ import annotations
 
@@ -13,10 +13,6 @@ from typing import Any
 import httpx
 
 from .. import config
-
-_cache: dict[str, Any] = {}
-_cache_at = 0.0
-_TTL = 600.0  # 天气 10 分钟缓存
 
 # WMO weather code → 中文
 _WMO = {
@@ -39,13 +35,8 @@ def _cond(code: int | None) -> str:
 
 
 def read_weather() -> dict[str, Any] | None:
-    global _cache, _cache_at
     if not config.WEATHER_ENABLE:
         return None
-    now = time.time()
-    if _cache and (now - _cache_at) < _TTL:
-        return _cache
-
     lat, lon = config.WEATHER_LAT, config.WEATHER_LON
     try:
         with httpx.Client(timeout=8.0) as client:
@@ -100,7 +91,7 @@ def read_weather() -> dict[str, Any] | None:
     except Exception:
         pass
 
-    result = {
+    return {
         "city": config.WEATHER_CITY,
         "temp": round(cur.get("temperature_2m", 0)) if cur.get("temperature_2m") is not None else None,
         "cond": _cond(cur.get("weather_code")),
@@ -111,6 +102,3 @@ def read_weather() -> dict[str, Any] | None:
         "updated": time.strftime("%H:%M"),
         "forecast": forecast,
     }
-    _cache = result
-    _cache_at = now
-    return result

@@ -1,4 +1,5 @@
 import type React from 'react';
+import type { PanelSourceMeta } from './source-status';
 
 export interface LiveConfig {
   mode: 'mock' | 'ws' | 'poll';
@@ -55,6 +56,7 @@ export interface Layout {
 export interface PanelData {
   system: Record<string, any>;
   monitor: { cpu: number[]; net: number[] };
+  sourceStatus?: Partial<Record<'system' | 'storage' | 'updates' | 'weather', PanelSourceMeta>>;
   weather: Record<string, any>;
   ziwei: Record<string, any>;
   alerts: any[];

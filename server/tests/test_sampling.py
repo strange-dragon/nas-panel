@@ -3,6 +3,7 @@ import asyncio
 import json
 from collections import Counter, OrderedDict
 from contextlib import ExitStack
+from dataclasses import replace
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import threading
@@ -21,7 +22,8 @@ class SamplingTests(unittest.IsolatedAsyncioTestCase):
         self.addCleanup(s.close)
         tmp = s.enter_context(TemporaryDirectory())
         s.enter_context(patch.multiple(config, AUTH_DB_PATH=Path(tmp) / "auth.db",
-                          SESSION_SECRET="x" * 40, SERVICE_ENCRYPTION_KEY="y" * 40))
+                          SESSION_SECRET="x" * 40, SERVICE_ENCRYPTION_KEY="y" * 40,
+                          WEATHER_ENABLE=True, UPDATES_ENABLE=True))
         s.enter_context(patch.object(auth, "is_configured", return_value=True))
         s.enter_context(patch.object(runtime, "_CACHE", OrderedDict()))
         await main.startup()
@@ -281,3 +283,89 @@ class SamplingTests(unittest.IsolatedAsyncioTestCase):
             await asyncio.wait_for(cleanup.wait(), .5)
         with patch.object(runtime, "_collect_uncached", return_value={"state": "healthy"}):
             self.assertEqual((await runtime.collect_service_data(self.service, self.users[0]))["state"], "healthy")
+
+    async def test_expired_host_data_is_removed_from_panel_after_source_failure(self):
+        with patch.object(runtime, "_collect_uncached", return_value={"state": "healthy"}):
+            row = await self.get()
+            self.assertEqual(row["system"]["host"], "private-host")
+            measured = row["sourceStatus"]["system"]
+            self.assertEqual(measured["state"], "fresh")
+            self.assertIsNotNone(measured["last_success"])
+            state = sampling.coordinator()
+            previous = state.observed_samples["admin-fast"]
+            clock = asyncio.get_running_loop().time
+            state.observed_samples["admin-fast"] = replace(previous, tick=clock() - 4)
+            with patch.object(snapshot, "_fast_host", side_effect=OSError) as broken:
+                stale = await self.get()
+                self.assertNotIn("host", stale["system"])
+                self.assertNotIn("online", stale["system"])
+                self.assertEqual(stale["monitor"], {"cpu": [], "net": []})
+                self.assertEqual(stale["sourceStatus"]["system"],
+                                 {"state": "stale", "last_success": measured["last_success"]})
+                self.assertEqual((await self.get())["sourceStatus"]["system"]["state"], "stale")
+                broken.assert_called_once()  # retry cap, not one retry per browser
+                state.observed_samples["admin-fast"] = replace(previous, tick=clock() - 34)
+                self.assertEqual((await self.get())["sourceStatus"]["system"],
+                                 {"state": "unavailable", "last_success": None})
+                self.assertNotIn("admin-fast", state.observed_samples)
+            member = await self.get(1)
+            for name in ("system", "storage", "updates"):
+                self.assertEqual(member["sourceStatus"][name], {"state": "restricted", "last_success": None})
+
+    async def test_source_states_distinguish_disabled_from_unavailable_and_zero(self):
+        with patch.object(runtime, "_collect_uncached", return_value={"state": "healthy"}), \
+             patch.object(snapshot, "_fast_host", return_value={"system": {"cpu": 0, "net": {"down": 0, "up": 0}}}), \
+             patch.object(config, "WEATHER_ENABLE", False), patch.object(snapshot.wxc, "read_weather") as weather:
+            row = await self.get()
+            self.assertEqual(row["system"]["cpu"], 0)
+            self.assertEqual(row["system"]["net"], {"down": 0, "up": 0})
+            self.assertEqual(row["sourceStatus"]["system"]["state"], "fresh")
+            self.assertEqual(row["sourceStatus"]["weather"], {"state": "disabled", "last_success": None})
+            self.assertIsNone(row["weather"])
+            weather.assert_not_called()
+            self.assertEqual(row["updates"]["total"], 0)
+            self.assertEqual(row["sourceStatus"]["updates"]["state"], "fresh")
+        with patch.object(runtime, "_collect_uncached", return_value={"state": "healthy"}), \
+             patch.object(snapshot.wxc, "read_weather", return_value=None) as weather:
+            row = await self.get()
+            self.assertIsNone(row["weather"])
+            self.assertEqual(row["sourceStatus"]["weather"], {"state": "unavailable", "last_success": None})
+            await self.get()
+            weather.assert_called_once()
+
+    async def test_stale_storage_deadline_does_not_trigger_previous_capacity_warning(self):
+        ready = {"pools": [{"id": "p", "name": "p", "used": 9, "total": 10}]}
+        with patch.object(snapshot.sysc, "read_storage", return_value=ready), \
+             patch.object(runtime, "_collect_uncached", return_value={"state": "healthy"}):
+            row = await self.get()
+            self.assertIn("pool-p", [a["id"] for a in row["alerts"]])
+            state = sampling.coordinator()
+            original = state.observed_samples["admin-storage"]
+            state.observed_samples["admin-storage"] = replace(original, tick=asyncio.get_running_loop().time() - 61)
+        finish = threading.Event()
+        def slow():
+            finish.wait(1)
+            return ready
+        with patch.object(snapshot.sysc, "read_storage", slow), patch.object(config, "PANEL_COLLECTION_BUDGET", .05), \
+             patch.object(runtime, "_collect_uncached", return_value={"state": "healthy"}):
+            try:
+                row = await asyncio.wait_for(self.get(), 1)
+                self.assertEqual(row["sourceStatus"]["storage"]["state"], "stale")
+                self.assertEqual(row["storage"], {"pools": []})
+                self.assertNotIn("storage", row["system"])
+                self.assertNotIn("pool-p", [a["id"] for a in row["alerts"]])
+            finally:
+                finish.set()
+            next_row = await self.get()
+            self.assertEqual(next_row["sourceStatus"]["storage"]["state"], "fresh")
+            self.assertEqual(next_row["storage"], ready)
+
+    async def test_startup_and_health_checks_do_not_start_dashboard_sampling(self):
+        await main.startup()  # all source functions are mocked by the fixture
+        for _ in range(2):
+            response = await self.client.get("/api/health")
+            self.assertEqual(response.status_code, 200)
+        await asyncio.sleep(.015)
+        self.assertFalse(self.counts)
+        self.assertFalse(sampling.coordinator().host_jobs)
+        self.assertFalse(sampling.coordinator().observed_samples)

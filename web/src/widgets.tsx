@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useRef, useMemo, memo } from 'react';
 import { useLive } from './store';
+import { sourceMessage } from './source-status';
 import { isBirthGender, isBirthSchool, loadBirthProfile, saveBirthProfile } from './profile-api';
 import type { BirthFields } from './profile-api';
 import { useBusinessData, businessEmpty } from './business-data';
@@ -15,6 +16,7 @@ import type { Group } from './types';
 
 const StatusBar = () => {
   const sys = useLive('system') || {};
+  const metricsState = useLive('sourceStatus')?.system;
   const ram = sys.ram || {}, st = sys.storage || {}, net = sys.net || {};
   const t = useLive('transfers');
   const activeTasks = t ? t.clients.reduce((n, c) => n + c.items.length, 0) : 0;
@@ -29,6 +31,11 @@ const StatusBar = () => {
     { icon: 'activity',  label: '任务', value: activeTasks, unit: '', sub: '活动任务', pct: Math.min(100, activeTasks * 20) },
   ];
 
+  const notice = sourceMessage(metricsState, '');
+  const badge = notice || (sys.online === true ? 'Online' : sys.online === false ? 'Offline' : '暂无采样');
+  const tone = notice ? (metricsState?.state === 'stale' ? 'warn' : 'neutral')
+    : sys.online === true ? 'ok' : sys.online === false ? 'danger' : 'neutral';
+
   // 外层已有卡片壳（Group 渲染的 Panel），这里只给内边距，不要再套一层
   return (
     <div className="p-4">
@@ -40,7 +47,7 @@ const StatusBar = () => {
           <div className="min-w-0">
             <div className="flex items-center gap-2">
               <span className="truncate text-sm font-semibold text-slate-100">NAS Status</span>
-              <Chip tone={sys.online === true ? 'ok' : sys.online === false ? 'danger' : 'neutral'}>{sys.online === true ? 'Online' : sys.online === false ? 'Offline' : '暂无采样'}</Chip>
+              <Chip tone={tone}>{badge}</Chip>
             </div>
             <div className="mt-0.5 truncate font-mono text-[11px] text-slate-500">
               {sys.host || '—'} · uptime {sys.uptime || '--'}
@@ -76,8 +83,8 @@ const ResourcePanel = ({ group }) => {
   // 真实后端按 range 返回不同桶；mock 只有一条序列，这里用窗口长度模拟不同粒度
   const win = (a) => (a || []).slice(range === '1H' ? -40 : range === '24H' ? -28 : -16);
   const cpu = win(m.cpu), net = win(m.net);
-  const avg = (a) => (a.length ? Math.round(a.reduce((x, y) => x + y, 0) / a.length) : 0);
-  const peak = (a) => (a.length ? Math.round(Math.max(...a)) : 0);
+  const avg = (a) => Math.round(a.reduce((x, y) => x + y, 0) / a.length);
+  const peak = (a) => Math.round(Math.max(...a));
   // 卡宽到 3 轨以上时补一栏「内存 / 存储」，否则两条曲线会被拉成很长很平的线
   const sys = useLive('system') || {};
   const ram = sys.ram || {}, st = sys.storage || {};
@@ -108,7 +115,7 @@ const ResourcePanel = ({ group }) => {
             <div className="flex shrink-0 items-baseline justify-between gap-3">
               <span className="text-[13px] text-slate-300">{s.label}</span>
               <span className="font-mono text-[10px] text-slate-500">
-                均 {avg(s.data)}{s.suffix} · 峰 {peak(s.data)}{s.suffix}
+                {s.data.length ? '均 ' + avg(s.data) + s.suffix + ' · 峰 ' + peak(s.data) + s.suffix : '暂无采样'}
               </span>
             </div>
             {/* 曲线吃掉剩余高度：卡片锁高后不会被压成一条细线，也不会在底部留空 */}
@@ -142,8 +149,10 @@ const ResourcePanel = ({ group }) => {
 };
 
 const WeatherPanel = ({ group }) => {
-  const w = useLive(group?.dataKey || 'weather');
-  if (!w) return <div className="p-5"><Empty title="没有天气数据" desc="weather 通道还没返回值。" /></div>;
+  const dataKey = group?.dataKey || 'weather';
+  const w = useLive(dataKey);
+  const weatherState = useLive('sourceStatus')?.weather;
+  if (!w) return <div className="p-5"><Empty title={(dataKey === 'weather' && sourceMessage(weatherState, '天气')) || '没有天气数据'} desc={null} hint={null} /></div>;
   // 预报是可选的：后端不给就只剩「当前」两栏，卡片不会留一块空框
   const fc = Array.isArray(w.forecast) ? w.forecast.slice(0, 7) : [];
   // sm 档的容量只够一个「当前温度 + 湿度/AQI」；最高最低在预报里每天都写着，留到 md 再出
@@ -440,7 +449,11 @@ const AlertsPanel = ({ group }) => {
 };
 
 const StoragePanel = ({ group }) => {
-  const d = useLive(group?.dataKey || 'storage') || { pools: [] };
+  const dataKey = group?.dataKey || 'storage';
+  const d = useLive(dataKey) || { pools: [] };
+  const storageState = useLive('sourceStatus')?.storage;
+  const notice = dataKey === 'storage' && sourceMessage(storageState, '存储');
+  if (notice) return <div className="p-5"><Empty title={notice} desc={null} hint={null} /></div>;
   const pools = d.pools || [];
   return (
     <div className="flex min-h-0 flex-1 flex-col px-5 pb-5">

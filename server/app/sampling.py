@@ -4,7 +4,9 @@ from __future__ import annotations
 import asyncio
 from collections.abc import Awaitable, Callable
 from contextlib import asynccontextmanager
-from typing import Any
+from dataclasses import dataclass
+from datetime import datetime, timezone
+from typing import Any, Literal
 
 from . import config
 
@@ -13,9 +15,28 @@ class Busy(Exception):
     """Work was not admitted; never a valid empty measurement."""
 
 
+@dataclass(frozen=True, slots=True)
+class Observation:
+    state: Literal["fresh", "stale", "unavailable", "disabled", "restricted"]
+    data: Any = None
+    last_success: str | None = None
+
+    def metadata(self) -> dict[str, str | None]:
+        return {"state": self.state, "last_success": self.last_success}
+
+
+@dataclass(frozen=True, slots=True)
+class _ObservedSample:
+    data: Any
+    tick: float
+    captured_at: str
+
+
 class Coordinator:
     def __init__(self):
         self.samples: dict[str, tuple[float, Any]] = {}
+        self.observed_samples: dict[str, _ObservedSample] = {}
+        self.observed_retries: dict[str, float] = {}
         self.host_jobs: dict[tuple, asyncio.Task] = {}
         self.personal_jobs: dict[tuple, asyncio.Task] = {}
         self.adapter_jobs: dict[tuple, asyncio.Task] = {}
@@ -72,6 +93,48 @@ class Coordinator:
             # One failed source cannot discard the rest of a dashboard.
             # CancelledError (BaseException) still propagates to disconnected callers.
             return cached[1] if cached is not None else default
+
+    async def observe(self, name: str, read: Callable, ttl: float, *, stale_for: float,
+                      enabled: bool = True) -> Observation:
+        """Serve data only in its freshness window; keep stale timestamp briefly."""
+        if not enabled:
+            self.observed_samples.pop(name, None)
+            self.observed_retries.pop(name, None)
+            return Observation("disabled")
+        clock = asyncio.get_running_loop().time
+
+        def current() -> Observation:
+            sample = self.observed_samples.get(name)
+            if sample is not None:
+                age = clock() - sample.tick
+                if age < ttl:
+                    return Observation("fresh", sample.data, sample.captured_at)
+                if age < ttl + stale_for:
+                    return Observation("stale", last_success=sample.captured_at)
+                self.observed_samples.pop(name, None)
+            return Observation("unavailable")
+
+        state = current()
+        if state.state == "fresh" or clock() < self.observed_retries.get(name, 0):
+            return state
+
+        async def read_once():
+            try:
+                value = await asyncio.to_thread(read)
+            except Exception:
+                value = None
+            if value is None:
+                self.observed_retries[name] = clock() + min(ttl, 30)
+                return
+            self.observed_retries.pop(name, None)
+            self.observed_samples[name] = _ObservedSample(value, clock(), datetime.now(timezone.utc).isoformat())
+
+        try:
+            task = self.flight(self.host_jobs, ("observation", name), read_once, 8)
+            await asyncio.wait_for(asyncio.shield(task), config.PANEL_COLLECTION_BUDGET)
+        except (Busy, TimeoutError):
+            pass
+        return current()
 
     @asynccontextmanager
     async def upstream(self):

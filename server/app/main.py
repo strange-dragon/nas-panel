@@ -3,10 +3,12 @@ from __future__ import annotations
 
 import asyncio
 import json
+import sqlite3
 from fastapi import FastAPI, Request, Response, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse, JSONResponse, RedirectResponse, StreamingResponse
 
 from . import auth, config
+from .audit_routes import AUDIT_PATH, audit_unavailable, router as audit_router
 from .health import PROBE_PATHS, ReadinessProbe, router as health_router
 from .user_routes import router as user_router
 from .service_routes import router as service_router
@@ -17,6 +19,7 @@ from .integrations import store as service_store
 
 app = FastAPI(title="NAS Panel API", version="1.1.0", docs_url=None, redoc_url=None, openapi_url=None)
 app.include_router(health_router)
+app.include_router(audit_router)
 app.include_router(user_router)
 app.include_router(service_router)
 app.include_router(service_actions_router)
@@ -45,14 +48,25 @@ async def authentication_and_security(request: Request, call_next):
             if not auth.origin_allowed(request.headers.get("origin")):
                 return JSONResponse({"error": "csrf_origin_rejected"}, status_code=403)
         if path not in public_paths:
+            audit_read_only = path.rstrip("/") == AUDIT_PATH
             if not auth.is_configured():
+                if audit_read_only:
+                    return audit_unavailable()
                 return JSONResponse(
                     {"error": "authentication_not_configured", "message": auth.configuration_error()},
                     status_code=503,
                 )
-            user = auth.session_user(request.cookies.get(auth.SESSION_COOKIE))
+            token = request.cookies.get(auth.SESSION_COOKIE)
+            if audit_read_only:
+                try:
+                    user = await asyncio.to_thread(auth.session_user, token, read_only=True)
+                except (OSError, sqlite3.Error):
+                    return audit_unavailable()
+            else:
+                user = auth.session_user(token)
             if not user:
-                return JSONResponse({"error": "unauthorized"}, status_code=401)
+                return JSONResponse({"error": "unauthorized"}, status_code=401,
+                                    headers={"cache-control": "no-store"} if audit_read_only else None)
             request.state.user = user
 
     response = await call_next(request)

@@ -185,7 +185,7 @@ const CommandPalette = ({ open, onClose, onView }) => {
   );
 };
 
-const EditIconBtn = ({ icon, label, onClick, disabled = false, danger = false }: { icon: string; label: string; onClick: () => void; disabled?: boolean; danger?: boolean }) => (
+const EditIconBtn = ({ icon, label, onClick, disabled = false, danger = false }: { icon: string; label: string; onClick: React.MouseEventHandler<HTMLButtonElement>; disabled?: boolean; danger?: boolean }) => (
   <button type="button" title={label} aria-label={label} onClick={onClick} disabled={disabled}
     className={`focus-ring grid h-6 w-6 place-items-center rounded-md border border-slate-700/70 bg-slate-900/80 transition-colors
       ${disabled ? 'cursor-not-allowed text-slate-700' : danger
@@ -252,10 +252,8 @@ const GroupEditBar = ({ group, index, total }) => {
       <div className="flex shrink-0 items-center gap-1">
         <SizePicker span={rail ? 1 : shownC} rows={shownR} spanMax={rail ? 1 : capC} rowsMax={capR}
           onChange={({ span, rows }) => panel.patchGroup(group.id, rail ? { rows } : { span, rows })} />
-        <EditIconBtn icon="edit" label="重命名" onClick={() => {
-          const v = window.prompt('卡片标题', group.name || '');
-          if (v && v.trim()) panel.patchGroup(group.id, { name: v.trim() });
-        }} />
+        <EditIconBtn icon="edit" label="重命名"
+          onClick={(event) => panel.openRename(group, event.currentTarget)} />
         <EditIconBtn icon="arrowUp" label="上移" disabled={index === 0} onClick={() => panel.moveGroup(group.id, -1)} />
         <EditIconBtn icon="arrowDown" label="下移" disabled={index === total - 1} onClick={() => panel.moveGroup(group.id, 1)} />
         <EditIconBtn icon="trash" label="删除卡片" danger onClick={() => panel.removeGroup(group.id)} />
