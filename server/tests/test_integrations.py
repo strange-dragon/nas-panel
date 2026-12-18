@@ -33,7 +33,7 @@ class ServiceStoreTests(unittest.TestCase):
             store.create_service({"name":"Inline","base_url":"https://inline.example.com","credentials":{"key":"bad"}},"admin-1")
 
     def test_user_credentials_are_isolated_and_encrypted(self):
-        service=store.create_service({"name":"Family Media","base_url":"https://family.example.com","visibility":"members"},"admin-1")
+        service=store.create_service({"name":"Family Media","base_url":"https://family.internal","public_url":"https://family.example.com","visibility":"members"},"admin-1")
         store.save_credentials(service["id"],"member-1",{"api_key":"one"},"member-1")
         store.save_credentials(service["id"],"member-2",{"api_key":"two"},"member-2")
         self.assertEqual(store.load_credentials(service["id"],"member-1"),{"api_key":"one"})
@@ -43,7 +43,7 @@ class ServiceStoreTests(unittest.TestCase):
         self.assertFalse(store.for_user(service,self.guest)["credentials_configured"])
 
     def test_shared_credentials_are_explicit(self):
-        service=store.create_service({"name":"Shared","base_url":"https://shared.example.com","visibility":"members","credential_mode":"shared"},"admin-1")
+        service=store.create_service({"name":"Shared","base_url":"https://shared.internal","public_url":"https://shared.example.com","visibility":"members","credential_mode":"shared"},"admin-1")
         store.save_credentials(service["id"],"admin-1",{"api_key":"shared"},"admin-1")
         self.assertEqual(store.load_credentials(service["id"],"admin-1"),{"api_key":"shared"})
         self.assertEqual(store.load_credentials(service["id"],"member-1"),{"api_key":"shared"})
@@ -137,7 +137,7 @@ class ServiceStoreTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,"未知的 integration adapter"):
             store.create_service({"name":"Unknown","base_url":"https://unknown.example.com","adapter_id":"no-such-adapter"},"admin-1")
         with self.assertRaises(ValueError):
-            store.create_service({"name":"No Group","base_url":"https://nogroup.example.com","visibility":"groups"},"admin-1")
+            store.create_service({"name":"No Group","base_url":"https://nogroup.internal","public_url":"https://nogroup.example.com","visibility":"groups"},"admin-1")
 
 class RuntimeAdapterTests(unittest.TestCase):
     def test_qbittorrent_summary_uses_only_display_safe_fields(self):
