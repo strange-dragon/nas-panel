@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import ipaddress
+import json
 import re
 import socket
 from typing import Any
@@ -107,67 +108,92 @@ async def _read_limited(client: httpx.AsyncClient, url: str, params: dict[str, s
         return response.status_code, content_type, body
 
 
-async def probe_service(value: Any, adapter_hint: str | None = None) -> dict[str, Any]:
-    """Probe only the single administrator-supplied service origin; redirects are never followed."""
-    base = normalize_service_url(value)
-    from .upstream import upstream_client
+_VERSION = re.compile(r"v?\d+\.\d+(?:\.\d+){0,2}(?:[-+~][A-Za-z0-9.+~-]+)?", re.ASCII)
+_HTTP_ADAPTERS = ("jellyfin", "qbittorrent", "opensubsonic", "generic-http")
 
-    probes = [
-        ("/System/Info/Public", None, "jellyfin"),
-        ("/api/v2/app/version", None, "qbittorrent"),
-        ("/rest/ping.view", {"u": "nas-panel", "v": "1.16.1", "c": "nas-panel", "f": "json"}, "opensubsonic"),
-        ("/", None, "generic-http"),
-    ]
+
+def fingerprint(candidate: str, status: int, content_type: str, body: str) -> tuple[bool, str | None, str]:
+    """Recognize protocol evidence; an HTTP response alone is not a product identity."""
+    if candidate == "qbittorrent" and status == 200 and content_type == "text/plain":
+        version = body.strip()
+        if len(version) <= 80 and _VERSION.fullmatch(version):
+            return True, version, "healthy"
+    if status == 200 and candidate in {"jellyfin", "opensubsonic"} and content_type == "application/json":
+        try:
+            payload = json.loads(body)
+        except ValueError:
+            payload = None
+        if isinstance(payload, dict):
+            if candidate == "jellyfin":
+                product = payload.get("ProductName")
+                version = payload.get("Version")
+                if isinstance(product, str) and product.lower().startswith("jellyfin") and isinstance(version, str) and _VERSION.fullmatch(version):
+                    return True, version[:80], "healthy"
+            else:
+                info = payload.get("subsonic-response")
+                if isinstance(info, dict) and info.get("status") in {"ok", "failed"} and isinstance(info.get("version"), str) and _VERSION.fullmatch(info["version"]):
+                    error = info.get("error")
+                    code = error.get("code") if isinstance(error, dict) else None
+                    state = "healthy" if info["status"] == "ok" else "auth_required" if str(code) in {"10", "40", "41", "50"} else "unhealthy"
+                    return True, str(info.get("serverVersion") or info["version"])[:80], state
+    if status in (401, 403):
+        return False, None, "auth_required"
+    if 300 <= status < 400:
+        return False, None, "redirect"
+    if candidate == "generic-http" and status in (200, 204):
+        return True, None, "healthy"
+    return False, None, "unhealthy"
+
+
+async def probe_service(value: Any, adapter_hint: str | None = None, *, verify_selected: bool = False) -> dict[str, Any]:
+    """Discover known protocol signatures, or test only the selected adapter."""
+    from .upstream import upstream_client
+    from .registry import get_manifest
+    base = normalize_service_url(value)
+    if adapter_hint and adapter_hint not in _HTTP_ADAPTERS:
+        raise ValueError("该适配器不是 HTTP 服务，请使用对应的专用检测")
+    candidates = (adapter_hint or "generic-http",) if verify_selected else _HTTP_ADAPTERS
     result: dict[str, Any] = {
-        "url": base,
-        "reachable": False,
-        "status_code": None,
-        "adapter_id": "generic-http",
-        "confidence": 0.0,
-        "version": None,
-        "title": None,
-        "checked_paths": [],
-        "warning": "仅执行少量只读 HTTP 请求；不跟随重定向，不尝试登录或猜测凭据。",
+        "url": base, "reachable": False, "status_code": None, "adapter_id": "generic-http",
+        "confidence": 0.0, "matched": False, "requires_confirmation": True,
+        "health_state": "unhealthy", "version": None, "title": None, "checked_paths": [],
+        "warning": "仅执行少量只读 HTTP 请求；不跟随重定向，不登录或猜测凭据。",
     }
+    if adapter_hint:
+        result["adapter_hint"] = adapter_hint
     timeout = httpx.Timeout(4.0, connect=3.0)
     async with await upstream_client(base, timeout=timeout, limit=262144) as client:
-        for path, params, candidate in probes:
-            target = base + path
+        for candidate in candidates:
+            path = get_manifest(candidate)["health_check"]["path"]
+            params = {"u": "nas-panel", "v": "1.16.1", "c": "nas-panel", "f": "json"} if candidate == "opensubsonic" else None
             try:
-                status, content_type, body = await _read_limited(client, target, params)
+                status, content_type, body = await _read_limited(client, base + path, params)
             except (httpx.HTTPError, OSError):
                 result["checked_paths"].append({"path": path, "status_code": None})
                 continue
             result["checked_paths"].append({"path": path, "status_code": status})
-            if status >= 500:
-                continue
             result["reachable"] = True
-            result["status_code"] = status
-            if candidate == "jellyfin" and status == 200:
-                try:
-                    data = __import__("json").loads(body)
-                except (ValueError, TypeError):
-                    data = {}
-                if isinstance(data, dict) and ("ServerName" in data or "Version" in data):
-                    result.update(adapter_id="jellyfin", confidence=0.99, version=str(data.get("Version") or "")[:80] or None)
-                    break
-            elif candidate == "qbittorrent" and status in (200, 401, 403):
-                result.update(adapter_id="qbittorrent", confidence=0.92)
-                if status == 200 and body.strip() and len(body.strip()) < 80:
-                    result["version"] = body.strip()
+            matched, version, state = fingerprint(candidate, status, content_type, body)
+            # Only the root or the explicitly selected probe determines the generic
+            # fallback health; unrelated endpoints must not mark a service healthy.
+            if candidate == "generic-http" or verify_selected or matched:
+                result.update(status_code=status, health_state=state)
+            if candidate == "generic-http" and content_type == "text/html":
+                title = _TITLE.search(body)
+                if title:
+                    result["title"] = re.sub(r"\s+", " ", title.group(1)).strip()[:160]
+            if matched and candidate != "generic-http":
+                result.update(adapter_id=candidate, confidence=0.95, version=version,
+                              matched=True, requires_confirmation=False)
                 break
-            elif candidate == "opensubsonic" and status == 200 and "subsonic-response" in body:
-                result.update(adapter_id="opensubsonic", confidence=0.95)
-                break
-            elif candidate == "generic-http":
-                if content_type.startswith("text/html"):
-                    match = _TITLE.search(body)
-                    if match:
-                        result["title"] = re.sub(r"\s+", " ", match.group(1)).strip()[:160]
-                result.update(adapter_id="generic-http", confidence=0.5)
+            if candidate == "generic-http" and matched:
+                result.update(confidence=0.5, matched=True)
     if adapter_hint and adapter_hint != result["adapter_id"]:
-        result["adapter_hint"] = adapter_hint
-        result["warning"] += " 探测结果与选定适配器不同，保存前请核对。"
+        result["warning"] += " 未确认所选适配器，请手动核对。"
+    if result["requires_confirmation"] and not verify_selected:
+        result["warning"] += " 未取得明确产品签名；请手动选择类型。"
     if not result["reachable"]:
         result["error"] = "service_unreachable"
+    elif result["health_state"] != "healthy":
+        result["error"] = result["health_state"]
     return result

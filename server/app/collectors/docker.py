@@ -18,10 +18,21 @@ def _client() -> httpx.Client | None:
     except Exception:
         return None
 
-def read_docker() -> list[dict[str, Any]]:
+def ping_docker() -> bool:
     client = _client()
     if client is None:
-        return []
+        return False
+    try:
+        with client:
+            response = client.get("http://docker/_ping")
+            return response.status_code == 200 and response.text.strip() == "OK"
+    except (httpx.HTTPError, OSError):
+        return False
+
+def read_docker_result() -> dict[str, Any]:
+    client = _client()
+    if client is None:
+        return {"state": "unreachable", "containers": []}
     rows: list[dict[str, Any]] = []
     try:
         # Keep one client context open across listing and per-container stats calls.
@@ -30,7 +41,7 @@ def read_docker() -> list[dict[str, Any]]:
             response.raise_for_status()
             listing = response.json()
             if not isinstance(listing, list):
-                return []
+                return {"state": "unreachable", "containers": []}
             for container in listing[:24]:
                 container_id = str(container.get("Id") or "")[:12]
                 names = container.get("Names") or [""]
@@ -64,9 +75,13 @@ def read_docker() -> list[dict[str, Any]]:
                 rows.append({"id": container_id, "name": name, "port": port, "cpu": cpu, "mem": mem,
                              "state": "running" if container.get("State") == "running" else "stopped"})
     except (httpx.HTTPError, ValueError, TypeError):
-        return rows
-    return rows
+        return {"state": "unreachable", "containers": []}
+    return {"state": "healthy", "containers": rows}
 
+
+
+def read_docker() -> list[dict[str, Any]]:
+    return read_docker_result()["containers"]
 
 
 def _docker_service_candidate(container: dict[str, Any]) -> dict[str, Any] | None:

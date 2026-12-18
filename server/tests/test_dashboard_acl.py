@@ -175,6 +175,17 @@ class DashboardACLTests(unittest.TestCase):
                 self.assertEqual(response.status_code, 404)
                 self.assertEqual(response.json(), {"error": "not_found"})
 
+    def test_esde_health_does_not_call_http_and_empty_library_is_healthy(self):
+        self.login(self.admin)
+        sid = store.create_service({"name":"Games", "adapter_id":"es-de", "base_url":"https://games.example.com"}, self.admin["id"])["id"]
+        with TemporaryDirectory() as tmp, patch.object(config, "ESDE_ROOT", tmp):
+            with patch("app.main.service_detector.probe_service", new_callable=AsyncMock) as probe:
+                response = self.client.post(f"/api/services/{sid}/test", headers={"origin": config.PANEL_PUBLIC_ORIGIN})
+                self.assertEqual(response.status_code, 200)
+                self.assertTrue(response.json()["ok"])
+                self.assertEqual(response.json()["result"]["library_state"], "empty")
+                probe.assert_not_awaited()
+
     def test_anonymous_dashboard_and_media_denied(self):
         self.assertEqual(self.client.get("/api/panel").status_code, 401)
         self.assertEqual(self.client.get("/api/media/jellyfin/legacy").status_code, 401)

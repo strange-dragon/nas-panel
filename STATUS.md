@@ -64,6 +64,7 @@
   改动：默认拒绝；对每个路由明确允许组及未匹配拒绝，按配置映射管理员、成员、指定组；不认识/不支持的 auth mode 禁止应用；保留独立的原生 OIDC 与 ForwardAuth 规则，原生 OIDC 的组授权由应用落实。确认真实域名后配置可保护必要子域的 Session 范围，不扩大到不可信站点。  
   验收：真实 Authelia 策略检查和双用户访问矩阵通过，未授权、未知域、认证服务异常均拒绝；不能绕过 HAProxy 直连敏感后端。
   - [x] R04.a：默认 deny、每域显式拒绝及组映射（管理员沿用 OIDC_ADMIN_GROUPS）、缺少映射/不支持的 Adapter 认证模式拒绝预览；Cookie 域必须明确匹配，初始化可选第三个父域参数（默认仅认证域），不扩展未知信任范围。HAProxy 片段清理身份头、失败兜底拒绝、显式端口/TLS 主机验证和 Cookie 响应头追加；README 更新。配置字符串测试通过。
+  - [x] R04.a1：Actions #98 后端、前端通过；Authelia latest 校验失败（default deny 且无 rules）。基础模板补认证域显式 deny 规则，不降低默认策略，新增静态回归；真正配置重验随本轮 CI。
   - [ ] R04.b：实际域名/组映射、HAProxy/Lua 二进制配置检查、Authelia 配置校验、双用户登录及失败闭环；完整入口默认拒绝依 R09，未实际应用任何配置。
 
 - [ ] **R05｜统一上游 HTTP 安全边界（进行中）**  
@@ -114,15 +115,19 @@
   改动：R01 后保留单一实例采集实现，修正 OpenSubsonic 参数与错误处理；支持已用 OS 的只读更新检测（不自动更新软件包）；可配置主网卡、数据盘与温度传感器；以设备/文件系统去重并区分 GiB/GB、TB 的口径。  
   验收：CachyOS + KDE、Debian 环境（适用时）分别检验；N150、NVMe + HDD、容器桥接网络的真实指标对照系统工具；不自动刷新包索引、不执行升级、不默认扫描休眠数据盘。
 
-- [ ] **R13｜发现/健康检查按 Adapter 契约而不是猜测**  
+- [ ] **R13｜发现/健康检查按 Adapter 契约而不是猜测（进行中）**  
   证据：`detector.py:114-169` 任意 /api/v2/app/version 200/401/403 被认定为 qBittorrent（普通认证网关可误判）；任何低于 500 的响应含 404 被记 reachable；adapter_hint 只警告；`main.py:404-422` ES-DE 也走 HTTP 探测而非本地库；Docker 空容器列表被当 unknown；`collectors/docker.py:85-115` 以临时 IPv4 容器 IP 为主。  
   改动：按 Manifest 的检测证据/预期状态定义 reachable 与 authenticated/healthy；可信且高置信才自动推荐，否则人工选；专用 ES-DE filesystem、Docker ping 健康检测；发现优先同网络稳定 DNS/别名并保留手工 IP 和 IPv6，不进行全网扫描。  
   验收：通用 401/403/404、反向代理登录页、错误服务、空库、Docker 空列表/重建和真实各 Adapter fixtures。
+  - [x] R13.a：协议指纹匹配、健康与连通性/认证状态分离；选定 HTTP Adapter 单独健康检测；ES-DE 空库和 Docker _ping/空容器列表专用检测；前端只推荐已识别类型，用户点击采用，未匹配不覆盖用户选项。模拟已知/未知、登录网关、HTTP 404/redirect、空库等回归通过。
+  - [ ] R13.b：真实服务版本、Docker 稳定 DNS/IPv6-only 容器发现与重建验证；实际身份能力识别及可信多地址回退（R05）。
 
-- [ ] **R14｜账号模型与 Adapter/Manifest 契约收敛**  
+- [ ] **R14｜账号模型与 Adapter/Manifest 契约收敛（进行中）**  
   证据：`registry.py` 声明 Jellyfin media-grid/continue-watching，`runtime.py:43-97` 只返回基本信息/片库数量；`main.py:438-449` ready Adapter overview 仍标 health-only；前端 `services.tsx:53-112,458-462` 部分组件硬编码、统一列出所有 auth mode；qBit 每用户 SID != 上游多用户隔离。  
   改动：Manifest 版本化、声明 settings/凭据字段/可用认证/支持的数据与 Widget schema；服务端校验、前端只展示有效能力；配置账号表单使用密码/Token 专用字段，不让普通用户填写任意 JSON；明确 per-user 保存、shared 账号和真实上游权限能力的差别。  
   验收：每个声明的 capability 都有实现及契约测试或标未实现；无效组合前后端拒绝；空数据与无能力不混淆。
+  - [x] R14.a：Manifest 增加 schema_version、credential_fields、data_fields、planned_widgets；Jellyfin 尚未提供真实媒体网格/继续观看不再标可用；overview 修正 runtime-available；前端认证方式按 Manifest 过滤、专用密码/Token 字段及具体 Adapter 字段白名单、无采集账号不展示凭据按钮。已保存通用凭据 API 暂保留兼容。 
+  - [ ] R14.b：settings schema、凭据组合与必需字段校验、每项能力及 Widget 数据契约、真实应用账号权限验收（R19）。
 
 - [ ] **R15｜SQLite、密钥、用户文件和备份恢复**  
   证据：`store.py:14-18,20-65` 每次连接同步且无显式关闭 context manager、未启用 FK、迁移分散；`auth.py:111-143`/store 使用同一 SQLite；`main.py:204-213`/profile.py 固定 tmp 文件并发写可能冲突；`profile.py:8-14` 数据目录独立硬编码；无密钥轮换/版本化迁移/备份恢复测试。  
@@ -174,7 +179,9 @@
 - [ ] **R24｜导航和整体布局**：侧栏完善「服务中心」「系统设置」；桌面与移动端统一页面层级、响应式卡片、清晰的选中态和快捷入口。保留首页、影视、游戏、音乐等既有业务页及布局编辑。验收：窄屏、宽屏、Firefox、键鼠/触屏导航和 9 规格布局。
 - [ ] **R25｜真实登录用户与无感认证**（依赖 R02/R04）：用户区展示真实账号、头像（缺失时使用姓名缩写）、角色与退出；普通成员只见已授权服务，管理员才见管理功能。登录流程不暴露不必要的认证服务操作，真正免二次登录取决于应用认证能力；不伪造 SSO。验收：管理员/成员身份展示、会话过期/注销及角色变更、应用原生登录降级。
 - [ ] **R26｜服务中心与服务卡片**（依赖 R01/R14）：搜索、分类、用户独立收藏；列表/卡片显示实际认证方式、访问/健康状态、权限和可用能力；管理侧支持编辑认证、权限、健康检查及连接测试。普通成员只见授权条目及自身凭据设置；无权管理其他实例。验收：授权矩阵、分类搜索收藏持久化、状态/权限变动反映正确。
-- [ ] **R27｜关联已有服务的配置向导**（依赖 R03/R05/R13/R14）：输入地址，识别服务类型/版本/API/认证能力，连接测试，推荐匹配 Adapter；确认后生成默认卡片、详情、首页摘要、快捷入口以及认证/路由/ACL 建议。未知类型降级为图标、健康状态、链接的通用服务。自动匹配不能确认时要求用户选择；路由应用仍依 R21 确认及安全校验。验收：已知/未知/误判/失败/多实例及权限预览；无需编辑前端源码。
+- [ ] **R27｜关联已有服务的配置向导**（进行中；依赖 R03/R05/R13/R14）：输入地址，识别服务类型/版本/API/认证能力，连接测试，推荐匹配 Adapter；确认后生成默认卡片、详情、首页摘要、快捷入口以及认证/路由/ACL 建议。未知类型降级为图标、健康状态、链接的通用服务。自动匹配不能确认时要求用户选择；路由应用仍依 R21 确认及安全校验。验收：已知/未知/误判/失败/多实例及权限预览；无需编辑前端源码。
+  - [x] R27.a：HTTP 探测显示可信识别结果，由用户点击采用；未知服务保留手工选项，凭据表单随 Adapter 变化。
+  - [ ] R27.b：完整步骤式向导、连接/账号验证、默认摘要和各业务页布局关联、认证及路由建议。
 - [ ] **R28｜数据驱动首页和业务卡片**（依赖 R11/R14/R19）：Manifest 定义 Widget 能力、默认布局及详情，关联后自动呈现；用户改过的布局保留，不覆盖。首页真实 NAS 基础信息、天气、日期、紫微、Docker 状态、异常与任务；影视继续观看/新增影片/下载列表；游戏继续游玩/每日推荐/库；音乐现有服务。未配置/无权/空数据/失败有明确区别，不造假。验收：注册/删除/改权限即时一致、真实数据与默认布局、无额外常驻服务。
 - [ ] **R29｜系统设置页**：按账号、权限、认证、服务、个性化组织设置；个人只管理自己的资料/布局/收藏/允许的服务凭据，管理员才管理全局认证、权限和服务；不支持的操作不可假装已生效。验收：所有操作有后端权限检查、保存/错误状态、账号隔离和移动端可用。
 
@@ -204,6 +211,9 @@
 | 2026-12-18 | R04.a | `provisioning.py`、`config.py`、`deploy/authelia/{configuration.example.yml,init.sh,README.md}`、`test_provisioning.py`：默认 deny / 显式组映射及 Cookie 域、失败拒绝、身份头清理、后端端口及 TLS 主机验证；参考 [Authelia 官方访问规则](https://www.authelia.com/configuration/security/access-control/)、[HAProxy 集成](https://www.authelia.com/integration/proxies/haproxy/)、[Cookie 域](https://www.authelia.com/configuration/session/introduction/)。配置字符串/shell 语法测试通过，HAProxy/Docker 二进制缺失，实际代理未验收。 |
 | 2026-12-18 | R05.a | `integrations/upstream.py`、`detector.py`、`runtime.py`、`config.py`、`.env.example`、`test_upstream.py`、README：HTTPX 固定已校验 IP 并保留 SNI/Host；限时限量、CIDR 及 HTTP 明文凭据安全开关。真实本地 TLS 证书主机名正反例、模拟大小/慢响应/跨源、特殊地址测试通过；真实网段及多地址回退/并发限制待验/实现。 |
 | 2026-12-18 | R06.a | `main.py`、`integrations/esde.py`、`test_dashboard_acl.py`、`test_esde.py`：静态白名单、未知 API 404、图片实例目录/格式/长度和会话 ACL 复核；本轮后端锁定依赖 66/66、Python 编译通过、Vite 构建及 Node 实时通信 1/1 通过；Jellyfin/音乐图片和真实环境验收未完成。 |
+| 2026-12-18 | R04.a1 | Actions [#98](https://github.com/strange-dragon/nas-panel/actions/runs/50257092408)：backend、frontend 成功，Authelia config validate 失败：default deny 不允许 rules 为空；Compose 校验被跳过。基础模板增加认证域 deny 规则，README 说明并加入回归。不改变 OIDC/ForwardAuth 边界；本地无 Authelia/Docker CLI，待本轮 CI 再验证。 |
+| 2026-12-18 | R13.a / R27.a | `detector.py`、`main.py`、`runtime.py`、`store.py`、`collectors/docker.py`、`services.tsx`、`test_detection.py`、`test_dashboard_acl.py`：产品签名、健康/认证状态、选定 Adapter 专用检测、Docker 空列表/ES-DE 空库、采用识别结果需用户操作。真实版本/稳定 DNS、完整配置向导待实施。 |
+| 2026-12-18 | R14.a | `registry.py`、`store.py`、`main.py`、`services.tsx`、README 及回归：Manifest 元数据、计划 Widget 区分、认证模式及凭据字段表单、具体 Adapter 字段校验。后端 requirements 安装后 77/77、compileall、Vite build、Node 实时通信 1/1 通过；TS 146 条历史错误，无新增计数；未做真实服务/浏览器验收，无新增依赖或服务。 |
 
 
 ---

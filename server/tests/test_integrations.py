@@ -57,6 +57,14 @@ class ServiceStoreTests(unittest.TestCase):
         store.update_service(sid, {"adapter_id": "qbittorrent", "confirm_credentials_reset": True}, self.admin["id"])
         self.assertEqual(store.load_credentials(sid, self.admin["id"]), {})
 
+    def test_concrete_adapter_rejects_undeclared_credential_fields(self):
+        sid = store.create_service({"name":"Media","adapter_id":"jellyfin",
+                                    "base_url":"https://nas.internal"}, self.admin["id"])["id"]
+        with self.assertRaisesRegex(ValueError, "字段"):
+            store.save_credentials(sid, self.admin["id"], {"cookie":"unexpected"}, self.admin["id"])
+        self.assertEqual(store.load_credentials(sid, self.admin["id"]), {})
+        self.assertTrue(store.save_credentials(sid, self.admin["id"], {"token":"valid"}, self.admin["id"]))
+
     def test_default_is_per_user_and_inline_credentials_are_rejected(self):
         service=store.create_service({"name":"Private Media","base_url":"https://media.example.com"},"admin-1")
         self.assertEqual(service["credential_mode"],"per-user")

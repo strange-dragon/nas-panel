@@ -8,12 +8,14 @@ type Integration = {
   credential_modes: ('per-user' | 'shared')[];
   default_credential_mode: 'per-user' | 'shared';
   default_widgets: string[];
+  auth: { modes: string[]; sso_guaranteed: boolean };
+  credential_fields: { key: string; label: string; secret: boolean }[];
 };
 type ServiceRecord = {
   id: string; revision: number; name: string; icon: string; adapter_id: string; url: string; base_url: string;
   public_url: string | null; visibility: 'admin' | 'members' | 'groups';
   allowed_groups: string[]; credential_mode: 'per-user' | 'shared'; credentials_configured: boolean;
-  health: { state: 'healthy' | 'unhealthy' | 'unknown'; status_code: number | null; checked_at: number | null; error: string | null };
+  health: { state: 'healthy' | 'unhealthy' | 'unknown' | 'auth_required' | 'redirect'; status_code: number | null; checked_at: number | null; error: string | null };
   settings?: Record<string, any>;
 };
 type ServiceForm = {
@@ -40,7 +42,7 @@ const visibilityLabel = (value: string) => ({
   admin: '仅管理员', members: '所有家庭成员', groups: '指定用户组',
 }[value] || value);
 const healthLabel = (value: string) => ({
-  healthy: '连接正常', unhealthy: '连接失败', unknown: '尚未检测',
+  healthy: '连接正常', unhealthy: '连接失败', unknown: '尚未检测', auth_required: '需要认证', redirect: '返回重定向',
 }[value] || '未知');
 const healthTone = (value: string) => ({
   healthy: 'border-emerald-500/20 bg-emerald-500/10 text-emerald-300',
@@ -131,7 +133,7 @@ export const ServiceCenter = ({ user }: { user: PanelUser }) => {
   const [dockerCandidates, setDockerCandidates] = useState<any[]>([]);
   const [discoveringDocker, setDiscoveringDocker] = useState(false);
   const [credentialService, setCredentialService] = useState<ServiceRecord | null>(null);
-  const [credentialJson, setCredentialJson] = useState('{}');
+  const [credentialValues, setCredentialValues] = useState<Record<string, string>>({});
   const [detailsService, setDetailsService] = useState<ServiceRecord | null>(null);
   const [serviceData, setServiceData] = useState<any>(null);
   const [loadingDetails, setLoadingDetails] = useState(false);
@@ -188,10 +190,7 @@ export const ServiceCenter = ({ user }: { user: PanelUser }) => {
       const result = await api<any>('/api/services/discover', {
         method: 'POST', body: JSON.stringify({ url: form.base_url, adapter_id: form.adapter_id }),
       });
-      setDiscovery(result);
-      if (result.adapter_id && integrationMap.has(result.adapter_id)) {
-        setForm((current) => ({ ...current, adapter_id: result.adapter_id, credential_mode: integrationMap.get(result.adapter_id)?.default_credential_mode || 'per-user' }));
-      }
+      setDiscovery({ ...result, requestedUrl: form.base_url });
     } catch (e) {
       setError(e instanceof Error ? e.message : '探测服务失败');
     } finally {
@@ -250,6 +249,8 @@ export const ServiceCenter = ({ user }: { user: PanelUser }) => {
   };
   const openDetails = async (service: ServiceRecord, refresh = false) => {
     setDetailsService(service);
+    const modes = integrationMap.get(service.adapter_id)?.auth?.modes || [];
+    setProvisionMode((modes.includes('forward_auth') ? 'forward_auth' : (modes.find(m => m !== 'none') || 'local')) as typeof provisionMode);
     setServiceData(null);
     setProvisionPreview(null);
     setDetailsError('');
@@ -278,24 +279,19 @@ export const ServiceCenter = ({ user }: { user: PanelUser }) => {
   };
   const openCredentials = (service: ServiceRecord) => {
     setCredentialService(service);
-    setCredentialJson('{}');
+    setCredentialValues({});
   };
   const saveCredentials = async () => {
     if (!credentialService) return;
     setError('');
-    let credentials: unknown;
-    try { credentials = JSON.parse(credentialJson); }
-    catch { setError('凭据必须是有效 JSON 对象'); return; }
-    if (!credentials || typeof credentials !== 'object' || Array.isArray(credentials)) {
-      setError('凭据必须是 JSON 对象，例如 {"username":"user","password":"..."}');
-      return;
-    }
+    const credentials = Object.fromEntries(Object.entries(credentialValues).filter(([, value]) => value.length > 0));
+    if (!Object.keys(credentials).length && !window.confirm('确定清除该服务已保存的账号凭据？')) return;
     setSaving(true);
     try {
       await api('/api/services/' + encodeURIComponent(credentialService.id) + '/credentials', {
         method: 'PUT', body: JSON.stringify({ credentials, revision: credentialService.revision }),
       });
-      setCredentialService(null);
+      setCredentialService(null); setCredentialValues({});
       await load();
     } catch (e) {
       setError(e instanceof Error ? e.message : '保存账号凭据失败');
@@ -366,7 +362,7 @@ export const ServiceCenter = ({ user }: { user: PanelUser }) => {
                     )}
                     <div className="mt-1 truncate font-mono text-[10px] text-slate-500">{service.url || 'NAS Docker Socket'}</div>
                     <div className="mt-2 flex flex-wrap items-center gap-1.5">
-                      <span className={'rounded-full border px-2 py-0.5 text-[10px] ' + (service.credentials_configured ? 'border-sky-500/20 bg-sky-500/10 text-sky-300' : 'border-slate-700 text-slate-600')}>{service.credentials_configured ? '账号已配置' : '未配置账号'}</span>
+                      <span className={'rounded-full border px-2 py-0.5 text-[10px] ' + (service.credentials_configured ? 'border-sky-500/20 bg-sky-500/10 text-sky-300' : 'border-slate-700 text-slate-600')}>{integration?.credential_fields?.length ? (service.credentials_configured ? '账号已配置' : '未配置账号') : '无采集账号'}</span>
                       <span className={'rounded-full border px-2 py-0.5 text-[10px] ' + healthTone(health)}>{healthLabel(health)}</span>
                       <span className="rounded-full border border-slate-700/80 px-2 py-0.5 text-[10px] text-slate-500">{integration?.name || service.adapter_id}</span>
                     </div>
@@ -383,7 +379,7 @@ export const ServiceCenter = ({ user }: { user: PanelUser }) => {
                       className="focus-ring grid h-8 w-8 place-items-center rounded-lg text-slate-400 hover:bg-slate-800 hover:text-slate-200">
                       <Icon name="chart-no-axes-column" className="h-4 w-4" />
                     </button>
-                    {(service.credential_mode === 'per-user' || isAdmin) && (
+                    {(service.credential_mode === 'per-user' || isAdmin) && !!integrationMap.get(service.adapter_id)?.credential_fields?.length && (
                       <button type="button" title="配置当前账号的服务凭据" aria-label={'配置账号 ' + service.name}
                         onClick={() => openCredentials(service)}
                         className="focus-ring grid h-8 w-8 place-items-center rounded-lg text-slate-400 hover:bg-slate-800 hover:text-slate-200">
@@ -455,16 +451,15 @@ export const ServiceCenter = ({ user }: { user: PanelUser }) => {
                     <span className="text-[10px] text-slate-600">{integrationMap.get(detailsService.adapter_id)?.name || detailsService.adapter_id}</span>
                   </div>
                   <ManifestWidgetRenderer widgets={integrationMap.get(detailsService.adapter_id)?.default_widgets || []} data={serviceData} />
-                  {isAdmin && detailsService.adapter_id !== 'docker' && (
+                  {isAdmin && !['docker', 'es-de'].includes(detailsService.adapter_id) && (
                     <section className="space-y-3 rounded-xl border border-slate-800 bg-slate-950/40 p-3">
                       <div className="flex flex-wrap items-center gap-2">
                         <span className="mr-auto text-[11px] font-medium text-slate-300">认证与反向代理配置</span>
                         <select value={provisionMode} onChange={(event) => { setProvisionMode(event.target.value as typeof provisionMode); setProvisionPreview(null); }}
                           className="h-8 rounded-lg border border-slate-700 bg-slate-900 px-2 text-[10px] text-slate-300">
-                          <option value="forward_auth">Forward Auth</option>
-                          <option value="oidc">原生 OIDC</option>
-                          <option value="trusted_proxy">可信代理身份头</option>
-                          <option value="local">保留应用本地登录</option>
+                          {(integrationMap.get(detailsService.adapter_id)?.auth?.modes || []).filter(mode => mode !== 'none').map(mode => (
+                            <option key={mode} value={mode}>{({forward_auth: 'Forward Auth', oidc: '原生 OIDC', trusted_proxy: '可信代理身份头', local: '保留应用本地登录'} as Record<string, string>)[mode]}</option>
+                          ))}
                         </select>
                         <button type="button" onClick={() => void previewProvisioning(detailsService)} disabled={provisionLoading}
                           className="focus-ring h-8 rounded-lg bg-accent px-3 text-[10px] font-semibold text-slate-950 disabled:opacity-40">
@@ -495,13 +490,13 @@ export const ServiceCenter = ({ user }: { user: PanelUser }) => {
       )}
       {credentialService && (user.role === 'admin' || credentialService.credential_mode === 'per-user') && (
         <div className="fixed inset-0 z-[60] flex items-end justify-center bg-black/70 p-0 backdrop-blur-sm sm:items-center sm:p-4"
-          onMouseDown={(event) => { if (event.target === event.currentTarget) setCredentialService(null); }}>
+          onMouseDown={(event) => { if (event.target === event.currentTarget) { setCredentialService(null); setCredentialValues({}); } }}>
           <section role="dialog" aria-modal="true" aria-label="配置服务账号"
             className="flex max-h-[88vh] w-full max-w-xl flex-col overflow-hidden rounded-t-2xl border border-slate-700 bg-slate-900 shadow-2xl sm:rounded-2xl">
             <header className="flex items-center gap-2 border-b border-slate-800 px-5 py-4">
               <Icon name="key-round" className="h-4 w-4 text-accent" />
               <h2 className="text-[14px] font-medium text-slate-100">配置账号 · {credentialService.name}</h2>
-              <button type="button" onClick={() => setCredentialService(null)} aria-label="关闭"
+              <button type="button" onClick={() => { setCredentialService(null); setCredentialValues({}); }} aria-label="关闭"
                 className="focus-ring ml-auto grid h-7 w-7 place-items-center rounded-lg text-slate-500 hover:bg-slate-800 hover:text-slate-200">
                 <Icon name="x" className="h-4 w-4" />
               </button>
@@ -510,18 +505,24 @@ export const ServiceCenter = ({ user }: { user: PanelUser }) => {
               <p className="text-[11px] leading-5 text-slate-500">
                 {credentialService.credential_mode === 'shared'
                   ? '这是 NAS 共享账号，保存后所有获授权成员都会使用此凭据。只有管理员可修改。'
-                  : '凭据只属于当前登录账号；其他家庭成员无法读取或覆盖。可使用 username、password、api_key、token、cookie 等键名。'}
+                  : '凭据只保存在当前面板账号下；上游账号本身是否隔离取决于应用权限。其他家庭成员无法读取或覆盖。'}
               </p>
-              <textarea value={credentialJson} onChange={(e) => setCredentialJson(e.target.value)}
-                spellCheck={false} rows={8}
-                placeholder={'{\n  "username": "your-account",\n  "password": "your-password"\n}'}
-                className="w-full rounded-xl border border-slate-700 bg-slate-950/70 p-3 font-mono text-[12px] leading-5 text-slate-100 outline-none focus:border-accent/60" />
+              {(integrationMap.get(credentialService.adapter_id)?.credential_fields || []).map(field => (
+                <label key={field.key} className="block">
+                  <span className="mb-1.5 block text-[11px] text-slate-400">{field.label}</span>
+                  <input type={field.secret ? 'password' : 'text'} value={credentialValues[field.key] || ''}
+                    autoComplete={field.secret ? 'new-password' : 'off'} maxLength={8192}
+                    onChange={e => setCredentialValues(current => ({ ...current, [field.key]: e.target.value }))}
+                    className="h-10 w-full rounded-xl border border-slate-700 bg-slate-950/70 px-3 text-[12px] text-slate-100 outline-none focus:border-accent/60" />
+                </label>
+              ))}
+              <p className="text-[10px] text-slate-500">保存将替换该账号全部旧字段；留空全部字段并确认可清除凭据。</p>
               <p className="text-[10px] leading-5 text-slate-600">
                 凭据通过 HTTPS 发送到 NAS 后端并加密存储；界面不会再次读取或回显已保存的明文。
               </p>
             </div>
             <footer className="flex justify-end gap-2 border-t border-slate-800 px-5 py-3">
-              <button type="button" onClick={() => setCredentialService(null)}
+              <button type="button" onClick={() => { setCredentialService(null); setCredentialValues({}); }}
                 className="focus-ring h-9 rounded-lg border border-slate-700 px-3.5 text-[12px] text-slate-300 hover:bg-slate-800">取消</button>
               <button type="button" onClick={() => void saveCredentials()} disabled={saving}
                 className="focus-ring h-9 rounded-lg bg-accent px-4 text-[12px] font-semibold text-slate-950 hover:bg-accent/85 disabled:opacity-40">
@@ -594,14 +595,19 @@ export const ServiceCenter = ({ user }: { user: PanelUser }) => {
                   <Icon name="search" className="h-3.5 w-3.5" />
                   {discovering ? '探测中…' : '探测服务'}
                 </button>
-                {discovery && (
+                {discovery && discovery.requestedUrl === form.base_url && (
                   <span className={'text-[11px] ' + (discovery.reachable ? 'text-emerald-300' : 'text-rose-300')}>
-                    {discovery.reachable ? '已响应：' + (integrationMap.get(discovery.adapter_id)?.name || discovery.adapter_id) : '暂未探测到服务响应'}
+                    {discovery.reachable ? (discovery.requires_confirmation ? '已响应 · 未确认类型' : '识别：' + (integrationMap.get(discovery.adapter_id)?.name || discovery.adapter_id)) : '暂未探测到服务响应'}
                     {discovery.version ? ' · ' + discovery.version : ''}
                     {discovery.title ? ' · ' + discovery.title : ''}
                   </span>
                 )}
               </div>
+              {discovery?.requestedUrl === form.base_url && !discovery.requires_confirmation && discovery.matched && integrationMap.has(discovery.adapter_id) && discovery.adapter_id !== form.adapter_id && (
+                <button type="button" onClick={() => setForm(current => ({ ...current, adapter_id: discovery.adapter_id, credential_mode: integrationMap.get(discovery.adapter_id)?.default_credential_mode || 'per-user' }))}
+                  className="focus-ring rounded-lg border border-accent/30 px-3 py-2 text-left text-xs text-accent">采用识别结果：{integrationMap.get(discovery.adapter_id)?.name}</button>
+              )}
+              {discovery?.requestedUrl === form.base_url && discovery.requires_confirmation && <p className="text-[11px] text-amber-300">未取得明确产品签名，请手动选择 Adapter；当前选择不变。</p>}
               {form.adapter_id === 'es-de' && (
                 <label className="block">
                   <span className="mb-1.5 block text-[11px] text-slate-400">ES-DE 库子目录（相对 ESDE_ROOT）</span>

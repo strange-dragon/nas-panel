@@ -301,6 +301,9 @@ def save_credentials(service_id: str, user_id: str, credentials: Any, actor_id: 
         if not service: return False
         if expected_revision is not None and service["revision"] != expected_revision:
             raise ServiceChanged("服务已变更，请刷新后重新填写凭据")
+        fields = (get_manifest(service["adapter_id"]) or {}).get("credential_fields", [])
+        if fields and not set(clean).issubset({field["key"] for field in fields}):
+            raise ValueError("凭据字段不属于该适配器声明的字段")
         if service["credential_mode"] == "shared":
             encrypted = _encrypt_credentials(clean, service_id, "shared") if clean else None
             db.execute("UPDATE services SET shared_credentials_ciphertext=? WHERE id=?", (encrypted, service_id))
@@ -359,9 +362,11 @@ def delete_service(service_id: str, actor_id: str) -> bool:
     return True
 
 def record_health(service_id: str, result: dict[str, Any], *, expected_revision: int | None = None) -> bool:
-    now = int(time.time()); state = "healthy" if result.get("reachable") else "unhealthy"
+    now = int(time.time()); state = result.get("health_state") or ("healthy" if result.get("reachable") else "unhealthy")
+    if state not in {"healthy", "unhealthy", "auth_required", "redirect", "unknown"}:
+        state = "unknown"
     status = result.get("status_code")
-    error = None if result.get("reachable") else str(result.get("error") or "service_unreachable")[:240]
+    error = None if state == "healthy" else str(result.get("error") or state)[:240]
     with _connect() as db:
         cursor = db.execute("""UPDATE services SET health_state=?, health_status_code=?, health_checked_at=?,
             health_error=?, updated_at=? WHERE id=? AND (? IS NULL OR revision=?)""",

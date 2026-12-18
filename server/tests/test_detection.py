@@ -1,0 +1,86 @@
+"""Protocol recognition must distinguish response, product and health."""
+import unittest
+from unittest.mock import patch, AsyncMock
+import httpx
+from app.integrations import detector, registry
+from app.collectors import docker
+
+
+class DetectionTests(unittest.IsolatedAsyncioTestCase):
+    async def probe(self, handler, adapter=None, selected=False):
+        client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+        with patch("app.integrations.upstream.upstream_client", new=AsyncMock(return_value=client)):
+            return await detector.probe_service("http://nas.lan", adapter, verify_selected=selected)
+
+    async def test_generic_auth_gateway_is_not_qbittorrent(self):
+        for code in (401, 403):
+            result = await self.probe(lambda req: httpx.Response(code, text="login"))
+            self.assertTrue(result["reachable"])
+            self.assertEqual(result["adapter_id"], "generic-http")
+            self.assertTrue(result["requires_confirmation"])
+            self.assertEqual(result["health_state"], "auth_required")
+
+    async def test_html_response_not_qbittorrent_or_subsonic(self):
+        result = await self.probe(lambda req: httpx.Response(200, headers={"content-type": "text/html"},
+                                  text="<title>Login</title>subsonic-response"))
+        self.assertEqual(result["adapter_id"], "generic-http")
+        self.assertEqual(result["title"], "Login")
+        self.assertTrue(result["requires_confirmation"])
+
+    async def test_qbittorrent_requires_version_signature(self):
+        def handler(req):
+            if req.url.path == "/api/v2/app/version":
+                return httpx.Response(200, text="v5.2.0")
+            return httpx.Response(404)
+        result = await self.probe(handler)
+        self.assertEqual(result["adapter_id"], "qbittorrent")
+        self.assertEqual(result["version"], "v5.2.0")
+        self.assertFalse(result["requires_confirmation"])
+
+    async def test_jellyfin_and_subsonic_structured_signatures(self):
+        async def jellyfin(req):
+            return httpx.Response(200, json={"ProductName":"Jellyfin Server", "Version":"10.11.0", "ServerName":"NAS"})
+        result = await self.probe(jellyfin)
+        self.assertEqual(result["adapter_id"], "jellyfin")
+        def subsonic(req):
+            if req.url.path == "/rest/ping.view":
+                return httpx.Response(200, json={"subsonic-response":{"status":"failed","version":"1.16.1","error":{"code":40}}})
+            return httpx.Response(404)
+        result = await self.probe(subsonic)
+        self.assertEqual(result["adapter_id"], "opensubsonic")
+        self.assertEqual(result["health_state"], "auth_required")
+
+    async def test_selected_adapter_only_probes_own_endpoint(self):
+        requested = []
+        def handler(req):
+            requested.append(req.url.path)
+            return httpx.Response(404)
+        result = await self.probe(handler, "jellyfin", True)
+        self.assertEqual(requested, ["/System/Info/Public"])
+        self.assertTrue(result["reachable"])
+        self.assertEqual(result["health_state"], "unhealthy")
+        self.assertFalse(result["matched"])
+
+    async def test_generic_root_only_health_check(self):
+        result = await self.probe(lambda req: httpx.Response(302, headers={"location":"https://auth.example.com/"}), "generic-http", True)
+        self.assertEqual(result["health_state"], "redirect")
+        self.assertEqual(len(result["checked_paths"]), 1)
+
+    def test_docker_empty_inventory_distinct_from_failure(self):
+        def client(handler):
+            return httpx.Client(transport=httpx.MockTransport(handler))
+        with patch.object(docker, "_client", return_value=client(lambda req: httpx.Response(200, json=[]))):
+            self.assertEqual(docker.read_docker_result(), {"state":"healthy", "containers":[]})
+        with patch.object(docker, "_client", return_value=client(lambda req: httpx.Response(500))):
+            self.assertEqual(docker.read_docker_result()["state"], "unreachable")
+        with patch.object(docker, "_client", return_value=client(lambda req: httpx.Response(200, text="OK"))):
+            self.assertTrue(docker.ping_docker())
+
+    def test_manifest_reports_implemented_not_planned_widgets(self):
+        manifest = registry.get_manifest("jellyfin")
+        self.assertEqual(manifest["schema_version"], 1)
+        self.assertIn("continue-watching", manifest["planned_widgets"])
+        self.assertNotIn("continue-watching", manifest["default_widgets"])
+        fields = registry.get_manifest("qbittorrent")["credential_fields"]
+        self.assertEqual({field["key"] for field in fields}, {"username","password"})
+        self.assertTrue(next(field for field in fields if field["key"] == "password")["secret"])

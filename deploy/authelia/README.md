@@ -18,7 +18,7 @@
 ./init.sh auth.example.com panel.example.com
 ```
 
-将示例域名替换为最终 HTTPS 主机名。OIDC-only 默认 Cookie 域仅为认证域；确需跨子域 ForwardAuth 时，明确传入第三个参数（例如 `./init.sh auth.example.com panel.example.com example.com`），且该父域的所有相关子域必须可信、不是公共后缀。已有部署人工同步 Authelia `session.cookies[].domain` 与 Panel `AUTHELIA_COOKIE_DOMAIN`；不要重跑初始化覆盖身份数据。默认 access_control policy 为 deny，只有明确组规则允许。脚本会创建本地忽略目录 `config/` 和权限为 0600 的 `panel-oidc.env`，并生成：
+将示例域名替换为最终 HTTPS 主机名。OIDC-only 默认 Cookie 域仅为认证域；确需跨子域 ForwardAuth 时，明确传入第三个参数（例如 `./init.sh auth.example.com panel.example.com example.com`），且该父域的所有相关子域必须可信、不是公共后缀。已有部署人工同步 Authelia `session.cookies[].domain` 与 Panel `AUTHELIA_COOKIE_DOMAIN`；不要重跑初始化覆盖身份数据。默认 access_control policy 为 deny，只有明确组规则允许。基础模板包含认证域的显式 deny 规则（当前 Authelia 校验不允许 default deny 且 rules 为空）；这不是保护门户的 ForwardAuth 路由，门户与 Panel 原生 OIDC 不应经过 ForwardAuth。脚本会创建本地忽略目录 `config/` 和权限为 0600 的 `panel-oidc.env`，并生成：
 
 - OIDC HMAC Secret、SQLite 加密密钥、Reset Password JWT Secret；
 - 3072-bit RSA OIDC 签名私钥；

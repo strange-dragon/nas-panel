@@ -13,7 +13,7 @@ _MANIFESTS: tuple[dict[str, Any], ...] = (
         "category": "general",
         "description": "任何可通过 HTTP(S) 访问的服务。提供连通性、健康状态和打开入口。",
         "implementation": "ready",
-        "detection": ["http-title", "http-status", "favicon"],
+        "detection": ["http-title", "http-status"],
         "health_check": {"method": "GET", "path": "/", "expected_status": [200, 204, 301, 302, 401, 403]},
         "capabilities": ["health", "open"],
         "auth": {"modes": ["oidc", "trusted_proxy", "forward_auth", "local", "none"], "sso_guaranteed": False},
@@ -32,9 +32,10 @@ _MANIFESTS: tuple[dict[str, Any], ...] = (
         "implementation": "ready",
         "detection": ["GET /System/Info/Public"],
         "health_check": {"method": "GET", "path": "/System/Info/Public", "expected_status": [200]},
-        "capabilities": ["health", "open", "media-library"],
+        "capabilities": ["health", "open", "media-summary"],
         "auth": {"modes": ["oidc", "forward_auth", "local"], "sso_guaranteed": False},
-        "default_widgets": ["status", "media-grid", "continue-watching", "open-link"],
+        "default_widgets": ["status", "open-link"],
+        "planned_widgets": ["media-grid", "continue-watching"],
         "default_access_policy": {"visibility": "members", "allowed_groups": []},
         "credential_modes": ["per-user","shared"],
         "default_credential_mode": "per-user",
@@ -66,7 +67,7 @@ _MANIFESTS: tuple[dict[str, Any], ...] = (
         "implementation": "ready",
         "detection": ["GET /rest/ping.view"],
         "health_check": {"method": "GET", "path": "/rest/ping.view", "expected_status": [200]},
-        "capabilities": ["health", "open", "music-library"],
+        "capabilities": ["health", "open", "music-summary"],
         "auth": {"modes": ["local", "oidc"], "sso_guaranteed": False},
         "default_widgets": ["status", "album-grid", "open-link"],
         "default_access_policy": {"visibility": "members", "allowed_groups": []},
@@ -85,7 +86,7 @@ _MANIFESTS: tuple[dict[str, Any], ...] = (
         "health_check": {"method": "socket", "path": "/_ping", "expected_status": [200]},
         "capabilities": ["health", "container-inventory"],
         "auth": {"modes": ["local", "forward_auth"], "sso_guaranteed": False},
-        "default_widgets": ["container-list", "open-link"],
+        "default_widgets": ["container-list"],
         "default_access_policy": {"visibility": "admin", "allowed_groups": []},
         "credential_modes": ["shared"],
         "default_credential_mode": "shared",
@@ -111,15 +112,44 @@ _MANIFESTS: tuple[dict[str, Any], ...] = (
 )
 
 
+_CREDENTIAL_FIELDS = {
+    "jellyfin": [{"key": "token", "label": "用户 API Token", "secret": True},
+                 {"key": "api_key", "label": "API Key（替代 Token）", "secret": True}],
+    "qbittorrent": [{"key": "username", "label": "用户名", "secret": False},
+                    {"key": "password", "label": "密码", "secret": True}],
+    "opensubsonic": [{"key": "api_key", "label": "API Key（或使用账号密码）", "secret": True},
+                     {"key": "token", "label": "兼容 API Token（替代 API Key）", "secret": True},
+                     {"key": "username", "label": "用户名", "secret": False},
+                     {"key": "password", "label": "密码", "secret": True}],
+}
+_DATA_FIELDS = {
+    "generic-http": ["state", "status_code", "title"],
+    "jellyfin": ["state", "server", "account_state", "account", "library"],
+    "qbittorrent": ["state", "server", "counts", "recent"],
+    "opensubsonic": ["state", "counts", "now", "recent_albums"],
+    "docker": ["state", "containers"],
+    "es-de": ["state", "counts", "systems", "games"],
+}
+
+
+def _public_manifest(item: dict[str, Any]) -> dict[str, Any]:
+    result = deepcopy(item)
+    result["schema_version"] = 1
+    result["credential_fields"] = deepcopy(_CREDENTIAL_FIELDS.get(item["id"], []))
+    result["data_fields"] = list(_DATA_FIELDS[item["id"]])
+    result["planned_widgets"] = list(result.get("planned_widgets", []))
+    return result
+
+
 def list_manifests() -> list[dict[str, Any]]:
     """Return isolated copies so callers cannot mutate the process registry."""
-    return deepcopy(list(_MANIFESTS))
+    return [_public_manifest(item) for item in _MANIFESTS]
 
 
 def get_manifest(adapter_id: str) -> dict[str, Any] | None:
     for item in _MANIFESTS:
         if item["id"] == adapter_id:
-            return deepcopy(item)
+            return _public_manifest(item)
     return None
 
 

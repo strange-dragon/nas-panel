@@ -21,6 +21,11 @@ authentication_backend:
     watch: true
 access_control:
   default_policy: 'deny'
+  # Authelia requires at least one rule with default deny. Neither portal nor
+  # Panel OIDC callback should be protected by ForwardAuth.
+  rules:
+    - domain: 'auth.example.com'
+      policy: 'deny'
 regulation:
   modes: ['user', 'ip']
   max_retries: 3

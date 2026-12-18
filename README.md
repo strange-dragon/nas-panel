@@ -142,6 +142,8 @@ Authelia 当前的 Discovery 文档没有发布 `end_session_endpoint`。NAS Pan
 
 已接入只读摘要：Jellyfin 当前用户/片库，qBittorrent 速度/任务，OpenSubsonic 专辑/播放状态，Docker 容器状态。ES-DE 已读取 ESDE_ROOT 下的 gamelists/*/gamelist.xml，服务实例可通过 settings.library_subdir 选择 ESDE_ROOT 内的相对目录；游戏封面不暴露宿主机路径，必须通过登录会话和服务 ACL 访问。面板不提供任意服务代理，不把密码、Token、Cookie 或任务哈希发送到浏览器。
 
+**服务识别与健康**：探测只根据对应协议指纹推荐 Adapter；未知类型保留手动选择，401/403、重定向、404 均不会报告为已认证健康。确认服务时只检测所选 HTTP Adapter 路径；Docker 使用本地 _ping，ES-DE 检查已配置的库（空库不算故障）。Manifest `schema_version`、`credential_fields`、`data_fields`、`planned_widgets` 区分当前可用与待开发能力。账号表单依 Manifest 渲染，仅具体适配器允许的字段可保存；通用服务无采集账号 UI，既有通用凭据 API 暂保留兼容。Panel 的每用户凭据隔离并不等于上游账号权限隔离。已识别服务也需管理员确认才采用类型。
+
 主要 API：GET /api/integrations、POST /api/services/discover、GET /api/services/discover/docker、服务 CRUD、POST /api/services/{id}/test、GET /api/services/{id}/data、PUT/DELETE /api/services/{id}/credentials、POST /api/services/{id}/provision/preview。配置预览只输出 HAProxy global/frontend/backend 片段、Authelia access_control 和 OIDC Client 片段，不会直接修改外部服务；Client Secret Hash 与应用回调地址必须由管理员按应用文档补齐。全都受 OIDC 会话保护，管理操作由后端检查角色和服务授权。
 
 **配置并发与账号保护**：GET 服务返回 `revision`。修改服务时建议传入当前 revision；改变上游地址、Adapter 或账号模式必须显式传入 `confirm_credentials_reset: true`，会事务性清除该实例全部共享及独立用户凭据，普通重命名不清除。PUT credentials 需在 JSON 中同时提供 `revision` 与 `credentials`；DELETE credentials 需提供 `?revision=...`。409 表示配置已变化或需要确认，刷新后重新填写，不自动重试旧凭据。旧缓存数据按配置版本失效。PUT layout 需附 `X-NAS-User-ID`，与当前会话账号不匹配则拒绝写入。

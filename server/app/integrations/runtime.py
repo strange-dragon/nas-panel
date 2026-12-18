@@ -57,8 +57,8 @@ async def _jellyfin(service: dict[str, Any], user_id: str) -> dict[str, Any]:
             info = response.json() if response.content else {}
         except ValueError:
             info = {}
-        if not isinstance(info, dict):
-            info = {}
+        if not isinstance(info, dict) or not detector.fingerprint("jellyfin", 200, response.headers.get("content-type", "").split(";")[0].lower(), response.text)[0]:
+            return {"adapter": "jellyfin", "state": "unhealthy"}
         result: dict[str, Any] = {
             "adapter": "jellyfin",
             "state": "healthy",
@@ -239,11 +239,10 @@ async def collect_service_data(service: dict[str, Any], user: dict[str, Any], re
         from . import esde
         result = await asyncio.to_thread(esde.read_library, service.get("settings") or {}, service_id)
     elif adapter == "docker":
-        containers = await asyncio.to_thread(docker_collector.read_docker)
-        result = {"adapter": "docker", "state": "healthy" if containers else "unknown", "containers": containers}
+        result = {"adapter": "docker", **await asyncio.to_thread(docker_collector.read_docker_result)}
     elif adapter == "generic-http":
-        probe = await detector.probe_service(service["base_url"])
-        result = {"adapter": "generic-http", "state": "healthy" if probe.get("reachable") else "unhealthy",
+        probe = await detector.probe_service(service["base_url"], "generic-http", verify_selected=True)
+        result = {"adapter": "generic-http", "state": probe["health_state"],
                   "status_code": probe.get("status_code"), "title": probe.get("title")}
     else:
         result = {"adapter": adapter, "state": "manifest_only"}

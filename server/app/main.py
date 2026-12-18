@@ -436,22 +436,31 @@ async def test_service(service_id: str, request: Request):
     service = service_store.get_service(service_id)
     if not service:
         return JSONResponse({"error": "service_not_found"}, status_code=404)
-    if service["adapter_id"] == "docker":
+    adapter = service["adapter_id"]
+    if adapter == "docker":
+        from .collectors.docker import ping_docker
+        healthy = await asyncio.to_thread(ping_docker)
+        result = {"reachable": healthy, "health_state": "healthy" if healthy else "unhealthy",
+                  "status_code": 200 if healthy else None}
+    elif adapter == "es-de":
+        from .integrations.esde import read_library
         try:
-            data = await integration_runtime.collect_service_data(service, user, refresh=True)
-        except service_store.ServiceChanged:
-            return JSONResponse({"error": "service_changed"}, status_code=409)
-        result = {"reachable": data.get("state") == "healthy", "status_code": 200 if data.get("state") == "healthy" else None}
-        if not service_store.record_health(service_id, result, expected_revision=service["revision"]):
-            return JSONResponse({"error": "service_changed"}, status_code=409)
-        return JSONResponse({"ok": bool(result["reachable"]), "result": data})
-    try:
-        result = await service_detector.probe_service(service["base_url"], service["adapter_id"])
-    except ValueError as exc:
-        return JSONResponse({"error": "unsafe_or_invalid_service_url", "message": str(exc)}, status_code=400)
+            data = await asyncio.to_thread(read_library, service.get("settings") or {}, service_id)
+            healthy = data["state"] in {"healthy", "empty"}
+            result = {"reachable": healthy, "health_state": "healthy" if healthy else "unhealthy",
+                      "library_state": data["state"], "counts": data.get("counts")}
+        except ValueError as exc:
+            result = {"reachable": False, "health_state": "unhealthy", "error": str(exc)}
+    else:
+        try:
+            result = await service_detector.probe_service(service["base_url"], adapter, verify_selected=True)
+        except ValueError as exc:
+            return JSONResponse({"error": "unsafe_or_invalid_service_url", "message": str(exc)}, status_code=400)
+    if auth.session_user(request.cookies.get(auth.SESSION_COOKIE)) != user:
+        return JSONResponse({"error": "unauthorized"}, status_code=401)
     if not service_store.record_health(service_id, result, expected_revision=service["revision"]):
         return JSONResponse({"error": "service_changed"}, status_code=409)
-    return JSONResponse({"ok": bool(result.get("reachable")), "result": result})
+    return JSONResponse({"ok": result.get("health_state") == "healthy", "result": result})
 
 
 @app.get("/api/services/{service_id}/data")
@@ -484,7 +493,9 @@ async def service_overview(service_id: str, request: Request):
     return JSONResponse({
         "service": service, "integration": manifest,
         "widgets": (manifest or {}).get("default_widgets", []),
-        "data_status": "manifest-only" if (manifest or {}).get("implementation") != "ready" else "health-only",
+        "data_status": "manifest-only" if (manifest or {}).get("implementation") != "ready" else "runtime-available",
+        "data_fields": (manifest or {}).get("data_fields", []),
+        "planned_widgets": (manifest or {}).get("planned_widgets", []),
     })
 
 

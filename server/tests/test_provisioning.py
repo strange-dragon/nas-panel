@@ -25,6 +25,14 @@ class ProvisioningPreviewTests(unittest.TestCase):
         service.update(overrides)
         return service
 
+    def test_bootstrap_default_deny_has_explicit_deny_rule(self):
+        from pathlib import Path
+        template = (Path(__file__).resolve().parents[2] / "deploy/authelia/configuration.example.yml").read_text()
+        access = template.split("access_control:", 1)[1].split("regulation:", 1)[0]
+        self.assertIn("default_policy: 'deny'", access)
+        self.assertIn("rules:", access)
+        self.assertIn("policy: 'deny'", access)
+
     def test_forward_auth_preview_is_review_only_and_contains_no_secrets(self):
         result = build_preview(self._service())
         self.assertIn("lua.auth-intercept be_authelia /api/authz/forward-auth", result["haproxy_frontend"])
