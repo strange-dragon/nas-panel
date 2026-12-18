@@ -91,12 +91,12 @@ async def auth_callback(request: Request):
         response.delete_cookie(auth.FLOW_COOKIE, path="/", secure=config.SESSION_COOKIE_SECURE, httponly=True, samesite="lax")
         return response
     try:
-        user, next_path = await auth.finish_login(
+        user, next_path, id_token = await auth.finish_login(
             request.query_params.get("code", ""),
             request.query_params.get("state", ""),
             request.cookies.get(auth.FLOW_COOKIE),
         )
-        token = auth.create_session(user)
+        token = auth.create_session(user, id_token)
     except auth.AuthError as exc:
         response = JSONResponse({"error": exc.code, "message": exc.message}, status_code=exc.status)
         response.delete_cookie(auth.FLOW_COOKIE, path="/", secure=config.SESSION_COOKIE_SECURE, httponly=True, samesite="lax")
@@ -110,8 +110,14 @@ async def auth_callback(request: Request):
 
 @app.post("/api/auth/logout")
 async def auth_logout(request: Request):
-    auth.revoke_session(request.cookies.get(auth.SESSION_COOKIE))
-    response = JSONResponse({"ok": True})
+    token = request.cookies.get(auth.SESSION_COOKIE)
+    try:
+        logout_url = await auth.end_session_url(token)
+    except auth.AuthError:
+        # Local session revocation must still succeed when the IdP logout endpoint is unavailable.
+        logout_url = None
+    auth.revoke_session(token)
+    response = JSONResponse({"ok": True, "logout_url": logout_url})
     auth.clear_cookies(response)
     return response
 

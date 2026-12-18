@@ -88,6 +88,11 @@ export function useAuth() {
     if (!response.ok) {
       throw new Error('退出登录失败（HTTP ' + response.status + '）');
     }
+    const result = await response.json();
+    if (result.logout_url) {
+      window.location.assign(result.logout_url);
+      return;
+    }
     setState((current) => ({
       ...current,
       loading: false,

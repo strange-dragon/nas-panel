@@ -24,8 +24,9 @@
 - [x] Jellyfin / OpenSubsonic 封面 URL 不再暴露 API Key，改为服务端受保护图片代理
 - [x] 固定 PyJWT 版本并加入身份/会话/个人资料隔离单元测试
 - [ ] 运行构建和测试，验证 Authentik 实际登录/登出流程
-- [ ] 部署配置向导、Authentik 全局登出和正式生产部署文档
-- 注意：当前退出仅撤销 NAS Panel 本地会话；身份提供商会话登出尚未接入。现有采集服务凭据仍为服务端全局配置。
+- [x] OIDC RP-Initiated Logout：服务端加密保存 ID Token，支持 end_session_endpoint，回跳 URL 限制为面板同源
+- [ ] 部署配置向导和正式生产部署文档
+- 注意：若身份提供商未公开 end_session_endpoint，则退出会安全降级为仅撤销 NAS Panel 本地会话。现有采集服务凭据仍为服务端全局配置。
 - 本阶段部署前需要配置 `OIDC_*`、`PANEL_PUBLIC_ORIGIN` 与 `SESSION_SECRET`；未配置时面板保持登录页，不允许匿名访问。
 
 ## 真数据接入 — 已完成（2026-11-18 11:50）

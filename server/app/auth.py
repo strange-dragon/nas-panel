@@ -15,6 +15,7 @@ from urllib.parse import urlencode, urlsplit
 
 import httpx
 import jwt
+from cryptography.fernet import Fernet, InvalidToken
 
 from . import config
 
@@ -62,6 +63,17 @@ def configuration_error() -> str | None:
             return "生产环境必须使用 HTTPS；仅本机开发可显式允许 HTTP"
     if public.scheme == "https" and not config.SESSION_COOKIE_SECURE:
         return "HTTPS 部署必须启用 SESSION_COOKIE_SECURE"
+    if config.OIDC_POST_LOGOUT_REDIRECT_URI:
+        try:
+            post_logout = urlsplit(config.OIDC_POST_LOGOUT_REDIRECT_URI)
+        except ValueError:
+            return "OIDC_POST_LOGOUT_REDIRECT_URI 不是有效 URL"
+        if (post_logout.scheme, post_logout.netloc) != (public.scheme, public.netloc):
+            return "OIDC_POST_LOGOUT_REDIRECT_URI 必须与面板使用相同协议和主机"
+        if post_logout.username or post_logout.password or post_logout.fragment:
+            return "OIDC_POST_LOGOUT_REDIRECT_URI 不允许包含凭据或片段"
+        if post_logout.scheme != "https" and not (config.OIDC_ALLOW_INSECURE_HTTP and post_logout.hostname in local):
+            return "OIDC_POST_LOGOUT_REDIRECT_URI 必须使用 HTTPS"
     return None
 
 
@@ -77,6 +89,11 @@ def origin_allowed(origin: str | None) -> bool:
 def _hash(value: str) -> str:
     # A server-side pepper means a database-only leak is insufficient to replay a session.
     return hmac.new(config.SESSION_SECRET.encode("utf-8"), value.encode("utf-8"), hashlib.sha256).hexdigest()
+
+
+def _token_cipher() -> Fernet:
+    key = base64.urlsafe_b64encode(hashlib.sha256(config.SESSION_SECRET.encode("utf-8")).digest())
+    return Fernet(key)
 
 
 @contextmanager
@@ -101,7 +118,10 @@ def initialize_store() -> None:
     except OSError:
         pass
     with _db() as db:
-        db.execute("CREATE TABLE IF NOT EXISTS auth_sessions (token_hash TEXT PRIMARY KEY, user_json TEXT NOT NULL, created_at INTEGER NOT NULL, expires_at INTEGER NOT NULL)")
+        db.execute("CREATE TABLE IF NOT EXISTS auth_sessions (token_hash TEXT PRIMARY KEY, user_json TEXT NOT NULL, created_at INTEGER NOT NULL, expires_at INTEGER NOT NULL, id_token_ciphertext TEXT)")
+        columns = {row["name"] for row in db.execute("PRAGMA table_info(auth_sessions)").fetchall()}
+        if "id_token_ciphertext" not in columns:
+            db.execute("ALTER TABLE auth_sessions ADD COLUMN id_token_ciphertext TEXT")
         db.execute("CREATE TABLE IF NOT EXISTS oidc_flows (state_hash TEXT PRIMARY KEY, nonce TEXT NOT NULL, verifier TEXT NOT NULL, next_path TEXT NOT NULL, created_at INTEGER NOT NULL)")
         db.execute("DELETE FROM auth_sessions WHERE expires_at <= ?", (int(time.time()),))
         db.execute("DELETE FROM oidc_flows WHERE created_at <= ?", (int(time.time()) - FLOW_TTL,))
@@ -111,15 +131,52 @@ def initialize_store() -> None:
         pass
 
 
-def create_session(user: dict[str, Any]) -> str:
+def create_session(user: dict[str, Any], id_token: str) -> str:
     token = secrets.token_urlsafe(48)
     now = int(time.time())
+    encrypted_id_token = _token_cipher().encrypt(id_token.encode("utf-8")).decode("ascii")
     with _db() as db:
         db.execute(
-            "INSERT INTO auth_sessions VALUES (?, ?, ?, ?)",
-            (_hash(token), json.dumps(user, ensure_ascii=False), now, now + config.SESSION_TTL_SECONDS),
+            """INSERT INTO auth_sessions
+               (token_hash, user_json, created_at, expires_at, id_token_ciphertext)
+               VALUES (?, ?, ?, ?, ?)""",
+            (_hash(token), json.dumps(user, ensure_ascii=False), now, now + config.SESSION_TTL_SECONDS, encrypted_id_token),
         )
     return token
+
+
+def session_logout_hint(token: str | None) -> str | None:
+    if not token or len(token) > 256:
+        return None
+    with _db() as db:
+        row = db.execute(
+            "SELECT id_token_ciphertext, expires_at FROM auth_sessions WHERE token_hash = ?",
+            (_hash(token),),
+        ).fetchone()
+    if not row or not row["id_token_ciphertext"] or int(row["expires_at"]) <= int(time.time()):
+        return None
+    try:
+        return _token_cipher().decrypt(row["id_token_ciphertext"].encode("ascii")).decode("utf-8")
+    except (InvalidToken, UnicodeError, ValueError):
+        return None
+
+
+async def end_session_url(token: str | None) -> str | None:
+    id_token = session_logout_hint(token)
+    if not id_token:
+        return None
+    meta = await metadata()
+    endpoint = meta.get("end_session_endpoint")
+    if not endpoint:
+        return None
+    if not _https_url(endpoint):
+        raise AuthError("oidc_logout_endpoint_invalid", "OIDC 登出端点不是安全的 HTTPS 地址", 502)
+    redirect_uri = config.OIDC_POST_LOGOUT_REDIRECT_URI or config.PANEL_PUBLIC_ORIGIN
+    return endpoint + "?" + urlencode({
+        "id_token_hint": id_token,
+        "client_id": config.OIDC_CLIENT_ID,
+        "post_logout_redirect_uri": redirect_uri,
+    })
 
 
 def session_user(token: str | None) -> dict[str, Any] | None:
@@ -198,6 +255,8 @@ async def metadata(force: bool = False) -> dict[str, Any]:
     for key in ("authorization_endpoint", "token_endpoint", "jwks_uri"):
         if not _https_url(data.get(key)):
             raise AuthError("oidc_metadata_invalid", f"OIDC Discovery 缺少有效的 {key}", 502)
+    if data.get("end_session_endpoint") and not _https_url(data["end_session_endpoint"]):
+        raise AuthError("oidc_metadata_invalid", "OIDC end_session_endpoint 不是安全的 HTTPS 地址", 502)
     _METADATA, _METADATA_AT = data, time.monotonic()
     return data
 
@@ -295,7 +354,7 @@ async def begin_login(next_path: str = "/") -> tuple[str, str]:
     return meta["authorization_endpoint"] + "?" + urlencode(params), state
 
 
-async def finish_login(code: str, state: str, state_cookie: str | None) -> tuple[dict[str, Any], str]:
+async def finish_login(code: str, state: str, state_cookie: str | None) -> tuple[dict[str, Any], str, str]:
     if not code or not state or not state_cookie or not hmac.compare_digest(state, state_cookie):
         raise AuthError("oidc_state_invalid", "登录状态校验失败，请重新登录", 400)
     flow = _consume_flow(state)
@@ -321,7 +380,7 @@ async def finish_login(code: str, state: str, state_cookie: str | None) -> tuple
     if not isinstance(id_token, str) or not id_token:
         raise AuthError("oidc_id_token_missing", "身份提供商没有返回 ID Token", 401)
     claims = await validate_id_token(id_token, flow["nonce"], meta)
-    return build_user(claims), flow["next_path"]
+    return build_user(claims), flow["next_path"], id_token
 
 
 def cookie_options() -> dict[str, Any]:

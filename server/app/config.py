@@ -44,6 +44,7 @@ except ValueError:
     _redirect = None
 _origin_default = f"{_redirect.scheme}://{_redirect.netloc}" if _redirect and _redirect.scheme and _redirect.netloc else ""
 PANEL_PUBLIC_ORIGIN = os.getenv("PANEL_PUBLIC_ORIGIN", _origin_default).strip().rstrip("/")
+OIDC_POST_LOGOUT_REDIRECT_URI = os.getenv("OIDC_POST_LOGOUT_REDIRECT_URI", PANEL_PUBLIC_ORIGIN).strip()
 OIDC_SCOPES = _csv("OIDC_SCOPES", "openid,profile,email,groups")
 OIDC_GROUPS_CLAIM = os.getenv("OIDC_GROUPS_CLAIM", "groups").strip() or "groups"
 OIDC_ADMIN_GROUPS = _csv("OIDC_ADMIN_GROUPS")

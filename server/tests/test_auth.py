@@ -32,9 +32,10 @@ class AuthStoreTests(unittest.TestCase):
 
     def test_session_is_opaque_and_can_be_revoked(self):
         user = {"id": "a" * 64, "username": "member", "role": "member"}
-        token = auth.create_session(user)
+        token = auth.create_session(user, "test-id-token")
         self.assertNotEqual(token, user["id"])
         self.assertEqual(auth.session_user(token), user)
+        self.assertEqual(auth.session_logout_hint(token), "test-id-token")
         auth.revoke_session(token)
         self.assertIsNone(auth.session_user(token))
 
@@ -43,6 +44,17 @@ class AuthStoreTests(unittest.TestCase):
         with patch.object(auth.config, "SESSION_SECRET", "different-secret-value-which-is-long-enough"):
             second = auth._hash("same-token")
         self.assertNotEqual(first, second)
+
+    def test_post_logout_redirect_must_be_same_origin(self):
+        with patch.object(auth.config, "OIDC_ISSUER_URL", "https://auth.example.com/application/o/nas-panel/"), \
+             patch.object(auth.config, "OIDC_CLIENT_ID", "client"), \
+             patch.object(auth.config, "OIDC_CLIENT_SECRET", "secret"), \
+             patch.object(auth.config, "OIDC_REDIRECT_URI", "https://panel.example.com/api/auth/callback"), \
+             patch.object(auth.config, "PANEL_PUBLIC_ORIGIN", "https://panel.example.com"), \
+             patch.object(auth.config, "SESSION_SECRET", self.secret), \
+             patch.object(auth.config, "SESSION_COOKIE_SECURE", True), \
+             patch.object(auth.config, "OIDC_POST_LOGOUT_REDIRECT_URI", "https://evil.example/"):
+            self.assertIn("必须与面板使用相同协议和主机", auth.configuration_error())
 
     def test_authentik_group_maps_to_admin_role(self):
         user = auth.build_user({
