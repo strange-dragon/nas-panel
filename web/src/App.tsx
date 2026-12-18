@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useRef, useCallback, useMemo } from 'react';
 import { CONFIG } from './config';
-import { useMode } from './store';
+import { store, useMode } from './store';
+import { useAuth, type PanelUser } from './auth';
 import { useLayout } from './layout';
 import { useDragSort, PanelCtx, SortCtx, DragBar, H_NEIGHBOR } from './sort';
 import { useInputMode, useInput } from './input';
@@ -25,7 +26,7 @@ const MoveHint = ({ name, onDone, onCancel }) => (
   </div>
 );
 
-const App = () => {
+const PanelApp = ({ user, onLogout }: { user: PanelUser; onLogout: () => Promise<void> }) => {
   const validView = (v) => (CONFIG.nav.some((n) => n.id === v) ? v : 'home');
   const [view, setViewState] = useState(() => validView((location.hash || '').slice(1)));
   const [search, setSearch] = useState(false);
@@ -35,7 +36,12 @@ const App = () => {
   const carryRef = useRef(null);
   carryRef.current = carry;
   const mode = useMode();
-  const layout = useLayout();
+  const layout = useLayout(user.id);
+
+  useEffect(() => {
+    store.start();
+    return () => store.stop();
+  }, []);
 
   // 搬运中不让鼠标再起拖拽，否则两套逻辑会互相踩
   const dragSort = useDragSort(layout, { blocked: () => !!carryRef.current });
@@ -182,10 +188,10 @@ const App = () => {
       <div className="relative flex h-full">
         <Sidebar view={view} onView={setView} onSearch={() => setSearch(true)} mode={mode}
           editing={edit} onEdit={() => setEdit((v) => !v)}
-          inputMode={inputMode} onHelp={() => setHelp(true)} />
+          inputMode={inputMode} onHelp={() => setHelp(true)} user={user} onLogout={onLogout} />
         <div className="relative z-10 flex min-w-0 flex-1 flex-col">
           <MobileHeader onSearch={() => setSearch(true)} mode={mode}
-            editing={edit} onEdit={() => setEdit((v) => !v)} />
+            editing={edit} onEdit={() => setEdit((v) => !v)} user={user} onLogout={onLogout} />
           <div className="relative flex min-h-0 flex-1 flex-col">
             <main className="flex-1 overflow-y-auto scroll-thin px-4 pb-28 pt-4 lg:px-6 lg:pb-8 lg:pt-6">
               <div className="mx-auto w-full max-w-[1680px] 3xl:max-w-[1960px]">
@@ -231,6 +237,96 @@ const App = () => {
       </SortCtx.Provider>
     </PanelCtx.Provider>
   );
+};
+
+
+const AuthScreen = ({ children }) => (
+  <main className="flex min-h-screen items-center justify-center bg-[#0a0f18] px-5 py-10 text-slate-100">
+    <div className="w-full max-w-md rounded-3xl border border-slate-800 bg-slate-900/80 p-7 shadow-2xl shadow-black/40">
+      <div className="mb-7 flex items-center gap-3">
+        <span className="grid h-11 w-11 place-items-center rounded-2xl bg-accent/10 text-accent">
+          <Icon name="server" className="h-6 w-6" />
+        </span>
+        <div>
+          <div className="text-lg font-semibold">NAS Panel</div>
+          <div className="text-xs text-slate-500">安全登录</div>
+        </div>
+      </div>
+      {children}
+    </div>
+  </main>
+);
+
+const App = () => {
+  const auth = useAuth();
+  const authError = new URLSearchParams(window.location.search).get('auth_error');
+
+  // Transparent OIDC entry: an existing IdP session returns straight to the panel.
+  // The identity provider only displays its credential/MFA screen when interaction is required.
+  useEffect(() => {
+    if (!auth.loading && auth.configured && !auth.authenticated && !auth.autoLoginSuppressed && !authError) {
+      const next = window.location.pathname + window.location.hash;
+      window.location.replace('/api/auth/login?next=' + encodeURIComponent(next));
+    }
+  }, [auth.loading, auth.configured, auth.authenticated, auth.autoLoginSuppressed, authError]);
+
+  if (auth.loading || (auth.configured && !auth.authenticated && !authError)) {
+    return <AuthScreen>
+      <div className="py-8 text-center text-sm text-slate-400">正在验证登录状态…</div>
+    </AuthScreen>;
+  }
+
+  if (!auth.authenticated || !auth.user) {
+    return <AuthScreen>
+      <h1 className="text-xl font-semibold">
+        {auth.autoLoginSuppressed ? '已退出登录' : auth.configured ? '暂时无法登录' : '面板尚未完成配置'}
+      </h1>
+      {auth.autoLoginSuppressed ? (
+        <p className="mt-2 text-sm leading-6 text-slate-400">当前 NAS Panel 会话已结束。</p>
+      ) : auth.configured ? (
+        <p className="mt-2 text-sm leading-6 text-slate-400">
+          登录未能完成。请重试；如果问题持续存在，请联系面板管理员。
+        </p>
+      ) : (
+        <div className="mt-4 rounded-xl border border-amber-500/30 bg-amber-500/10 p-3">
+          <div className="text-sm font-medium text-amber-200">尚未配置 OIDC 身份认证</div>
+          <p className="mt-1 text-xs leading-5 text-amber-100/70">
+            管理员需要在 server/.env 中配置 OIDC_ISSUER_URL、OIDC_CLIENT_ID、OIDC_CLIENT_SECRET、
+            OIDC_REDIRECT_URI 和 SESSION_SECRET，并重启后端。
+          </p>
+          {auth.configurationError && (
+            <p className="mt-2 break-words font-mono text-[10px] leading-5 text-amber-100/60">
+              {auth.configurationError}
+            </p>
+          )}
+        </div>
+      )}
+      {auth.error && (
+        <div className="mt-4 rounded-xl border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-sm text-rose-200">
+          {auth.error}
+        </div>
+      )}
+      {auth.configured ? (
+        <div className="mt-6 flex gap-2">
+          <button type="button" onClick={auth.login}
+            className="focus-ring flex-1 rounded-xl bg-accent px-4 py-3 text-sm font-semibold text-slate-950 transition-opacity hover:opacity-90">
+            {auth.autoLoginSuppressed ? '重新进入面板' : '重试登录'}
+          </button>
+          <button type="button" onClick={auth.refresh}
+            className="focus-ring rounded-xl border border-slate-700 px-4 py-3 text-sm text-slate-300 hover:bg-slate-800">
+            刷新
+          </button>
+        </div>
+      ) : (
+        <button type="button" onClick={auth.refresh}
+          className="focus-ring mt-6 w-full rounded-xl border border-slate-700 px-4 py-3 text-sm text-slate-300 hover:bg-slate-800">
+          重新检查配置
+        </button>
+      )}
+    </AuthScreen>;
+  }
+
+  return <PanelApp key={auth.user.id} user={auth.user} onLogout={auth.logout} />;
 };
 
 export { App };

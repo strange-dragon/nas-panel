@@ -1,0 +1,15 @@
+---
+# No default credentials are shipped. Add accounts with hashed passwords.
+# Generate a hash: docker run --rm -it authelia/authelia:4.39.28 authelia crypto hash generate argon2
+#
+# Example:
+# users:
+#   panel-admin:
+#     disabled: false
+#     displayname: 'NAS Panel Administrator'
+#     password: '$argon2id$REPLACE_WITH_GENERATED_DIGEST'
+#     email: 'admin@example.invalid'
+#     groups: ['nas-admins']
+#
+# OIDC_ADMIN_GROUPS in server/.env must contain the same exact group name.
+users: {}

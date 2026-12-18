@@ -8,7 +8,7 @@ function createLiveStore(cfg) {
   const subs = new Map();
   const pending = new Map();
   let flushTimer = null, ws = null, pollTimer = null, mockTimer = null, retry = 0;
-  let visible = true;
+  let visible = true, started = false;
   const listeners = new Set();
   let currentMode = cfg.mode;
 
@@ -100,19 +100,33 @@ function createLiveStore(cfg) {
       } catch (e) { /* 忽略脏包，不断流 */ }
     };
     ws.onopen = () => { retry = 0; };
-    ws.onclose = () => { ws = null; startPoll(); notifyMode(); };
+    ws.onclose = (event) => {
+      ws = null;
+      if (!started) return;
+      if (event.code === 4401 || event.code === 4403) {
+        window.dispatchEvent(new Event('nas:auth-expired'));
+        return;
+      }
+      startPoll();
+      notifyMode();
+    };
     ws.onerror = () => { try { ws.close(); } catch (e) {} };
   }
 
   /* ---- poll（homepage 式兜底）---- */
   function startPoll() {
-    if (pollTimer) return;
+    if (!started || pollTimer) return;
     if (!cfg.poll) return;
     currentMode = 'poll';
     const tick = async () => {
       if (!visible) return;
       try {
-        const res = await fetch(cfg.poll, { headers: { Accept: 'application/json' } });
+        const res = await fetch(cfg.poll, { headers: { Accept: 'application/json' }, credentials: 'same-origin' });
+        if (res.status === 401) {
+          window.dispatchEvent(new Event('nas:auth-expired'));
+          return;
+        }
+        if (!res.ok) throw new Error('Panel API request failed: ' + res.status);
         const json = await res.json();
         Object.entries(json).forEach(([k, v]) => push(k, v));
       } catch (e) {
@@ -125,6 +139,7 @@ function createLiveStore(cfg) {
   }
 
   function onVisibility() {
+    if (!started) return;
     visible = document.visibilityState === 'visible';
     if (!visible) return;
     // 回到前台立刻补一次，避免看到过期数字
@@ -132,18 +147,42 @@ function createLiveStore(cfg) {
   }
 
   function start() {
+    if (started) return;
+    started = true;
+    visible = document.visibilityState === 'visible';
     document.addEventListener('visibilitychange', onVisibility);
     if (cfg.mode === 'ws') startWs();
     else if (cfg.mode === 'poll') startPoll();
     else startMock();
   }
 
-  return { start, push, get, subscribe, onMode: (fn) => { listeners.add(fn); return () => listeners.delete(fn); },
+  function stop() {
+    if (!started) return;
+    started = false;
+    document.removeEventListener('visibilitychange', onVisibility);
+    if (ws) {
+      ws.onclose = null;
+      ws.onerror = null;
+      try { ws.close(); } catch (e) {}
+    }
+    ws = null;
+    if (pollTimer) clearInterval(pollTimer);
+    if (mockTimer) clearInterval(mockTimer);
+    if (flushTimer) clearTimeout(flushTimer);
+    pollTimer = mockTimer = flushTimer = null;
+    pending.clear();
+    state.clear();
+    snap.clear();
+    retry = 0;
+    currentMode = cfg.mode;
+    notifyMode();
+  }
+
+  return { start, stop, push, get, subscribe, onMode: (fn) => { listeners.add(fn); return () => listeners.delete(fn); },
            get mode() { return currentMode; } };
 }
 
 const store = createLiveStore(CONFIG.live);
-store.start();
 
 function useLive(key) {
   return useSyncExternalStore(

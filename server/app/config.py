@@ -1,12 +1,12 @@
-"""环境变量读取。所有采集目标都可通过 .env 配置，缺项时该采集器自动跳过。"""
+"""Environment configuration for the NAS Panel backend."""
 from __future__ import annotations
 
 import os
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from dotenv import load_dotenv
 
-# config.py 位于 server/app/，parent.parent 即 server/ 目录
 BASE_DIR = Path(__file__).resolve().parent.parent
 load_dotenv(BASE_DIR / ".env")
 
@@ -25,16 +25,48 @@ def _float(name: str, default: float) -> float:
         return default
 
 
+def _csv(name: str, default: str = "") -> list[str]:
+    return [item.strip() for item in os.getenv(name, default).split(",") if item.strip()]
+
+
 PORT = _int("PORT", 8788)
-PANEL_TOKEN = os.getenv("PANEL_TOKEN", "").strip()
+APP_ENV = os.getenv("APP_ENV", "production").strip().lower()
+PANEL_TOKEN = ""  # Deprecated. Static shared Bearer tokens are not user authentication.
+
+OIDC_ISSUER_URL = os.getenv("OIDC_ISSUER_URL", "").strip()
+OIDC_DISCOVERY_URL = os.getenv("OIDC_DISCOVERY_URL", "").strip()
+OIDC_CLIENT_ID = os.getenv("OIDC_CLIENT_ID", "").strip()
+OIDC_CLIENT_SECRET = os.getenv("OIDC_CLIENT_SECRET", "").strip()
+OIDC_REDIRECT_URI = os.getenv("OIDC_REDIRECT_URI", "").strip()
+try:
+    _redirect = urlsplit(OIDC_REDIRECT_URI) if OIDC_REDIRECT_URI else None
+except ValueError:
+    _redirect = None
+_origin_default = f"{_redirect.scheme}://{_redirect.netloc}" if _redirect and _redirect.scheme and _redirect.netloc else ""
+PANEL_PUBLIC_ORIGIN = os.getenv("PANEL_PUBLIC_ORIGIN", _origin_default).strip().rstrip("/")
+OIDC_POST_LOGOUT_REDIRECT_URI = os.getenv("OIDC_POST_LOGOUT_REDIRECT_URI", PANEL_PUBLIC_ORIGIN).strip()
+OIDC_SCOPES = _csv("OIDC_SCOPES", "openid,profile,email,groups")
+OIDC_GROUPS_CLAIM = os.getenv("OIDC_GROUPS_CLAIM", "groups").strip() or "groups"
+OIDC_ADMIN_GROUPS = _csv("OIDC_ADMIN_GROUPS")
+OIDC_TOKEN_AUTH_METHOD = os.getenv("OIDC_TOKEN_AUTH_METHOD", "client_secret_basic").strip()
+OIDC_ALLOWED_ALGORITHMS = _csv("OIDC_ALLOWED_ALGORITHMS", "RS256,ES256,PS256,EdDSA")
+OIDC_ALLOW_INSECURE_HTTP = os.getenv("OIDC_ALLOW_INSECURE_HTTP", "0").strip().lower() in ("1", "true", "yes")
+
+SESSION_SECRET = os.getenv("SESSION_SECRET", "").strip()
+SESSION_TTL_SECONDS = max(300, min(_int("SESSION_TTL_SECONDS", 43200), 604800))
+SESSION_COOKIE_NAME = "nas_panel_session"
+_secure_env = os.getenv("SESSION_COOKIE_SECURE", "auto").strip().lower()
+SESSION_COOKIE_SECURE = (
+    _secure_env in ("1", "true", "yes")
+    if _secure_env != "auto"
+    else PANEL_PUBLIC_ORIGIN.startswith("https://")
+)
 
 _sock = os.getenv("DOCKER_SOCK", "/var/run/docker.sock").strip()
 DOCKER_SOCK = "" if _sock.lower() in ("", "none", "0") else _sock
-
 QBIT_URL = os.getenv("QBIT_URL", "").strip().rstrip("/")
 QBIT_USER = os.getenv("QBIT_USER", "").strip()
 QBIT_PASSWORD = os.getenv("QBIT_PASSWORD", "").strip()
-
 JELLYFIN_URL = os.getenv("JELLYFIN_URL", "").strip().rstrip("/")
 JELLYFIN_KEY = os.getenv("JELLYFIN_KEY", "").strip()
 
@@ -44,31 +76,24 @@ RAID_LABEL = os.getenv("RAID_LABEL", "").strip()
 CACHE_MS = _int("CACHE_MS", 1200)
 SNAPSHOT_INTERVAL = _int("SNAPSHOT_INTERVAL", 3)
 
-# ---- 紫微斗数：转调本机已做好的只读 API 服务（work/server.js）----
-# 留空则回退到 content.json 里的静态示例
 ZIWEI_API = os.getenv("ZIWEI_API", "").strip().rstrip("/")
-ZIWEI_DATE = os.getenv("ZIWEI_DATE", "").strip()          # 公历生日 YYYY-M-D
-ZIWEI_HOUR = _int("ZIWEI_HOUR", 7)                        # 时辰序号 0..12，默认未时
-ZIWEI_GENDER = os.getenv("ZIWEI_GENDER", "男").strip()    # 男/女
-ZIWEI_SIHUA = os.getenv("ZIWEI_SIHUA", "feixing").strip() # quanshu/feixing/zhongzhou
+ZIWEI_DATE = os.getenv("ZIWEI_DATE", "").strip()
+ZIWEI_HOUR = _int("ZIWEI_HOUR", 7)
+ZIWEI_GENDER = os.getenv("ZIWEI_GENDER", "男").strip()
+ZIWEI_SIHUA = os.getenv("ZIWEI_SIHUA", "feixing").strip()
 
-# ---- 天气：Open-Meteo 免 key；留空经纬度则不采集 ----
-WEATHER_LAT = _float("WEATHER_LAT", 22.54)   # 默认深圳
+WEATHER_LAT = _float("WEATHER_LAT", 22.54)
 WEATHER_LON = _float("WEATHER_LON", 114.06)
 WEATHER_CITY = os.getenv("WEATHER_CITY", "Shenzhen, CN").strip()
-WEATHER_ENABLE = os.getenv("WEATHER_ENABLE", "1").strip() not in ("0", "false", "no")
+WEATHER_ENABLE = os.getenv("WEATHER_ENABLE", "1").strip().lower() not in ("0", "false", "no")
+UPDATES_ENABLE = os.getenv("UPDATES_ENABLE", "1").strip().lower() not in ("0", "false", "no")
 
-# ---- 系统升级检测：非 Linux 自动跳过 ----
-UPDATES_ENABLE = os.getenv("UPDATES_ENABLE", "1").strip() not in ("0", "false", "no")
-
-# ---- 音乐：OpenSubsonic / Navidrome；留空则回退 content.json ----
 MUSIC_API = os.getenv("MUSIC_API", "").strip().rstrip("/")
 MUSIC_USER = os.getenv("MUSIC_USER", "").strip()
 MUSIC_KEY = os.getenv("MUSIC_KEY", "").strip()
-
-# ---- 游戏：ES-DE gamelist.xml 根目录；留空则回退 content.json ----
 ESDE_ROOT = os.getenv("ESDE_ROOT", "").strip()
 
 DATA_DIR = BASE_DIR / "data"
 DATA_DIR.mkdir(parents=True, exist_ok=True)
-WEB_DIST = BASE_DIR.parent / "web" / "dist"  # server/ 的上一级是项目根
+AUTH_DB_PATH = Path(os.getenv("AUTH_DB_PATH", "").strip() or str(DATA_DIR / "auth.sqlite3")).expanduser()
+WEB_DIST = BASE_DIR.parent / "web" / "dist"

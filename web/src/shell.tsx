@@ -8,7 +8,7 @@ import { INPUT_MODE_LABEL, INPUT_MODE_ICON, setInputMode, useInputMode } from '.
 import { WIDGETS } from './widgets';
 import type { Group } from './types';
 
-const Sidebar = ({ view, onView, onSearch, mode, onEdit, editing, inputMode, onHelp }) => (
+const Sidebar = ({ view, onView, onSearch, mode, onEdit, editing, inputMode, onHelp, user, onLogout }) => (
   <aside className="relative z-10 hidden w-56 shrink-0 flex-col border-r border-slate-800/70 px-3 py-5 lg:flex">
     <div className="flex items-center gap-2.5 px-2">
       <span className="grid h-8 w-8 place-items-center rounded-xl bg-accent/10 text-accent">
@@ -53,20 +53,24 @@ const Sidebar = ({ view, onView, onSearch, mode, onEdit, editing, inputMode, onH
         <span>{INPUT_MODE_LABEL[inputMode] || '鼠标'}</span>
         <kbd className="ml-auto rounded border border-slate-700 px-1 font-mono text-[10px] text-slate-600">?</kbd>
       </button>
-      <div className="flex items-center gap-2.5 rounded-xl px-2 py-2">
-        <span className="grid h-8 w-8 place-items-center rounded-full bg-accent/15 font-mono text-[12px] text-accent">
-          {CONFIG.meta.user.slice(0, 1)}
+      <div className="flex items-center gap-2 rounded-xl px-2 py-2">
+        <span className="grid h-8 w-8 shrink-0 place-items-center rounded-full bg-accent/15 font-mono text-[12px] text-accent">
+          {(user?.name || user?.username || '?').slice(0, 1).toUpperCase()}
         </span>
-        <span className="min-w-0">
-          <span className="block truncate text-[12px] text-slate-300">{CONFIG.meta.user}</span>
-          <span className="block text-[10px] text-slate-500">Settings</span>
+        <span className="min-w-0 flex-1">
+          <span className="block truncate text-[12px] text-slate-300">{user?.name || user?.username}</span>
+          <span className="block text-[10px] text-slate-500">{user?.role === 'admin' ? '管理员' : '家庭成员'}</span>
         </span>
+        <button type="button" onClick={() => { void onLogout().catch((error) => window.alert(error.message)); }} title="退出登录" aria-label="退出登录"
+          className="focus-ring shrink-0 rounded-lg px-2 py-1.5 text-[11px] text-slate-500 transition-colors hover:bg-slate-800 hover:text-slate-200">
+          退出
+        </button>
       </div>
     </div>
   </aside>
 );
 
-const MobileHeader = ({ onSearch, mode, onEdit, editing }) => (
+const MobileHeader = ({ onSearch, mode, onEdit, editing, user, onLogout }) => (
   <header className="sticky top-0 z-20 flex items-center gap-3 border-b border-slate-800/70 bg-[#0a0f18]/90 px-4 py-3 backdrop-blur-md lg:hidden">
     <span className="grid h-8 w-8 place-items-center rounded-xl bg-accent/10 text-accent">
       <Icon name="server" className="h-[18px] w-[18px]" />
@@ -82,6 +86,10 @@ const MobileHeader = ({ onSearch, mode, onEdit, editing }) => (
       <button type="button" onClick={onSearch} aria-label="搜索服务"
         className="focus-ring grid h-9 w-9 place-items-center rounded-xl border border-slate-800 text-slate-400">
         <Icon name="search" className="h-4 w-4" />
+      </button>
+      <button type="button" onClick={() => void onLogout()} aria-label={'退出登录：' + (user?.name || user?.username || '')}
+        className="focus-ring rounded-xl border border-slate-800 px-2.5 py-2 text-[11px] text-slate-400 hover:bg-slate-800 hover:text-slate-200">
+        退出
       </button>
     </div>
   </header>

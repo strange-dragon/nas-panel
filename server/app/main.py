@@ -1,61 +1,132 @@
-"""NAS Panel FastAPI 后端。
-
-端点（与原 nas-panel-bff.mjs 契约一致）：
-  GET  /api/panel   聚合快照（?fresh=1 强制刷新）
-  GET  /api/stream  SSE 推送（兼容旧前端）
-  WS   /api/ws      WebSocket 增量推送（实时模式，主通道）
-  GET  /api/layout  读取布局
-  PUT  /api/layout  保存布局
-  GET  /api/profile/birth  读取用户生辰（紫微流日用）
-  PUT  /api/profile/birth  保存用户生辰
-  GET  /api/health  健康检查
-  /*            同源静态托管 web/dist 前端产物
-"""
+"""NAS Panel FastAPI backend with OIDC session authentication."""
 from __future__ import annotations
 
 import asyncio
 import json
+import os
+import re
 from pathlib import Path
-from typing import Any
-
+import httpx
 from fastapi import FastAPI, Request, Response, WebSocket, WebSocketDisconnect
-from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
+from fastapi.responses import FileResponse, JSONResponse, RedirectResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 
-from . import config, profile
+from . import auth, config, profile
+from .collectors import music as music_collector
 from .snapshot import snapshot
 
-app = FastAPI(title="NAS Panel API", version="1.0.0")
-
-LAYOUT_FILE = config.DATA_DIR / "layout.json"
-VALID_TOKEN = config.PANEL_TOKEN
+app = FastAPI(title="NAS Panel API", version="1.1.0", docs_url=None, redoc_url=None, openapi_url=None)
 
 
-def _authorized(request: Request) -> bool:
-    if not VALID_TOKEN:
-        return True
-    return request.headers.get("authorization") == f"Bearer {VALID_TOKEN}"
+@app.on_event("startup")
+async def startup() -> None:
+    auth.initialize_store()
 
 
 @app.middleware("http")
-async def cors_and_auth(request: Request, call_next):
-    origin = request.headers.get("origin", "*")
-    if request.method == "OPTIONS":
-        resp = Response(status_code=204)
-    elif request.url.path.startswith("/api/") and not _authorized(request):
-        resp = JSONResponse({"error": "unauthorized"}, status_code=401)
-    else:
-        resp = await call_next(request)
-    resp.headers["access-control-allow-origin"] = origin
-    resp.headers["access-control-allow-headers"] = "content-type, authorization"
-    resp.headers["access-control-allow-methods"] = "GET, PUT, OPTIONS"
-    return resp
+async def authentication_and_security(request: Request, call_next):
+    path = request.url.path
+    if path.startswith("/api/") and path != "/api/health":
+        public_paths = {
+            "/api/auth/me",
+            "/api/auth/login",
+            "/api/auth/callback",
+            "/api/auth/logout",
+        }
+        if request.method not in ("GET", "HEAD", "OPTIONS", "TRACE"):
+            if not auth.origin_allowed(request.headers.get("origin")):
+                return JSONResponse({"error": "csrf_origin_rejected"}, status_code=403)
+        if path not in public_paths:
+            if not auth.is_configured():
+                return JSONResponse(
+                    {"error": "authentication_not_configured", "message": auth.configuration_error()},
+                    status_code=503,
+                )
+            user = auth.session_user(request.cookies.get(auth.SESSION_COOKIE))
+            if not user:
+                return JSONResponse({"error": "unauthorized"}, status_code=401)
+            request.state.user = user
+
+    response = await call_next(request)
+    if path.startswith("/api/"):
+        response.headers["cache-control"] = "no-store"
+        response.headers["vary"] = "Cookie"
+        response.headers["x-content-type-options"] = "nosniff"
+        response.headers["referrer-policy"] = "same-origin"
+    return response
+
+
+@app.get("/api/auth/me")
+async def auth_me(request: Request):
+    configured = auth.is_configured()
+    user = auth.session_user(request.cookies.get(auth.SESSION_COOKIE)) if configured else None
+    return JSONResponse({
+        "configured": configured,
+        "authenticated": bool(user),
+        "user": user,
+        "configuration_error": None if configured else auth.configuration_error(),
+        "provider": "oidc",
+    })
+
+
+@app.get("/api/auth/login")
+async def auth_login(request: Request):
+    try:
+        url, state = await auth.begin_login(request.query_params.get("next", "/"))
+    except auth.AuthError:
+        response = RedirectResponse("/?auth_error=login_failed", status_code=303)
+        response.headers["cache-control"] = "no-store"
+        return response
+    response = RedirectResponse(url, status_code=302)
+    auth.set_flow_cookie(response, state)
+    response.headers["cache-control"] = "no-store"
+    return response
+
+
+@app.get("/api/auth/callback")
+async def auth_callback(request: Request):
+    if request.query_params.get("error"):
+        response = RedirectResponse("/?auth_error=login_rejected", status_code=303)
+        auth.clear_cookies(response)
+        response.headers["cache-control"] = "no-store"
+        return response
+    try:
+        user, next_path, id_token = await auth.finish_login(
+            request.query_params.get("code", ""),
+            request.query_params.get("state", ""),
+            request.cookies.get(auth.FLOW_COOKIE),
+        )
+        token = auth.create_session(user, id_token)
+    except auth.AuthError:
+        response = RedirectResponse("/?auth_error=login_failed", status_code=303)
+        auth.clear_cookies(response)
+        response.headers["cache-control"] = "no-store"
+        return response
+    response = RedirectResponse(next_path, status_code=303)
+    auth.set_session_cookie(response, token)
+    response.delete_cookie(auth.FLOW_COOKIE, path="/", secure=config.SESSION_COOKIE_SECURE, httponly=True, samesite="lax")
+    response.headers["cache-control"] = "no-store"
+    return response
+
+
+@app.post("/api/auth/logout")
+async def auth_logout(request: Request):
+    token = request.cookies.get(auth.SESSION_COOKIE)
+    try:
+        logout_url = await auth.end_session_url(token)
+    except auth.AuthError:
+        # Local session revocation must still succeed when the IdP logout endpoint is unavailable.
+        logout_url = None
+    auth.revoke_session(token)
+    response = JSONResponse({"ok": True, "logout_url": logout_url})
+    auth.clear_cookies(response)
+    return response
 
 
 @app.get("/api/panel")
 async def get_panel(request: Request):
     fresh = request.query_params.get("fresh") is not None
-    return JSONResponse(await snapshot(fresh), headers={"cache-control": "no-store"})
+    return JSONResponse(await snapshot(fresh, request.state.user["id"]))
 
 
 @app.get("/api/stream")
@@ -64,63 +135,88 @@ async def stream(request: Request):
         while True:
             if await request.is_disconnected():
                 break
-            snap = await snapshot(force=True)
+            snap = await snapshot(force=True, user_id=request.state.user["id"])
             for key in ("system", "monitor", "docker", "transfers"):
                 yield f"event: {key}\ndata: {json.dumps(snap.get(key), ensure_ascii=False)}\n\n"
             await asyncio.sleep(config.SNAPSHOT_INTERVAL)
 
-    return StreamingResponse(gen(), media_type="text/event-stream", headers={
-        "cache-control": "no-cache", "connection": "keep-alive",
-    })
+    return StreamingResponse(
+        gen(),
+        media_type="text/event-stream",
+        headers={"cache-control": "no-cache", "connection": "keep-alive", "x-accel-buffering": "no"},
+    )
 
 
 @app.websocket("/api/ws")
 async def websocket_panel(ws: WebSocket):
-    """实时主通道：首帧全量，之后只推变化的 key（diff）。
-
-    消息格式严格对齐前端 store.startWs()：
-      {key: "<数据键>", data: <该键的值>, patch: bool}
-    前端用 msg.key 取单键、把 msg.data 整体 push 为该键的值；
-    若把多个键塞进一条消息的 data，会让每个键都变成同一个嵌套大对象，组件会崩。
-    因此这里每个 key 单独发一帧。
-    - patch=false：整体替换该 key
-    """
-    if VALID_TOKEN and ws.headers.get("authorization") != f"Bearer {VALID_TOKEN}":
-        await ws.close(code=1008)
+    if not auth.is_configured():
+        await ws.close(code=1013, reason="Authentication is not configured")
         return
-    await ws.accept()
+    if not auth.origin_allowed(ws.headers.get("origin")):
+        await ws.close(code=4403, reason="Origin rejected")
+        return
+    user = auth.session_user(ws.cookies.get(auth.SESSION_COOKIE))
+    if not user:
+        await ws.close(code=4401, reason="Authentication required")
+        return
 
+    await ws.accept()
     last: dict[str, str] = {}
     try:
         while True:
-            snap = await snapshot(force=True)
+            snap = await snapshot(force=True, user_id=user["id"])
             if not last:
-                # 首帧：全部 key 逐条给全（generatedAt 不是面板数据键，跳过）
-                for k, v in snap.items():
-                    if k == "generatedAt":
+                for key, value in snap.items():
+                    if key == "generatedAt":
                         continue
-                    await ws.send_json({"key": k, "data": v, "patch": False})
-                    last[k] = json.dumps(v, ensure_ascii=False, sort_keys=True)
+                    await ws.send_json({"key": key, "data": value, "patch": False})
+                    last[key] = json.dumps(value, ensure_ascii=False, sort_keys=True)
             else:
-                # 增量：只推内容变了的 key，每个 key 单独一帧
-                for k, v in snap.items():
-                    if k == "generatedAt":
+                for key, value in snap.items():
+                    if key == "generatedAt":
                         continue
-                    sig = json.dumps(v, ensure_ascii=False, sort_keys=True)
-                    if last.get(k) != sig:
-                        last[k] = sig
-                        await ws.send_json({"key": k, "data": v, "patch": False})
+                    signature = json.dumps(value, ensure_ascii=False, sort_keys=True)
+                    if last.get(key) != signature:
+                        last[key] = signature
+                        await ws.send_json({"key": key, "data": value, "patch": False})
             await asyncio.sleep(config.SNAPSHOT_INTERVAL)
     except (WebSocketDisconnect, RuntimeError, OSError):
         pass
 
 
-@app.get("/api/layout")
-async def get_layout():
+def _user_data_dir(user: dict) -> Path:
+    user_id = str(user.get("id") or "")
+    if len(user_id) != 64 or any(char not in "0123456789abcdef" for char in user_id):
+        raise ValueError("Invalid authenticated user scope")
+    directory = config.DATA_DIR / "users" / user_id
+    directory.mkdir(parents=True, exist_ok=True)
+    return directory
+
+
+def _atomic_json_write(path: Path, data: dict) -> None:
+    temporary = path.with_suffix(path.suffix + ".tmp")
+    with open(temporary, "w", encoding="utf-8") as file:
+        json.dump(data, file, ensure_ascii=False, indent=2)
+        file.write("\n")
     try:
-        with open(LAYOUT_FILE, "r", encoding="utf-8") as f:
-            return JSONResponse(json.load(f))
-    except Exception:
+        os.chmod(temporary, 0o600)
+    except OSError:
+        pass
+    os.replace(temporary, path)
+
+
+@app.get("/api/layout")
+async def get_layout(request: Request):
+    path = _user_data_dir(request.state.user) / "layout.json"
+    try:
+        with open(path, "r", encoding="utf-8") as file:
+            data = json.load(file)
+        if not isinstance(data, dict) or not isinstance(data.get("groups"), list) or not isinstance(data.get("services"), list):
+            raise ValueError("Invalid layout")
+        return JSONResponse(data)
+    except FileNotFoundError:
+        return JSONResponse({"groups": None, "services": None})
+    except (OSError, ValueError, json.JSONDecodeError):
         return JSONResponse({"groups": None, "services": None})
 
 
@@ -130,56 +226,89 @@ async def put_layout(request: Request):
         data = await request.json()
     except Exception:
         return JSONResponse({"error": "invalid json"}, status_code=400)
-    if not isinstance(data.get("groups"), list) or not isinstance(data.get("services"), list):
+    if not isinstance(data, dict) or not isinstance(data.get("groups"), list) or not isinstance(data.get("services"), list):
         return JSONResponse({"error": "groups/services required"}, status_code=400)
-    LAYOUT_FILE.parent.mkdir(parents=True, exist_ok=True)
-    with open(LAYOUT_FILE, "w", encoding="utf-8") as f:
-        json.dump(data, f, ensure_ascii=False, indent=2)
-    return JSONResponse({
-        "ok": True,
-        "groups": len(data["groups"]),
-        "services": len(data["services"]),
-    })
+    try:
+        _atomic_json_write(_user_data_dir(request.state.user) / "layout.json", data)
+    except (OSError, ValueError):
+        return JSONResponse({"error": "layout_save_failed"}, status_code=500)
+    return JSONResponse({"ok": True, "groups": len(data["groups"]), "services": len(data["services"])})
 
 
 @app.get("/api/profile/birth")
-async def get_birth():
-    """读取用户生辰配置（未配置时返回示例默认 + configured:false）。"""
-    return JSONResponse(profile.load())
+async def get_birth(request: Request):
+    return JSONResponse(profile.load(request.state.user["id"]))
 
 
 @app.put("/api/profile/birth")
 async def put_birth(request: Request):
-    """保存用户生辰。校验真实日历日/时辰范围，非法输入回 400。"""
     try:
         data = await request.json()
     except Exception:
         return JSONResponse({"error": "invalid json"}, status_code=400)
     try:
-        saved = profile.save(data)
-    except ValueError as e:
-        return JSONResponse({"error": str(e)}, status_code=400)
-    # 生辰变了，紫微卡的缓存 key 自动失效；主动触发一次快照让 WS 立刻推新盘
+        saved = profile.save(data, request.state.user["id"])
+    except ValueError as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
     try:
-        await snapshot(force=True)
+        await snapshot(force=True, user_id=request.state.user["id"])
     except Exception:
         pass
     return JSONResponse({"ok": True, **saved})
 
 
+@app.get("/api/media/jellyfin/{item_id}")
+async def jellyfin_image(item_id: str, height: int = 600):
+    """Proxy Jellyfin artwork without returning its API key to the browser."""
+    if not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", item_id):
+        return JSONResponse({"error": "invalid_media_id"}, status_code=404)
+    if not config.JELLYFIN_URL or not config.JELLYFIN_KEY:
+        return JSONResponse({"error": "jellyfin_not_configured"}, status_code=404)
+    try:
+        async with httpx.AsyncClient(timeout=8, follow_redirects=False) as client:
+            upstream = await client.get(
+                f"{config.JELLYFIN_URL}/Items/{quote(item_id, safe='')}/Images/Primary",
+                params={"maxHeight": max(100, min(int(height), 1200)), "quality": 80},
+                headers={"X-Emby-Token": config.JELLYFIN_KEY},
+            )
+    except (httpx.HTTPError, ValueError):
+        return JSONResponse({"error": "image_upstream_unavailable"}, status_code=502)
+    media_type = upstream.headers.get("content-type", "").split(";", 1)[0].lower()
+    if upstream.status_code == 404:
+        return Response(status_code=404)
+    if not upstream.is_success or not media_type.startswith("image/"):
+        return JSONResponse({"error": "invalid_image_response"}, status_code=502)
+    return Response(upstream.content, media_type=media_type, headers={"cache-control": "private, no-store"})
+
+
+@app.get("/api/media/music/{album_id}")
+async def music_image(album_id: str):
+    """Proxy OpenSubsonic cover art; API keys/passwords stay on the server."""
+    if not re.fullmatch(r"[A-Za-z0-9_-]{1,160}", album_id):
+        return JSONResponse({"error": "invalid_album_id"}, status_code=404)
+    if not config.MUSIC_API or not config.MUSIC_USER or not config.MUSIC_KEY:
+        return JSONResponse({"error": "music_not_configured"}, status_code=404)
+    params = music_collector._auth_params()
+    params.update({"id": album_id, "size": "500"})
+    try:
+        async with httpx.AsyncClient(timeout=8, follow_redirects=False) as client:
+            upstream = await client.get(f"{config.MUSIC_API}/rest/getCoverArt", params=params)
+    except httpx.HTTPError:
+        return JSONResponse({"error": "image_upstream_unavailable"}, status_code=502)
+    media_type = upstream.headers.get("content-type", "").split(";", 1)[0].lower()
+    if upstream.status_code == 404:
+        return Response(status_code=404)
+    if not upstream.is_success or not media_type.startswith("image/"):
+        return JSONResponse({"error": "invalid_image_response"}, status_code=502)
+    return Response(upstream.content, media_type=media_type, headers={"cache-control": "private, no-store"})
+
+
 @app.get("/api/health")
 async def health():
-    return JSONResponse({
-        "ok": True,
-        "host": config.WEB_DIST.name,
-        "python": __import__("sys").version.split()[0],
-        "docker": bool(config.DOCKER_SOCK),
-        "qbit": bool(config.QBIT_URL),
-        "jellyfin": bool(config.JELLYFIN_URL),
-    })
+    # Keep the unauthenticated health endpoint deliberately minimal.
+    return JSONResponse({"ok": True})
 
 
-# 同源静态托管：构建产物存在时挂载，否则仅提供 API（便于前后端分开开发）
 if config.WEB_DIST.is_dir():
     assets = config.WEB_DIST / "assets"
     if assets.is_dir():

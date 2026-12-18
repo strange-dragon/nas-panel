@@ -1,0 +1,19 @@
+# Docker Caddy + NAS Panel must both join the nas-panel-proxy network.
+# Do not put forward_auth in front of the Panel: it owns its OIDC session.
+
+auth.example.com {
+    reverse_proxy authelia:9091
+}
+
+panel.example.com {
+    reverse_proxy nas-panel:8788
+}
+
+# If Caddy runs on the host instead of Docker:
+#
+# auth.example.com {
+#     reverse_proxy 127.0.0.1:9091
+# }
+# panel.example.com {
+#     reverse_proxy 127.0.0.1:8788
+# }

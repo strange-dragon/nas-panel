@@ -5,6 +5,34 @@
 > 历史交付：`nas-panel-framework.html`（单文件 SPA，file:// 可跑，版式基线已迁入 web/）
 > 规范：`CARD-SPEC.md`　启动/接入说明：`README.md`
 
+## 自动化服务集成平台 — 设计基线已建立（2026-12-18）
+- [x] 明确目标：页面关联已有服务后自动识别、测试、匹配 Adapter、生成默认 UI 和认证配置
+- [x] 明确认证边界：OIDC/SAML/LDAP、可信代理、Forward Auth、应用原生登录分别标记；不承诺所有服务都能免二次登录
+- [x] 明确基础设施：Authelia 作为 OIDC 身份提供商，Caddy 负责 HTTPS/反向代理，Panel 负责服务编排与用户授权
+- [x] 明确服务集成 Manifest、通用 Widget Renderer、SQLite 用户/服务数据模型、安全与验收要求
+- [ ] 后续实施：身份与安全底座 → 服务注册/Adapter → 认证与代理自动配置 → 动态服务中心 → 多用户隔离测试
+- 设计文档：`SERVICE-INTEGRATION-PLATFORM.md`
+- 当前代码仍是原型；本节表示设计完成，不表示 SSO、自动发现或动态服务 UI 已实现
+- 合并目标：`main`；本阶段完成后删除功能分支，仓库只保留 `main`
+
+## Phase 1 · OIDC 身份底座（代码与静态部署配置完成，待真实实例验收；2026-12-18）
+- [x] 添加 Authelia OIDC 授权码 + PKCE（S256）登录、state/nonce 校验、JWKS ID Token 验签及 UserInfo 用户组读取
+- [x] 建立 SQLite 服务端会话；浏览器只持有 HttpOnly Cookie，会话摘要使用 SESSION_SECRET 做 HMAC
+- [x] 增加 /api/auth/me、login、callback、logout；加入当前用户资料及登录/未配置界面
+- [x] HTTP API、SSE、WebSocket、布局、个人资料和媒体图片代理统一要求同源会话
+- [x] 布局和紫微个人资料按 OIDC issuer + subject 隔离；快照缓存和紫微采集改为用户作用域
+- [x] Jellyfin / OpenSubsonic 封面 URL 不再暴露 API Key，改为服务端受保护图片代理
+- [x] 固定 PyJWT 版本并加入身份/会话/个人资料隔离单元测试
+- [x] GitHub Actions 整合验证：Python 编译、后端单元测试、前端构建、Authelia v4.39.28 Secret 模板渲染和配置校验、Compose 校验全部通过（run 50240547319）
+- [ ] 使用实际 Authelia Provider 验证授权码登录与组映射；Authelia 当前未发布 end_session_endpoint，RP-Initiated Logout 不适用
+- [x] 通用 OIDC RP-Initiated Logout：Provider 发布 end_session_endpoint 时才启用；Authelia 当前不支持该端点
+- [x] Authelia v4.39.28 独立配置模板、Compose、Caddy 反向代理示例、Secret 初始化脚本和文件用户模板
+- [x] CI 自动生成隔离测试密钥并校验 Authelia 配置与 Compose（无需启动服务）
+- [ ] 实际部署后验证 HTTPS OIDC 登录、TOTP/MFA、groups UserInfo 与多用户隔离
+- 注意：Authelia OIDC Provider 官方仍标记为 Open Beta；本项目需以真实 Authelia 实例验证。Authelia 未发布 end_session_endpoint 时只撤销 NAS Panel 本地会话，不会结束 Authelia SSO 会话；未实现 Back-Channel Logout。
+- 注意：若身份提供商未公开 end_session_endpoint，则退出会安全降级为仅撤销 NAS Panel 本地会话。现有采集服务凭据仍为服务端全局配置。
+- 本阶段部署前需要配置 `OIDC_*`、`PANEL_PUBLIC_ORIGIN` 与 `SESSION_SECRET`；未配置时面板保持登录页，不允许匿名访问。
+
 ## 真数据接入 — 已完成（2026-11-18 11:50）
 - [x] **紫微接真盘**：转调用户本机已做好的只读 API（`2026-11-03-18-49-04/work/server.js`，本机 3011 端口）。`/api/divine` → 面板卡字段映射（命宫主星/五行局/农历日/格局/落陷星/四维解读），1 小时缓存，失败回退静态示例。API 强制的 limitations 全带出，窄档露一行、宽档露摘要、title 看全文（不可剔除）。标签语义化：真盘=格局/留意，静态=宜/忌。
 - [x] **天气接真数据**：Open-Meteo 免 key（深圳 22.54/114.06），当前温度/天气码转中文/湿度/AQI/7 天预报；字段对齐前端，10 分钟缓存。

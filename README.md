@@ -1,6 +1,8 @@
 # NAS Panel · 前后端工程
 
-Vite + React 18 + TypeScript 前端 + FastAPI 后端。前端由 3668 行单文件按模块拆分而来，版式/CSS/逻辑逐字保留；后端由已验证的 BFF 移植，数据契约不变。
+> Vite + React 18 + TypeScript 前端 + FastAPI 后端。前端由 3668 行单文件按模块拆分而来，版式/CSS/逻辑逐字保留；后端由已验证的 BFF 移植，数据契约不变。
+>
+> **目标架构**：本项目正演进为自动化服务集成平台，支持服务识别、适配器驱动 UI、统一身份认证和多用户隔离。设计基线见 [SERVICE-INTEGRATION-PLATFORM.md](SERVICE-INTEGRATION-PLATFORM.md)。第一阶段 OIDC 身份底座已实现；默认身份提供商为 Authelia。
 
 ## 目录
 
@@ -32,7 +34,7 @@ server/       后端工程（FastAPI）
 
 ## 本地启动
 
-```bash
+```
 # 后端（需 Python 3.11+）
 cd server
 python3 -m venv .venv
@@ -70,7 +72,38 @@ WS 地址留空时按页面协议自动推导同源地址（https→wss）；也
 | `GET/PUT /api/layout` | 布局读写，换设备不丢 |
 | `GET /api/health` | 健康检查 |
 
-设置 `PANEL_TOKEN` 后，所有 API/WS 需带 `Authorization: Bearer <token>`。
+所有业务 API、SSE、WebSocket 和用户数据接口均要求同源 OIDC 会话 Cookie。浏览器不持有 Bearer Token。身份认证默认由 Authelia 通过 OIDC 提供，NAS Panel 后端负责授权码 + PKCE 回调、ID Token 验签和本地会话管理。静态 `PANEL_TOKEN` 已弃用，不再提供安全保护。
+
+## Authelia OIDC 配置
+
+NAS Panel 默认使用 Authelia 作为后台 OIDC Provider。普通用户只访问 NAS Panel；未登录时面板自动发起 OIDC 跳转，已有 Authelia 会话可直接 SSO 返回。Authelia 管理界面和应用目录不会作为 NAS Panel 的用户入口。没有已有身份会话时，密码/MFA 页面仍是 OIDC 必需的认证交互。
+
+> **固定版本基线：** Authelia `4.39.28`，不使用 `latest`。该版本的 OIDC Provider 仍为 Open Beta；仓库 CI 验证固定版本的配置和模板，但真实浏览器登录/MFA 流程仍须部署后验收。官方文档：[OIDC Provider](https://www.authelia.com/configuration/identity-providers/openid-connect/provider/)、[OIDC Clients](https://www.authelia.com/configuration/identity-providers/openid-connect/clients/)、[Secrets](https://www.authelia.com/configuration/methods/secrets/)。
+
+**不需要启动 Authelia、Caddy 或 NAS Panel，也可以先生成全部配置与密钥。** 在 NAS 上执行：
+
+```bash
+cd deploy/authelia
+./init.sh auth.example.com panel.example.com
+```
+
+将示例域名换成最终使用的两个 HTTPS 主机名。脚本通过一次性 Authelia CLI 容器生成高熵 OIDC Client Secret 和 PBKDF2 摘要，不会启动 Authelia 服务。它会在本地生成忽略目录 `config/`、私密文件 `panel-oidc.env`，以及独立的 OIDC HMAC、RSA 签名、SQLite 加密和 Panel Session 密钥。脚本拒绝覆盖现有配置，避免误删用户/MFA 数据。
+
+将 `panel-oidc.env` 的变量合并到 `server/.env`，不要覆盖其他服务采集配置，也不要把生成文件提交 Git。Authelia 侧保存 Client Secret 的 PBKDF2 摘要；Panel 侧保存同一组随机 Secret 的原值。
+
+接着编辑 `deploy/authelia/config/users_database.yml` 添加家庭成员。用以下命令交互式生成 Argon2 密码摘要，密码不会直接写入 shell 命令行：
+
+```bash
+docker run --rm -it authelia/authelia:4.39.28 authelia crypto hash generate argon2
+```
+
+管理员必须属于 `nas-admins` 组；其他已认证用户默认映射为普通成员。组名大小写必须与 `OIDC_ADMIN_GROUPS` 精确一致。OIDC Client 使用 Authorization Code + PKCE S256、RS256 ID Token 签名和 two-factor 授权策略；用户组、用户名和邮箱通过 UserInfo 返回，后端会核对 UserInfo `sub` 与已验签 ID Token 的 `sub` 一致。
+
+完整部署、Caddy 路由、网络连接、配置校验、备份和通知方式见 [deploy/authelia/README.md](deploy/authelia/README.md)。Authelia 的独立 Compose 使用 `deploy/authelia/compose.yml`；NAS Panel 只需合并 `server/.env.example` 对应配置，不依赖其容器编排。Compose 将 Authelia 的宿主机端口绑定到 `127.0.0.1:9091`；Docker Caddy 和 NAS Panel 应加入 `nas-panel-proxy` 网络。Dockge 多 Stack 场景使用 `external: true` 引用同一网络。不要在 Panel 域名前再叠加 Caddy `forward_auth`，否则会造成双重认证并可能拦截 OIDC 回调。
+
+Authelia 当前的 Discovery 文档没有发布 `end_session_endpoint`。NAS Panel 的退出会立即撤销本地 HttpOnly Session，但不会注销 Authelia 自己的 SSO 会话；用户主动重新进入时可能再次直接 SSO。本项目未实现 Authelia Back-Channel Logout。
+
+生产环境必须使用 HTTPS。模板采用单实例 SQLite 和内存 Session，不需要额外 Redis/PostgreSQL；重启 Authelia 会清除浏览器登录会话，但会保留 SQLite 中的 OIDC consent、用户及 MFA 注册。当前没有 SMTP：文件通知只写入本地 `notification.txt`，不发送邮件；密码修改和自助重置已在模板中关闭。
 
 ## 服务接入
 
@@ -79,15 +112,32 @@ WS 地址留空时按页面协议自动推导同源地址（https→wss）；也
 **实时服务**（需填地址/key 才出真数据）：
 
 - **Docker Engine API** — `/containers/json` + `/containers/{id}/stats?stream=false`，CPU 按官方公式。配置 `DOCKER_SOCK`（Linux 通常 `/var/run/docker.sock`）。
-- **qBittorrent WebUI API** — `POST /api/v2/auth/login` 取 SID，`GET /api/v2/torrents/info`。配置 `QBIT_URL/USER/NHOYWORD`。
-- **Jellyfin API** — `X-Emby-Token` 鉴权，`/Items` 取最近 + 续播。配置 `JELLYFIN_URL/KEY`。
+- **qBittorrent WebUI API** — `POST /api/v2/auth/login` 取 SID，`GET /api/v2/torrents/info`。配置 `QBIT_URL/USER/PASSWORD`。
+- **Jellyfin API** — `X-Emby-Token` 鉴权，`/Items` 取最近 + 续播。配置 `JELLYFIN_URL/KEY`。图片改为经由登录保护的后端代理，避免 API Key 暴露在浏览器 URL。
 - **紫微斗数** — 转调本机已做好的只读 API（`2026-11-03-18-49-04/work/server.js` 的 `/api/divine`），iztro 2.6.4 真排盘 + 第二引擎核对。配置 `ZIWEI_API`（如 `http://127.0.0.1:3011`）+ `ZIWEI_DATE/HOUR/GENDER/SIHUA` 生辰。目标机需先起该服务：`PORT=3011 node server.js`。API 强制的 limitations 前端不可剔除。
 - **天气** — Open-Meteo 免 key，当前值 + 7 天预报。配置 `WEATHER_LAT/LON/CITY`（默认深圳），`WEATHER_ENABLE=0` 可关。
 - **系统升级** — Linux `apt list --upgradable` 查可升级包/安全更新，派生到待办卡。配置 `UPDATES_ENABLE`，非 Linux 自动跳过。
-- **音乐** — OpenSubsonic 兼容（Navidrome/Ampache 等），`getAlbumList2` + `getNowPlaying`。配置 `MUSIC_API/USER/KEY`（密码鉴权加 `MUSIC_AUTH=password`）。
+- **音乐** — OpenSubsonic 兼容（Navidrome/Ampache 等），`getAlbumList2` + `getNowPlaying`。配置 `MUSIC_API/USER/KEY`（密码鉴权加 `MUSIC_AUTH=password`）。封面通过受保护的后端代理加载，不向浏览器返回 API Key。
 - **游戏** — 解析 ES-DE `gamelist.xml` + 封面目录，无 REST API。配置 `ESDE_ROOT`（如 `/home/nas/ES-DE`）。
 
 未配置的服务自动降级到静态示例或空状态（非报错）。静态兜底数据在 `server/data/content.json`，可自行替换；图片走 `picsum.photos` 占位，加载失败有兜底。缓存：紫微 1h / 天气 10min / 升级 30min，避免频繁打外部 API。
+
+## 身份与数据隔离说明
+
+- 登录身份使用 OIDC 的 `issuer + sub` 作为稳定用户标识；用户名或邮箱变化不会导致账号串号。
+- 会话 Cookie 为 HttpOnly、SameSite=Lax；生产 HTTPS 下自动启用 Secure。会话 Token 只以 HMAC 摘要形式存入 SQLite；ID Token 使用 SESSION_SECRET 派生密钥加密保存，以供 OIDC 登出使用。恢复认证数据库时必须同时恢复相同的 SESSION_SECRET。
+- 布局和紫微个人资料按用户分开存储；旧版全局 `profile.json` 不会自动分配给某个家庭成员，避免把原有个人资料泄露给其他账号。
+- 旧版共享 LocalStorage 布局不会自动导入新用户空间；原键保留在浏览器中，可在确认归属后手工导出迁移。
+- 图片代理、HTTP API、SSE 和 WebSocket 都要求登录；WebSocket 使用同源 Cookie，校验 Origin。
+- 当前服务采集凭据仍属于 NAS 管理端配置；多用户级别的独立上游账号将在服务适配器阶段实现。
+
+## 后端测试
+
+在 `server/` 目录执行：
+
+```bash
+python -m unittest discover -s tests -v
+```
 
 ## 部署提示
 

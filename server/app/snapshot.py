@@ -17,8 +17,8 @@ from .collectors import updates as updc
 from .collectors import games as gmc
 from .collectors import music as muc
 
-_cache: dict[str, Any] | None = None
-_cache_at = 0.0
+_cache: dict[str, dict[str, Any]] = {}
+_cache_at: dict[str, float] = {}
 
 
 def read_content() -> dict[str, Any]:
@@ -61,8 +61,8 @@ def _build_alerts(pools: list[dict], docker: list[dict], content: dict, updates:
     return out
 
 
-def build_snapshot() -> dict[str, Any]:
-    """同步构建一份快照（采集器都是同步 I/O）。"""
+def build_snapshot(user_id: str | None = None) -> dict[str, Any]:
+    """同步构建一份快照；有用户上下文的内容按用户隔离。"""
     cpu = sysc.read_cpu()
     mem = sysc.read_mem()
     net = sysc.read_net()
@@ -72,7 +72,7 @@ def build_snapshot() -> dict[str, Any]:
     media = jf.read_media()
     updates = updc.read_updates()
     weather = wxc.read_weather()
-    ziwei = zwc.read_ziwei()
+    ziwei = zwc.read_ziwei(user_id)
     games = gmc.read_games()
     music = muc.read_music()
     sysc.push_history(cpu, net)
@@ -119,13 +119,15 @@ def build_snapshot() -> dict[str, Any]:
     }
 
 
-async def snapshot(force: bool = False) -> dict[str, Any]:
-    """带缓存的异步入口：采集放到线程池，避免阻塞事件循环。"""
-    global _cache, _cache_at
+async def snapshot(force: bool = False, user_id: str | None = None) -> dict[str, Any]:
+    """按用户隔离缓存；采集放到线程池，避免阻塞事件循环。"""
+    scope = user_id or "anonymous"
     now = time.time()
-    if not force and _cache is not None and (now - _cache_at) * 1000 < config.CACHE_MS:
-        return _cache
-    data = await asyncio.to_thread(build_snapshot)
-    _cache = data
-    _cache_at = now
+    cached = _cache.get(scope)
+    cached_at = _cache_at.get(scope, 0.0)
+    if not force and cached is not None and (now - cached_at) * 1000 < config.CACHE_MS:
+        return cached
+    data = await asyncio.to_thread(build_snapshot, user_id)
+    _cache[scope] = data
+    _cache_at[scope] = now
     return data

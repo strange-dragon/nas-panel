@@ -1,0 +1,29 @@
+services:
+  authelia:
+    image: authelia/authelia:4.39.28
+    container_name: authelia
+    restart: unless-stopped
+    environment:
+      TZ: Asia/Singapore
+      X_AUTHELIA_CONFIG_FILTERS: template
+    ports:
+      - '127.0.0.1:9091:9091'
+    expose:
+      - '9091'
+    volumes:
+      - ./config:/config
+    security_opt:
+      - no-new-privileges:true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,nodev,size=16m
+    networks:
+      - nas-panel-proxy
+    logging:
+      driver: json-file
+      options:
+        max-size: '10m'
+        max-file: '3'
+networks:
+  nas-panel-proxy:
+    name: nas-panel-proxy
+    driver: bridge
