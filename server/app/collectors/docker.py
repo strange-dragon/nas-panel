@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from typing import Any
+import re
 import httpx
 from .. import config
 
@@ -65,3 +66,71 @@ def read_docker() -> list[dict[str, Any]]:
     except (httpx.HTTPError, ValueError, TypeError):
         return rows
     return rows
+
+
+
+def _docker_service_candidate(container: dict[str, Any]) -> dict[str, Any] | None:
+    """Only expose containers explicitly opted in by NAS Panel labels."""
+    labels = container.get("Labels") or {}
+    if str(labels.get("nas-panel.enable", "")).lower() not in ("1", "true", "yes"):
+        return None
+    try:
+        port = int(str(labels.get("nas-panel.port", "")))
+    except (TypeError, ValueError):
+        return None
+    if not 1 <= port <= 65535 or container.get("State") != "running":
+        return None
+    networks = ((container.get("NetworkSettings") or {}).get("Networks") or {})
+    addresses = sorted({
+        str(item.get("IPAddress") or "").strip()
+        for item in networks.values()
+        if isinstance(item, dict) and item.get("IPAddress")
+    })
+    if not addresses:
+        return None
+    import ipaddress
+    try:
+        address = ipaddress.ip_address(addresses[0])
+    except ValueError:
+        return None
+    if address.is_loopback or address.is_link_local or address.is_multicast or address.is_unspecified:
+        return None
+    names = container.get("Names") or []
+    name = str(labels.get("nas-panel.name") or (names[0].lstrip("/") if names else container.get("Id", "")[:12]))[:100]
+    adapter_id = str(labels.get("nas-panel.adapter") or "generic-http")[:40]
+    if not re.fullmatch(r"[a-z0-9-]{1,40}", adapter_id):
+        adapter_id = "generic-http"
+    host = f"[{address}]" if address.version == 6 else str(address)
+    return {
+        "container_id": str(container.get("Id") or "")[:12],
+        "name": name,
+        "adapter_id": adapter_id,
+        "base_url": f"http://{host}:{port}",
+        "port": port,
+        "image": str(container.get("Image") or "")[:160],
+        "networks": sorted(str(key)[:80] for key in networks.keys()),
+        "source": "docker-label",
+    }
+
+
+def discover_web_services() -> dict[str, Any]:
+    """Return explicitly labelled, running web containers; never creates services."""
+    client = _client()
+    if client is None:
+        return {"available": False, "services": [], "message": "Docker Socket 未配置或不可用"}
+    try:
+        with client:
+            response = client.get("http://docker/containers/json", params={"all": 0})
+            response.raise_for_status()
+            rows = response.json()
+            if not isinstance(rows, list):
+                return {"available": True, "services": []}
+            services = []
+            for row in rows[:200]:
+                if isinstance(row, dict):
+                    candidate = _docker_service_candidate(row)
+                    if candidate:
+                        services.append(candidate)
+            return {"available": True, "services": services}
+    except (httpx.HTTPError, ValueError, TypeError):
+        return {"available": False, "services": [], "message": "无法读取 Docker 容器清单"}
