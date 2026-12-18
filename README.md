@@ -76,22 +76,34 @@ WS 地址留空时按页面协议自动推导同源地址（https→wss）；也
 
 ## Authelia OIDC 配置
 
-NAS Panel 只把 Authelia 当作后台身份提供商（OIDC Provider），不会向普通用户展示 Authelia 管理界面或应用目录。用户访问 NAS Panel 时由前端自动发起 OIDC 授权，不需要先打开单独的登录门户或点击登录按钮；已有 Authelia 会话会直接 SSO 返回面板。若没有已有会话，浏览器仍必须显示 Authelia 的密码 / MFA 认证界面，这是 OIDC 的必要交互；Authelia 管理后台与应用目录不会暴露给普通用户。
+NAS Panel 默认使用 Authelia 作为后台 OIDC Provider。普通用户只访问 NAS Panel；未登录时面板自动发起 OIDC 跳转，已有 Authelia 会话可直接 SSO 返回。Authelia 管理界面和应用目录不会作为 NAS Panel 的用户入口。没有已有身份会话时，密码/MFA 页面仍是 OIDC 必需的认证交互。
 
-> **版本注意：** Authelia 的 OIDC Provider 官方仍标注为 Open Beta。它支持 Authorization Code、PKCE 和 `groups` Claim；正式部署前必须在实际 Authelia 实例完成登录回归。官方文档：[OIDC Provider](https://www.authelia.com/configuration/identity-providers/openid-connect/provider/)、[OIDC Clients](https://www.authelia.com/configuration/identity-providers/openid-connect/clients/)。
+> **固定版本基线：** Authelia `4.39.28`，不使用 `latest`。该版本的 OIDC Provider 仍为 Open Beta；仓库 CI 验证固定版本的配置和模板，但真实浏览器登录/MFA 流程仍须部署后验收。官方文档：[OIDC Provider](https://www.authelia.com/configuration/identity-providers/openid-connect/provider/)、[OIDC Clients](https://www.authelia.com/configuration/identity-providers/openid-connect/clients/)、[Secrets](https://www.authelia.com/configuration/methods/secrets/)。
 
-1. 配置 Authelia 用户后端（YAML 文件或 LDAP）及 OIDC Provider 的核心配置。OIDC Provider 需要单独生成 `hmac_secret` 与签名 `jwks`，不要复制文档中的示例密钥。
-2. 将 [deploy/authelia/client.example.yml](deploy/authelia/client.example.yml) 中的 `nas-panel` Client 配置合并到现有 `identity_providers.oidc.clients` 列表，不要覆盖已有 Client。
-3. 为 NAS Panel 生成高熵随机 Client Secret。Authelia 配置文件保存该 Secret 的 PBKDF2 哈希，`server/.env` 保存同一 Secret 的原始值。可使用 Authelia CLI：`authelia crypto hash generate pbkdf2 --variant sha512`。
-4. 精确注册 Redirect URI：`https://panel.example.com/api/auth/callback`。Issuer 使用 Authelia 根地址，例如 `https://auth.example.com`；Discovery 默认地址为 `https://auth.example.com/.well-known/openid-configuration`。
-5. 在 `server/.env` 设置 `OIDC_ISSUER_URL`、`OIDC_CLIENT_ID`、`OIDC_CLIENT_SECRET`、`OIDC_REDIRECT_URI`、`PANEL_PUBLIC_ORIGIN` 和 `SESSION_SECRET`。执行 `openssl rand -hex 32` 生成 SESSION_SECRET。
-6. 在 Authelia 用户后端为管理员加入 `nas-admins` 组，并设置 `OIDC_ADMIN_GROUPS=nas-admins`。请求的 `groups` Scope 会通过 OIDC UserInfo 端点返回用户组；后端会核对 UserInfo 的 `sub` 与已验签 ID Token 一致后，才采用用户组及个人资料。没有该组的已认证用户映射为 member。
-7. 保留客户端 `authorization_policy: two_factor` 可要求通过 MFA；`consent_mode: pre-configured` 可记住授权一段时间，减少重复授权确认。用户组仍由 NAS Panel 根据已验证的 `groups` Claim 映射为本地角色。
-8. 重载 Authelia 配置并启动 NAS Panel 后端，测试登录、管理员组映射和普通成员数据隔离。
+**不需要启动 Authelia、Caddy 或 NAS Panel，也可以先生成全部配置与密钥。** 在 NAS 上执行：
 
-Authelia 当前的 Discovery 文档没有发布 `end_session_endpoint`，因此 NAS Panel 的「退出」会立即撤销本地 HttpOnly Session Cookie，但不会主动注销 Authelia 自身的 SSO 会话。下次访问面板时，如果 Authelia 会话仍有效，用户可能直接完成 SSO。通用 OIDC 客户端仍保留对其他 Provider 标准 RP-Initiated Logout 的支持；不能把它描述成 Authelia 已支持的全局登出。本项目也没有实现 Authelia Back-Channel Logout。
+```bash
+cd deploy/authelia
+./init.sh auth.example.com panel.example.com
+```
 
-生产环境要求 HTTPS；HTTP 仅允许明确启用后用于 localhost 开发。OIDC Client Secret 不会下发到浏览器。会话 Token 只以 HMAC 摘要形式存入 SQLite；ID Token 若 Provider 支持 RP-Initiated Logout，则仅在服务端加密保存。
+将示例域名换成最终使用的两个 HTTPS 主机名。脚本通过一次性 Authelia CLI 容器生成高熵 OIDC Client Secret 和 PBKDF2 摘要，不会启动 Authelia 服务。它会在本地生成忽略目录 `config/`、私密文件 `panel-oidc.env`，以及独立的 OIDC HMAC、RSA 签名、SQLite 加密和 Panel Session 密钥。脚本拒绝覆盖现有配置，避免误删用户/MFA 数据。
+
+将 `panel-oidc.env` 的变量合并到 `server/.env`，不要覆盖其他服务采集配置，也不要把生成文件提交 Git。Authelia 侧保存 Client Secret 的 PBKDF2 摘要；Panel 侧保存同一组随机 Secret 的原值。
+
+接着编辑 `deploy/authelia/config/users_database.yml` 添加家庭成员。用以下命令交互式生成 Argon2 密码摘要，密码不会直接写入 shell 命令行：
+
+```bash
+docker run --rm -it authelia/authelia:4.39.28 authelia crypto hash generate argon2
+```
+
+管理员必须属于 `nas-admins` 组；其他已认证用户默认映射为普通成员。组名大小写必须与 `OIDC_ADMIN_GROUPS` 精确一致。OIDC Client 使用 Authorization Code + PKCE S256、RS256 ID Token 签名和 two-factor 授权策略；用户组、用户名和邮箱通过 UserInfo 返回，后端会核对 UserInfo `sub` 与已验签 ID Token 的 `sub` 一致。
+
+完整部署、Caddy 路由、网络连接、配置校验、备份和通知方式见 [deploy/authelia/README.md](deploy/authelia/README.md)。Compose 将 Authelia 的宿主机端口绑定到 `127.0.0.1:9091`；Docker Caddy 和 NAS Panel 应加入 `nas-panel-proxy` 网络。不要在 Panel 域名前再叠加 Caddy `forward_auth`，否则会造成双重认证并可能拦截 OIDC 回调。
+
+Authelia 当前的 Discovery 文档没有发布 `end_session_endpoint`。NAS Panel 的退出会立即撤销本地 HttpOnly Session，但不会注销 Authelia 自己的 SSO 会话；用户主动重新进入时可能再次直接 SSO。本项目未实现 Authelia Back-Channel Logout。
+
+生产环境必须使用 HTTPS。模板采用单实例 SQLite 和内存 Session，不需要额外 Redis/PostgreSQL；重启 Authelia 会清除浏览器登录会话，但会保留 SQLite 中的 OIDC consent、用户及 MFA 注册。当前没有 SMTP：文件通知只写入本地 `notification.txt`，不发送邮件；密码修改和自助重置已在模板中关闭。
 
 ## 服务接入
 

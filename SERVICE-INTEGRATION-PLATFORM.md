@@ -45,7 +45,7 @@ NAS Panel 从「静态卡片 + 手工配置入口」升级为「服务集成平�
 首次部署进入 Setup Wizard，完成一次基础设施配置：
 
 - NAS Panel 管理员与初始化安全设置。
-- Authelia 地址、OIDC Provider 核心配置、OIDC Client 配置文件管理方式；Authelia 使用静态配置文件管理 Client，本项目不假设存在 Provider 管理 API。
+- Authelia 地址、OIDC Provider 核心配置、OIDC Client 配置文件管理方式；Authelia 使用静态配置文件管理 Client，本项目不假设存在 Provider 管理 API。首版部署配置固定 Authelia v4.39.28，使用文件用户后端、SQLite 和本地 Secret 文件。
 - 基础域名、服务域名规则，例如 `{slug}.apps.example.net`。
 - 内网 DNS / 公网 DNS 与 HTTPS 证书验证方式。
 - Caddy 内部管理 API 地址；只允许 NAS Panel 后端所在的受信任容器网络访问。
@@ -272,7 +272,8 @@ HTTP API 使用 HttpOnly、Secure、SameSite Cookie 会话；WebSocket 通过同
 - [ ] 未知应用的 Generic Web App 兜底。
 
 ### Phase 3：自动认证与反向代理
-- [ ] Authelia OIDC Client 配置片段生成、管理员确认、配置校验与状态同步（不假设存在管理 API）。
+- [x] Authelia v4.39.28 OIDC Client 静态配置、Secret 初始化、Compose/Caddy 部署模板和 CI 配置校验。
+- [ ] 后续服务集成自动化：生成 OIDC Client 配置片段并由管理员确认应用；不假设存在 Provider 管理 API。
 - [ ] Caddy 路由生成、验证、应用、失败回滚。
 - [ ] 每服务独立访问策略和认证兼容性状态。
 - [ ] 为不能自动完成应用内部 SSO 的服务展示准确提示。

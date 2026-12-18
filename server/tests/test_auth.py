@@ -88,6 +88,42 @@ class AuthStoreTests(unittest.IsolatedAsyncioTestCase):
         auth.revoke_session(token)
         self.assertIsNone(auth.session_user(token))
 
+    def test_callback_must_match_the_panel_auth_callback_route(self):
+        with patch.multiple(
+            auth.config,
+            OIDC_ISSUER_URL="https://auth.example.com",
+            OIDC_CLIENT_ID="nas-panel",
+            OIDC_CLIENT_SECRET="secret",
+            OIDC_REDIRECT_URI="https://panel.example.com/wrong-callback",
+            PANEL_PUBLIC_ORIGIN="https://panel.example.com",
+            SESSION_SECRET=self.secret,
+            SESSION_COOKIE_SECURE=True,
+            OIDC_POST_LOGOUT_REDIRECT_URI="",
+            OIDC_SCOPES=["openid", "profile", "email", "groups"],
+            OIDC_GROUPS_CLAIM="groups",
+            OIDC_TOKEN_AUTH_METHOD="client_secret_basic",
+            OIDC_ALLOW_INSECURE_HTTP=False,
+        ):
+            self.assertIn("/api/auth/callback", auth.configuration_error())
+
+    def test_openid_and_groups_scopes_are_required(self):
+        with patch.multiple(
+            auth.config,
+            OIDC_ISSUER_URL="https://auth.example.com",
+            OIDC_CLIENT_ID="nas-panel",
+            OIDC_CLIENT_SECRET="secret",
+            OIDC_REDIRECT_URI="https://panel.example.com/api/auth/callback",
+            PANEL_PUBLIC_ORIGIN="https://panel.example.com",
+            SESSION_SECRET=self.secret,
+            SESSION_COOKIE_SECURE=True,
+            OIDC_POST_LOGOUT_REDIRECT_URI="",
+            OIDC_SCOPES=["openid", "profile", "email"],
+            OIDC_GROUPS_CLAIM="groups",
+            OIDC_TOKEN_AUTH_METHOD="client_secret_basic",
+            OIDC_ALLOW_INSECURE_HTTP=False,
+        ):
+            self.assertIn("groups", auth.configuration_error())
+
     def test_untrusted_email_is_not_returned_as_verified(self):
         user = auth.build_user({
             "iss": "https://auth.example.com/application/o/nas-panel/",

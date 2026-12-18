@@ -55,8 +55,20 @@ def configuration_error() -> str | None:
         return "OIDC 或面板公开地址不是有效 URL"
     if not issuer.scheme or not issuer.netloc or not redirect.scheme or not redirect.netloc or not public.scheme or not public.netloc:
         return "OIDC 与面板地址必须是有效的绝对 URL"
+    if any(parsed.username or parsed.password or parsed.query or parsed.fragment for parsed in (issuer, redirect, public)):
+        return "OIDC Issuer、回调及面板地址不允许包含凭据、查询参数或 URL 片段"
+    if redirect.path != "/api/auth/callback":
+        return "OIDC_REDIRECT_URI 必须精确指向 /api/auth/callback"
+    if public.path not in ("", "/"):
+        return "PANEL_PUBLIC_ORIGIN 只能填写面板域名根地址，不能包含路径"
     if (redirect.scheme, redirect.netloc) != (public.scheme, public.netloc):
         return "OIDC_REDIRECT_URI 必须与 PANEL_PUBLIC_ORIGIN 使用相同协议和主机"
+    if "openid" not in config.OIDC_SCOPES:
+        return "OIDC_SCOPES 必须包含 openid"
+    if config.OIDC_GROUPS_CLAIM and config.OIDC_GROUPS_CLAIM not in config.OIDC_SCOPES:
+        return f"OIDC_SCOPES 必须包含用户组 Scope：{config.OIDC_GROUPS_CLAIM}"
+    if config.OIDC_TOKEN_AUTH_METHOD not in ("client_secret_basic", "client_secret_post"):
+        return "OIDC_TOKEN_AUTH_METHOD 仅支持 client_secret_basic 或 client_secret_post"
     local = {"localhost", "127.0.0.1", "::1"}
     for parsed in (issuer, redirect, public):
         if parsed.scheme != "https" and not (config.OIDC_ALLOW_INSECURE_HTTP and parsed.hostname in local):

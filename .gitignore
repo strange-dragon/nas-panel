@@ -24,3 +24,12 @@ work/.cache/
 
 # 工作记忆与会话数据（本地私有，不入库）
 .workbuddy/
+
+
+# Runtime identity/session databases and Authelia secrets/config
+server/data/auth.sqlite3
+server/data/auth.sqlite3-*
+server/data/users/
+deploy/authelia/config/
+deploy/authelia/panel-oidc.env
+deploy/authelia/.bootstrap.*

@@ -23,10 +23,12 @@
 - [x] 布局和紫微个人资料按 OIDC issuer + subject 隔离；快照缓存和紫微采集改为用户作用域
 - [x] Jellyfin / OpenSubsonic 封面 URL 不再暴露 API Key，改为服务端受保护图片代理
 - [x] 固定 PyJWT 版本并加入身份/会话/个人资料隔离单元测试
-- [x] GitHub Actions 验证：Python compileall、后端 unittest、前端 npm ci + npm run build 全部通过（Authelia/UserInfo 版本，run 50238243803）
+- [ ] GitHub Actions 最新整合验证：Python、前端与 Authelia v4.39.28 配置校验
 - [ ] 使用实际 Authelia Provider 验证授权码登录与组映射；Authelia 当前未发布 end_session_endpoint，RP-Initiated Logout 不适用
 - [x] 通用 OIDC RP-Initiated Logout：Provider 发布 end_session_endpoint 时才启用；Authelia 当前不支持该端点
-- [ ] 部署配置向导和正式生产部署文档
+- [x] Authelia v4.39.28 独立配置模板、Compose、Caddy 反向代理示例、Secret 初始化脚本和文件用户模板
+- [x] CI 自动生成隔离测试密钥并校验 Authelia 配置与 Compose（无需启动服务）
+- [ ] 实际部署后验证 HTTPS OIDC 登录、TOTP/MFA、groups UserInfo 与多用户隔离
 - 注意：Authelia OIDC Provider 官方仍标记为 Open Beta；本项目需以真实 Authelia 实例验证。Authelia 未发布 end_session_endpoint 时只撤销 NAS Panel 本地会话，不会结束 Authelia SSO 会话；未实现 Back-Channel Logout。
 - 注意：若身份提供商未公开 end_session_endpoint，则退出会安全降级为仅撤销 NAS Panel 本地会话。现有采集服务凭据仍为服务端全局配置。
 - 本阶段部署前需要配置 `OIDC_*`、`PANEL_PUBLIC_ORIGIN` 与 `SESSION_SECRET`；未配置时面板保持登录页，不允许匿名访问。
