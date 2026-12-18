@@ -175,7 +175,7 @@ Immich、Nextcloud、Home Assistant、Dockge、Portainer 等作为后续适配�
 3. 应用不支持上述方式：由 Forward Auth 保护入口，但在服务卡片明确标记「应用内部仍可能需要登录」。
 4. 应用无认证：仍按服务访问策略决定是否需要统一认证保护。
 
-由于不同服务可能需要不同用户组策略，默认使用每个服务独立的 Authelia Provider / Policy。不要把无法区分应用授权的域级 Forward Auth 当作所有服务的默认权限模型。
+由于不同服务可能需要不同用户组策略，默认使用每个服务独立的 Authelia OIDC Client / authorization policy；不同服务的授权范围彼此隔离。不要把无法区分应用授权的域级 Forward Auth 当作所有服务的默认权限模型。
 
 Caddy 配置由 NAS Panel 根据服务注册表生成，更新前进行验证；生效失败回滚到上一次可用配置。Caddy Admin API 只在内网/专用容器网络可访问，不允许公网暴露。
 
@@ -251,7 +251,7 @@ HTTP API 使用 HttpOnly、Secure、SameSite Cookie 会话；WebSocket 通过同
 - 所有 API、WebSocket、图片代理、操作接口都要做身份及权限校验。
 - API Token 不出后端；错误日志必须脱敏。
 - 危险操作（容器启停、下载器删除、系统操作）需要单独权限、确认和审计。
-- 代理配置、Authelia Provider 和数据库记录之间要有可重试的 provisioning 状态机；失败可回滚，不得留下权限不一致的半配置状态。
+- 代理配置、Authelia OIDC Client 配置片段和数据库记录之间要有可重试的 provisioning 状态机；配置文件应用前需验证，失败可回滚，不得留下权限不一致的半配置状态。
 
 ## 12. 实施阶段与验收标准
 
