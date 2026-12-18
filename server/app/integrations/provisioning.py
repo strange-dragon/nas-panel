@@ -7,6 +7,7 @@ client-secret hashes.
 """
 from __future__ import annotations
 
+import json
 from typing import Any
 from urllib.parse import urlsplit
 
@@ -68,7 +69,7 @@ def build_preview(service: dict[str, Any], auth_mode: str = "forward_auth") -> d
         groups = settings.get("authelia_groups") or []
     access_fragment = ""
     if groups:
-        quoted = ", ".join(f'"group:{str(group)}"' for group in groups)
+        quoted = ", ".join(json.dumps("group:" + str(group), ensure_ascii=False) for group in groups)
         access_fragment = (
             "access_control:\n"
             "  rules:\n"
