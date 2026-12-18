@@ -1,0 +1,299 @@
+# NAS Panel · 自动化服务集成平台设计
+
+> 本文定义 NAS Panel 的目标产品形态与后续实施约束。核心目标：管理员只需在页面关联已有服务，系统自动识别、接入、生成界面与默认认证策略；新增服务不应要求修改前端源码。
+
+## 1. 产品目标
+
+NAS Panel 从「静态卡片 + 手工配置入口」升级为「服务集成平台」。
+
+期望的管理员体验：
+
+1. 从 Docker 容器发现、手动输入服务地址，或导入已有反向代理路由中选择一个服务。
+2. 系统识别应用类型、版本、可用接口、健康检查方式和认证能力。
+3. 系统匹配已安装的 Integration Adapter，并自动填充可安全推断的配置。
+4. 系统测试连接；若需要 API Token 或其他凭据，只提示管理员补充，不猜测、不读取明文密码。
+5. 系统根据适配器声明生成默认服务详情页、首页卡片、状态指标和快捷操作。
+6. 系统为服务分配默认域名、反向代理路由、Authentik 应用/Provider 和访问策略。
+7. 管理员确认后一次保存；配置生效失败时回滚，不留下半完成状态。
+
+普通用户登录一次 NAS Panel 后，通过统一身份会话访问具备 SSO 能力的服务。服务本身的业务权限仍由该服务负责。
+
+## 2. 自动化边界
+
+「自动配置」必须分成三类，不能把不可实现的能力伪装成已完成：
+
+- **可完全自动**：NAS Panel 已有适配器，能通过 API、配置文件或受支持的管理接口完成接入。
+- **可自动生成、需管理员确认**：系统能识别应用和配置要求，但外部应用必须由管理员确认启用 OIDC、可信反向代理或回调地址。
+- **只能提供通用入口**：未知应用没有适配器或可用 API 时，只生成通用服务卡片、健康状态和打开入口，不虚构应用数据。
+
+登录能力也必须明确标记：
+
+| auth_mode | 含义 | 能否保证应用内免二次登录 |
+|---|---|---|
+| oidc | 应用原生 OIDC / OAuth2 登录 | 能，完成应用侧配置后 |
+| saml | 应用原生 SAML | 能，完成应用侧配置后 |
+| ldap | 应用使用统一 LDAP 身份源 | 取决于应用及用户同步配置 |
+| trusted_proxy | 应用明确支持可信代理身份头 | 能，必须正确配置可信代理和用户映射 |
+| forward_auth | 反向代理先向 Authentik 检查访问权限 | **不保证**；应用自身仍可能要求登录 |
+| local | 应用只支持自身账号 | 不能保证；保留应用原生登录 |
+| none | 不需要应用登录 | 仍需按访问策略决定是否由代理保护 |
+
+不允许使用共享 Cookie、浏览器自动填密码、把应用密码下发前端等不安全方式伪造 SSO。
+
+## 3. 一次性引导配置
+
+首次部署进入 Setup Wizard，完成一次基础设施配置：
+
+- NAS Panel 管理员与初始化安全设置。
+- Authentik 地址、管理员/API 管理凭据、Proxy Outpost。
+- 基础域名、服务域名规则，例如 `{slug}.apps.example.net`。
+- 内网 DNS / 公网 DNS 与 HTTPS 证书验证方式。
+- Caddy 内部管理 API 地址；只允许 NAS Panel 后端所在的受信任容器网络访问。
+- Docker 只读发现能力（可选）；不得把完整 Docker Socket 暴露给浏览器或普通面板用户。
+- 默认角色及服务访问策略。
+
+初始化完成后，新增服务应自动复用这套配置。每个服务不再要求重新填写 Authentik、TLS、代理和域名基础参数。
+
+Wildcard DNS、DNS API 凭据或公网证书验证可能需要管理员一次性配置。若 DNS 服务不提供 API 或当前环境无法自动验证，向导必须明确提示，不得宣称已自动完成。
+
+## 4. 服务发现与添加流程
+
+添加服务的来源：
+
+1. **Docker 自动发现**：从只读 Docker API 获取容器名、镜像、网络、端口和标签；只展示有可识别 Web 服务端点的候选项。
+2. **手动关联**：输入已有服务的内部 URL，适用于非 Docker 服务。
+3. **导入现有路由**：从受支持的反向代理配置/管理 API 读取已有域名和上游，避免重复创建路由。
+
+服务检测只访问管理员明确授权的目标或 Docker 暴露的网络端点，不做任意网段端口扫描。
+
+检测顺序：
+
+- 规范化 URL、主机名和端口。
+- 根据 Docker 镜像/标签、常见 API 指纹、HTTP 响应头、页面元信息和已知版本端点匹配候选应用。
+- 对候选应用执行低权限、只读的连接测试。
+- 展示识别置信度、版本、可发现能力、缺失凭据和认证兼容性。
+- 由管理员确认识别结果后创建服务记录。
+
+若检测不出具体应用，使用 Generic Web App，不阻断服务注册。
+
+## 5. Integration Adapter 插件架构
+
+适配器是自动化的核心。前端不再通过 `CONFIG.services` 和手写 JSX 定义每个服务；后端维护集成注册表，每个适配器描述自身的检测方式、认证能力、数据能力和默认 UI。
+
+建议目录：
+
+```
+server/app/integrations/
+  registry.py
+  detector.py
+  base.py
+  manifests/
+    docker.yaml
+    qbittorrent.yaml
+    jellyfin.yaml
+    opensubsonic.yaml
+    immich.yaml
+    nextcloud.yaml
+    homeassistant.yaml
+  adapters/
+    docker.py
+    qbittorrent.py
+    jellyfin.py
+    opensubsonic.py
+    generic_http.py
+
+web/src/integrations/
+  registry.ts
+  renderer.tsx
+  widgets/
+    status.tsx
+    metric.tsx
+    chart.tsx
+    list.tsx
+    media-grid.tsx
+    player.tsx
+    progress.tsx
+    action.tsx
+```
+
+适配器 Manifest 至少描述：
+
+- `id / name / version`：稳定标识及适配器版本。
+- `detect`：镜像、HTTP 指纹、API 探测规则。
+- `config_schema`：内部 URL、API Token 等必要配置。
+- `health_check`：健康检查方法、路径、期望状态和超时。
+- `capabilities`：只读指标、列表、媒体、播放状态和允许的操作。
+- `auth`：支持的认证方式、回调地址模板、可信代理要求和自动配置能力。
+- `default_widgets`：默认服务详情页和首页卡片。
+- `default_access_policy`：新服务的默认访问角色。
+- `actions`：操作名称、权限、参数校验、审计要求。
+
+适配器输出统一数据模型。前端通过受控的通用 Widget Renderer 展示指标、趋势图、列表、媒体墙、播放器、进度和操作按钮。不能从网络下载或执行任意 React/JS 代码。
+
+同一服务可以有多个实例，例如两个 Jellyfin 或多个 qBittorrent；实例凭据、状态和权限必须分别管理。
+
+## 6. 默认 UI 生成规则
+
+添加一个已识别的服务后，自动生成：
+
+- 服务中心中的服务详情页。
+- 首页推荐卡片（管理员可关闭或调整）。
+- 按能力生成指标、趋势、任务列表、媒体列表或播放器。
+- 健康状态、最近成功采集时间、错误原因和连接测试入口。
+- 「打开完整 WebUI」入口，始终保留原应用的完整操作能力。
+- 根据权限决定显示/隐藏；无权限用户不能通过直接调用 API 读取服务数据。
+
+初始适配器应优先复用现有 Collector：
+
+| 集成 | 当前仓库基础 | 默认展示目标 |
+|---|---|---|
+| Docker | 已有容器采集 | 容器状态、CPU、内存、运行状态 |
+| qBittorrent | 已有任务采集 | 下载/上传速率、任务、进度 |
+| Jellyfin | 已有媒体采集 | 最近添加、继续观看、推荐内容 |
+| OpenSubsonic | 已有专辑/播放状态采集 | 最近专辑、当前播放、队列 |
+| ES-DE | 已有 gamelist 解析 | 游戏库、最近游玩、游戏详情 |
+
+Immich、Nextcloud、Home Assistant、Dockge、Portainer 等作为后续适配器候选，逐个核验 API、权限模型和可自动配置程度后再标记为正式支持。没有验证过的功能不能只靠 UI 宣称支持。
+
+用户自定义布局覆盖层与适配器默认布局分离：适配器升级可以新增默认卡片，但不得覆盖用户手工排序、隐藏和尺寸调整。
+
+## 7. 统一认证与反向代理
+
+推荐组件：
+
+- **Authentik**：唯一身份源，负责用户、组、登录流、MFA、OIDC/SAML/LDAP Provider 和代理认证策略。
+- **Caddy**：HTTPS、反向代理、按服务生成域名路由、Forward Auth。
+- **NAS Panel**：登录客户端、Authentik 用户映射、本地角色/授权、集成配置编排。
+- **各服务**：继续负责自己的业务数据和细粒度权限。
+
+新增服务时，根据 Adapter Manifest 选择：
+
+1. 应用支持 OIDC/SAML/LDAP：自动创建 Authentik Provider/Application；若适配器有经过验证的外部配置方式，再自动写入应用设置，否则展示需管理员完成的最少步骤。
+2. 应用支持可信代理身份：生成独立服务 Forward Auth 路由，并配置可信用户头；应用必须明确配置只信任来自代理的身份。
+3. 应用不支持上述方式：由 Forward Auth 保护入口，但在服务卡片明确标记「应用内部仍可能需要登录」。
+4. 应用无认证：仍按服务访问策略决定是否需要统一认证保护。
+
+由于不同服务可能需要不同用户组策略，默认使用每个服务独立的 Authentik Provider / Policy。不要把无法区分应用授权的域级 Forward Auth 当作所有服务的默认权限模型。
+
+Caddy 配置由 NAS Panel 根据服务注册表生成，更新前进行验证；生效失败回滚到上一次可用配置。Caddy Admin API 只在内网/专用容器网络可访问，不允许公网暴露。
+
+## 8. 用户、权限与数据隔离
+
+Authentik 是身份权威来源；本地用 `issuer + subject` 关联用户，不能只依赖邮箱或可变用户名。
+
+初始角色：
+
+- `admin`：用户、服务、认证、代理和系统设置管理。
+- `member`：访问获授权的家庭服务，管理个人设置。
+- `guest`：仅访问明确授权的服务。
+
+默认授权按适配器风险等级设置：
+
+- Docker、Dockge、Portainer、下载器管理入口等高权限服务：默认仅管理员。
+- 普通家庭媒体/照片服务：默认家庭成员组，管理员也可访问。
+- 未知或无法识别风险的服务：默认管理员可见，管理员确认授权后再开放给其他角色。
+- 不存在隐式公开访问；访客权限需要显式启用。
+
+至少隔离以下数据：
+
+- 用户布局、主题、偏好、最近访问和收藏。
+- 用户个人资料（包括现有紫微生辰配置）。
+- 服务授权、用户可见性和个人首页。
+- 需要用户上下文的媒体数据、播放历史和队列。
+
+服务级 API Token 与连接凭据是服务实例级 Secret，不能放在前端配置、浏览器存储、日志或返回给客户端的图片 URL 中。数据库中的 Secret 使用服务器端密钥加密；密钥通过部署环境/Secret 管理，备份时必须一并考虑安全恢复。
+
+## 9. 数据库与后端结构
+
+初期使用 SQLite，减少 NAS 上额外常驻服务；使用数据库迁移机制，为未来迁移 PostgreSQL 留接口。
+
+核心实体：
+
+- `users`：Authentik issuer/subject、用户名缓存、角色映射。
+- `groups`：本地授权组映射。
+- `services`：服务名、内部 URL、公开域名、适配器 ID/版本、分类、状态。
+- `service_secrets`：加密后的 API 凭据。
+- `service_access`：用户/组与服务的授权关系。
+- `service_capabilities`：适配器检测出的能力和版本。
+- `user_layouts`：按 user_id 保存布局。
+- `user_preferences`：按 user_id 保存主题、个性化配置。
+- `auth_provisioning`：Authentik Provider/Application 与服务实例的关联及同步状态。
+- `proxy_routes`：期望路由、已应用配置版本和错误状态。
+- `audit_events`：登录、服务配置、权限变更及危险操作记录。
+
+当前 `layout.json`、`profile.json` 和前端 LocalStorage 需要迁移为用户维度数据。保留可导出/导入能力，避免升级丢失现有布局。
+
+## 10. API 与实时通信原则
+
+建议新增：
+
+- `GET /api/auth/me`：当前登录用户、角色和会话状态。
+- `POST /api/auth/logout`：本地会话退出，并按协议执行 IdP 登出。
+- `GET /api/integrations`：可用适配器及能力。
+- `POST /api/services/discover`：检测服务，不直接持久化。
+- `GET/POST/PUT/DELETE /api/services`：服务实例管理。
+- `POST /api/services/{id}/test`：连接与凭据验证。
+- `GET /api/services/{id}/overview`：适配器统一数据。
+- `GET /api/services/{id}/widgets`：当前服务可用 Widget 定义。
+- `POST /api/services/{id}/provision`：执行认证和代理配置编排。
+- `GET /api/admin/provisioning`：查看自动配置步骤、待管理员处理项和失败原因。
+
+HTTP API 使用 HttpOnly、Secure、SameSite Cookie 会话；WebSocket 通过同源 Cookie 会话验证并核验 Origin，不要求浏览器在 WebSocket URL 中传递 Token。每个请求都必须检查用户身份和 service_id 权限。
+
+## 11. 安全约束
+
+- Docker 发现使用只读 Socket Proxy 白名单；前端绝不访问 Docker Socket。
+- Service URL 检测必须防 SSRF：阻止云元数据地址、非授权网段和危险协议；只访问已由管理员添加或明确允许的目标。
+- Caddy Admin API 和 Authentik 管理 API 不暴露公网。
+- 用户请求中不接受任意上游 URL 来做代理，防止开放代理。
+- 所有 API、WebSocket、图片代理、操作接口都要做身份及权限校验。
+- API Token 不出后端；错误日志必须脱敏。
+- 危险操作（容器启停、下载器删除、系统操作）需要单独权限、确认和审计。
+- 代理配置、Authentik Provider 和数据库记录之间要有可重试的 provisioning 状态机；失败可回滚，不得留下权限不一致的半配置状态。
+
+## 12. 实施阶段与验收标准
+
+### Phase 0：设计与部署基线
+- [x] 明确自动识别、适配器、动态 UI、SSO 和权限的边界。
+- [ ] 确认域名/DNS/TLS 前置配置模型及 Authentik、Caddy、Panel 网络关系。
+
+### Phase 1：安全与身份底座
+- [ ] 去除单一 PANEL_TOKEN 作为用户认证方案。
+- [ ] 建立 Authentik OIDC 登录、回调、HttpOnly 会话、当前用户和登出。
+- [ ] 修复图片 URL/API Token 泄漏，增加服务端图片代理。
+- [ ] HTTP、WebSocket、SSE、布局和个人资料接口统一鉴权。
+
+### Phase 2：服务注册与适配器框架
+- [ ] SQLite 数据模型及迁移。
+- [ ] 服务注册表、适配器 Registry、发现器和健康检查。
+- [ ] 迁移 Docker、qBittorrent、Jellyfin、OpenSubsonic、ES-DE 现有采集能力。
+- [ ] 未知应用的 Generic Web App 兜底。
+
+### Phase 3：自动认证与反向代理
+- [ ] Authentik 应用/Provider/Policy 自动创建与状态同步。
+- [ ] Caddy 路由生成、验证、应用、失败回滚。
+- [ ] 每服务独立访问策略和认证兼容性状态。
+- [ ] 为不能自动完成应用内部 SSO 的服务展示准确提示。
+
+### Phase 4：动态服务中心与默认 UI
+- [ ] 从数据库动态加载服务列表，不再依赖静态 CONFIG.services。
+- [ ] 集成 Manifest 驱动服务详情页、默认卡片和 Widget。
+- [ ] 服务发现/关联/测试/保存向导。
+- [ ] 保留现有拖拽布局和键鼠/手柄导航，并支持按用户保存。
+
+### Phase 5：多用户隔离与回归
+- [ ] 用户布局、个人资料、收藏和偏好隔离。
+- [ ] 管理员/成员/访客权限回归。
+- [ ] 直接访问上游端口、越权 API、WebSocket、图片代理和 SSRF 测试。
+- [ ] 390px、1440px、2560px UI 检查及 Docker/Dockge 部署验证。
+
+### 最终验收
+
+1. 添加一个已支持应用，只填写内部地址和必要凭据，即可识别、测试、生成默认界面。
+2. 添加未知应用时不会失败，会生成安全的通用服务入口。
+3. 同一个服务可有多个实例，凭据和权限互不混淆。
+4. 用户只登录一次；OIDC/可信代理兼容应用不再要求重复登录。
+5. 不兼容 SSO 的应用会被准确标记，不宣传虚假的免登录能力。
+6. 新服务能自动获得域名、代理和默认策略；配置失败可查看原因并重试。
+7. 家庭成员只能访问授权服务，个人布局与资料互不干扰。
+8. 所有密钥不出现在浏览器、前端状态、公开 API 和日志中。
