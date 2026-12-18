@@ -373,5 +373,5 @@
 - Jellyfin 查询仅使用当前服务账号的用户路径；图片不接受任意上游 URL，代理 PNG/JPEG/WebP，限制 4 MiB、重新校验用户条目访问、会话与服务版本，禁止共享浏览器缓存。OpenSubsonic API Key 模式无法可靠识别账号名，不请求全局播放会话；密码模式仅展示用户名精确匹配的会话。音乐封面、播放控制、队列等未支持能力不模拟。
 - ES-DE 共享本地库记录不声称 NAS 用户个人记录；ROM 路径仅参与哈希，不返回浏览器。每日推荐按服务端日期与游戏 ID 确定；索引 10 秒、最多 4 个库。每次快照最多 3 个 Adapter 并行，每实例 15 秒超时，保留原 8 秒缓存；不增加常驻服务。慢上游及大规模多用户并发尚待实机测量。
 - 本地 Python 85 项测试通过（FastAPI 0.141.1 / httpx 0.28.1 / PyJWT 2.13.0 / psutil 7.2.2，非全部锁定版本），Node v24.24.0 前端 3 项测试通过，Vite 生产构建通过；TypeScript 尚有历史 70 项错误，本批未增加。当前环境缺少可运行 Chromium / Firefox，视觉和真实 NAS 仍待验收。
-- GitHub Actions：待本批提交执行，依赖锁定版本与部署校验以实际 CI 结果为准。
+- GitHub Actions：[运行 50263281201](https://github.com/strange-dragon/nas-panel/actions/runs/50263281201)（提交 7f58ef4）：backend、frontend、authelia-config 三项全部通过。
 - 下一步：R27.b2 注册后连接测试、凭据验证和认证路由预览流程串联；R20 需针对实际已部署的 webMusic/YesPlayMusic、Aria2 接口确认，不能默认替换用户的服务。
