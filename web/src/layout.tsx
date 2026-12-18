@@ -1,0 +1,282 @@
+import { useCallback, useEffect, useState, useRef, useMemo } from 'react';
+import { CONFIG } from './config';
+import { WIDGET_META } from './meta';
+import type { Group, Service, Layout } from './types';
+
+const LS_KEY = 'nas-panel:layout:v1';
+// 出厂配置版本：CONFIG 里新增内置卡片时 +1，老浏览器里存的布局会自动补上新增项
+const CONFIG_REV = 5;
+
+/* ---- 尺寸 = 行 × 列，两个维度都是 1~4 --------------------------------
+   列（span）：一行 4 轨，占 1/2/3/4 轨
+   行（rows）：占 1/2/3/4 行，高度 = 行数 × 300 + 行间距 ×（行数−1）
+   常用规格 —— 1×1 数字块 / 1×2 半行 / 1×4 通栏一条
+              2×1 窄高（播放队列）/ 2×2 方形（专辑）/ 2×4 通栏双行（海报带）
+              4×1 超窄高（歌单）/ 4×4 整屏主视觉（海报墙）
+   老配置里写的 span:'half' 仍然认，等价于 2；侧列是一条窄栏，永远 1 轨。      */
+const clampSpan = (n) => Math.max(1, Math.min(4, Math.round(n)));
+const spanOf = (g) => {
+  if (!g) return 4;
+  if (g.span === 'half') return 2;
+  if (g.span === 'full' || g.span === 'wide') return 4;
+  if (typeof g.span === 'number' && isFinite(g.span)) return clampSpan(g.span);
+  return g.zone === 'side' ? 1 : 4;      // 没写就按区域给个默认
+};
+const rowsOf = (g) => {
+  if (!g) return 1;
+  if (typeof g.rows === 'number' && isFinite(g.rows)) return clampSpan(g.rows);
+  return 1;                              // 没写就是一行高，跟老布局完全一致
+};
+// 4 轨网格：手机上 1 列，平板 2 列，桌面 4 列；跨度在各档位自动收窄，不会溢出
+const SPAN_CLS = {
+  1: 'sm:col-span-1 lg:col-span-1',
+  2: 'sm:col-span-2 lg:col-span-2',
+  3: 'sm:col-span-2 lg:col-span-3',
+  4: 'sm:col-span-2 lg:col-span-4',
+};
+// 行跨度只在桌面多栏网格里生效；手机单列按内容长，写了也没用
+const ROWS_CLS = { 1: '', 2: 'nas-r2', 3: 'nas-r3', 4: 'nas-r4' };
+
+/* ---- 内容容量：一张卡最大能撑几轨，由「它有多少东西可展示」决定 ----------
+   WIDGET_META[type].spanMax 声明这个上限（只有一条输出设备就是 1 轨，
+   两张曲线加一栏占用的资源监控 3 轨就到头）。用户在界面里设得再宽，
+   落地时也按 spanMax 裁剪，多出来的轨位由后面排队的卡片自动补上
+   —— 4 轨网格的顺序流会自然把它们往前顶，不需要 dense 打乱阅读顺序。 */
+const spanMaxOf = (g) => {
+  if (!g) return 4;
+  if (g.zone === 'side') return 1;                 // 侧列是一条窄栏
+  // 渲染期才调用，此时 WIDGET_META 已定义（模块初始化早于它，不能在这里读常量）
+  const m = (typeof WIDGET_META !== 'undefined' && WIDGET_META[g.widget]) || null;
+  const cap = m && Number(m.spanMax);
+  return cap ? Math.max(1, Math.min(4, Math.round(cap))) : 4;
+};
+// 真正用于排版/命中的跨度：用户想要的 ∩ 内容撑得住的
+const spanCapped = (g) => Math.min(spanOf(g), spanMaxOf(g));
+
+/* ---- 行容量：一张卡最高能撑几行，同样由「有多少东西可展示」决定 ----------
+   WIDGET_META[type].rowsMax 声明上限（一条输出设备永远 1 行；海报墙能铺 4 行）。
+   和列一样，超出的行数落地时被裁掉，不会出现「拉高两行只放了一个数字」。 */
+const rowsMaxOf = (g) => {
+  if (!g) return 4;
+  const m = (typeof WIDGET_META !== 'undefined' && WIDGET_META[g.widget]) || null;
+  const cap = m && Number(m.rowsMax);
+  return cap ? Math.max(1, Math.min(4, Math.round(cap))) : 1;
+};
+const rowsCapped = (g) => Math.min(rowsOf(g), rowsMaxOf(g));
+
+/* ---- 自动补位（compaction）-----------------------------------------------
+   CSS Grid 顺序流的游标只前进：一张 3 轨卡后面跟 4 轨卡时，4 轨卡放不下
+   剩余的 1 轨就整行跳走，留下空洞；后面哪怕有 1 轨卡也不会回头填。
+   （grid-auto-flow:dense 虽能回填，但视觉序 ≠ DOM 序，拖拽落点与 Tab 导航会错位。）
+
+   这里用 react-grid-layout 的思路：在渲染前把同一 view+zone 的卡做 first-fit
+   装箱 —— 逐卡扫描第一个放得下的 (行,列)，再按位置重排数组。
+   输出即渲染顺序，DOM 序始终 = 视觉序，拖拽落点、键盘导航全部自洽。
+   幂等：对已经紧凑的序列再 compact，结果不变。                              */
+const compactGroups = (all) => {
+  const buckets = new Map();
+  all.forEach((g) => {
+    const key = (g.view || 'home') + '|' + (g.zone || 'primary');
+    if (!buckets.has(key)) buckets.set(key, []);
+    buckets.get(key).push(g);
+  });
+  const out = [];
+  buckets.forEach((list, key) => {
+    const zone = key.split('|')[1];
+    // 侧列是单轨，没有横向空洞可填；单张卡也无需装箱
+    if (zone === 'side' || list.length < 2) { out.push(...list); return; }
+    const grid = [];                      // grid[row][col] = groupId
+    const pos = new Map();
+    const free = (r, c, span, rows) => {
+      if (c + span > 4) return false;
+      for (let rr = r; rr < r + rows; rr++)
+        for (let cc = c; cc < c + span; cc++)
+          if (grid[rr] && grid[rr][cc]) return false;
+      return true;
+    };
+    const mark = (r, c, span, rows, id) => {
+      for (let rr = r; rr < r + rows; rr++) {
+        if (!grid[rr]) grid[rr] = [null, null, null, null];
+        for (let cc = c; cc < c + span; cc++) grid[rr][cc] = id;
+      }
+    };
+    list.forEach((g) => {
+      const span = Math.max(1, Math.min(4, spanCapped(g)));
+      const rows = Math.max(1, Math.min(4, rowsCapped(g)));
+      let spot = null;
+      for (let r = 0; !spot && r < 64; r++)
+        for (let c = 0; c + span <= 4; c++)
+          if (free(r, c, span, rows)) { spot = { r, c }; break; }
+      if (!spot) spot = { r: 0, c: 0 };  // 兜底：理论上不会发生
+      mark(spot.r, spot.c, span, rows, g.id);
+      pos.set(g.id, spot);
+    });
+    list.sort((a, b) => {
+      const pa = pos.get(a.id), pb = pos.get(b.id);
+      return pa.r - pb.r || pa.c - pb.c;
+    });
+    out.push(...list);
+  });
+  return out;
+};
+
+const DEFAULT_LAYOUT = {
+  rev: CONFIG_REV,
+  groups: CONFIG.groups.map((g, i) => ({ ...g, span: spanOf(g), rows: rowsOf(g), order: g.order ?? i * 100 })),
+  services: CONFIG.services.map((s) => ({ ...s })),
+};
+
+const newId = (prefix) => `${prefix}-${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
+
+const loadLayout = () => {
+  try {
+    const raw = localStorage.getItem(LS_KEY);
+    if (!raw) return DEFAULT_LAYOUT;
+    const j = JSON.parse(raw);
+    if (!j || !Array.isArray(j.groups) || !Array.isArray(j.services)) return DEFAULT_LAYOUT;
+    // 出厂配置升版：只补入「新出现的 id」，用户自己加的与改过的顺序都不动
+    if ((j.rev || 0) < CONFIG_REV) {
+      const has = new Set(j.groups.map((g) => g.id));
+      const added = DEFAULT_LAYOUT.groups.filter((g) => !has.has(g.id));
+      const factory = new Map(DEFAULT_LAYOUT.groups.map((g) => [g.id, g]));
+      // 规格升级：出厂卡强制回到新规格，用户自己改的顺序/名字/自定义卡都保留
+      const merged = [...j.groups, ...added].map((g) => {
+        const f = factory.get(g.id);
+        return f ? { ...g, span: f.span, rows: f.rows } : g;
+      });
+      const next = { ...j, groups: merged, rev: CONFIG_REV };
+      // 立刻写回，避免每次启动都重算，也让「导出配置」拿到同一份
+      try { localStorage.setItem(LS_KEY, JSON.stringify(next)); } catch (e) {}
+      return { ...next, groups: next.groups.map((g) => ({ ...g, span: spanOf(g), rows: rowsOf(g) })) };
+    }
+    // 尺寸统一成数字：老版本的 span:'half' 落盘时顺手转成 2，没有 rows 的按 1 行
+    return { ...j, groups: j.groups.map((g) => ({ ...g, span: spanOf(g), rows: rowsOf(g) })) };
+  } catch (e) {
+    return DEFAULT_LAYOUT;
+  }
+};
+
+function useLayout() {
+  const [layout, setLayout] = useState(loadLayout);
+  const remote = CONFIG.live.layoutEndpoint || '';
+  const pushTimer = useRef(0);
+
+  // 配了 layoutEndpoint 就以服务端为准：本机只做离线缓存
+  useEffect(() => {
+    if (!remote) return;
+    let alive = true;
+    fetch(remote, { headers: { Accept: 'application/json' } })
+      .then((r) => r.json())
+      .then((j) => {
+        if (!alive || !j || !Array.isArray(j.groups) || !j.groups.length) return;
+        setLayout({ ...j, rev: CONFIG_REV });
+      })
+      .catch(() => {});
+    return () => { alive = false; };
+  }, [remote]);
+
+  const persist = useCallback((next) => {
+    const withRev = { ...next, rev: CONFIG_REV };
+    setLayout(withRev);
+    try { localStorage.setItem(LS_KEY, JSON.stringify(withRev)); } catch (e) { /* 隐私模式静默失败 */ }
+    if (!remote) return;
+    // 编辑是连续动作（改名、上调顺序），合并 600ms 再写盘
+    clearTimeout(pushTimer.current);
+    pushTimer.current = setTimeout(() => {
+      fetch(remote, { method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify(withRev) })
+        .catch(() => {});
+    }, 600);
+  }, [remote]);
+
+  const api = useMemo(() => {
+    const sorted = [...layout.groups].sort((a, b) => (a.order ?? 0) - (b.order ?? 0));
+    // 紧凑排列：小卡回填大卡留下的轨位空洞。DOM 序 = 视觉序，拖拽落点自洽。
+    const groups = compactGroups(sorted);
+    const services = layout.services;
+
+    const addGroup = ({ name, zone, widget, dataKey, view, span, rows }) => {
+      const sib = groups.filter((g) => g.view === view && g.zone === zone);
+      const order = sib.length ? Math.max(...sib.map((g) => g.order ?? 0)) + 100 : 0;
+      const group = { id: newId('g'), name, zone, view, kind: 'widget', widget, dataKey, order,
+        span: clampSpan(span || (zone === 'side' ? 1 : 4)), rows: clampSpan(rows || 1) };
+      persist({ ...layout, groups: [...layout.groups, group] });
+    };
+
+    const removeGroup = (id) => persist({ ...layout, groups: layout.groups.filter((g) => g.id !== id) });
+
+    const patchGroup = (id, patch) =>
+      persist({ ...layout, groups: layout.groups.map((g) => (g.id === id ? { ...g, ...patch } : g)) });
+
+    // 把卡片放到指定 zone 的第 index 位。拖拽、手柄搬运、编辑条的上下移都走这里，
+    // 保证 order 重新编号成 100/200/300…，不会因为反复交换出现重复或碎片。
+    const placeGroup = (id, zone, index) => {
+      const cur = groups.find((g) => g.id === id);
+      if (!cur) return false;
+      const v = cur.view || 'home';
+      const sib = groups.filter((g) => (g.view || 'home') === v && g.zone === zone && g.id !== id);
+      const at = Math.max(0, Math.min(index, sib.length));
+      const order = new Map();
+      [...sib.slice(0, at), cur, ...sib.slice(at)].forEach((g, i) => order.set(g.id, i * 100));
+      // 从窄栏挪进主区：1 轨太窄，自动回到半行，进来还能按「宽度」再调
+      const fromRail = zone !== 'side' && cur.zone === 'side' && spanOf(cur) < 2;
+      const same = cur.zone === zone && sib.every((g) => order.get(g.id) === g.order);
+      if (same && !fromRail) return false;
+      persist({
+        ...layout,
+        groups: layout.groups.map((g) => (order.has(g.id)
+          ? { ...g, zone: g.id === id ? zone : g.zone, order: order.get(g.id),
+              span: g.id === id && fromRail ? Math.min(2, spanMaxOf(cur)) : spanOf(g) }
+          : g)),
+      });
+      return true;
+    };
+
+    // 某张卡在页面里的位置，手柄搬运用它判断边界
+    const info = (id) => {
+      const cur = groups.find((g) => g.id === id);
+      if (!cur) return null;
+      const v = cur.view || 'home';
+      const sib = groups.filter((g) => (g.view || 'home') === v && g.zone === cur.zone);
+      return { zone: cur.zone, index: sib.findIndex((g) => g.id === id), total: sib.length, view: v };
+    };
+
+    const countIn = (zone, view) =>
+      groups.filter((g) => (g.view || 'home') === view && g.zone === zone).length;
+
+    // 同区上下换序：等价于「移到相邻位」
+    const moveGroup = (id, dir) => {
+      const p = info(id);
+      if (!p) return;
+      const j = p.index + dir;
+      if (j < 0 || j >= p.total) return;
+      placeGroup(id, p.zone, j);
+    };
+
+    const addService = ({ group, name, icon, url }) =>
+      persist({ ...layout, services: [...layout.services, { id: newId('s'), group, name, icon, url, status: 'up' }] });
+
+    const removeService = (id) => persist({ ...layout, services: layout.services.filter((s) => s.id !== id) });
+
+    const reset = () => {
+      try { localStorage.removeItem(LS_KEY); } catch (e) {}
+      setLayout(DEFAULT_LAYOUT);
+    };
+
+    const isDefault = JSON.stringify(layout) === JSON.stringify(DEFAULT_LAYOUT);
+    const exportJSON = () => JSON.stringify(layout, null, 2);
+
+    return {
+      groups, services, addGroup, removeGroup, patchGroup, moveGroup,
+      placeGroup, info, countIn,
+      addService, removeService, reset, exportJSON, isDefault,
+    };
+  }, [layout, persist]);
+
+  return api;
+}
+
+export {
+  LS_KEY, CONFIG_REV, clampSpan, spanOf, rowsOf, SPAN_CLS, ROWS_CLS,
+  spanMaxOf, spanCapped, rowsMaxOf, rowsCapped, compactGroups,
+  DEFAULT_LAYOUT, newId, loadLayout, useLayout,
+};

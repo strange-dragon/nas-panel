@@ -1,0 +1,26 @@
+# 依赖
+web/node_modules/
+server/.venv/
+
+# 构建产物（clone 后按 README 执行 npm run build 生成）
+web/dist/
+
+# 敏感配置：真实密钥只留本地，仓库只保留 .env.example 模板
+server/.env
+.env
+.env.local
+*.env
+!server/.env.example
+
+# Python 缓存
+__pycache__/
+*.py[cod]
+*.egg-info/
+
+# 中间产物 / 缓存（当轮生成，不入库）
+work/.cache/
+*.log
+.DS_Store
+
+# 工作记忆与会话数据（本地私有，不入库）
+.workbuddy/

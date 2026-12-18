@@ -1,0 +1,360 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+:root { --accent:#22d3ee; --accent-soft:rgba(34,211,238,.12); --accent-line:rgba(34,211,238,.35); }
+  html, body, #root { height: 100%; margin: 0; }
+  html, body { overflow-x: clip; }
+  body {
+    background: #0a0f18;
+    color: #e2e8f0;
+    font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'PingFang SC', 'Microsoft YaHei', sans-serif;
+    -webkit-font-smoothing: antialiased;
+  }
+  body::before {
+    content: ''; position: fixed; inset: 0; pointer-events: none; z-index: 0;
+    background:
+      radial-gradient(58% 42% at 18% 0%, rgba(34,211,238,.06), transparent 70%),
+      radial-gradient(45% 38% at 92% 8%, rgba(99,102,241,.05), transparent 70%);
+  }
+  ::selection { background: var(--accent-soft); color: #ecfeff; }
+  .scroll-thin::-webkit-scrollbar { width: 6px; height: 6px; }
+  .scroll-thin::-webkit-scrollbar-track { background: transparent; }
+  .scroll-thin::-webkit-scrollbar-thumb { background: #24303f; border-radius: 6px; }
+  .scroll-thin::-webkit-scrollbar-thumb:hover { background: #334155; }
+  .accent-soft { background: var(--accent-soft); }
+  .focus-ring:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  /* 程序化聚焦（方向键 / 手柄 / 遥控器）不一定会触发 :focus-visible，这里按输入模式显式给环 */
+  body[data-input-mode="key"] .focus-ring:focus,
+  body[data-input-mode="remote"] .focus-ring:focus,
+  body[data-input-mode="pad"] .focus-ring:focus {
+    outline: 2px solid var(--accent);
+    outline-offset: 2px;
+    box-shadow: 0 0 0 6px rgba(34, 211, 238, .14);
+  }
+  /* 电视上离得远，焦点再放大一圈 */
+  @media (min-width: 1600px) {
+    body[data-input-mode="remote"] .focus-ring:focus,
+    body[data-input-mode="pad"] .focus-ring:focus { outline-width: 3px; box-shadow: 0 0 0 9px rgba(34, 211, 238, .16); }
+  }
+  .hair-t { background: linear-gradient(to bottom, rgba(255,255,255,.035), transparent); }
+  /* ---- 拖拽排序 ---- */
+  img { -webkit-user-drag: none; }
+  [data-group-id] { -webkit-touch-callout: none; }
+  body.nas-dragging, body.nas-dragging * { cursor: grabbing !important; user-select: none !important; }
+  .nas-slot {
+    border: 2px dashed rgba(34,211,238,.30); background: rgba(34,211,238,.04);
+    border-radius: 1.5rem;
+  }
+  .nas-ghost {
+    position: fixed; left: 0; top: 0; z-index: 70; pointer-events: none;
+    will-change: transform; transition: none;
+  }
+  .nas-ghost > section {
+    box-shadow: 0 30px 70px -18px rgba(0,0,0,.85), 0 0 0 1px rgba(34,211,238,.35);
+  }
+  /* 目标落点指示线：画在「插到它前面 / 后面」那张卡上 */
+  .nas-drop-before, .nas-drop-after { position: relative; }
+  .nas-drop-before::before, .nas-drop-after::after {
+    content: ''; position: absolute; left: 2px; right: 2px; height: 2px; border-radius: 2px;
+    background: var(--accent); box-shadow: 0 0 10px rgba(34,211,238,.75); z-index: 5;
+  }
+  .nas-drop-before::before { top: -11px; }
+  .nas-drop-after::after { bottom: -11px; }
+  /* 搬运模式：被搬的卡片用虚线环，和普通焦点环区分开 */
+  body[data-carry] .focus-ring:focus { outline: 2px dashed var(--accent) !important; outline-offset: 4px; }
+
+  /* ---- 拖拽时的上下滚动条 ----
+     横跨整个内容宽的一条隐形带子，平时完全看不见，一进拖拽就浮出来。
+     条本身 pointer-events:none —— 落点判定照旧穿透到下面的卡片，滚动不抢落点。 */
+  .nas-dragbar {
+    position: absolute; left: 0; right: 0; height: 62px; z-index: 35;
+    pointer-events: none; opacity: 0; transition: opacity .16s ease;
+  }
+  .nas-dragbar-up {
+    top: 0; border-top: 1px solid rgba(34,211,238,.22);
+    background: linear-gradient(to bottom, rgba(34,211,238,.20), rgba(34,211,238,0));
+  }
+  .nas-dragbar-down {
+    bottom: 0; border-bottom: 1px solid rgba(34,211,238,.22);
+    background: linear-gradient(to top, rgba(34,211,238,.20), rgba(34,211,238,0));
+  }
+  body.nas-dragging .nas-dragbar { opacity: 1; }
+  body.nas-dragging .nas-dragbar.is-off { opacity: .16; }   /* 已经到头，再顶也没用 */
+  .nas-dragbar-pill {
+    position: absolute; left: 50%; transform: translateX(-50%);
+    display: flex; align-items: center; gap: 6px; padding: 4px 11px;
+    border-radius: 999px; font-size: 11px; letter-spacing: .03em;
+    color: var(--accent); background: rgba(8,15,24,.88);
+    border: 1px solid rgba(34,211,238,.34);
+    box-shadow: 0 8px 22px -10px rgba(34,211,238,.7);
+  }
+  .nas-dragbar-up .nas-dragbar-pill { top: 7px; }
+  .nas-dragbar-down .nas-dragbar-pill { bottom: 7px; }
+  @media (max-width: 1023px) {
+    .nas-dragbar { height: 56px; }   /* 底部导航在流内，main 的底边已经在它上面，不用额外让位 */
+  }
+  /* ==========================================================================
+     卡片尺寸档 —— 一套「小组件」规则
+     每张卡由 JS 量出自身宽度后挂 data-size（sm/md/lg/xl），同一份内容按档位
+     增删信息：窄只留主数字，宽才补第二、第三块，整行给完整版。
+     任何 widget 只要在元素上写 nas-only-md/lg/xl，就自动跟着档位显隐。
+
+       sm  < 360px   1 轨 / 手机
+       md  360–509   半行：主信息 + 次要指标
+       lg  510–739   3 轨：允许第三栏（表头展开、加一栏内存）
+       xl  ≥ 740     整行：完整版（逐项解读、一整周、全列）
+
+     阈值是「内容需要多宽」而不是「占了几轨」：1440 视口下整行≈772、
+     1920 下≈1092，都落进 xl；570 的半行在 1440 是 lg、在 1920 也是 lg。
+     ========================================================================== */
+  /* ---- 统一的卡片高度 ------------------------------------------------
+     桌面端所有卡同一高度（--card-h），行与行之间就不会出现高低参差，
+     网格线也永远是齐的。内容比框高的卡（容器列表、活动流）在卡内滚动，
+     不外溢、不撑高整行；手机上不锁高，单列本来就该按内容长。 */
+  :root {
+    /* ---- 卡片尺寸规范（改这里就等于改全局） ---- */
+    --card-h: 300px;        /* 一行的高度，也是 1×N 卡的高度 */
+    --card-pad: 1.25rem;    /* 卡片四周内边距 20px */
+    --card-radius: 1.5rem;  /* 圆角 24px = rounded-3xl */
+    --card-border: 1px;     /* 描边 */
+    --head-h: 1.5rem;       /* 标题行高 24px */
+    --head-gap: 1rem;       /* 标题与内容之间 16px */
+    --grid-gap: 1.25rem;    /* 卡片之间的间距 20px */
+    --head-block: calc(var(--card-pad) + var(--head-h) + var(--head-gap)); /* 标题区总高 60px */
+
+    /* ---- 内容间距规范（四级，逐级递减，不再出现随手数） ----
+       块与块 16 > 条与条 12 > 行与行 8 > 标签与值 4。
+       卡片内部任何 margin/gap 必须引用 token，禁止 1.1rem、0.9rem 这种一次性数值，
+       也禁止「条间距 ≤ 行间距」—— 那会让下一条读成上一条的尾巴。 */
+    --gap-block: 1rem;      /* 16 信息区块之间（含分隔线两侧） */
+    --gap-item: .75rem;     /* 12 列表条目之间、横排并列元素之间 */
+    --gap-line: .5rem;      /*  8 同一块内的行 */
+    --gap-label: .25rem;    /*  4 标签与其数值 */
+    --rule: rgba(148, 163, 184, .16);   /* 唯一的分隔线颜色：横线竖线都用它，slate-800 底色上看不清 */
+    /* 带线的分隔段 = 上 16 + 线 1 + 下 16，块与块之间永远是这个节奏 */
+    --gap-sec: var(--gap-block);
+  }
+
+  /* ---- 间距工具类（卡片只准用这几个，不要自己写间距） ---- */
+  .nas-body { display: flex; flex-direction: column; gap: var(--gap-block); min-height: 0; }
+  .nas-hr { flex: none; height: 1px; background: var(--rule); }
+  /* 分隔段：线画在段顶，线下方留一个块间距。左右留白由父容器的 gap 负责，
+     所以这里只写 padding-top，避免「gap + margin」叠成 32px。 */
+  .nas-sec { padding-top: var(--gap-sec); border-top: 1px solid var(--rule); }
+  @media (min-width: 1024px) {
+    /* 卡片是 flex 子项，flex-basis 会盖掉 height，所以两处一起写 */
+    .nas-card { flex: none; height: var(--card-h); }
+    /* 行跨度：高度 = 行数 × 300 + 行间距 ×（行数−1）。
+       和旁边叠起来的两张 1 行卡（300 + 20 + 300）严丝合缝，网格线不会错位。 */
+    .nas-card[data-rows="2"] { height: calc(var(--card-h) * 2 + var(--grid-gap)); }
+    .nas-card[data-rows="3"] { height: calc(var(--card-h) * 3 + var(--grid-gap) * 2); }
+    .nas-card[data-rows="4"] { height: calc(var(--card-h) * 4 + var(--grid-gap) * 3); }
+    /* 通栏状态条是「一条横排」，锁高会留一大块空白，让它按内容走（行跨度也不生效） */
+    .nas-card.is-auto { flex: none; height: auto; }
+    /* 框内不滚动：内容按「能放几条」裁剪，溢出即是设计问题 */
+    .nas-card > div:last-child { overflow: hidden; }
+    /* 通栏状态条按内容走，不被同行的卡拉高 */
+    div:has(> .nas-card.is-auto) { align-self: start; grid-row: span 1; }
+  }
+
+  /* ---- 行跨度：只在高卡片自己所在的多栏网格里生效，手机单列按内容长 ---- */
+  .nas-card.is-auto { grid-row: span 1; }
+  @media (min-width: 1024px) {
+    .nas-r2 { grid-row: span 2; }
+    .nas-r3 { grid-row: span 3; }
+    .nas-r4 { grid-row: span 4; }
+  }
+
+  /* 档位显隐：只负责「不够宽时藏起来」，够宽就完全不碰 display ——
+     否则会被 Tailwind 的 .flex / .grid 反盖（同权重、后加载），出现「lg 却露着 xl 的内容」，
+     资源监控的「内存 / 存储」就是这么被挤出卡外的。 */
+  .nas-card[data-size="sm"] .nas-only-md, .nas-card[data-size="sm"] .nas-only-lg, .nas-card[data-size="sm"] .nas-only-xl,
+  .nas-card[data-size="md"] .nas-only-lg, .nas-card[data-size="md"] .nas-only-xl,
+  .nas-card[data-size="lg"] .nas-only-xl,
+  .nas-card:not([data-size]) .nas-only-md, .nas-card:not([data-size]) .nas-only-lg, .nas-card:not([data-size]) .nas-only-xl {
+    display: none !important;
+  }
+
+  /* 行档位显隐：只有卡片被拉到 2 行以上才显示补充内容（歌词、第二条数据等）。
+     和宽度档位一样用 !important，避免被 Tailwind 的 .flex/.grid 反盖。 */
+  .nas-only-r2 { display: none !important; }
+  .nas-card:is([data-rows="2"], [data-rows="3"], [data-rows="4"]) .nas-only-r2 { display: block !important; }
+
+  /* 宽表格（Docker / 资源监控）：sm 收成单列，行内次要列收起，异常仍靠颜色兜底 */
+  .nas-card[data-size="sm"] .nas-split { grid-template-columns: minmax(0, 1fr) !important; row-gap: 1.25rem; }
+  .nas-card[data-size="sm"] .nas-split > * { border-left-width: 0 !important; padding-left: 0 !important; padding-right: 0 !important; }
+  .nas-card[data-size="sm"] .nas-row-head { display: none !important; }
+  .nas-card[data-size="sm"] .nas-row { grid-template-columns: minmax(0, 1fr) auto 3rem !important; column-gap: .75rem !important; }
+  .nas-card[data-size="sm"] .nas-row .nas-wide { display: none !important; }
+  .nas-card[data-size="sm"] .nas-row .nas-compact { display: block !important; }
+  .nas-card[data-size="sm"] .nas-row .nas-state { display: none !important; }
+
+  /* ---- 图块网格（游戏库 / 最近添加 / 专辑）：容量 = 列 × 行 ----
+     列数跟着「卡片宽度档位」走，行数跟着「卡片行跨度」走；锁高时多出来的
+     第 N+1 个直接不画，否则会被卡边切半。图块自己拉满格子高度。 */
+  .nas-poster-grid {
+    display: grid; gap: var(--gap-item); min-height: 0;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    grid-auto-rows: minmax(0, 1fr);   /* 行等分剩余高度：一行就是整高，两行各一半 */
+  }
+  .nas-poster-grid > * { min-width: 0; min-height: 0; }
+  .nas-card[data-size="md"] .nas-poster-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .nas-card[data-size="lg"] .nas-poster-grid { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+  .nas-card[data-size="xl"] .nas-poster-grid { grid-template-columns: repeat(6, minmax(0, 1fr)); }
+  @media (min-width: 1024px) {
+    /* 1 行：2 / 3 / 4 / 6 个 */
+    .nas-card[data-rows="1"][data-size="sm"] .nas-poster-grid > :nth-child(n+3),
+    .nas-card[data-rows="1"][data-size="md"] .nas-poster-grid > :nth-child(n+4),
+    .nas-card[data-rows="1"][data-size="lg"] .nas-poster-grid > :nth-child(n+5),
+    .nas-card[data-rows="1"][data-size="xl"] .nas-poster-grid > :nth-child(n+7),
+    /* 2 行：4 / 6 / 8 / 12 个 */
+    .nas-card[data-rows="2"][data-size="sm"] .nas-poster-grid > :nth-child(n+5),
+    .nas-card[data-rows="2"][data-size="md"] .nas-poster-grid > :nth-child(n+7),
+    .nas-card[data-rows="2"][data-size="lg"] .nas-poster-grid > :nth-child(n+9),
+    .nas-card[data-rows="2"][data-size="xl"] .nas-poster-grid > :nth-child(n+13),
+    /* 3 行：6 / 9 / 12 / 18 个 */
+    .nas-card[data-rows="3"][data-size="sm"] .nas-poster-grid > :nth-child(n+7),
+    .nas-card[data-rows="3"][data-size="md"] .nas-poster-grid > :nth-child(n+10),
+    .nas-card[data-rows="3"][data-size="lg"] .nas-poster-grid > :nth-child(n+13),
+    .nas-card[data-rows="3"][data-size="xl"] .nas-poster-grid > :nth-child(n+19),
+    /* 4 行：8 / 12 / 16 / 24 个 */
+    .nas-card[data-rows="4"][data-size="sm"] .nas-poster-grid > :nth-child(n+9),
+    .nas-card[data-rows="4"][data-size="md"] .nas-poster-grid > :nth-child(n+13),
+    .nas-card[data-rows="4"][data-size="lg"] .nas-poster-grid > :nth-child(n+17),
+    .nas-card[data-rows="4"][data-size="xl"] .nas-poster-grid > :nth-child(n+25) { display: none; }
+  }
+
+  /* ---- 天气：sm 竖排（当前 + 指标 + 三天）→ md 左右两栏 → xl 追加一整周 ----
+     三块（当前 / 指标 / 预报）的间距一律取 --gap-block，预报前是分隔段：
+     任何一档都是「16 / 线 / 16」，窄卡不会和指标贴在一起。 */
+  .nas-w { display: flex; flex-direction: column; gap: var(--gap-block); }
+  .nas-w-metrics { margin-top: 0; }
+  .nas-w-week-cap { display: none; }
+  .nas-w-week { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); column-gap: var(--gap-item); }
+  .nas-w-week > .nas-w-day:nth-child(n+4) { display: none; }
+  .nas-w-week > .nas-w-day + .nas-w-day { border-left: 1px solid var(--rule); padding-left: var(--gap-item); }
+  /* 预报段：间距和分隔线交给 .nas-sec（框架级），这里只管栅格落位 */
+  .nas-w-fc { margin: 0; }
+
+  .nas-card:is([data-size="md"], [data-size="lg"], [data-size="xl"]) .nas-w {
+    display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.05fr);
+    grid-template-rows: minmax(0, 1fr) auto;   /* 上面一块吃掉余高，预报贴底，不在中间留一道沟 */
+    column-gap: 1.4rem; row-gap: var(--gap-block); align-content: stretch;
+  }
+  .nas-card:is([data-size="md"], [data-size="lg"], [data-size="xl"]) .nas-w-main { align-self: center; }
+  .nas-card:is([data-size="md"], [data-size="lg"], [data-size="xl"]) .nas-w-metrics {
+    margin-top: 0; padding-left: 1.4rem; border-left: 1px solid var(--rule);
+    display: flex; align-items: center;
+  }
+  .nas-card:is([data-size="md"], [data-size="lg"], [data-size="xl"]) .nas-w-metrics > .nas-metrics {
+    width: 100%; margin-top: 0 !important;
+    grid-template-columns: repeat(2, minmax(0, 1fr)) !important; gap: var(--gap-line) 1.25rem;
+  }
+  .nas-card:is([data-size="md"], [data-size="lg"], [data-size="xl"]) .nas-w-fc { grid-column: 1 / -1; }
+  /* 整行：三天 → 一整周，横排七列 */
+  .nas-card[data-size="xl"] .nas-w-week { grid-template-columns: repeat(7, minmax(0, 1fr)); }
+  .nas-card[data-size="xl"] .nas-w-week > .nas-w-day:nth-child(n+4) { display: block; }
+  .nas-card[data-size="xl"] .nas-w-week-cap {
+    display: block; margin-bottom: var(--gap-item); font-size: 10px; letter-spacing: .16em; color: #64748b;
+  }
+
+  /* ---- 紫微：sm 星象独占 + 宜忌并排 → md/lg 三栏 → xl 换详细解读 ---- */
+  .nas-z-brief { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); align-items: stretch; }
+  .nas-z-brief > .z-cell { display: flex; min-width: 0; flex-direction: column; justify-content: center; padding-inline: .8rem; }
+  .nas-z-brief > .z-cell:first-child { padding-left: 0; }
+  .nas-z-brief > .z-cell:last-child { padding-right: 0; }
+  .nas-z-brief > .z-cell + .z-cell { border-left: 1px solid rgba(120, 53, 15, .35); }
+  .z-cap { font-family: ui-serif, Georgia, serif; font-size: 10px; letter-spacing: .2em; color: rgba(180, 83, 9, .8); }
+  .nas-z-list { display: flex; flex-wrap: wrap; justify-content: center; gap: .1rem .7rem; }
+  /* API 强制的局限声明：窄档跨满整行、只露一行，悬浮看全文；xl 档随 brief 隐藏（detail 内另有完整行） */
+  .nas-z-limit {
+    grid-column: 1 / -1; margin-top: .6rem; padding-top: .45rem;
+    border-top: 1px solid rgba(120, 53, 15, .25);
+    overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  }
+  .nas-z-detail { display: none; }
+  .z-dim-k { display: block; font-family: ui-serif, Georgia, serif; font-size: 10px; letter-spacing: .18em; color: rgba(180, 83, 9, .72); }
+  .z-dim-v { display: block; margin-top: .15rem; font-family: ui-serif, Georgia, serif; font-size: 11px; line-height: 1.75; color: rgba(226, 232, 240, .6); }
+  .z-t-good { color: rgba(52, 211, 153, .85); }
+  .z-t-warn { color: rgba(251, 191, 36, .85); }
+
+  .nas-card[data-size="sm"] .nas-z-brief { grid-template-columns: repeat(2, minmax(0, 1fr)); row-gap: .55rem; }
+  .nas-card[data-size="sm"] .nas-z-brief > .z-cell:first-child {
+    grid-column: 1 / -1; padding: 0 0 .55rem; border-bottom: 1px solid rgba(120, 53, 15, .3);
+  }
+  .nas-card[data-size="sm"] .nas-z-brief > .z-cell:nth-child(2) { padding-left: 0; border-left: 0; }
+  .nas-card:is([data-size="md"], [data-size="lg"]) .nas-z-brief > .z-cell { padding-inline: 1.15rem; }
+  .nas-card:is([data-size="md"], [data-size="lg"]) .z-sign { font-size: 21px; letter-spacing: .14em; }
+
+  /* 整行：把摘要换成「总论 + 事业/财运/人际/健康」逐项解读 */
+  .nas-card[data-size="xl"] .nas-z-brief { display: none; }
+  .nas-card[data-size="xl"] .nas-z-detail {
+    display: grid; grid-template-columns: minmax(0, .78fr) minmax(0, 1.22fr); align-items: stretch;
+  }
+  .nas-card[data-size="xl"] .z-lead { padding-right: 1.5rem; border-right: 1px solid rgba(120, 53, 15, .35); }
+  .nas-card[data-size="xl"] .z-read { display: flex; flex-direction: column; padding-left: 1.5rem; }
+  .nas-card[data-size="xl"] .nas-z-dims { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .55rem 1.1rem; }
+
+  /* 紫微：生辰配置入口 + 弹层（琥珀语义，与卡片同语汇） */
+  .nas-z-set {
+    display: inline-flex; align-items: center; justify-content: center;
+    width: 22px; height: 22px; border-radius: 6px;
+    color: rgba(180, 83, 9, .7); transition: background .15s, color .15s;
+  }
+  .nas-z-set:hover { background: rgba(120, 53, 15, .3); color: rgb(251, 191, 36); }
+  .nas-z-birth { text-align: left; text-decoration: underline; text-underline-offset: 3px; }
+  .nas-birth-mask {
+    position: fixed; inset: 0; z-index: 120;
+    display: flex; align-items: center; justify-content: center;
+    padding: 1rem; background: rgba(2, 6, 12, .78); backdrop-filter: blur(6px);
+  }
+  .nas-birth-box { width: min(100%, 420px); max-height: 88vh; overflow-y: auto; }
+  .nas-birth-input {
+    border: 1px solid rgba(120, 53, 15, .45); background: rgba(15, 23, 42, .9);
+    padding: .55rem .75rem; color: rgba(253, 230, 200, .92);
+    font-family: ui-serif, Georgia, serif; font-size: 13px;
+    color-scheme: dark; outline: none;
+  }
+  .nas-birth-input:focus { border-color: rgba(245, 158, 11, .75); }
+
+  /* 服务图标网格：固定就两行，多出来的服务不挤进第三行（由「添加服务」管理） */
+  .nas-svc-grid { grid-template-rows: repeat(2, minmax(0, 1fr)); grid-auto-rows: 0; overflow: hidden; }
+
+  /* 资源监控：只有整行才多开一栏「内存 / 存储」。
+     3 轨（~570）拆三栏每栏不到 190，标题会折行，不如保持两栏。 */
+  .nas-card[data-size="xl"] .nas-split-3 { grid-template-columns: repeat(3, minmax(0, 1fr)) !important; }
+
+  @keyframes nas-pop { 0% { box-shadow: 0 0 0 0 rgba(34,211,238,.55); } 100% { box-shadow: 0 0 0 16px rgba(34,211,238,0); } }
+  .nas-moved > section { animation: nas-pop .7s ease-out both; }
+  @keyframes rise { from { opacity: 0; transform: translateY(10px); } to { opacity: 1; transform: none; } }
+  .rise { animation: rise .42s cubic-bezier(.16,1,.3,1) both; }
+  @keyframes fade { from { opacity: 0; } to { opacity: 1; } }
+  .fade { animation: fade .16s ease-out both; }
+  @media (prefers-reduced-motion: reduce) {
+    .rise, .fade { animation: none !important; }
+    * { transition-duration: .01ms !important; }
+  }
+  #boot { position: fixed; inset: 0; display: flex; align-items: center; justify-content: center; color: var(--accent); font-size: 12px; letter-spacing: .22em; background: #0a0f18; z-index: 99; }
+
+/* 生辰配置弹层：必须在 media 外，移动端同样可用（上方同名规则在 min-width:1024px 块内） */
+.nas-z-set {
+  display: inline-flex; align-items: center; justify-content: center;
+  width: 22px; height: 22px; border-radius: 6px;
+  color: rgba(180, 83, 9, .7); transition: background .15s, color .15s;
+}
+.nas-z-set:hover { background: rgba(120, 53, 15, .3); color: rgb(251, 191, 36); }
+.nas-z-birth { text-align: left; text-decoration: underline; text-underline-offset: 3px; }
+.nas-birth-mask {
+  position: fixed; inset: 0; z-index: 120;
+  display: flex; align-items: center; justify-content: center;
+  padding: 1rem; background: rgba(2, 6, 12, .78); backdrop-filter: blur(6px);
+}
+.nas-birth-box { width: min(100%, 420px); max-height: 88vh; overflow-y: auto; }
+.nas-birth-input {
+  border: 1px solid rgba(120, 53, 15, .45); background: rgba(15, 23, 42, .9);
+  padding: .55rem .75rem; color: rgba(253, 230, 200, .92);
+  font-family: ui-serif, Georgia, serif; font-size: 13px;
+  color-scheme: dark; outline: none;
+}
+.nas-birth-input:focus { border-color: rgba(245, 158, 11, .75); }

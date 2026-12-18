@@ -1,0 +1,1038 @@
+import React, { useState, useEffect, useRef, useMemo, memo } from 'react';
+import { useLive } from './store';
+import { CONFIG } from './config';
+import { WIDGET_META } from './meta';
+import { usePanel } from './sort';
+import {
+  Icon, Panel, Tile, GroupHead, Bar, Stat, Chip, Spark, Empty, fmtSpeed,
+  DOCKER_ROWS, ACT_ROWS, STORAGE_POOLS,
+} from './primitives';
+import type { Group } from './types';
+
+const StatusBar = () => {
+  const sys = useLive('system') || {};
+  const ram = sys.ram || {}, st = sys.storage || {}, net = sys.net || {};
+  const t = useLive('transfers');
+  const activeTasks = t ? t.clients.reduce((n, c) => n + c.items.length, 0) : 0;
+
+  const cells = [
+    { icon: 'cpu',       label: 'CPU',  value: sys.cpu ?? '--', unit: '%', sub: `${sys.cores || '--'} 核 ${sys.temp ?? '--'}°C`, pct: sys.cpu || 0 },
+    { icon: 'cpu',       label: 'RAM',  value: ram.total ? Math.round((ram.used / ram.total) * 100) : '--', unit: '%', sub: `${ram.used ?? '--'} / ${ram.total ?? '--'} GB`, pct: ram.total ? (ram.used / ram.total) * 100 : 0 },
+    { icon: 'harddrive', label: '存储', value: st.total ? Math.round((st.used / st.total) * 100) : '--', unit: '%', sub: `${st.used ?? '--'} / ${st.total ?? '--'} TB`, pct: st.total ? (st.used / st.total) * 100 : 0, tone: 'warn' },
+    { icon: 'globe',     label: '网络', value: net.down ?? '--', unit: 'MB/s', sub: `↑ ${net.up ?? '--'} MB/s`,
+      pct: Math.min(100, ((net.down || 0) / (sys.netCap || CONFIG.live.netCap || 125)) * 100) },
+    { icon: 'activity',  label: '任务', value: activeTasks, unit: '', sub: '活动任务', pct: Math.min(100, activeTasks * 20) },
+  ];
+
+  // 外层已有卡片壳（Group 渲染的 Panel），这里只给内边距，不要再套一层
+  return (
+    <div className="p-4">
+      <div className="flex flex-col gap-4 lg:flex-row lg:items-center">
+        <div className="flex items-center gap-3 lg:w-56 lg:shrink-0">
+          <div className="grid h-10 w-10 shrink-0 place-items-center rounded-2xl bg-slate-800/70 text-accent">
+            <Icon name="server" className="h-5 w-5" />
+          </div>
+          <div className="min-w-0">
+            <div className="flex items-center gap-2">
+              <span className="truncate text-sm font-semibold text-slate-100">NAS Status</span>
+              <Chip tone={sys.online === false ? 'danger' : 'ok'}>{sys.online === false ? 'Offline' : 'Online'}</Chip>
+            </div>
+            <div className="mt-0.5 truncate font-mono text-[11px] text-slate-500">
+              {sys.host || CONFIG.meta.host} · uptime {sys.uptime || '--'}
+            </div>
+          </div>
+        </div>
+
+        <div className="grid flex-1 grid-cols-2 gap-x-4 gap-y-3 sm:grid-cols-3 lg:grid-cols-5">
+          {cells.map((c) => (
+            <div key={c.label} className="min-w-0">
+              <div className="flex items-center gap-1.5 text-[11px] text-slate-500">
+                <Icon name={c.icon} className="h-3.5 w-3.5" strokeWidth={2} />
+                <span>{c.label}</span>
+              </div>
+              <div className="mt-1 truncate font-mono text-[17px] leading-none text-slate-100">
+                {c.value}<span className="ml-0.5 text-[11px] text-slate-500">{c.unit}</span>
+              </div>
+              <div className="mt-1.5 truncate font-mono text-[10px] text-slate-500">{c.sub}</div>
+              <Bar value={c.pct} tone={c.tone || 'accent'} className="mt-1.5 h-[3px]" />
+            </div>
+          ))}
+        </div>
+      </div>
+    </div>
+  );
+};
+
+const RESOURCE_RANGES = ['1H', '24H', '7D'];
+
+const ResourcePanel = ({ group }) => {
+  const [range, setRange] = useState('1H');
+  const m = useLive(group?.dataKey || 'monitor') || { cpu: [], net: [] };
+  // 真实后端按 range 返回不同桶；mock 只有一条序列，这里用窗口长度模拟不同粒度
+  const win = (a) => (a || []).slice(range === '1H' ? -40 : range === '24H' ? -28 : -16);
+  const cpu = win(m.cpu), net = win(m.net);
+  const avg = (a) => (a.length ? Math.round(a.reduce((x, y) => x + y, 0) / a.length) : 0);
+  const peak = (a) => (a.length ? Math.round(Math.max(...a)) : 0);
+  // 卡宽到 3 轨以上时补一栏「内存 / 存储」，否则两条曲线会被拉成很长很平的线
+  const sys = useLive('system') || {};
+  const ram = sys.ram || {}, st = sys.storage || {};
+  const ramPct = ram.total ? Math.round((ram.used / ram.total) * 100) : 0;
+  const stPct = st.total ? Math.round((st.used / st.total) * 100) : 0;
+
+  return (
+    <div className="flex min-h-0 flex-1 flex-col px-5 pb-5">
+      <div className="mb-1 flex shrink-0 items-center justify-between gap-3">
+        <div className="flex items-center gap-1">
+          {RESOURCE_RANGES.map((r) => (
+            <button key={r} type="button" onClick={() => setRange(r)}
+              className={`focus-ring rounded-md px-2 py-1 text-[11px] transition-colors ${
+                range === r ? 'bg-accent/10 font-medium text-accent' : 'text-slate-500 hover:text-slate-300'}`}>
+              {r}
+            </button>
+          ))}
+        </div>
+      </div>
+
+      <div className="nas-split nas-split-3 grid min-h-0 flex-1 grid-cols-1 gap-5 sm:grid-cols-2 sm:gap-0 sm:divide-x sm:divide-slate-800/70">
+        {[
+          { key: 'cpu', label: 'CPU 使用率', color: 'var(--accent)', data: cpu, suffix: '%' },
+          { key: 'net', label: '网络吞吐', color: '#34d399', data: net, suffix: ' MB/s' },
+        ].map((s, i) => (
+          <div key={s.key} className={`flex min-h-0 flex-col ${i === 0 ? 'sm:pr-5' : 'sm:pl-5'}`}>
+            <div className="flex shrink-0 items-baseline justify-between gap-3">
+              <span className="text-[13px] text-slate-300">{s.label}</span>
+              <span className="font-mono text-[10px] text-slate-500">
+                均 {avg(s.data)}{s.suffix} · 峰 {peak(s.data)}{s.suffix}
+              </span>
+            </div>
+            {/* 曲线吃掉剩余高度：卡片锁高后不会被压成一条细线，也不会在底部留空 */}
+            <div className="-mx-1 mt-2 min-h-0 flex-1">
+              <Spark values={s.data} color={s.color} label={s.key} height="100%" />
+            </div>
+          </div>
+        ))}
+        <div className="nas-only-xl flex min-h-0 flex-col justify-center sm:pl-5">
+          <div className="flex items-baseline justify-between gap-3">
+            <span className="text-[13px] text-slate-300">内存 / 存储</span>
+            <span className="font-mono text-[10px] text-slate-500">{sys.cores || '--'} 核 · {sys.temp ?? '--'}°C</span>
+          </div>
+          <div className="mt-3 space-y-3">
+            {[
+              { k: 'RAM', p: ramPct, txt: `${ram.used ?? '--'} / ${ram.total ?? '--'} GB`, tone: 'accent' },
+              { k: '存储', p: stPct, txt: `${st.used ?? '--'} / ${st.total ?? '--'} TB`, tone: 'warn' },
+            ].map((x) => (
+              <div key={x.k}>
+                <div className="flex items-baseline justify-between font-mono text-[10px] text-slate-500">
+                  <span>{x.k}</span><span>{x.txt}</span>
+                </div>
+                <Bar value={x.p} tone={x.tone} className="mt-1.5 h-1" />
+              </div>
+            ))}
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+};
+
+const WeatherPanel = ({ group }) => {
+  const w = useLive(group?.dataKey || 'weather');
+  if (!w) return <div className="p-5"><Empty title="没有天气数据" desc="weather 通道还没返回值。" /></div>;
+  // 预报是可选的：后端不给就只剩「当前」两栏，卡片不会留一块空框
+  const fc = Array.isArray(w.forecast) ? w.forecast.slice(0, 7) : [];
+  // sm 档的容量只够一个「当前温度 + 湿度/AQI」；最高最低在预报里每天都写着，留到 md 再出
+  const metrics = [
+    ['湿度', `${w.humidity}%`, ''], ['AQI', w.aqi, ''],
+    ['最高', `${w.high}°`, 'nas-only-md'], ['最低', `${w.low}°`, 'nas-only-md'],
+  ];
+  return (
+    <div className={`nas-w flex-1 px-5 pb-5 ${fc.length ? 'has-fc' : ''}`}>
+      {/* 主区：城市、当前温度、更新时间 */}
+      <div className="nas-w-main">
+        <div className="flex items-center justify-between gap-3">
+          <div className="min-w-0">
+            <div className="truncate text-[11px] text-slate-500">{w.city}</div>
+            <div className="mt-2 flex items-baseline gap-2">
+              <span className="text-[34px] font-semibold leading-none tracking-tight text-slate-100">{w.temp}°</span>
+              <span className="text-[13px] text-slate-300">{w.cond}</span>
+            </div>
+            <div className="nas-only-md mt-2 truncate font-mono text-[10px] text-slate-600">更新于 {w.updated}</div>
+          </div>
+          <Icon name="cloud" className="h-10 w-10 shrink-0 text-accent/55" strokeWidth={1.4} />
+        </div>
+      </div>
+
+      {/* 指标区：自带一条竖分隔线，宽度够时并到右边，不够就落到下方 */}
+      <div className="nas-w-metrics">
+        <div className="nas-metrics grid grid-cols-2 gap-x-3 gap-y-3">
+          {metrics.map(([k, v, cls]) => (
+            <div key={k} className={`min-w-0 ${cls}`}>
+              <div className="text-[10px] text-slate-500">{k}</div>
+              <div className="mt-0.5 truncate font-mono text-[13px] text-slate-300">{v}</div>
+            </div>
+          ))}
+        </div>
+      </div>
+
+      {/* 预报：窄卡露前三天，卡片拉到整行时铺成一整周（列数与显隐都交给容器查询） */}
+      {fc.length > 0 && (
+        <div className="nas-w-fc nas-sec">
+          <div className="nas-w-week-cap">未来一周</div>
+          <div className="nas-w-week">
+            {fc.map((d) => (
+              <div key={d.day} className="nas-w-day">
+                <div className="text-[10px] text-slate-500">{d.day}</div>
+                <div className="mt-1 truncate text-[11px] text-slate-300">{d.cond}</div>
+                <div className="mt-1 truncate font-mono text-[11px] text-slate-200">
+                  {d.hi}°<span className="text-slate-600"> / {d.lo}°</span>
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+};
+
+const HOUR_OPTIONS = [
+  [0, '早子'], [1, '丑'], [2, '寅'], [3, '卯'], [4, '辰'], [5, '巳'],
+  [6, '午'], [7, '未'], [8, '申'], [9, '酉'], [10, '戌'], [11, '亥'], [12, '晚子'],
+];
+const SIHUA_OPTIONS = [['feixing', '飞星'], ['quanshu', '全书'], ['zhongzhou', '中州']];
+
+/** 我的生辰配置弹层：存到后端 profile，保存后刷新页面让 WS 推新盘。 */
+const BirthDialog = ({ onClose }) => {
+  const [form, setForm] = useState(null);
+  const [err, setErr] = useState('');
+  const [saving, setSaving] = useState(false);
+  useEffect(() => {
+    fetch('/api/profile/birth').then((r) => r.json()).then((d) => {
+      setForm({ date: d.date || '1994-8-17', hour: d.hour ?? 7, gender: d.gender || '男', sihua: d.sihua || 'feixing' });
+    }).catch(() => setErr('读取生辰配置失败'));
+  }, []);
+  const save = async () => {
+    setSaving(true); setErr('');
+    try {
+      const r = await fetch('/api/profile/birth', {
+        method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(form),
+      });
+      const d = await r.json();
+      if (!r.ok) { setErr(d.error || '保存失败'); setSaving(false); return; }
+      window.location.reload();
+    } catch (e) { setErr('网络错误：' + String(e)); setSaving(false); }
+  };
+  return (
+    <div className="nas-birth-mask" onMouseDown={(e) => { if (e.target === e.currentTarget) onClose(); }}>
+      <div className="nas-birth-box rounded-3xl border border-amber-800/40 bg-slate-900 p-6 shadow-2xl">
+        <div className="mb-4 flex items-center justify-between">
+          <div>
+            <div className="font-serif text-[17px] font-bold tracking-widest text-amber-400/90">我的生辰</div>
+            <div className="mt-1 text-[11px] text-amber-700/70">按你的生辰排真流日盘 · 存本机</div>
+          </div>
+          <button onClick={onClose} className="rounded-lg px-2 py-1 text-amber-700/70 hover:bg-amber-900/20 hover:text-amber-300" aria-label="关闭">✕</button>
+        </div>
+        {!form ? <div className="py-6 text-center text-[12px] text-amber-700/60">加载中…</div> : (
+          <div className="space-y-4">
+            <label className="block">
+              <span className="mb-1.5 block text-[11px] tracking-wider text-amber-700/70">公历生日</span>
+              <input type="date" value={form.date} onChange={(e) => setForm({ ...form, date: e.target.value })}
+                     className="nas-birth-input w-full rounded-xl" />
+            </label>
+            <div className="grid grid-cols-2 gap-3">
+              <label className="block">
+                <span className="mb-1.5 block text-[11px] tracking-wider text-amber-700/70">出生时辰</span>
+                <select value={form.hour} onChange={(e) => setForm({ ...form, hour: Number(e.target.value) })}
+                        className="nas-birth-input w-full rounded-xl">
+                  {HOUR_OPTIONS.map(([v, l]) => <option key={v} value={v}>{l}</option>)}
+                </select>
+              </label>
+              <label className="block">
+                <span className="mb-1.5 block text-[11px] tracking-wider text-amber-700/70">性别</span>
+                <select value={form.gender} onChange={(e) => setForm({ ...form, gender: e.target.value })}
+                        className="nas-birth-input w-full rounded-xl">
+                  <option value="男">男</option><option value="女">女</option>
+                </select>
+              </label>
+            </div>
+            <label className="block">
+              <span className="mb-1.5 block text-[11px] tracking-wider text-amber-700/70">四化口径</span>
+              <select value={form.sihua} onChange={(e) => setForm({ ...form, sihua: e.target.value })}
+                      className="nas-birth-input w-full rounded-xl">
+                {SIHUA_OPTIONS.map(([v, l]) => <option key={v} value={v}>{l}</option>)}
+              </select>
+            </label>
+            {err && <div className="rounded-lg border border-rose-900/40 bg-rose-950/30 px-3 py-2 text-[11px] text-rose-300">{err}</div>}
+            <div className="flex justify-end gap-2 pt-1">
+              <button onClick={onClose} className="rounded-xl border border-slate-700/60 px-4 py-2 text-[12px] text-slate-300 hover:border-slate-500">取消</button>
+              <button onClick={save} disabled={saving} className="rounded-xl bg-amber-600/90 px-5 py-2 text-[12px] font-medium text-slate-950 hover:bg-amber-500 disabled:opacity-50">{saving ? '保存中…' : '保存并重排'}</button>
+            </div>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+};
+
+const ZiweiPanel = ({ group }) => {
+  const z = useLive(group?.dataKey || 'ziwei');
+  const [showBirth, setShowBirth] = useState(false);
+  if (!z) return <div className="p-5"><Empty title="没有黄历数据" desc="ziwei 通道还没返回值。" /></div>;
+  const good = z.good || [], bad = z.bad || [];
+  const detail = z.detail || null;
+  const yiji = z.yiji || [];
+  const isDaily = z.mode === 'daily';
+  const goodLabel = (detail && detail.goodLabel) || '宜';
+  const badLabel = (detail && detail.badLabel) || '忌';
+  // API 强制返回的局限声明：宽档展示首条摘要，完整原文可通过 title 悬浮查看，不可剔除
+  const limitations = (detail && detail.limitations) || [];
+  const limitText = limitations.length ? limitations[0] : '';
+  // 今日视图：方位优先；静态示例回退仍显示吉时（z.lucky）
+  const dirText = isDaily ? (z.direction?.dir || z.lucky) : z.lucky;
+  const birthHint = detail && detail.birth ? detail.birth : '';
+  const configured = detail && detail.configured;
+
+  return (
+    <div className="flex flex-1 flex-col p-5">
+      <div className="flex items-center justify-between gap-3 border-b border-amber-900/30 pb-2.5">
+        <div className="flex items-center gap-2">
+          <span className="font-serif text-[15px] font-bold tracking-[0.18em] text-amber-500/90">紫微斗数</span>
+          {isDaily && <span className="rounded bg-amber-900/25 px-1.5 py-0.5 font-serif text-[9px] text-amber-400/80">今日</span>}
+        </div>
+        <div className="flex items-center gap-2">
+          <span className="truncate font-serif text-[10px] tracking-[0.24em] text-amber-700/60">{isDaily ? z.date : z.day}</span>
+          <button onClick={() => setShowBirth(true)} className="nas-z-set" title="设置我的生辰" aria-label="设置我的生辰">
+            <Icon name="settings" size={13} />
+          </button>
+        </div>
+      </div>
+
+      {/* 窄档 / 中档：星象 · 宜 · 忌，三栏靠竖线撑满 */}
+      <div className="nas-z-brief mt-4 flex-1">
+        <div className="z-cell text-center">
+          <div className="z-cap">今日星象</div>
+          <div className="z-sign mt-2 whitespace-nowrap font-serif text-[18px] font-bold tracking-[.12em] text-amber-100">{z.sign}</div>
+          {isDaily && z.ganzhi && <div className="mt-1 font-serif text-[10px] text-amber-500/70">{z.ganzhi}日</div>}
+          {!isDaily && z.note && <div className="mt-2 font-serif text-[10px] leading-4 text-amber-700/70">{z.note}</div>}
+        </div>
+        <div className="z-cell text-center">
+          <div className="z-cap">{goodLabel}</div>
+          <div className="nas-z-list mt-1.5 font-serif text-[12px] leading-5 text-emerald-400/90">
+            {good.map((t) => <span key={t}>{t}</span>)}
+          </div>
+        </div>
+        <div className="z-cell text-center">
+          <div className="z-cap">{isDaily ? '方位' : badLabel}</div>
+          <div className="nas-z-list mt-1.5 font-serif text-[12px] leading-5 text-rose-400/80">
+            {isDaily ? (dirText ? <span>{dirText}方</span> : null) : bad.map((t) => <span key={t}>{t}</span>)}
+          </div>
+        </div>
+        {limitText && (
+          <div className="nas-z-limit font-serif text-[8px] leading-3 text-amber-800/50"
+               title={limitations.join('\n\n')}>说明：{limitText}</div>
+        )}
+      </div>
+
+      {/* 宽档：左「今日星象 + 方位 + 生辰」，右「宜忌白话释义（原文作依据）」 */}
+      <div className="nas-z-detail mt-4 flex-1">
+        <div className="z-lead">
+          <div className="z-cap">今日星象</div>
+          <div className="mt-2 font-serif text-[24px] font-bold leading-none tracking-[.14em] text-amber-100">{z.sign}</div>
+          {isDaily && z.ganzhi && <div className="mt-2 font-serif text-[12px] tracking-wider text-amber-400/70">流日 {z.ganzhi}</div>}
+          {detail && detail.summary && (
+            <p className="mt-3 font-serif text-[11px] leading-[1.9] text-amber-200/55">{detail.summary}</p>
+          )}
+          <div className="mt-3 flex flex-wrap items-center gap-2 font-serif text-[10px] tracking-[.16em] text-amber-700/60">
+            {isDaily && dirText ? (
+              <><span>有利方位 · {dirText}</span><span className="h-px w-4 bg-amber-900/40" /><span title={z.direction?.note || ''}>{z.direction?.fly_to || ''}位</span></>
+            ) : <span>{z.month}</span>}
+          </div>
+          {birthHint && (
+            <button onClick={() => setShowBirth(true)} className="nas-z-birth mt-3 font-serif text-[10px] text-amber-600/70 hover:text-amber-300">
+              {configured ? '按我的生辰：' : '示例生辰：'}{birthHint} · 点击修改
+            </button>
+          )}
+        </div>
+
+        <div className="z-read">
+          {isDaily && yiji.length > 0 ? (
+            <div className="nas-z-dims">
+              {yiji.map((y) => (
+                <div key={y.hua} className="z-dim">
+                  <span className={`z-dim-k ${y.hua === '忌' ? 'z-t-warn' : 'z-t-good'}`}>{y.hua}·{y.star}</span>
+                  <span className="z-dim-v" title={`原文依据（${y.grade || ''}${y.source ? '·' + y.source : ''}）：${y.text || ''}`}>
+                    {y.modern || y.text}
+                  </span>
+                </div>
+              ))}
+            </div>
+          ) : (
+            <div className="nas-z-dims">
+              {(detail?.dims || []).map((d) => (
+                <div key={d.k} className="z-dim">
+                  <span className={`z-dim-k z-t-${d.tone || 'mute'}`}>{d.k}</span>
+                  <span className="z-dim-v">{d.v}</span>
+                </div>
+              ))}
+            </div>
+          )}
+          {limitText && (
+            <p className="mt-2 line-clamp-2 font-serif text-[9px] leading-4 text-amber-800/60"
+               title={limitations.join('\n\n')}>说明：{limitText}</p>
+          )}
+          <div className="mt-auto flex flex-wrap items-center gap-x-5 gap-y-1.5 border-t border-amber-900/25 pt-2.5">
+            <span className="flex flex-wrap items-center gap-x-2 font-serif text-[11px] text-emerald-400/90">
+              <span className="text-amber-700/70">{goodLabel}</span>{good.map((t) => <span key={t}>{t}</span>)}
+            </span>
+            {isDaily ? (
+              <span className="flex flex-wrap items-center gap-x-2 font-serif text-[11px] text-rose-400/80">
+                <span className="text-amber-700/70">忌</span>{bad.map((t) => <span key={t}>{t}</span>)}
+              </span>
+            ) : (
+              <span className="flex flex-wrap items-center gap-x-2 font-serif text-[11px] text-rose-400/80">
+                <span className="text-amber-700/70">{badLabel}</span>{bad.map((t) => <span key={t}>{t}</span>)}
+              </span>
+            )}
+          </div>
+        </div>
+      </div>
+
+      {showBirth && <BirthDialog onClose={() => setShowBirth(false)} />}
+    </div>
+  );
+};
+
+const AlertsPanel = ({ group }) => {
+  const list = useLive(group?.dataKey || 'alerts') || [];
+  return (
+    <div className="flex min-h-0 flex-1 flex-col px-5 pb-5">
+      {list.length === 0 ? (
+        <div className="flex items-center gap-2 py-3 text-[12px] text-emerald-400/90">
+          <Icon name="checkCircle" className="h-4 w-4" />没有待处理项
+        </div>
+      ) : (
+        <ul className="flex flex-1 flex-col justify-between gap-2.5">
+          {list.map((a) => (
+            <li key={a.id} className="flex items-start gap-2 text-[12px] leading-relaxed">
+              <Icon name={a.tone === 'warn' ? 'alert' : 'clock'}
+                className={`mt-0.5 h-3.5 w-3.5 shrink-0 ${a.tone === 'warn' ? 'text-amber-400' : 'text-slate-500'}`} />
+              <span className="min-w-0 flex-1 text-slate-400">{a.title}</span>
+              <span className="shrink-0 font-mono text-[10px] text-slate-600">{a.act}</span>
+            </li>
+          ))}
+        </ul>
+      )}
+    </div>
+  );
+};
+
+const StoragePanel = ({ group }) => {
+  const d = useLive(group?.dataKey || 'storage') || { pools: [] };
+  const pools = d.pools || [];
+  return (
+    <div className="flex min-h-0 flex-1 flex-col px-5 pb-5">
+      <div className="space-y-4">
+      {pools.slice(0, STORAGE_POOLS).map((p) => {
+        const pct = Math.round((p.used / p.total) * 100);
+        const unit = p.unit || 'TB';
+        return (
+          <div key={p.id}>
+            <div className="flex items-baseline justify-between gap-3">
+              <span className="flex min-w-0 items-center gap-2 text-[13px] text-slate-200">
+                <span className="truncate">{p.name}</span>
+                {p.warn && <Chip tone="warn">接近阈值</Chip>}
+              </span>
+              <span className="shrink-0 font-mono text-[11px] text-slate-400">
+                {p.used} / {p.total} {unit}
+              </span>
+            </div>
+            <Bar value={pct} tone={p.warn ? 'warn' : 'accent'} className="mt-2 h-[5px]" />
+          </div>
+        );
+      })}
+      </div>
+      <div className="mt-auto flex items-center justify-between border-t border-slate-800/70 pt-3 text-[11px] text-slate-500">
+        <span>{d.raid || '—'}</span>
+        <span className="font-mono">{pools.length} 个卷</span>
+      </div>
+    </div>
+  );
+};
+
+const ActivityPanel = ({ group }) => {
+  const list = useLive(group?.dataKey || 'activity') || [];
+  if (!list.length) {
+    return <div className="px-5 pb-5"><Empty title="还没有事件" desc="备份、更新、登录这些动作发生后会出现在这里。" /></div>;
+  }
+  return (
+    <ol className="flex min-h-0 flex-1 flex-col px-5 pb-5">
+      {list.slice(0, ACT_ROWS).map((a, i) => (
+        <li key={a.id} className="relative flex flex-1 gap-3 pb-2 last:pb-0">
+          {i < Math.min(list.length, ACT_ROWS) - 1 && <span className="absolute left-[3px] top-3 bottom-0 w-px bg-slate-800" />}
+          <span className={`relative z-10 mt-1.5 h-[7px] w-[7px] shrink-0 rounded-full ${
+            a.tone === 'ok' ? 'bg-emerald-400' : a.tone === 'warn' ? 'bg-amber-400'
+            : a.tone === 'info' ? 'bg-sky-400' : 'bg-slate-600'}`} />
+          <div className="min-w-0 flex-1">
+            <div className="truncate text-[13px] text-slate-200">{a.title}</div>
+            <div className="mt-0.5 flex items-center gap-2 font-mono text-[10px] text-slate-500">
+              <span>{a.time}</span>
+              {a.meta && <span className="truncate">{a.meta}</span>}
+            </div>
+          </div>
+        </li>
+      ))}
+    </ol>
+  );
+};
+
+const DockerPanel = ({ group }) => {
+  const rows = useLive(group?.dataKey || 'docker') || [];
+  const running = rows.filter((r) => r.state === 'running').length;
+  if (!rows.length) {
+    return (
+      <div className="p-5">
+        <Empty title="没有容器数据" desc="BFF 未连上 docker socket，或这台机器没装 Docker。"
+          hint="DOCKER_SOCK=/var/run/docker.sock" />
+      </div>
+    );
+  }
+  return (
+    <div className="p-5 pt-4">
+      <div className="mb-1 flex items-baseline justify-between gap-2 text-[11px] text-slate-500">
+        <span>运行中 {running} / {rows.length}</span>
+        {rows.length > DOCKER_ROWS && (
+          <span className="font-mono text-[10px] text-slate-600">显示前 {DOCKER_ROWS}</span>
+        )}
+      </div>
+      <div className="nas-row-head hidden grid-cols-[minmax(0,1fr)_5rem_4rem_5rem_3rem] items-center gap-4 border-b border-slate-800/80 py-2 text-[11px] font-medium text-slate-500 sm:grid">
+        <span>服务</span><span className="text-right">端口</span>
+        <span className="text-right">CPU</span><span className="text-right">内存</span>
+        <span className="text-right">状态</span>
+      </div>
+      <div className="flex flex-1 flex-col justify-between divide-y divide-slate-800/60">
+        {rows.slice(0, DOCKER_ROWS).map((r) => {
+          const bad = r.state !== 'running';
+          const cpu = r.cpu == null ? '—' : `${r.cpu}%`;
+          const mem = r.mem == null ? '—' : r.mem >= 1024 ? `${(r.mem / 1024).toFixed(1)} GB` : `${r.mem} MB`;
+          return (
+            <div key={r.id}
+              className="nas-row grid grid-cols-[minmax(0,1fr)_auto_3rem] items-center gap-3 py-2 transition-colors sm:grid-cols-[minmax(0,1fr)_5rem_4rem_5rem_3rem] sm:gap-4 sm:rounded-lg sm:px-2 sm:hover:bg-slate-800/40">
+              <span className="flex min-w-0 items-center gap-2 text-[13px] text-slate-200">
+                <Icon name="box" className={`h-3.5 w-3.5 shrink-0 ${bad ? 'text-rose-400' : 'text-slate-500'}`} />
+                <span className="truncate">{r.name}</span>
+              </span>
+              <span className="nas-wide hidden w-16 text-right font-mono text-[11px] text-slate-500 sm:block">:{r.port}</span>
+              <span className="nas-compact text-right font-mono text-[11px] text-slate-500 sm:hidden">{cpu} · {mem}</span>
+              <span className="nas-wide hidden text-right font-mono text-[11px] text-slate-300 sm:block">{cpu}</span>
+              <span className="nas-wide hidden text-right font-mono text-[11px] text-slate-300 sm:block">{mem}</span>
+              <span className={`nas-state text-right text-[11px] ${bad ? 'text-rose-400' : 'text-emerald-400'}`}>
+                {bad ? '异常' : '运行'}
+              </span>
+            </div>
+          );
+        })}
+      </div>
+    </div>
+  );
+};
+
+const TransferPanel = ({ group }) => {
+  const d = useLive(group?.dataKey || 'transfers') || { clients: [] };
+  const clients = d.clients || [];
+  // 总览由明细派生，不另存一份数字
+  const all = clients.flatMap((c) => c.items);
+  const active = all.length;
+  const down = clients.reduce((n, c) => n + c.items.reduce((m, t) => m + t.speed, 0), 0);
+
+  if (!active) {
+    return <div className="px-5 pb-5"><Empty title="当前没有下载任务" desc="qBittorrent 或 Aria2 有活动任务时，这里显示进度与速率。" /></div>;
+  }
+
+  return (
+    <div className="flex min-h-0 flex-1 flex-col px-5 pb-5">
+      {/* 标题归 GroupHead，这里只放派生出来的汇总，避免同屏出现两次「下载入库」 */}
+      <div className="mb-4 flex items-center justify-end gap-3 font-mono text-[11px] text-slate-500">
+        <span>{active} 进行中</span>
+        <span>↓ {fmtSpeed(down)}</span>
+      </div>
+      <div className="nas-split grid min-h-0 flex-1 grid-cols-1 gap-5 sm:grid-cols-2 sm:gap-0 sm:divide-x sm:divide-slate-800/70">
+        {clients.map((c, i) => (
+          <div key={c.id} className={`flex min-h-0 flex-col justify-center ${i === 0 ? 'sm:pr-5' : 'sm:pl-5'}`}>
+            <div className="mb-3 flex items-center justify-between">
+              <span className="flex items-center gap-2 text-[12px] font-medium text-slate-300">
+                <span className={`h-1.5 w-1.5 rounded-full ${c.tone === 'ok' ? 'bg-emerald-400' : 'bg-sky-400'}`} />
+                {c.name}
+              </span>
+              <span className="font-mono text-[10px] text-slate-500">{c.items.length}</span>
+            </div>
+            {/* 条与条 16 > 行与行 8：进度条收尾之后要能读出「这是下一条」，不能贴成一段 */}
+            <div className="space-y-4">
+              {c.items.slice(0, 2).map((t, i) => (
+                <div key={t.id} className={i ? 'nas-only-md' : ''}>
+                  <div className="flex items-baseline justify-between gap-2">
+                    <span className="truncate text-[12px] text-slate-300">{t.name}</span>
+                    <span className="shrink-0 font-mono text-[10px] text-slate-500">{Math.round(t.progress)}%</span>
+                  </div>
+                  <Bar value={t.progress} tone={c.tone === 'ok' ? 'ok' : 'info'} className="mt-2 h-1" />
+                  <div className="mt-1.5 flex justify-between font-mono text-[10px] text-slate-600">
+                    <span>{fmtSpeed(t.speed)}</span><span>{t.size}</span>
+                  </div>
+                </div>
+              ))}
+            </div>
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+};
+
+const ServiceGrid = ({ group }) => {
+  const panel = usePanel();
+  const items = (panel ? panel.services : CONFIG.services).filter((s) => s.group === group.id);
+  const editing = !!(panel && panel.edit);
+
+  return (
+    <div className="px-5 pb-5">
+      {/* auto-fill：窄容器自然退化为单列列表，宽容器自动多列，不用为每个分组单独调列数 */}
+      <div className="nas-svc-grid grid grid-cols-[repeat(auto-fill,minmax(9rem,1fr))] gap-2.5">
+        {items.map((s) => (
+          <div key={s.id} className="relative min-w-0">
+            <Tile href={s.url} label={s.name} inert={editing}>
+              <span className={`grid h-8 w-8 shrink-0 place-items-center rounded-xl ${
+                s.status === 'down' ? 'bg-rose-500/10 text-rose-300' : 'bg-slate-800/80 text-slate-300'}`}>
+                <Icon name={s.icon} className="h-4 w-4" strokeWidth={1.8} />
+              </span>
+              <span className="min-w-0 flex-1">
+                <span className="block truncate text-[12px] leading-tight text-slate-200">{s.name}</span>
+                <span className={`mt-0.5 block truncate text-[10px] leading-tight ${s.status === 'down' ? 'text-rose-400' : 'text-slate-500'}`}>
+                  {s.status === 'down' ? '离线' : '正常'}
+                </span>
+              </span>
+            </Tile>
+            {editing && (
+              <button type="button" aria-label={`移除 ${s.name}`} onClick={() => panel.removeService(s.id)}
+                className="focus-ring absolute -right-1.5 -top-1.5 z-10 grid h-6 w-6 place-items-center rounded-full border border-slate-700 bg-slate-900 text-slate-400 shadow-md transition-colors hover:border-rose-500/60 hover:text-rose-400">
+                <Icon name="x" className="h-3 w-3" strokeWidth={2.6} />
+              </button>
+            )}
+          </div>
+        ))}
+
+        {editing && (
+          <button type="button" onClick={() => panel.openAddService(group.id)}
+            className="focus-ring flex items-center justify-center gap-1.5 rounded-2xl border border-dashed border-slate-700/80 px-3 py-3 text-[12px] text-slate-500 transition-colors hover:border-accent/50 hover:text-slate-300">
+            <Icon name="plus" className="h-3.5 w-3.5" />
+            添加服务
+          </button>
+        )}
+      </div>
+    </div>
+  );
+};
+
+const Placeholder = ({ group }) => {
+  const note = group.note || {};
+  return (
+    <Empty
+      icon="grid"
+      title={note.title || '尚未接入'}
+      desc={note.desc || '在 CONFIG.groups 里把 widget 换成已注册的类型即可。'}
+      hint={`widget: '${group.widget}'`}
+    />
+  );
+};
+
+const FeaturedCarousel = ({ group }) => {
+  const d = useLive(group?.dataKey || 'media');
+  const items = (d && d.featured) || [];
+  const [i, setI] = useState(0);
+  const [paused, setPaused] = useState(false);
+  const reduce = useRef(false);
+  useEffect(() => { reduce.current = matchMedia('(prefers-reduced-motion: reduce)').matches; }, []);
+
+  useEffect(() => {
+    if (paused || items.length < 2 || reduce.current) return;
+    const t = setTimeout(() => setI((x) => (x + 1) % items.length), 6000);
+    return () => clearTimeout(t);
+  }, [i, paused, items.length]);
+
+  if (!items.length) return <div className="p-5"><Empty title="还没有片库数据" desc="接 Jellyfin 后，这里放推荐轮播。" /></div>;
+  const cur = items[Math.min(i, items.length - 1)];
+
+  return (
+    <div className="group/carousel relative h-[280px] overflow-hidden sm:h-[340px] lg:h-[400px]"
+      onMouseEnter={() => setPaused(true)} onMouseLeave={() => setPaused(false)}>
+      {items.map((it, k) => (
+        <div key={it.id}
+          className={`absolute inset-0 transition-opacity duration-700 ${k === i ? 'z-10 opacity-100' : 'pointer-events-none z-0 opacity-0'}`}>
+          <img src={it.img} alt={it.title} className="absolute inset-0 h-full w-full object-cover" />
+          <div className="absolute inset-0 bg-gradient-to-r from-[#0a0f18] via-[#0a0f18]/75 to-transparent" />
+          <div className="absolute inset-0 bg-gradient-to-t from-[#0a0f18] via-transparent to-transparent" />
+        </div>
+      ))}
+
+      <div className="relative z-20 flex h-full max-w-2xl flex-col justify-end p-5 md:p-8">
+        <span className="inline-flex w-max items-center gap-1.5 rounded-md border border-accent/25 bg-accent/10 px-2.5 py-1 text-[10px] font-bold uppercase tracking-widest text-accent backdrop-blur-sm">
+          <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-accent" />{cur.tag}
+        </span>
+        <h2 className="mt-3 text-[22px] font-bold leading-tight tracking-tight text-white md:text-[32px]">{cur.title}</h2>
+        <div className="mt-2 flex items-center gap-2.5 text-[11px] text-slate-300 md:text-[12px]">
+          <span className="font-semibold text-amber-400">★ {cur.rating}</span>
+          <span className="h-3 w-px bg-slate-600" />
+          <span>{cur.meta}</span>
+        </div>
+        <p className="mt-2 hidden max-w-lg text-[12px] leading-relaxed text-slate-400 sm:block">{cur.desc}</p>
+        <div className="mt-4 flex flex-wrap gap-2.5">
+          <button type="button"
+            className="focus-ring flex items-center gap-2 rounded-xl bg-white px-4 py-2 text-[13px] font-semibold text-slate-900 transition-colors hover:bg-slate-200">
+            <Icon name="play" className="h-3.5 w-3.5" />继续播放
+          </button>
+          <button type="button"
+            className="focus-ring rounded-xl border border-white/15 bg-white/10 px-4 py-2 text-[13px] font-medium text-white backdrop-blur transition-colors hover:bg-white/15">
+            ＋ 加入片单
+          </button>
+        </div>
+      </div>
+
+      {items.length > 1 && (
+        <>
+          <button type="button" aria-label="上一部" onClick={() => setI((x) => (x - 1 + items.length) % items.length)}
+            className="focus-ring absolute left-3 top-1/2 z-20 hidden h-9 w-9 -translate-y-1/2 items-center justify-center rounded-full border border-white/10 bg-black/40 text-white backdrop-blur transition-opacity hover:bg-black/60 md:flex">
+            <Icon name="chevronRight" className="h-4 w-4 rotate-180" />
+          </button>
+          <button type="button" aria-label="下一部" onClick={() => setI((x) => (x + 1) % items.length)}
+            className="focus-ring absolute right-3 top-1/2 z-20 hidden h-9 w-9 -translate-y-1/2 items-center justify-center rounded-full border border-white/10 bg-black/40 text-white backdrop-blur transition-opacity hover:bg-black/60 md:flex">
+            <Icon name="chevronRight" className="h-4 w-4" />
+          </button>
+          <div className="absolute bottom-4 right-4 z-20 flex items-center gap-1.5">
+            {items.map((it, k) => (
+              <button key={it.id} type="button" aria-label={`第 ${k + 1} 部`} onClick={() => setI(k)}
+                className={`h-1.5 rounded-full transition-all ${k === i ? 'w-4 bg-accent' : 'w-1.5 bg-white/30 hover:bg-white/50'}`} />
+            ))}
+          </div>
+        </>
+      )}
+    </div>
+  );
+};
+
+const ContinueWatching = ({ group }) => {
+  const d = useLive(group?.dataKey || 'media');
+  const c = d && d.continue;
+  if (!c) return <div className="p-5"><Empty title="没有播放记录" desc="Jellyfin 有进度大于 5% 的条目后出现。" /></div>;
+  return (
+    <a href="#jellyfin" className="group relative block min-h-[210px] overflow-hidden bg-slate-800">
+      <img src={c.img} alt={c.title}
+        className="absolute inset-0 h-full w-full object-cover opacity-55 transition duration-500 group-hover:scale-[1.03] group-hover:opacity-70" />
+      <div className="absolute inset-0 bg-gradient-to-t from-slate-950 via-slate-950/25 to-transparent" />
+      <span className="absolute left-4 top-4 rounded-md bg-black/45 px-2 py-1 text-[10px] font-bold uppercase tracking-widest text-slate-200 backdrop-blur">
+        上次观看
+      </span>
+      <div className="absolute inset-0 grid place-items-center opacity-0 transition-opacity group-hover:opacity-100">
+        <span className="grid h-12 w-12 place-items-center rounded-full bg-white/20 backdrop-blur">
+          <Icon name="play" className="ml-0.5 h-5 w-5 text-white" />
+        </span>
+      </div>
+      <div className="absolute inset-x-0 bottom-0 p-4">
+        <div className="text-[15px] font-bold text-white">{c.title}</div>
+        <div className="mt-0.5 text-[11px] text-slate-300">{c.sub}</div>
+        <Bar value={c.progress} className="mt-2 h-1.5" />
+      </div>
+    </a>
+  );
+};
+
+const RecentPosters = ({ group }) => {
+  const d = useLive(group?.dataKey || 'media');
+  const imgs = (d && d.recent) || [];
+  return (
+    <div className="nas-poster-grid min-h-0 flex-1 px-5 pb-5">
+      {imgs.map((src, k) => (
+        <a key={k} href="#jellyfin" className="focus-ring relative block min-h-0 overflow-hidden rounded-lg bg-slate-800">
+          <img src={src} alt={`海报 ${k + 1}`}
+            className="absolute inset-0 h-full w-full object-cover opacity-80 transition-opacity hover:opacity-100" />
+        </a>
+      ))}
+    </div>
+  );
+};
+
+const GameHero = ({ group }) => {
+  const d = useLive(group?.dataKey || 'games');
+  const h = d && d.hero;
+  if (!h) return <div className="p-5"><Empty title="没有游戏数据" desc="ES-DE 的 gamelist 就位后出现。" /></div>;
+  return (
+    <div className="relative h-full min-h-[300px] overflow-hidden lg:min-h-0">
+      <img src={h.img} alt={h.title} className="absolute inset-0 h-full w-full object-cover opacity-70" />
+      <div className="absolute inset-0 bg-gradient-to-r from-slate-950 via-slate-950/80 to-transparent" />
+      <div className="relative flex h-full flex-col justify-end p-6">
+        <span className="text-[10px] font-bold uppercase tracking-wider text-accent">Last Played</span>
+        <h3 className="mt-2 text-[26px] font-bold leading-tight text-white">{h.title}</h3>
+        <div className="mt-2 flex flex-wrap items-center gap-3 text-[12px] text-slate-300">
+          <span className="flex items-center gap-1"><Icon name="clock" className="h-3.5 w-3.5" />{h.played} played</span>
+          <span className="rounded-md bg-white/10 px-2 py-1 backdrop-blur-sm">{h.platform}</span>
+        </div>
+        <button type="button"
+          className="focus-ring mt-4 flex w-max items-center gap-2 rounded-xl bg-accent px-5 py-2 text-[13px] font-semibold text-slate-950 transition-colors hover:bg-accent/85">
+          <Icon name="play" className="h-3.5 w-3.5" />Play Now
+        </button>
+      </div>
+    </div>
+  );
+};
+
+const GamePick = ({ group }) => {
+  const d = useLive(group?.dataKey || 'games');
+  const p = d && d.pick;
+  if (!p) return <div className="p-5"><Empty title="没有推荐" desc="每日推荐来自 ES-DE 的游玩时长与评分。" /></div>;
+  return (
+    <div className="flex min-h-0 flex-1 flex-col justify-between p-5">
+      <div>
+        <span className="mb-1 block text-[10px] font-bold uppercase tracking-wider text-purple-300">Daily Pick</span>
+        <h3 className="text-[19px] font-bold text-white">{p.title}</h3>
+        <p className="mt-1.5 line-clamp-3 text-[12px] leading-relaxed text-slate-400">{p.desc}</p>
+      </div>
+      <div className="relative mt-4 h-28 overflow-hidden rounded-xl">
+        <img src={p.img} alt={p.title} className="h-full w-full object-cover opacity-75" />
+        <div className="absolute inset-0 grid place-items-center bg-black/20">
+          <Icon name="gamepad" className="h-7 w-7 text-white/80" />
+        </div>
+      </div>
+    </div>
+  );
+};
+
+const GameLibrary = ({ group }) => {
+  const d = useLive(group?.dataKey || 'games');
+  const list = (d && d.library) || [];
+  if (!list.length) return <div className="p-5"><Empty title="游戏库是空的" desc="接入 ES-DE 的 gamelist.xml 后自动填充。" /></div>;
+  return (
+    <div className="nas-poster-grid min-h-0 flex-1 px-5 pb-5">
+      {list.map((g) => (
+        <a key={g.id} href={`#game-${g.id}`}
+          className="focus-ring group flex min-h-0 flex-col rounded-2xl border border-slate-800/80 bg-slate-900/50 p-2 transition duration-300 hover:-translate-y-1 hover:border-slate-700 hover:shadow-lg hover:shadow-purple-950/30">
+          <span className="relative block min-h-0 flex-1 overflow-hidden rounded-xl bg-slate-800">
+            <img src={g.img} alt={g.title}
+              className="absolute inset-0 h-full w-full object-cover opacity-80 transition-opacity group-hover:opacity-100" />
+          </span>
+          <span className="mt-2 block shrink-0 truncate px-1 text-[12px] text-slate-200">{g.title}</span>
+        </a>
+      ))}
+    </div>
+  );
+};
+
+const MusicPlayer = ({ group }) => {
+  const d = useLive(group?.dataKey || 'music');
+  const n = d && d.now;
+  const out = (d && d.output) || { volume: 60 };
+  const [playing, setPlaying] = useState(true);
+  const [liked, setLiked] = useState(true);
+  const [vol, setVol] = useState(out.volume);
+
+  useEffect(() => { setVol(out.volume); }, [out.volume]);
+  useEffect(() => { if (n && typeof n.playing === 'boolean') setPlaying(n.playing); }, [n && n.playing]);
+  useEffect(() => { if (n && typeof n.liked === 'boolean') setLiked(n.liked); }, [n && n.liked]);
+
+  if (!n) return <div className="p-5"><Empty title="没有正在播放" desc="接 YesPlayMusic 或 mpd 后，这里放当前曲目。" /></div>;
+
+  const btn = 'focus-ring grid place-items-center rounded-full text-slate-300 transition-colors hover:bg-slate-800/70 hover:text-white';
+
+  return (
+    <div className="relative flex min-h-0 flex-1 flex-col gap-5 bg-gradient-to-br from-slate-800/30 to-transparent p-5 sm:flex-row sm:gap-7 sm:p-6">
+      <div className="pointer-events-none absolute -left-24 -top-24 h-72 w-72 rounded-full bg-accent/10 blur-3xl" />
+
+      <div className="relative mx-auto shrink-0 sm:mx-0">
+        <img src={n.cover} alt={n.album}
+          className="h-44 w-44 rounded-2xl object-cover shadow-2xl shadow-black/60 ring-1 ring-white/10 sm:h-52 sm:w-52 2xl:h-60 2xl:w-60" />
+      </div>
+
+      <div className="relative flex min-w-0 flex-1 flex-col justify-between gap-4">
+        <div className="min-w-0">
+          <div className="flex items-center gap-1.5 text-[10px] font-bold uppercase tracking-[0.2em] text-accent">
+            <span className="h-1.5 w-1.5 rounded-full bg-accent" />正在播放
+          </div>
+          <h3 className="mt-2 truncate text-[22px] font-bold leading-tight text-white sm:text-[26px]">{n.title}</h3>
+          <p className="mt-1 truncate text-[13px] text-slate-400">
+            {n.artist}<span className="mx-1.5 text-slate-600">·</span>{n.album}
+          </p>
+          <div className="nas-only-r2 mt-5 border-l border-slate-700/70 pl-3">
+            <div className="mb-2 text-[9px] font-bold uppercase tracking-[0.2em] text-slate-600">歌词</div>
+            {(d.lyrics || []).slice(0, 4).map((line, i) => (
+              <div key={i} className="truncate py-0.5 text-[12px] leading-relaxed text-slate-400">{line}</div>
+            ))}
+          </div>
+          <div className="mt-3 flex flex-wrap items-center gap-2">
+            <span className="rounded-md border border-white/10 bg-white/5 px-2 py-1 font-mono text-[10px] text-accent">{n.qual}</span>
+            <span className="truncate rounded-md border border-white/10 bg-white/5 px-2 py-1 font-mono text-[10px] text-slate-400">{n.source}</span>
+            <button type="button" onClick={() => setLiked((v) => !v)}
+              className={`focus-ring flex items-center gap-1 rounded-md border px-2 py-1 text-[10px] transition-colors ${
+                liked ? 'border-rose-500/20 bg-rose-500/10 text-rose-300' : 'border-white/10 bg-white/5 text-slate-400 hover:text-slate-200'}`}>
+              <Icon name="heart" className="h-3 w-3" />{liked ? '已收藏' : '收藏'}
+            </button>
+          </div>
+        </div>
+
+        <div>
+          <div className="relative h-1.5 rounded-full bg-slate-700/70">
+            <div className="absolute inset-y-0 left-0 rounded-full bg-gradient-to-r from-accent to-blue-400" style={{ width: `${n.progress}%` }} />
+            <div className="absolute top-1/2 h-3 w-3 -translate-y-1/2 rounded-full bg-white shadow-md ring-2 ring-accent/40"
+              style={{ left: `calc(${n.progress}% - 6px)` }} />
+          </div>
+          <div className="mt-1.5 flex justify-between font-mono text-[10px] text-slate-500">
+            <span>{n.elapsed}</span><span>{n.duration}</span>
+          </div>
+        </div>
+
+        <div className="flex items-center justify-between gap-3">
+          <div className="flex items-center gap-0.5 sm:gap-1">
+            <button type="button" aria-label="随机" className={`${btn} h-8 w-8`}><Icon name="shuffle" className="h-4 w-4" /></button>
+            <button type="button" aria-label="上一首" className={`${btn} h-9 w-9`}><Icon name="skipBack" className="h-4 w-4" /></button>
+            <button type="button" aria-label={playing ? '暂停' : '播放'} onClick={() => setPlaying((v) => !v)}
+              className="focus-ring mx-1 grid h-12 w-12 place-items-center rounded-full bg-white text-slate-900 transition-colors hover:bg-slate-200">
+              <Icon name={playing ? 'pause' : 'play'} className="h-5 w-5" />
+            </button>
+            <button type="button" aria-label="下一首" className={`${btn} h-9 w-9`}><Icon name="skipForward" className="h-4 w-4" /></button>
+            <button type="button" aria-label="循环" className={`${btn} h-8 w-8`}><Icon name="repeat" className="h-4 w-4" /></button>
+          </div>
+
+          <div className="hidden items-center gap-2 md:flex">
+            <Icon name="volume" className="h-4 w-4 shrink-0 text-slate-500" />
+            <input type="range" min="0" max="100" value={vol} aria-label="音量"
+              onChange={(e) => setVol(Number(e.target.value))}
+              className="focus-ring h-1 w-24 cursor-pointer accent-cyan-400" />
+            <span className="w-6 shrink-0 text-right font-mono text-[10px] text-slate-500">{vol}</span>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+};
+
+const MusicQueue = ({ group }) => {
+  const d = useLive(group?.dataKey || 'music');
+  const songs = (d && d.queue) || [];
+  const lyrics = (d && d.lyrics) || [];
+  const [tab, setTab] = useState('queue');
+
+  return (
+    <div className="flex min-h-[320px] flex-1 flex-col p-5 lg:min-h-0">
+      <div className="mb-3 flex items-center gap-2">
+        <div className="flex items-center gap-1 rounded-xl bg-slate-800/60 p-1">
+          {[['queue', '队列', 'list'], ['lyrics', '歌词', 'text']].map(([k, l, ic]) => (
+            <button key={k} type="button" onClick={() => setTab(k)}
+              className={`focus-ring flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-[12px] font-medium transition-colors ${
+                tab === k ? 'bg-slate-700/90 text-slate-100' : 'text-slate-400 hover:text-slate-200'}`}>
+              <Icon name={ic} className="h-3.5 w-3.5" />{l}
+            </button>
+          ))}
+        </div>
+        <span className="ml-auto font-mono text-[10px] text-slate-500">
+          {tab === 'queue' ? `${songs.length} 首` : `${lyrics.length} 行`}
+        </span>
+      </div>
+
+      <div className="min-h-0 flex-1 overflow-y-auto scroll-thin">
+        {tab === 'queue' ? (
+          <ul className="space-y-1">
+            {songs.map((s, i) => (
+              <li key={s.id}>
+                <button type="button"
+                  className={`focus-ring flex w-full items-center gap-3 rounded-xl px-3 py-2.5 text-left transition-colors ${
+                    i === 0 ? 'bg-accent/10 text-slate-100' : 'text-slate-400 hover:bg-slate-800/50 hover:text-slate-200'}`}>
+                  <span className={`w-4 shrink-0 font-mono text-[10px] ${i === 0 ? 'text-accent' : 'text-slate-600'}`}>
+                    {String(i + 1).padStart(2, '0')}
+                  </span>
+                  <span className="min-w-0 flex-1">
+                    <span className="block truncate text-[12px] font-medium">{s.title}</span>
+                    <span className="mt-0.5 block truncate text-[10px] opacity-70">{s.artist}</span>
+                  </span>
+                  <span className="shrink-0 font-mono text-[10px] opacity-50">{s.dur}</span>
+                </button>
+              </li>
+            ))}
+          </ul>
+        ) : (
+          <div className="space-y-2 px-1">
+            {lyrics.map((l, i) => (
+              <p key={i} className={`text-[12px] leading-relaxed transition-colors ${
+                i === 3 ? 'font-medium text-accent' : 'text-slate-500'}`}>{l}</p>
+            ))}
+            <p className="pt-2 font-mono text-[10px] text-slate-600">— {d.now.artist} · {d.now.title}</p>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+};
+
+const MusicOutput = ({ group }) => {
+  const d = useLive(group?.dataKey || 'music');
+  const o = (d && d.output) || null;
+  if (!o) return <div className="p-5"><Empty title="没有输出设备" desc="AirPlay / UPnP 设备会出现在这里。" /></div>;
+  return (
+    <div className="p-5">
+      <div className="truncate text-[13px] text-slate-200">{o.device}</div>
+      <div className="mt-1 truncate font-mono text-[10px] text-slate-500">{o.path}</div>
+      <div className="mt-3 flex items-center gap-2">
+        <Icon name="volume" className="h-4 w-4 shrink-0 text-slate-500" />
+        <div className="h-1 flex-1 rounded-full bg-slate-700">
+          <div className="h-full rounded-full bg-slate-300" style={{ width: `${o.volume}%` }} />
+        </div>
+        <span className="w-6 shrink-0 text-right font-mono text-[10px] text-slate-500">{o.volume}</span>
+      </div>
+    </div>
+  );
+};
+
+const AlbumRow = ({ group }) => {
+  const d = useLive(group?.dataKey || 'music');
+  const list = (d && d.albums) || [];
+  if (!list.length) return <div className="p-5"><Empty title="没有专辑" desc="曲库扫描完成后出现。" /></div>;
+  return (
+    <div className="nas-poster-grid min-h-0 flex-1 px-5 pb-5">
+      {list.map((a) => (
+        <a key={a.id} href="#music" className="focus-ring group flex min-h-0 min-w-0 flex-col">
+          <span className="relative block min-h-0 flex-1 overflow-hidden rounded-xl bg-slate-800">
+            <img src={a.img} alt={a.title}
+              className="absolute inset-0 h-full w-full object-cover opacity-85 transition duration-300 group-hover:scale-[1.04] group-hover:opacity-100" />
+          </span>
+          <span className="mt-1.5 block shrink-0 truncate text-[11px] text-slate-200">{a.title}</span>
+          <span className="block shrink-0 truncate text-[10px] text-slate-500">{a.artist}</span>
+        </a>
+      ))}
+    </div>
+  );
+};
+
+const WIDGETS = {
+  statusbar:   StatusBar,
+  resource:    ResourcePanel,
+  storage:     StoragePanel,
+  activity:    ActivityPanel,
+  docker:      DockerPanel,
+  transfer:    TransferPanel,
+  services:    ServiceGrid,
+  weather:     WeatherPanel,
+  ziwei:       ZiweiPanel,
+  alerts:      AlertsPanel,
+  carousel:    FeaturedCarousel,
+  continue:    ContinueWatching,
+  posters:     RecentPosters,
+  gameHero:    GameHero,
+  gamePick:    GamePick,
+  gameLibrary: GameLibrary,
+  musicPlayer: MusicPlayer,
+  musicQueue:  MusicQueue,
+  musicOutput: MusicOutput,
+  albums:      AlbumRow,
+  placeholder: Placeholder,
+};
+
+// 元信息：添加面板据此生成类型列表与默认值。注册新 widget 时一并给出 meta 即可出现在选择器里。
+/* 每类卡片的元信息。spanMax = 这张卡的内容最多撑得住几轨（1 行 4 轨）：
+   只有一条输出设备就 1 轨，两张曲线加一栏 3 轨封顶。用户在界面上设得更宽时，
+   排版按 spanMax 落地，多出来的轨位自动让给后面排队的卡片。 */
+
+export { WIDGETS };

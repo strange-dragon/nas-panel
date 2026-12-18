@@ -1,0 +1,3668 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+<title>NAS Panel · 控制面板框架</title>
+<meta name="description" content="NAS 控制面板框架：配置驱动的分组服务网格与 widget 注册表，支持 mock / WebSocket / 轮询三种数据通道。" />
+<script src="https://cdn.tailwindcss.com"></script>
+<script>
+  tailwind.config = {
+    theme: { extend: {
+      screens: { '3xl': '1920px' },
+      colors: { accent: 'var(--accent)' },
+      fontFamily: { mono: ['JetBrains Mono','ui-monospace','SFMono-Regular','Menlo','monospace'] }
+    } }
+  };
+</script>
+<script>
+  var __fb = 0;
+  document.addEventListener('error', function (e) {
+    var el = e.target;
+    if (el && el.tagName === 'IMG' && !el.dataset.fb) {
+      el.dataset.fb = '1';
+      el.src = 'https://picsum.photos/seed/nas' + (++__fb) + '/900/600';
+    }
+  }, true);
+</script>
+<script src="https://unpkg.com/react@18/umd/react.production.min.js" crossorigin></script>
+<script src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js" crossorigin></script>
+<script src="https://unpkg.com/@babel/standalone@7/babel.min.js"></script>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
+<style>
+  :root { --accent:#22d3ee; --accent-soft:rgba(34,211,238,.12); --accent-line:rgba(34,211,238,.35); }
+  html, body, #root { height: 100%; margin: 0; }
+  html, body { overflow-x: clip; }
+  body {
+    background: #0a0f18;
+    color: #e2e8f0;
+    font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'PingFang SC', 'Microsoft YaHei', sans-serif;
+    -webkit-font-smoothing: antialiased;
+  }
+  body::before {
+    content: ''; position: fixed; inset: 0; pointer-events: none; z-index: 0;
+    background:
+      radial-gradient(58% 42% at 18% 0%, rgba(34,211,238,.06), transparent 70%),
+      radial-gradient(45% 38% at 92% 8%, rgba(99,102,241,.05), transparent 70%);
+  }
+  ::selection { background: var(--accent-soft); color: #ecfeff; }
+  .scroll-thin::-webkit-scrollbar { width: 6px; height: 6px; }
+  .scroll-thin::-webkit-scrollbar-track { background: transparent; }
+  .scroll-thin::-webkit-scrollbar-thumb { background: #24303f; border-radius: 6px; }
+  .scroll-thin::-webkit-scrollbar-thumb:hover { background: #334155; }
+  .accent-soft { background: var(--accent-soft); }
+  .focus-ring:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  /* 程序化聚焦（方向键 / 手柄 / 遥控器）不一定会触发 :focus-visible，这里按输入模式显式给环 */
+  body[data-input-mode="key"] .focus-ring:focus,
+  body[data-input-mode="remote"] .focus-ring:focus,
+  body[data-input-mode="pad"] .focus-ring:focus {
+    outline: 2px solid var(--accent);
+    outline-offset: 2px;
+    box-shadow: 0 0 0 6px rgba(34, 211, 238, .14);
+  }
+  /* 电视上离得远，焦点再放大一圈 */
+  @media (min-width: 1600px) {
+    body[data-input-mode="remote"] .focus-ring:focus,
+    body[data-input-mode="pad"] .focus-ring:focus { outline-width: 3px; box-shadow: 0 0 0 9px rgba(34, 211, 238, .16); }
+  }
+  .hair-t { background: linear-gradient(to bottom, rgba(255,255,255,.035), transparent); }
+  /* ---- 拖拽排序 ---- */
+  img { -webkit-user-drag: none; }
+  [data-group-id] { -webkit-touch-callout: none; }
+  body.nas-dragging, body.nas-dragging * { cursor: grabbing !important; user-select: none !important; }
+  .nas-slot {
+    border: 2px dashed rgba(34,211,238,.30); background: rgba(34,211,238,.04);
+    border-radius: 1.5rem;
+  }
+  .nas-ghost {
+    position: fixed; left: 0; top: 0; z-index: 70; pointer-events: none;
+    will-change: transform; transition: none;
+  }
+  .nas-ghost > section {
+    box-shadow: 0 30px 70px -18px rgba(0,0,0,.85), 0 0 0 1px rgba(34,211,238,.35);
+  }
+  /* 目标落点指示线：画在「插到它前面 / 后面」那张卡上 */
+  .nas-drop-before, .nas-drop-after { position: relative; }
+  .nas-drop-before::before, .nas-drop-after::after {
+    content: ''; position: absolute; left: 2px; right: 2px; height: 2px; border-radius: 2px;
+    background: var(--accent); box-shadow: 0 0 10px rgba(34,211,238,.75); z-index: 5;
+  }
+  .nas-drop-before::before { top: -11px; }
+  .nas-drop-after::after { bottom: -11px; }
+  /* 搬运模式：被搬的卡片用虚线环，和普通焦点环区分开 */
+  body[data-carry] .focus-ring:focus { outline: 2px dashed var(--accent) !important; outline-offset: 4px; }
+
+  /* ---- 拖拽时的上下滚动条 ----
+     横跨整个内容宽的一条隐形带子，平时完全看不见，一进拖拽就浮出来。
+     条本身 pointer-events:none —— 落点判定照旧穿透到下面的卡片，滚动不抢落点。 */
+  .nas-dragbar {
+    position: absolute; left: 0; right: 0; height: 62px; z-index: 35;
+    pointer-events: none; opacity: 0; transition: opacity .16s ease;
+  }
+  .nas-dragbar-up {
+    top: 0; border-top: 1px solid rgba(34,211,238,.22);
+    background: linear-gradient(to bottom, rgba(34,211,238,.20), rgba(34,211,238,0));
+  }
+  .nas-dragbar-down {
+    bottom: 0; border-bottom: 1px solid rgba(34,211,238,.22);
+    background: linear-gradient(to top, rgba(34,211,238,.20), rgba(34,211,238,0));
+  }
+  body.nas-dragging .nas-dragbar { opacity: 1; }
+  body.nas-dragging .nas-dragbar.is-off { opacity: .16; }   /* 已经到头，再顶也没用 */
+  .nas-dragbar-pill {
+    position: absolute; left: 50%; transform: translateX(-50%);
+    display: flex; align-items: center; gap: 6px; padding: 4px 11px;
+    border-radius: 999px; font-size: 11px; letter-spacing: .03em;
+    color: var(--accent); background: rgba(8,15,24,.88);
+    border: 1px solid rgba(34,211,238,.34);
+    box-shadow: 0 8px 22px -10px rgba(34,211,238,.7);
+  }
+  .nas-dragbar-up .nas-dragbar-pill { top: 7px; }
+  .nas-dragbar-down .nas-dragbar-pill { bottom: 7px; }
+  @media (max-width: 1023px) {
+    .nas-dragbar { height: 56px; }   /* 底部导航在流内，main 的底边已经在它上面，不用额外让位 */
+  }
+  /* ==========================================================================
+     卡片尺寸档 —— 一套「小组件」规则
+     每张卡由 JS 量出自身宽度后挂 data-size（sm/md/lg/xl），同一份内容按档位
+     增删信息：窄只留主数字，宽才补第二、第三块，整行给完整版。
+     任何 widget 只要在元素上写 nas-only-md/lg/xl，就自动跟着档位显隐。
+
+       sm  < 360px   1 轨 / 手机
+       md  360–509   半行：主信息 + 次要指标
+       lg  510–739   3 轨：允许第三栏（表头展开、加一栏内存）
+       xl  ≥ 740     整行：完整版（逐项解读、一整周、全列）
+
+     阈值是「内容需要多宽」而不是「占了几轨」：1440 视口下整行≈772、
+     1920 下≈1092，都落进 xl；570 的半行在 1440 是 lg、在 1920 也是 lg。
+     ========================================================================== */
+  /* ---- 统一的卡片高度 ------------------------------------------------
+     桌面端所有卡同一高度（--card-h），行与行之间就不会出现高低参差，
+     网格线也永远是齐的。内容比框高的卡（容器列表、活动流）在卡内滚动，
+     不外溢、不撑高整行；手机上不锁高，单列本来就该按内容长。 */
+  :root {
+    /* ---- 卡片尺寸规范（改这里就等于改全局） ---- */
+    --card-h: 300px;        /* 一行的高度，也是 1×N 卡的高度 */
+    --card-pad: 1.25rem;    /* 卡片四周内边距 20px */
+    --card-radius: 1.5rem;  /* 圆角 24px = rounded-3xl */
+    --card-border: 1px;     /* 描边 */
+    --head-h: 1.5rem;       /* 标题行高 24px */
+    --head-gap: 1rem;       /* 标题与内容之间 16px */
+    --grid-gap: 1.25rem;    /* 卡片之间的间距 20px */
+    --head-block: calc(var(--card-pad) + var(--head-h) + var(--head-gap)); /* 标题区总高 60px */
+
+    /* ---- 内容间距规范（四级，逐级递减，不再出现随手数） ----
+       块与块 16 > 条与条 12 > 行与行 8 > 标签与值 4。
+       卡片内部任何 margin/gap 必须引用 token，禁止 1.1rem、0.9rem 这种一次性数值，
+       也禁止「条间距 ≤ 行间距」—— 那会让下一条读成上一条的尾巴。 */
+    --gap-block: 1rem;      /* 16 信息区块之间（含分隔线两侧） */
+    --gap-item: .75rem;     /* 12 列表条目之间、横排并列元素之间 */
+    --gap-line: .5rem;      /*  8 同一块内的行 */
+    --gap-label: .25rem;    /*  4 标签与其数值 */
+    --rule: rgba(148, 163, 184, .16);   /* 唯一的分隔线颜色：横线竖线都用它，slate-800 底色上看不清 */
+    /* 带线的分隔段 = 上 16 + 线 1 + 下 16，块与块之间永远是这个节奏 */
+    --gap-sec: var(--gap-block);
+  }
+
+  /* ---- 间距工具类（卡片只准用这几个，不要自己写间距） ---- */
+  .nas-body { display: flex; flex-direction: column; gap: var(--gap-block); min-height: 0; }
+  .nas-hr { flex: none; height: 1px; background: var(--rule); }
+  /* 分隔段：线画在段顶，线下方留一个块间距。左右留白由父容器的 gap 负责，
+     所以这里只写 padding-top，避免「gap + margin」叠成 32px。 */
+  .nas-sec { padding-top: var(--gap-sec); border-top: 1px solid var(--rule); }
+  @media (min-width: 1024px) {
+    /* 卡片是 flex 子项，flex-basis 会盖掉 height，所以两处一起写 */
+    .nas-card { flex: none; height: var(--card-h); }
+    /* 行跨度：高度 = 行数 × 300 + 行间距 ×（行数−1）。
+       和旁边叠起来的两张 1 行卡（300 + 20 + 300）严丝合缝，网格线不会错位。 */
+    .nas-card[data-rows="2"] { height: calc(var(--card-h) * 2 + var(--grid-gap)); }
+    .nas-card[data-rows="3"] { height: calc(var(--card-h) * 3 + var(--grid-gap) * 2); }
+    .nas-card[data-rows="4"] { height: calc(var(--card-h) * 4 + var(--grid-gap) * 3); }
+    /* 通栏状态条是「一条横排」，锁高会留一大块空白，让它按内容走（行跨度也不生效） */
+    .nas-card.is-auto { flex: none; height: auto; }
+    /* 框内不滚动：内容按「能放几条」裁剪，溢出即是设计问题 */
+    .nas-card > div:last-child { overflow: hidden; }
+    /* 通栏状态条按内容走，不被同行的卡拉高 */
+    div:has(> .nas-card.is-auto) { align-self: start; grid-row: span 1; }
+  }
+
+  /* ---- 行跨度：只在高卡片自己所在的多栏网格里生效，手机单列按内容长 ---- */
+  .nas-card.is-auto { grid-row: span 1; }
+  @media (min-width: 1024px) {
+    .nas-r2 { grid-row: span 2; }
+    .nas-r3 { grid-row: span 3; }
+    .nas-r4 { grid-row: span 4; }
+  }
+
+  /* 档位显隐：只负责「不够宽时藏起来」，够宽就完全不碰 display ——
+     否则会被 Tailwind 的 .flex / .grid 反盖（同权重、后加载），出现「lg 却露着 xl 的内容」，
+     资源监控的「内存 / 存储」就是这么被挤出卡外的。 */
+  .nas-card[data-size="sm"] .nas-only-md, .nas-card[data-size="sm"] .nas-only-lg, .nas-card[data-size="sm"] .nas-only-xl,
+  .nas-card[data-size="md"] .nas-only-lg, .nas-card[data-size="md"] .nas-only-xl,
+  .nas-card[data-size="lg"] .nas-only-xl,
+  .nas-card:not([data-size]) .nas-only-md, .nas-card:not([data-size]) .nas-only-lg, .nas-card:not([data-size]) .nas-only-xl {
+    display: none !important;
+  }
+
+  /* 行档位显隐：只有卡片被拉到 2 行以上才显示补充内容（歌词、第二条数据等）。
+     和宽度档位一样用 !important，避免被 Tailwind 的 .flex/.grid 反盖。 */
+  .nas-only-r2 { display: none !important; }
+  .nas-card:is([data-rows="2"], [data-rows="3"], [data-rows="4"]) .nas-only-r2 { display: block !important; }
+
+  /* 宽表格（Docker / 资源监控）：sm 收成单列，行内次要列收起，异常仍靠颜色兜底 */
+  .nas-card[data-size="sm"] .nas-split { grid-template-columns: minmax(0, 1fr) !important; row-gap: 1.25rem; }
+  .nas-card[data-size="sm"] .nas-split > * { border-left-width: 0 !important; padding-left: 0 !important; padding-right: 0 !important; }
+  .nas-card[data-size="sm"] .nas-row-head { display: none !important; }
+  .nas-card[data-size="sm"] .nas-row { grid-template-columns: minmax(0, 1fr) auto 3rem !important; column-gap: .75rem !important; }
+  .nas-card[data-size="sm"] .nas-row .nas-wide { display: none !important; }
+  .nas-card[data-size="sm"] .nas-row .nas-compact { display: block !important; }
+  .nas-card[data-size="sm"] .nas-row .nas-state { display: none !important; }
+
+  /* ---- 图块网格（游戏库 / 最近添加 / 专辑）：容量 = 列 × 行 ----
+     列数跟着「卡片宽度档位」走，行数跟着「卡片行跨度」走；锁高时多出来的
+     第 N+1 个直接不画，否则会被卡边切半。图块自己拉满格子高度。 */
+  .nas-poster-grid {
+    display: grid; gap: var(--gap-item); min-height: 0;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    grid-auto-rows: minmax(0, 1fr);   /* 行等分剩余高度：一行就是整高，两行各一半 */
+  }
+  .nas-poster-grid > * { min-width: 0; min-height: 0; }
+  .nas-card[data-size="md"] .nas-poster-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .nas-card[data-size="lg"] .nas-poster-grid { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+  .nas-card[data-size="xl"] .nas-poster-grid { grid-template-columns: repeat(6, minmax(0, 1fr)); }
+  @media (min-width: 1024px) {
+    /* 1 行：2 / 3 / 4 / 6 个 */
+    .nas-card[data-rows="1"][data-size="sm"] .nas-poster-grid > :nth-child(n+3),
+    .nas-card[data-rows="1"][data-size="md"] .nas-poster-grid > :nth-child(n+4),
+    .nas-card[data-rows="1"][data-size="lg"] .nas-poster-grid > :nth-child(n+5),
+    .nas-card[data-rows="1"][data-size="xl"] .nas-poster-grid > :nth-child(n+7),
+    /* 2 行：4 / 6 / 8 / 12 个 */
+    .nas-card[data-rows="2"][data-size="sm"] .nas-poster-grid > :nth-child(n+5),
+    .nas-card[data-rows="2"][data-size="md"] .nas-poster-grid > :nth-child(n+7),
+    .nas-card[data-rows="2"][data-size="lg"] .nas-poster-grid > :nth-child(n+9),
+    .nas-card[data-rows="2"][data-size="xl"] .nas-poster-grid > :nth-child(n+13),
+    /* 3 行：6 / 9 / 12 / 18 个 */
+    .nas-card[data-rows="3"][data-size="sm"] .nas-poster-grid > :nth-child(n+7),
+    .nas-card[data-rows="3"][data-size="md"] .nas-poster-grid > :nth-child(n+10),
+    .nas-card[data-rows="3"][data-size="lg"] .nas-poster-grid > :nth-child(n+13),
+    .nas-card[data-rows="3"][data-size="xl"] .nas-poster-grid > :nth-child(n+19),
+    /* 4 行：8 / 12 / 16 / 24 个 */
+    .nas-card[data-rows="4"][data-size="sm"] .nas-poster-grid > :nth-child(n+9),
+    .nas-card[data-rows="4"][data-size="md"] .nas-poster-grid > :nth-child(n+13),
+    .nas-card[data-rows="4"][data-size="lg"] .nas-poster-grid > :nth-child(n+17),
+    .nas-card[data-rows="4"][data-size="xl"] .nas-poster-grid > :nth-child(n+25) { display: none; }
+  }
+
+  /* ---- 天气：sm 竖排（当前 + 指标 + 三天）→ md 左右两栏 → xl 追加一整周 ----
+     三块（当前 / 指标 / 预报）的间距一律取 --gap-block，预报前是分隔段：
+     任何一档都是「16 / 线 / 16」，窄卡不会和指标贴在一起。 */
+  .nas-w { display: flex; flex-direction: column; gap: var(--gap-block); }
+  .nas-w-metrics { margin-top: 0; }
+  .nas-w-week-cap { display: none; }
+  .nas-w-week { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); column-gap: var(--gap-item); }
+  .nas-w-week > .nas-w-day:nth-child(n+4) { display: none; }
+  .nas-w-week > .nas-w-day + .nas-w-day { border-left: 1px solid var(--rule); padding-left: var(--gap-item); }
+  /* 预报段：间距和分隔线交给 .nas-sec（框架级），这里只管栅格落位 */
+  .nas-w-fc { margin: 0; }
+
+  .nas-card:is([data-size="md"], [data-size="lg"], [data-size="xl"]) .nas-w {
+    display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.05fr);
+    grid-template-rows: minmax(0, 1fr) auto;   /* 上面一块吃掉余高，预报贴底，不在中间留一道沟 */
+    column-gap: 1.4rem; row-gap: var(--gap-block); align-content: stretch;
+  }
+  .nas-card:is([data-size="md"], [data-size="lg"], [data-size="xl"]) .nas-w-main { align-self: center; }
+  .nas-card:is([data-size="md"], [data-size="lg"], [data-size="xl"]) .nas-w-metrics {
+    margin-top: 0; padding-left: 1.4rem; border-left: 1px solid var(--rule);
+    display: flex; align-items: center;
+  }
+  .nas-card:is([data-size="md"], [data-size="lg"], [data-size="xl"]) .nas-w-metrics > .nas-metrics {
+    width: 100%; margin-top: 0 !important;
+    grid-template-columns: repeat(2, minmax(0, 1fr)) !important; gap: var(--gap-line) 1.25rem;
+  }
+  .nas-card:is([data-size="md"], [data-size="lg"], [data-size="xl"]) .nas-w-fc { grid-column: 1 / -1; }
+  /* 整行：三天 → 一整周，横排七列 */
+  .nas-card[data-size="xl"] .nas-w-week { grid-template-columns: repeat(7, minmax(0, 1fr)); }
+  .nas-card[data-size="xl"] .nas-w-week > .nas-w-day:nth-child(n+4) { display: block; }
+  .nas-card[data-size="xl"] .nas-w-week-cap {
+    display: block; margin-bottom: var(--gap-item); font-size: 10px; letter-spacing: .16em; color: #64748b;
+  }
+
+  /* ---- 紫微：sm 星象独占 + 宜忌并排 → md/lg 三栏 → xl 换详细解读 ---- */
+  .nas-z-brief { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); align-items: stretch; }
+  .nas-z-brief > .z-cell { display: flex; min-width: 0; flex-direction: column; justify-content: center; padding-inline: .8rem; }
+  .nas-z-brief > .z-cell:first-child { padding-left: 0; }
+  .nas-z-brief > .z-cell:last-child { padding-right: 0; }
+  .nas-z-brief > .z-cell + .z-cell { border-left: 1px solid rgba(120, 53, 15, .35); }
+  .z-cap { font-family: ui-serif, Georgia, serif; font-size: 10px; letter-spacing: .2em; color: rgba(180, 83, 9, .8); }
+  .nas-z-list { display: flex; flex-wrap: wrap; justify-content: center; gap: .1rem .7rem; }
+  .nas-z-detail { display: none; }
+  .z-dim-k { display: block; font-family: ui-serif, Georgia, serif; font-size: 10px; letter-spacing: .18em; color: rgba(180, 83, 9, .72); }
+  .z-dim-v { display: block; margin-top: .15rem; font-family: ui-serif, Georgia, serif; font-size: 11px; line-height: 1.75; color: rgba(226, 232, 240, .6); }
+  .z-t-good { color: rgba(52, 211, 153, .85); }
+  .z-t-warn { color: rgba(251, 191, 36, .85); }
+
+  .nas-card[data-size="sm"] .nas-z-brief { grid-template-columns: repeat(2, minmax(0, 1fr)); row-gap: .55rem; }
+  .nas-card[data-size="sm"] .nas-z-brief > .z-cell:first-child {
+    grid-column: 1 / -1; padding: 0 0 .55rem; border-bottom: 1px solid rgba(120, 53, 15, .3);
+  }
+  .nas-card[data-size="sm"] .nas-z-brief > .z-cell:nth-child(2) { padding-left: 0; border-left: 0; }
+  .nas-card:is([data-size="md"], [data-size="lg"]) .nas-z-brief > .z-cell { padding-inline: 1.15rem; }
+  .nas-card:is([data-size="md"], [data-size="lg"]) .z-sign { font-size: 21px; letter-spacing: .14em; }
+
+  /* 整行：把摘要换成「总论 + 事业/财运/人际/健康」逐项解读 */
+  .nas-card[data-size="xl"] .nas-z-brief { display: none; }
+  .nas-card[data-size="xl"] .nas-z-detail {
+    display: grid; grid-template-columns: minmax(0, .78fr) minmax(0, 1.22fr); align-items: stretch;
+  }
+  .nas-card[data-size="xl"] .z-lead { padding-right: 1.5rem; border-right: 1px solid rgba(120, 53, 15, .35); }
+  .nas-card[data-size="xl"] .z-read { display: flex; flex-direction: column; padding-left: 1.5rem; }
+  .nas-card[data-size="xl"] .nas-z-dims { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .55rem 1.1rem; }
+
+  /* 服务图标网格：固定就两行，多出来的服务不挤进第三行（由「添加服务」管理） */
+  .nas-svc-grid { grid-template-rows: repeat(2, minmax(0, 1fr)); grid-auto-rows: 0; overflow: hidden; }
+
+  /* 资源监控：只有整行才多开一栏「内存 / 存储」。
+     3 轨（~570）拆三栏每栏不到 190，标题会折行，不如保持两栏。 */
+  .nas-card[data-size="xl"] .nas-split-3 { grid-template-columns: repeat(3, minmax(0, 1fr)) !important; }
+
+  @keyframes nas-pop { 0% { box-shadow: 0 0 0 0 rgba(34,211,238,.55); } 100% { box-shadow: 0 0 0 16px rgba(34,211,238,0); } }
+  .nas-moved > section { animation: nas-pop .7s ease-out both; }
+  @keyframes rise { from { opacity: 0; transform: translateY(10px); } to { opacity: 1; transform: none; } }
+  .rise { animation: rise .42s cubic-bezier(.16,1,.3,1) both; }
+  @keyframes fade { from { opacity: 0; } to { opacity: 1; } }
+  .fade { animation: fade .16s ease-out both; }
+  @media (prefers-reduced-motion: reduce) {
+    .rise, .fade { animation: none !important; }
+    * { transition-duration: .01ms !important; }
+  }
+  #boot { position: fixed; inset: 0; display: flex; align-items: center; justify-content: center; color: var(--accent); font-size: 12px; letter-spacing: .22em; background: #0a0f18; z-index: 99; }
+</style>
+</head>
+<body>
+<div id="root"><div id="boot">LOADING</div></div>
+
+<script type="text/babel" data-presets="react">
+/* ==========================================================================
+   NAS PANEL FRAMEWORK · v1  —  配置驱动的控制面板骨架
+   --------------------------------------------------------------------------
+   九段分区，改配置只看第 1 段，加组件只看对应段：
+   1 CONFIG     出厂默认：元信息 / 导航 / 分组 / 服务 / 数据通道
+   2 ICONS      自绘内联 SVG（viewBox 24 / strokeWidth 2）
+   3 PRIMITIVES 通用 UI 原语：Panel / Tile / Bar / Stat / Spark / Chip
+   4 LIVE       liveStore：mock | ws | poll 三通道 + 合并窗口 + 细粒度订阅
+   4.5 LAYOUT   一份可被界面编辑的配置 + 出厂版本迁移（CONFIG_REV）
+   4.6 INPUT    多模态输入：鼠标 / 键盘 / 手柄 / 遥控器 → 空间导航
+   4.7 SORT     卡片搬运：长按拖拽（拖到上/下滚动条才滚）/ 搬运模式，统一收敛到 placeGroup(id, zone, index)
+   5 WIDGETS    widget 注册表：type → 组件 + meta（meta 决定添加面板里的表单项）
+   6 SHELL      外壳：侧栏 / 移动端头部 / 底部导航 / 命令面板 / 操作说明 / 工作区 / 添加面板
+   7 APP        组合与挂载
+
+   渲染永远只认一份 layout 配置（groups + services），它由界面编辑并被持久化：
+   · 日常加卡片：点侧栏「编辑面板」→「＋ 添加卡片」，名称/位置/宽度/数据键都在弹窗里填
+   · 宽度：一行分 4 轨，卡片占 1~4 轨（1/4 四张并排 → 整行一张）；手机上永远整行
+   · 改排布：长按卡片拖到别处松手，拖到内容区上/下那条滚动带里会持续滚动；手柄/遥控器则在卡片上按确认进入搬运
+   · 改动实时存 localStorage；填了 live.layoutEndpoint 就同步到后端，换设备不丢
+   · 扩展类型：写组件 → NAS.registerWidget(type, Comp, meta) → 自动出现在添加面板
+   · 接真实数据：CONFIG.live.mode 改成 'ws' 或 'poll' 并填地址，其余代码不用动
+   · 方向键 / 手柄 / 遥控器：卡片本身是焦点节点，按几何位置找最近邻，不依赖 DOM 顺序
+   ========================================================================== */
+const { useState, useEffect, useRef, useMemo, useCallback, useSyncExternalStore, memo } = React;
+
+/* ==========================================================================
+   1 · CONFIG
+   ========================================================================== */
+const CONFIG = {
+  meta: {
+    name: 'NAS Panel',
+    host: 'DS923+',
+    user: 'Admin',
+    accent: '#22d3ee',
+  },
+
+  // 数据通道：mock=内置演示数据并每秒抖动（可离线看效果）
+  //          ws=WebSocket 增量推送，失败自动降级 poll
+  //          poll=定时 GET 全量快照
+  live: {
+    mode: 'mock',
+    ws: '',                        // 例：wss://nas.local/api/stream
+    poll: '',                      // 例：/api/panel
+    pollInterval: 3000,
+    coalesce: 180,                 // 高频推送的合并窗口(ms)，上限约 5.5Hz
+    mockInterval: 1200,
+    netCap: 125,                   // 网口吞吐上限 MB/s，用于把 MB/s 换算成进度条百分比（千兆≈125 / 2.5G≈312 / 万兆≈1250）
+    layoutEndpoint: '',            // 例：/api/layout；填了就把布局存到后端，换设备不丢
+  },
+
+  nav: [
+    { id: 'home',  name: '首页', icon: 'home' },
+    { id: 'media', name: '影视', icon: 'film' },
+    { id: 'games', name: '游戏', icon: 'gamepad' },
+    { id: 'music', name: '音乐', icon: 'music' },
+  ],
+
+  // zone: full=跨全宽 / primary=主列 / side=侧列
+  groups: [
+    { id: 'system',   view: 'home',  name: '系统状态', zone: 'full',    kind: 'widget', widget: 'statusbar', span: 4, rows: 1 },
+    { id: 'weather',  view: 'home',  name: '天气',     zone: 'primary', span: 2, rows: 1, kind: 'widget', widget: 'weather' },
+    { id: 'ziwei',    view: 'home',  name: '紫微斗数', zone: 'primary', span: 2, rows: 1, kind: 'widget', widget: 'ziwei' },
+    { id: 'monitor',  view: 'home',  name: '资源监控', zone: 'primary', span: 4, rows: 1, kind: 'widget', widget: 'resource' },
+    { id: 'docker',   view: 'home',  name: 'Docker 服务', zone: 'primary', span: 3, rows: 1, kind: 'widget', widget: 'docker', action: { label: '查看全部' } },
+    { id: 'download', view: 'home',  name: '下载入库', zone: 'primary', span: 2, rows: 1, kind: 'widget', widget: 'transfer' },
+    { id: 'alerts',   view: 'home',  name: '待处理',   zone: 'side',    rows: 1, kind: 'widget', widget: 'alerts', action: { label: '全部' } },
+    { id: 'activity', view: 'home',  name: '最近活动', zone: 'side',    rows: 1, kind: 'widget', widget: 'activity', action: { label: '全部' } },
+    { id: 'storage',  view: 'home',  name: '存储池',   zone: 'side',    rows: 1, kind: 'widget', widget: 'storage' },
+    { id: 'apps',     view: 'home',  name: '常用入口', zone: 'side',    rows: 1, kind: 'services' },
+
+    { id: 'carousel', view: 'media', name: '推荐',     zone: 'primary', span: 4, rows: 1, kind: 'widget', widget: 'carousel' },
+    { id: 'posters',  view: 'media', name: '最近添加', zone: 'primary', span: 4, rows: 4, kind: 'widget', widget: 'posters' },
+    { id: 'm-download', view: 'media', name: '下载入库', zone: 'primary', span: 2, rows: 2, kind: 'widget', widget: 'transfer' },
+    { id: 'continue', view: 'media', name: '上次观看', zone: 'side',    rows: 1, kind: 'widget', widget: 'continue' },
+    { id: 'media',    view: 'media', name: '影视服务', zone: 'side',    rows: 1, kind: 'services' },
+
+    { id: 'game-hero', view: 'games', name: '最近在玩', zone: 'primary', span: 4, rows: 2, kind: 'widget', widget: 'gameHero' },
+    { id: 'game-library', view: 'games', name: '游戏库', zone: 'primary', span: 4, rows: 4, kind: 'widget', widget: 'gameLibrary', action: { label: '全部' } },
+    { id: 'game-pick', view: 'games', name: '每日推荐', zone: 'side',   rows: 1, kind: 'widget', widget: 'gamePick' },
+
+    { id: 'mu-player', view: 'music', name: '正在播放', zone: 'primary', span: 4, rows: 2, kind: 'widget', widget: 'musicPlayer' },
+    { id: 'mu-albums', view: 'music', name: '最近播放', zone: 'primary', span: 4, rows: 4, kind: 'widget', widget: 'albums', action: { label: '全部' } },
+    { id: 'mu-queue', view: 'music', name: '播放队列', zone: 'side',    rows: 4, kind: 'widget', widget: 'musicQueue' },
+    { id: 'mu-output', view: 'music', name: '输出',    zone: 'side',    rows: 1, kind: 'widget', widget: 'musicOutput' },
+  ],
+
+  // 服务入口：group 对应上面 groups 的 id；status 仅用于演示，真实数据可由 live 覆盖
+  services: [
+    { id: 'portainer',  group: 'apps',  name: 'Portainer',     icon: 'box',      url: 'https://nas.local:9443', status: 'up' },
+    { id: 'nextcloud',  group: 'apps',  name: 'Nextcloud',     icon: 'layers',   url: 'https://nas.local:443',  status: 'up' },
+    { id: 'homeassist', group: 'apps',  name: 'Home Assistant',icon: 'activity', url: 'http://nas.local:8123',  status: 'up' },
+    { id: 'photoprism', group: 'apps',  name: 'Photoprism',    icon: 'image',    url: 'http://nas.local:2342',  status: 'down' },
+    { id: 'adguard',    group: 'apps',  name: 'AdGuard Home',  icon: 'shield',   url: 'http://nas.local:53',    status: 'up' },
+    { id: 'immich',     group: 'apps',  name: 'Immich',        icon: 'image',    url: 'http://nas.local:2283',  status: 'up' },
+    { id: 'qbittorrent',group: 'apps',  name: 'qBittorrent',   icon: 'download', url: 'http://nas.local:8080',  status: 'up' },
+
+    { id: 'jellyfin',   group: 'media', name: 'Jellyfin',      icon: 'film',     url: 'http://nas.local:8096',  status: 'up' },
+    { id: 'emby',       group: 'media', name: 'Emby',          icon: 'play',     url: 'http://nas.local:8920',  status: 'down' },
+    { id: 'bazarr',     group: 'media', name: 'Bazarr',        icon: 'radio',    url: 'http://nas.local:6767',  status: 'up' },
+    { id: 'sonarr',     group: 'media', name: 'Sonarr',        icon: 'folder',   url: 'http://nas.local:8989',  status: 'up' },
+    { id: 'radarr',     group: 'media', name: 'Radarr',        icon: 'folder',   url: 'http://nas.local:7878',  status: 'up' },
+  ],
+};
+
+/* ==========================================================================
+   2 · ICONS
+   ========================================================================== */
+const ICON_PATHS = {
+  home:        ['<path d="m3 9 9-7 9 7v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/>','<polyline points="9 22 9 12 15 12 15 22"/>'],
+  film:        ['<rect x="2" y="2" width="20" height="20" rx="2.18"/>','<line x1="7" y1="2" x2="7" y2="22"/>','<line x1="17" y1="2" x2="17" y2="22"/>','<line x1="2" y1="12" x2="22" y2="12"/>'],
+  gamepad:     ['<line x1="6" y1="12" x2="10" y2="12"/>','<line x1="8" y1="10" x2="8" y2="14"/>','<line x1="15" y1="13" x2="15.01" y2="13"/>','<line x1="18" y1="11" x2="18.01" y2="11"/>','<rect x="2" y="6" width="20" height="12" rx="6"/>'],
+  music:       ['<path d="M9 18V5l12-2v13"/>','<circle cx="6" cy="18" r="3"/>','<circle cx="18" cy="16" r="3"/>'],
+  server:      ['<rect x="2" y="2" width="20" height="8" rx="2"/>','<rect x="2" y="14" width="20" height="8" rx="2"/>','<line x1="6" y1="6" x2="6.01" y2="6"/>','<line x1="6" y1="18" x2="6.01" y2="18"/>'],
+  cpu:         ['<rect x="4" y="4" width="16" height="16" rx="2"/>','<rect x="9" y="9" width="6" height="6"/>','<path d="M15 2v2M15 20v2M2 15h2M2 9h2M20 15h2M20 9h2M9 2v2M9 20v2"/>'],
+  harddrive:   ['<line x1="22" y1="12" x2="2" y2="12"/>','<path d="M5.45 5.11 2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z"/>','<line x1="6" y1="16" x2="6.01" y2="16"/>','<line x1="10" y1="16" x2="10.01" y2="16"/>'],
+  activity:    ['<path d="M22 12h-4l-3 9L9 3l-3 9H2"/>'],
+  globe:       ['<circle cx="12" cy="12" r="10"/>','<line x1="2" y1="12" x2="22" y2="12"/>','<path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/>'],
+  download:    ['<path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>','<polyline points="7 10 12 15 17 10"/>','<line x1="12" y1="15" x2="12" y2="3"/>'],
+  upload:      ['<path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>','<polyline points="17 8 12 3 7 8"/>','<line x1="12" y1="3" x2="12" y2="15"/>'],
+  chevronRight:['<polyline points="9 18 15 12 9 6"/>'],
+  chevronDown: ['<polyline points="6 9 12 15 18 9"/>'],
+  search:      ['<circle cx="11" cy="11" r="8"/>','<line x1="21" y1="21" x2="16.65" y2="16.65"/>'],
+  box:         ['<path d="M21 8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z"/>','<polyline points="3.27 6.96 12 12.01 20.73 6.96"/>','<line x1="12" y1="22.08" x2="12" y2="12"/>'],
+  check:       ['<polyline points="20 6 9 17 4 12"/>'],
+  alert:       ['<path d="M10.29 3.86 1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/>','<line x1="12" y1="9" x2="12" y2="13"/>','<line x1="12" y1="17" x2="12.01" y2="17"/>'],
+  x:           ['<line x1="18" y1="6" x2="6" y2="18"/>','<line x1="6" y1="6" x2="18" y2="18"/>'],
+  layers:      ['<polygon points="12 2 2 7 12 12 22 7 12 2"/>','<polyline points="2 17 12 22 22 17"/>','<polyline points="2 12 12 17 22 12"/>'],
+  settings:    ['<circle cx="12" cy="12" r="3"/>','<path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06A1.65 1.65 0 0 0 9 4.6a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06A1.65 1.65 0 0 0 19.4 9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/>'],
+  clock:       ['<circle cx="12" cy="12" r="10"/>','<polyline points="12 6 12 12 16 14"/>'],
+  external:    ['<path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/>','<polyline points="15 3 21 3 21 9"/>','<line x1="10" y1="14" x2="21" y2="3"/>'],
+  image:       ['<rect x="3" y="3" width="18" height="18" rx="2"/>','<circle cx="8.5" cy="8.5" r="1.5"/>','<polyline points="21 15 16 10 5 21"/>'],
+  folder:      ['<path d="M4 20h16a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.93a2 2 0 0 1-1.66-.9l-.82-1.2A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13c0 1.1.9 2 2 2z"/>'],
+  shield:      ['<path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/>'],
+  play:        ['<polygon points="5 3 19 12 5 21 5 3"/>'],
+  radio:       ['<circle cx="12" cy="12" r="2"/>','<path d="M16.24 7.76a6 6 0 0 1 0 8.49m-8.48-.01a6 6 0 0 1 0-8.49m11.31-2.82a10 10 0 0 1 0 14.14m-14.14 0a10 10 0 0 1 0-14.14"/>'],
+  database:    ['<ellipse cx="12" cy="5" rx="9" ry="3"/>','<path d="M21 12c0 1.66-4 3-9 3s-9-1.34-9-3"/>','<path d="M3 5v14c0 1.66 4 3 9 3s9-1.34 9-3V5"/>'],
+  terminal:    ['<polyline points="4 17 10 11 4 5"/>','<line x1="12" y1="19" x2="20" y2="19"/>'],
+  plus:        ['<line x1="12" y1="5" x2="12" y2="19"/>','<line x1="5" y1="12" x2="19" y2="12"/>'],
+  trash:       ['<polyline points="3 6 5 6 21 6"/>','<path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/>'],
+  arrowUp:     ['<line x1="12" y1="19" x2="12" y2="5"/>','<polyline points="5 12 12 5 19 12"/>'],
+  arrowDown:   ['<line x1="12" y1="5" x2="12" y2="19"/>','<polyline points="19 12 12 19 5 12"/>'],
+  edit:        ['<path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"/>','<path d="M18.5 2.5a2.12 2.12 0 0 1 3 3L12 15l-4 1 1-4z"/>'],
+  grid:        ['<rect x="3" y="3" width="7" height="7" rx="1"/>','<rect x="14" y="3" width="7" height="7" rx="1"/>','<rect x="14" y="14" width="7" height="7" rx="1"/>','<rect x="3" y="14" width="7" height="7" rx="1"/>'],
+  mouse:       ['<rect x="6" y="2" width="12" height="20" rx="6"/>','<line x1="12" y1="6" x2="12" y2="10"/>'],
+  keyboard:    ['<rect x="2" y="6" width="20" height="12" rx="2"/>','<line x1="6" y1="10" x2="6.01" y2="10"/>','<line x1="10" y1="10" x2="10.01" y2="10"/>','<line x1="14" y1="10" x2="14.01" y2="10"/>','<line x1="18" y1="10" x2="18.01" y2="10"/>','<line x1="8" y1="14" x2="16" y2="14"/>'],
+  tv:          ['<rect x="2" y="7" width="20" height="13" rx="2"/>','<polyline points="8 2 12 7 16 2"/>','<circle cx="12" cy="13" r="1.2"/>'],
+  move:        ['<polyline points="5 9 2 12 5 15"/>','<polyline points="9 5 12 2 15 5"/>','<polyline points="15 19 12 22 9 19"/>','<polyline points="19 9 22 12 19 15"/>','<line x1="2" y1="12" x2="22" y2="12"/>','<line x1="12" y1="2" x2="12" y2="22"/>'],
+  cloud:       ['<path d="M18 10h-1.26A8 8 0 1 0 9 20h9a5 5 0 0 0 0-10z"/>'],
+  star:        ['<polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/>'],
+  heart:       ['<path d="M20.84 4.61a5.5 5.5 0 0 0-7.78 0L12 5.67l-1.06-1.06a5.5 5.5 0 0 0-7.78 7.78l1.06 1.06L12 21.23l7.78-7.78 1.06-1.06a5.5 5.5 0 0 0 0-7.78z"/>'],
+  shuffle:     ['<polyline points="16 3 21 3 21 8"/>','<line x1="4" y1="20" x2="21" y2="3"/>','<polyline points="21 16 21 21 16 21"/>','<line x1="15" y1="15" x2="21" y2="21"/>','<line x1="4" y1="4" x2="9" y2="9"/>'],
+  repeat:      ['<polyline points="17 1 21 5 17 9"/>','<path d="M3 11V9a4 4 0 0 1 4-4h14"/>','<polyline points="7 23 3 19 7 15"/>','<path d="M21 13v2a4 4 0 0 1-4 4H3"/>'],
+  volume:      ['<polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/>','<path d="M15.54 8.46a5 5 0 0 1 0 7.07"/>'],
+  list:        ['<line x1="8" y1="6" x2="21" y2="6"/>','<line x1="8" y1="12" x2="21" y2="12"/>','<line x1="8" y1="18" x2="21" y2="18"/>','<line x1="3" y1="6" x2="3.01" y2="6"/>','<line x1="3" y1="12" x2="3.01" y2="12"/>','<line x1="3" y1="18" x2="3.01" y2="18"/>'],
+  pause:       ['<rect x="6" y="4" width="4" height="16" rx="1"/>','<rect x="14" y="4" width="4" height="16" rx="1"/>'],
+  skipBack:    ['<polygon points="19 20 9 12 19 4 19 20"/>','<line x1="5" y1="19" x2="5" y2="5"/>'],
+  skipForward: ['<polygon points="5 4 15 12 5 20 5 4"/>','<line x1="19" y1="5" x2="19" y2="19"/>'],
+  checkCircle: ['<circle cx="12" cy="12" r="10"/>','<polyline points="8 12 11 15 16 9"/>'],
+  xCircle:     ['<circle cx="12" cy="12" r="10"/>','<line x1="15" y1="9" x2="9" y2="15"/>','<line x1="9" y1="9" x2="15" y2="15"/>'],
+  text:        ['<line x1="21" y1="6" x2="3" y2="6"/>','<line x1="15" y1="12" x2="3" y2="12"/>','<line x1="17" y1="18" x2="3" y2="18"/>'],
+};
+
+const Icon = memo(function Icon({ name, className = 'w-5 h-5', strokeWidth = 2 }) {
+  const paths = ICON_PATHS[name] || ICON_PATHS.box;
+  return (
+    <svg className={className} viewBox="0 0 24 24" fill="none" stroke="currentColor"
+         strokeWidth={strokeWidth} strokeLinecap="round" strokeLinejoin="round"
+         aria-hidden="true" dangerouslySetInnerHTML={{ __html: paths.join('') }} />
+  );
+});
+
+/* ==========================================================================
+   3 · PRIMITIVES
+   ========================================================================== */
+/* 卡片的「尺寸档」：宽度决定给多少信息，跟手机小组件一个思路。
+   阈值按 4 轨网格实测：1440 下整行 ≈880、1920 下 ≈1092，都落进 xl。 */
+/* 固定卡高（--card-h）下每类列表能完整放下几条。改卡片高度时同步调这里，
+   让它「刚好装下」而不是溢出或留一大块白 —— 溢出属于设计问题，不该靠滚动兜。 */
+const DOCKER_ROWS = 4;
+const ACT_ROWS = 4;
+const STORAGE_POOLS = 3;
+
+const SIZE_OF = (w) => (w >= 740 ? 'xl' : w >= 510 ? 'lg' : w >= 360 ? 'md' : 'sm');
+const useCardSize = () => {
+  const ref = React.useRef(null);
+  const [size, setSize] = React.useState('md');
+  React.useLayoutEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    const apply = (w) => setSize((prev) => { const n = SIZE_OF(w); return n === prev ? prev : n; });
+    apply(el.getBoundingClientRect().width);            // 首帧先量一次，避免闪一档
+    if (typeof ResizeObserver === 'undefined') return;
+    const ro = new ResizeObserver((es) => apply(es[0].contentRect.width));
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
+  return [ref, size];
+};
+
+const Panel = ({ className = '', children, focusable, label, groupId, zone, moving, auto, rows = 1 }) => {
+  const [ref, size] = useCardSize();
+  return (
+    <section ref={ref} tabIndex={focusable ? 0 : undefined} aria-label={label}
+      data-size={size}
+      data-rows={auto ? 1 : rows}
+      style={auto ? { height: 'auto', flex: 'none' } : undefined}
+      data-group-id={groupId || undefined} data-zone={zone} data-moving={moving ? '1' : undefined}
+      className={`nas-card focus-ring relative flex min-h-0 flex-col overflow-hidden rounded-3xl border bg-slate-900/70 ${
+        moving ? 'border-accent/60' : 'border-slate-800/90'} ${className}`}>
+      <div className="pointer-events-none absolute inset-x-0 top-0 h-24 hair-t" />
+      <div className="relative flex min-h-0 flex-1 flex-col">{children}</div>
+    </section>
+  );
+};
+
+const Tile = ({ href = '#', onClick, className = '', children, label, inert }) => {
+  const base = `group flex min-w-0 items-center gap-2.5 rounded-2xl border border-slate-800/80 bg-slate-900/60
+                px-3 py-3 text-left transition duration-300 ease-out ${className}`;
+  // 编辑态下不跳转，避免误点离开面板
+  if (inert) return <div className={base}>{children}</div>;
+  const Tag = onClick ? 'button' : 'a';
+  const props = onClick
+    ? { type: 'button', onClick }
+    : { href, target: href.startsWith('http') ? '_blank' : undefined, rel: 'noopener noreferrer' };
+  return (
+    <Tag {...props} aria-label={label}
+      className={`focus-ring ${base} hover:-translate-y-0.5 hover:border-slate-700 hover:bg-slate-800/60
+                  hover:shadow-lg hover:shadow-cyan-950/40`}>
+      {children}
+    </Tag>
+  );
+};
+
+// 标题区固定 --head-h（24px）+ 下方 16px 间距，卡片高度才能按「标题 60 + 内容」算准
+const GroupHead = ({ icon, title, action, meta }) => (
+  <div className="mb-4 flex h-6 items-center justify-between gap-3">
+    <h2 className="flex min-w-0 items-center gap-2 text-[15px] font-semibold leading-6 text-slate-100">
+      {icon && <Icon name={icon} className="h-4 w-4 shrink-0 text-accent" />}
+      <span className="truncate">{title}</span>
+      {meta && <span className="shrink-0 font-mono text-[11px] font-normal text-slate-500">{meta}</span>}
+    </h2>
+    {action && (
+      <span className="flex shrink-0 items-center gap-0.5 text-[11px] text-slate-500 transition group-hover:text-slate-300">
+        {action.label}{action.href !== undefined && <Icon name="chevronRight" className="h-3 w-3" strokeWidth={2.4} />}
+      </span>
+    )}
+  </div>
+);
+
+const TONE = {
+  accent:  'bg-accent',
+  ok:      'bg-emerald-400',
+  warn:    'bg-amber-400',
+  danger:  'bg-rose-400',
+  info:    'bg-sky-400',
+  muted:   'bg-slate-500',
+};
+
+const Bar = ({ value = 0, tone = 'accent', className = 'h-1.5' }) => (
+  <div className={`w-full overflow-hidden rounded-full bg-slate-800 ${className}`}>
+    <div className={`h-full rounded-full ${TONE[tone]} transition-[width] duration-500 ease-out`}
+         style={{ width: `${Math.min(100, Math.max(0, value))}%` }} />
+  </div>
+);
+
+const Stat = ({ label, value, unit, sub, tone = 'text-slate-100' }) => (
+  <div className="min-w-0">
+    <div className="text-[11px] text-slate-500">{label}</div>
+    <div className={`mt-1 truncate font-mono text-lg leading-none ${tone}`}>
+      {value}{unit && <span className="ml-0.5 text-[11px] text-slate-500">{unit}</span>}
+    </div>
+    {sub && <div className="mt-1 truncate font-mono text-[11px] text-slate-500">{sub}</div>}
+  </div>
+);
+
+const Chip = ({ children, tone = 'ok' }) => (
+  <span className={`rounded-full px-2 py-0.5 text-[10px] font-medium ${
+    tone === 'ok' ? 'bg-emerald-500/12 text-emerald-300'
+    : tone === 'warn' ? 'bg-amber-500/12 text-amber-300'
+    : tone === 'danger' ? 'bg-rose-500/12 text-rose-300'
+    : 'bg-slate-700/40 text-slate-300'}`}>{children}</span>
+);
+
+const Spark = memo(function Spark({ values = [], color = 'var(--accent)', height = 56, label }) {
+  const gid = `sg-${label || 'x'}`;
+  // viewBox 宽高必须等于实际渲染宽高：否则 preserveAspectRatio="none" 会把曲线
+  // 按「容器宽 / 100」横向抻长（2K 下 13 倍），波峰被压平、图形变形。
+  // 这里让 1 坐标 = 1px，横竖都是 1:1；ResizeObserver 同步实际尺寸。
+  // height 支持 '100%'：那是 CSS 尺寸，不能直接当数字参与 viewBox 坐标计算。
+  const ref = useRef(null);
+  const [box, setBox] = useState({ w: 240, h: 56 });
+  useEffect(() => {
+    const el = ref.current;
+    if (!el || typeof ResizeObserver === 'undefined') return;
+    const ro = new ResizeObserver((es) => {
+      const r = es[0].contentRect;
+      const w = Math.round(r.width), h = Math.round(r.height);
+      if (w > 0 && h > 0) setBox((prev) => (prev.w === w && prev.h === h ? prev : { w, h }));
+    });
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
+  const { line, area } = useMemo(() => {
+    if (values.length < 2 || box.w < 2 || box.h < 2) return { line: '', area: '' };
+    const max = Math.max(...values), min = Math.min(...values);
+    const span = max - min || 1;
+    const pad = 6;
+    const pts = values.map((v, i) => {
+      const x = (i / (values.length - 1)) * box.w;
+      const y = (box.h - pad) - ((v - min) / span) * (box.h - 2 * pad);
+      return `${x.toFixed(1)},${y.toFixed(1)}`;
+    });
+    const d = `M${pts.join(' L')}`;
+    return { line: d, area: `${d} L${box.w},${box.h} L0,${box.h} Z` };
+  }, [values, box.w, box.h]);
+
+  return (
+    <svg ref={ref} viewBox={`0 0 ${box.w} ${box.h}`} preserveAspectRatio="none" className="w-full" style={{ height }} aria-hidden="true">
+      <defs>
+        <linearGradient id={gid} x1="0" y1="0" x2="0" y2="1">
+          <stop offset="0%" stopColor={color} stopOpacity="0.26" />
+          <stop offset="100%" stopColor={color} stopOpacity="0" />
+        </linearGradient>
+      </defs>
+      <path d={area} fill={`url(#${gid})`} />
+      <path d={line} fill="none" stroke={color} strokeWidth="1.6" vectorEffect="non-scaling-stroke"
+            strokeLinejoin="round" strokeLinecap="round" />
+    </svg>
+  );
+});
+
+const Empty = ({ icon = 'box', title, desc, hint }) => (
+  <div className="flex flex-col items-center justify-center px-6 py-10 text-center">
+    <Icon name={icon} className="h-8 w-8 text-slate-600" strokeWidth={1.5} />
+    <div className="mt-3 text-sm font-medium text-slate-300">{title}</div>
+    <p className="mt-1 max-w-xs text-[12px] leading-relaxed text-slate-500">{desc}</p>
+    {hint && (
+      <code className="mt-4 max-w-full overflow-x-auto rounded-lg border border-slate-800 bg-slate-950/60 px-2.5 py-1.5 font-mono text-[11px] text-slate-400">
+        {hint}
+      </code>
+    )}
+  </div>
+);
+
+const fmtSpeed = (mb) => (mb >= 1 ? `${mb.toFixed(1)} MB/s` : `${Math.round(mb * 1024)} KB/s`);
+
+/* ==========================================================================
+   4 · LIVE STORE
+   --------------------------------------------------------------------------
+   一份状态，三种来源。组件只通过 useLive(key) 读，永远不知道数据从哪来。
+   · 合并窗口：高频推送先入 pending，coalesce 毫秒后统一提交，避免每帧渲染
+   · 细粒度：订阅以 key 为单位，状态条更新不会带着表格重渲染
+   · 降级：ws 断开 → poll（homepage 式兜底）→ 指数退避重连
+   ========================================================================== */
+const MOCK = {
+  system: {
+    host: 'DS923+', uptime: '32d 7h', online: true,
+    cpu: 34, cores: 8, temp: 52,
+    ram: { used: 10.9, total: 16 },
+    storage: { used: 15.7, total: 22 },
+    net: { down: 20.5, up: 3.7 },
+  },
+  storage: {
+    raid: 'RAID 5',
+    pools: [
+      { id: 'v1', name: 'Volume 1', used: 13.4, total: 16, warn: true },
+      { id: 'v2', name: 'Volume 2', used: 1.7,  total: 5,  warn: false },
+      { id: 'sc', name: 'SSD Cache', used: 560, total: 1000, unit: 'GB', warn: false },
+    ],
+  },
+  activity: [
+    { id: 'a1', title: 'Hyper Backup 完成', meta: '1.2 TB', time: '2 分钟前', tone: 'ok' },
+    { id: 'a2', title: 'Docker 镜像清理', meta: '释放 4.2 GB', time: '40 分钟前', tone: 'info' },
+    { id: 'a3', title: 'Nextcloud 更新至 28.0.4', meta: '', time: '2 小时前', tone: 'info' },
+    { id: 'a4', title: 'Jellyfin 转码任务结束', meta: '2 个任务', time: '5 小时前', tone: 'ok' },
+    { id: 'a5', title: '新设备登录 MacBook Pro', meta: '', time: '5 小时前', tone: 'warn' },
+    { id: 'a6', title: '快照策略已执行', meta: '', time: '昨天 03:00', tone: 'muted' },
+    { id: 'a7', title: '系统更新已安装', meta: '', time: '2 天前', tone: 'muted' },
+  ],
+  docker: [
+    { id: 'c1', name: 'Portainer',    port: 9000, cpu: 0.4, mem: 86,   state: 'running' },
+    { id: 'c2', name: 'Nextcloud',    port: 443,  cpu: 3.1, mem: 512,  state: 'running' },
+    { id: 'c3', name: 'HomeAssistant',port: 8123, cpu: 1.8, mem: 340,  state: 'running' },
+    { id: 'c4', name: 'Jellyfin',     port: 8096, cpu: 6.2, mem: 1126, state: 'running' },
+    { id: 'c5', name: 'Photoprism',   port: 2342, cpu: null, mem: null, state: 'restarting' },
+    { id: 'c6', name: 'Immich',       port: 2283, cpu: 2.4, mem: 780,  state: 'running' },
+    { id: 'c7', name: 'AdGuard Home', port: 53,   cpu: 0.6, mem: 64,   state: 'running' },
+  ],
+  transfers: {
+    clients: [
+      { id: 'qbit', name: 'qBittorrent', tone: 'info', items: [
+        { id: 't1', name: 'Dune.Part.Two.2024.2160p.WEB-DL', progress: 68, speed: 12.4, size: '18.2 GB' },
+        { id: 't2', name: 'Severance.S02.1080p.BluRay',      progress: 31, speed: 6.0,  size: '9.4 GB' },
+      ] },
+      { id: 'aria2', name: 'Aria2', tone: 'ok', items: [
+        { id: 't3', name: 'ubuntu-24.04.1-live-server.iso', progress: 92, speed: 8.2, size: '2.6 GB' },
+      ] },
+    ],
+  },
+  monitor: { cpu: [], net: [] },
+
+  // ---- 内容型数据：一次给全，mock 定时器只抖动 system / transfers 的实时数字 ----
+  weather: {
+    city: 'Shenzhen, CN', temp: 27, cond: '多云', high: 30, low: 23,
+    humidity: 72, aqi: 32, updated: '5 分钟前',
+    // 窄卡只露前三天；卡片拉到整行时铺成一整周的横向条
+    forecast: [
+      { day: '周六', cond: '雷阵雨', hi: 31, lo: 24 },
+      { day: '周日', cond: '晴',     hi: 29, lo: 22 },
+      { day: '周一', cond: '阴',     hi: 28, lo: 22 },
+      { day: '周二', cond: '多云',   hi: 27, lo: 21 },
+      { day: '周三', cond: '小雨',   hi: 26, lo: 21 },
+      { day: '周四', cond: '晴',     hi: 28, lo: 22 },
+      { day: '周五', cond: '多云',   hi: 29, lo: 23 },
+    ],
+  },
+  ziwei: {
+    month: '丁未月', day: '庚子日', sign: '紫微天相',
+    note: '天相守命，宜稳中求进', lucky: '酉时',
+    good: ['部署服务', '整理数据'], bad: ['冲动升级', '批量删除'],
+    // 宽卡才展开的解读：窄格子里只留上面那一行摘要
+    detail: {
+      summary: '紫微与天相同宫，主调和与守成。今天适合把手上没闭环的事收尾，不适合另起炉灶；有人牵线的场合值得去。',
+      dims: [
+        { k: '事业', tone: 'good', v: '适合交付与复盘，已有方案往前推一步就行。' },
+        { k: '财运', tone: 'warn', v: '正财平稳，偏财别动，尤其别为「限时」两个字买单。' },
+        { k: '人际', tone: 'good', v: '天相主调和，谈判、协调、牵线搭桥都占便宜。' },
+        { k: '健康', tone: 'mute', v: '夜里容易亢奋，子时前躺下比多喝一杯有用。' },
+      ],
+    },
+  },
+  alerts: [
+    { id: 'w1', tone: 'warn', title: 'Volume 1 已用 84%，过 90% 会停写入', act: '清理', key: '存储' },
+    { id: 'w2', tone: 'warn', title: 'Photoprism 一小时重启 3 次', act: '看日志', key: '容器' },
+    { id: 'w3', tone: 'info', title: '快照占 1.8 TB，超出 30 天保留策略', act: '归档', key: '备份' },
+    { id: 'w4', tone: 'info', title: '证书 12 天后到期', act: '续期', key: '入口' },
+  ],
+  media: {
+    featured: [
+      { id: 'f1', title: '沙丘 2', tag: '4K HDR · 杜比全景声', rating: 8.6, meta: '2024 · 166 分钟 · 科幻',
+        desc: '厄拉科斯的风沙之下，权力与预言同时收紧。', img: 'https://picsum.photos/seed/dune2/1400/800' },
+      { id: 'f2', title: '三体', tag: '4K · 国产剧集', rating: 8.9, meta: 'S01 · 30 集 · 已收藏',
+        desc: '红岸基地的余波，穿过四十年抵达今天。', img: 'https://picsum.photos/seed/threebody/1400/800' },
+      { id: 'f3', title: '奥本海默', tag: '4K · IMAX 画幅', rating: 8.8, meta: '2023 · 180 分钟 · 传记',
+        desc: '他改变了世界，世界随后改变了他。', img: 'https://picsum.photos/seed/oppen/1400/800' },
+    ],
+    continue: { title: '人生切割术', sub: 'S02E04 · 已看 32 分钟 / 51', progress: 62, img: 'https://picsum.photos/seed/severance/900/600' },
+    recent: [
+      'https://picsum.photos/seed/p1/300/450', 'https://picsum.photos/seed/p2/300/450',
+      'https://picsum.photos/seed/p3/300/450', 'https://picsum.photos/seed/p4/300/450',
+      'https://picsum.photos/seed/p5/300/450', 'https://picsum.photos/seed/p6/300/450',
+    ],
+  },
+  games: {
+    hero: { title: 'Neon Knights', played: '42h', platform: 'PC / Steam', img: 'https://picsum.photos/seed/neonk/1400/800' },
+    pick: { title: 'Hades II', desc: '以冥界巫术对抗时间泰坦，每次死亡都在推进同一个故事。', img: 'https://picsum.photos/seed/hades2/600/400' },
+    library: [
+      { id: 'g1', title: 'Elden Ring', img: 'https://picsum.photos/seed/g1/300/400' },
+      { id: 'g2', title: 'Hades II', img: 'https://picsum.photos/seed/g2/300/400' },
+      { id: 'g3', title: 'Baldur’s Gate 3', img: 'https://picsum.photos/seed/g3/300/400' },
+      { id: 'g4', title: 'Hollow Knight', img: 'https://picsum.photos/seed/g4/300/400' },
+      { id: 'g5', title: 'Stray', img: 'https://picsum.photos/seed/g5/300/400' },
+      { id: 'g6', title: 'Disco Elysium', img: 'https://picsum.photos/seed/g6/300/400' },
+      { id: 'g7', title: 'Outer Wilds', img: 'https://picsum.photos/seed/g7/300/400' },
+      { id: 'g8', title: 'Celeste', img: 'https://picsum.photos/seed/g8/300/400' },
+    ],
+  },
+  music: {
+    now: {
+      title: '夜航西飞', artist: '房东的猫', album: '云端',
+      cover: 'https://picsum.photos/seed/album1/500/500',
+      qual: 'FLAC 24bit / 96kHz', source: 'NAS · Music/华语',
+      elapsed: '2:14', duration: '4:38', progress: 48, liked: true, playing: true,
+    },
+    queue: [
+      { id: 'q1', title: '夜航西飞', artist: '房东的猫', dur: '4:38' },
+      { id: 'q2', title: '雨夜曼彻斯特', artist: 'The Shanghai Restoration', dur: '3:52' },
+      { id: 'q3', title: 'Kite', artist: 'Uyama Hiroto', dur: '5:06' },
+      { id: 'q4', title: '晚安 Miss', artist: '陈粒', dur: '4:12' },
+      { id: 'q5', title: 'A Walk', artist: 'Tycho', dur: '5:44' },
+      { id: 'q6', title: '长夜', artist: '落日飞车', dur: '6:02' },
+    ],
+    lyrics: [
+      '穿过云层的航线 没有尽头',
+      '我把窗外的黑 当作海',
+      '如果城市失眠 就让灯替它说话',
+      '而我正好 在往北飞',
+      '——',
+      '夜航西飞 不问归期',
+      '风把所有告别 都吹成顺风',
+    ],
+    output: { device: '客厅 · Sonos Era 300', path: 'AirPlay 2 · 16bit / 44.1kHz', volume: 62 },
+    albums: [
+      { id: 'al1', title: '云端', artist: '房东的猫', img: 'https://picsum.photos/seed/album1/300/300' },
+      { id: 'al2', title: 'Gruppen', artist: 'Stockhausen', img: 'https://picsum.photos/seed/album2/300/300' },
+      { id: 'al3', title: 'Aurora', artist: 'Tycho', img: 'https://picsum.photos/seed/album3/300/300' },
+      { id: 'al4', title: '落日落', artist: '落日飞车', img: 'https://picsum.photos/seed/album4/300/300' },
+      { id: 'al5', title: 'Solitude', artist: 'Bill Evans', img: 'https://picsum.photos/seed/album5/300/300' },
+      { id: 'al6', title: '潮汐', artist: '裘德', img: 'https://picsum.photos/seed/album6/300/300' },
+    ],
+  },
+};
+
+// 造一条有起伏的历史曲线，避免首屏是空白折线
+// 规格容量：4 行 × 6 列的海报墙需要 24 张；数据给够，展示条数由 CSS 按 data-rows 裁。
+// 补齐放在数据层，卡片组件不需要知道自己被拉到多大 —— 改规格只改 CSS 的 nth-child。
+(function fillSpecCapacity() {
+  const pad = (arr, n, make) => { for (let i = arr.length; i < n; i++) arr.push(make(i)); };
+  const gt = ['Elden Ring','Hades II','Baldur’s Gate 3','Hollow Knight','Stray','Disco Elysium','Outer Wilds','Celeste'];
+  const at = ['云端','Gruppen','Aurora','落日落','Solitude','潮汐','Blue Train','Kind of Blue','Abbey Road','Discovery'];
+  const qt = [['夜航西飞','房东的猫'],['雨夜曼彻斯特','The Shanghai Restoration'],['Kite','Uyama Hiroto'],
+    ['晚安 Miss','陈粒'],['A Walk','Tycho'],['长夜','落日飞车']];
+  pad(MOCK.media.recent, 24, (i) => `https://picsum.photos/seed/p${i + 1}/300/450`);
+  pad(MOCK.games.library, 24, (i) => ({ id: 'g' + (i + 1), title: gt[i % gt.length],
+    img: `https://picsum.photos/seed/g${i + 1}/300/400` }));
+  pad(MOCK.music.albums, 24, (i) => ({ id: 'al' + (i + 1), title: at[i % at.length], artist: 'NAS · Music',
+    img: `https://picsum.photos/seed/album${i + 1}/300/300` }));
+  pad(MOCK.music.queue, 20, (i) => ({ id: 'q' + (i + 1),
+    title: qt[i % qt.length][0], artist: qt[i % qt.length][1],
+    dur: `${4 + (i % 3)}:${String((i * 7) % 60).padStart(2, '0')}` }));
+})();
+
+(function seedHistory() {
+  for (let i = 0; i < 60; i++) {
+    MOCK.monitor.cpu.push(Math.round(30 + Math.sin(i / 4.2) * 9 + Math.sin(i / 1.7) * 3 + Math.random() * 4));
+    MOCK.monitor.net.push(Number((16 + Math.sin(i / 3.4) * 6 + Math.random() * 4).toFixed(1)));
+  }
+})();
+
+function createLiveStore(cfg) {
+  const state = new Map();
+  const snap = new Map();
+  const subs = new Map();
+  const pending = new Map();
+  let flushTimer = null, ws = null, pollTimer = null, mockTimer = null, retry = 0;
+  let visible = true;
+  const listeners = new Set();
+  let currentMode = cfg.mode;
+
+  const notifyMode = () => listeners.forEach((fn) => fn());
+
+  function emit(key) {
+    const set = subs.get(key);
+    if (set) set.forEach((fn) => fn());
+  }
+
+  function flush() {
+    flushTimer = null;
+    if (!pending.size || !visible) return;
+    const keys = [...pending.keys()];
+    keys.forEach((k) => {
+      state.set(k, pending.get(k));
+      snap.delete(k);           // 让 getSnapshot 产出新引用，触发订阅者渲染
+    });
+    pending.clear();
+    keys.forEach(emit);
+  }
+
+  // coalesce 内的多次推送合并成一次提交
+  function push(key, data, merge = false) {
+    const prev = state.get(key);
+    const next = merge && prev && typeof prev === 'object' && !Array.isArray(prev)
+      ? { ...prev, ...data }
+      : data;
+    pending.set(key, next);
+    if (!flushTimer) flushTimer = setTimeout(flush, cfg.coalesce || 180);
+  }
+
+  function get(key) {
+    if (!snap.has(key)) snap.set(key, state.get(key));
+    return snap.get(key);
+  }
+
+  function subscribe(key, fn) {
+    if (!subs.has(key)) subs.set(key, new Set());
+    subs.get(key).add(fn);
+    return () => { subs.get(key).delete(fn); };
+  }
+
+  /* ---- mock ---- */
+  function startMock() {
+    Object.entries(MOCK).forEach(([k, v]) => {
+      state.set(k, Array.isArray(v) ? [...v] : { ...v });
+    });
+    notifyMode();
+    mockTimer = setInterval(() => {
+      const s = state.get('system');
+      const cpu = Math.max(12, Math.min(86, Math.round(s.cpu + (Math.random() * 8 - 4))));
+      const down = Math.max(0.4, Number((s.net.down + (Math.random() * 5 - 2.5)).toFixed(1)));
+      const up = Math.max(0.2, Number((s.net.up + (Math.random() * 1.6 - 0.8)).toFixed(1)));
+
+      const cpuHist = state.get('monitor').cpu.slice(-59).concat(cpu);
+      const netHist = state.get('monitor').net.slice(-59).concat(down);
+
+      const clients = state.get('transfers').clients.map((c) => ({
+        ...c,
+        items: c.items.map((t) => {
+          const progress = t.progress >= 99 ? 99 : Math.min(99, Number((t.progress + Math.random() * 0.8).toFixed(1)));
+          return { ...t, progress, speed: Math.max(0.3, Number((t.speed + (Math.random() * 3 - 1.5)).toFixed(1))) };
+        }),
+      }));
+
+      push('system', { cpu, net: { down, up }, temp: Math.max(42, Math.min(62, s.temp + (Math.random() < 0.3 ? 1 : 0))) }, true);
+      push('monitor', { cpu: cpuHist, net: netHist });
+      push('transfers', { clients });
+    }, cfg.mockInterval || 1200);
+  }
+
+  /* ---- ws ---- */
+  function startWs() {
+    if (!cfg.ws) { startPoll(); return; }
+    try { ws = new WebSocket(cfg.ws); } catch (e) { startPoll(); return; }
+    notifyMode();
+    ws.onmessage = (ev) => {
+      try {
+        const msg = JSON.parse(ev.data);
+        const keys = Array.isArray(msg.keys) ? msg.keys : [msg.key];
+        keys.forEach((k) => push(k, msg.patch ? msg.data : msg.data, !!msg.patch));
+      } catch (e) { /* 忽略脏包，不断流 */ }
+    };
+    ws.onopen = () => { retry = 0; };
+    ws.onclose = () => { ws = null; startPoll(); notifyMode(); };
+    ws.onerror = () => { try { ws.close(); } catch (e) {} };
+  }
+
+  /* ---- poll（homepage 式兜底）---- */
+  function startPoll() {
+    if (pollTimer) return;
+    if (!cfg.poll) return;
+    currentMode = 'poll';
+    const tick = async () => {
+      if (!visible) return;
+      try {
+        const res = await fetch(cfg.poll, { headers: { Accept: 'application/json' } });
+        const json = await res.json();
+        Object.entries(json).forEach(([k, v]) => push(k, v));
+      } catch (e) {
+        // 连续失败则退避，避免请求风暴
+        retry = Math.min(retry + 1, 5);
+      }
+    };
+    tick();
+    pollTimer = setInterval(tick, Math.min(cfg.pollInterval * Math.pow(1.4, retry), 30000));
+  }
+
+  function onVisibility() {
+    visible = document.visibilityState === 'visible';
+    if (!visible) return;
+    // 回到前台立刻补一次，避免看到过期数字
+    if (currentMode === 'poll') { clearInterval(pollTimer); pollTimer = null; startPoll(); }
+  }
+
+  function start() {
+    document.addEventListener('visibilitychange', onVisibility);
+    if (cfg.mode === 'ws') startWs();
+    else if (cfg.mode === 'poll') startPoll();
+    else startMock();
+  }
+
+  return { start, push, get, subscribe, onMode: (fn) => { listeners.add(fn); return () => listeners.delete(fn); },
+           get mode() { return currentMode; } };
+}
+
+const store = createLiveStore(CONFIG.live);
+store.start();
+
+function useLive(key) {
+  return useSyncExternalStore(
+    useCallback((fn) => store.subscribe(key, fn), [key]),
+    useCallback(() => store.get(key), [key]),
+    useCallback(() => null, [key])
+  );
+}
+
+function useBreakpoint() {
+  const [w, setW] = useState(typeof window === 'undefined' ? 1440 : window.innerWidth);
+  useEffect(() => {
+    let raf = 0;
+    const on = () => { cancelAnimationFrame(raf); raf = requestAnimationFrame(() => setW(window.innerWidth)); };
+    window.addEventListener('resize', on, { passive: true });
+    return () => { window.removeEventListener('resize', on); cancelAnimationFrame(raf); };
+  }, []);
+  return w >= 1280 ? 'xl' : w >= 768 ? 'md' : 'sm';
+}
+
+const useMode = () => {
+  const [mode, setMode] = useState(store.mode);
+  useEffect(() => store.onMode(() => setMode(store.mode)), []);
+  return mode;
+};
+
+/* ==========================================================================
+   4.5 · LAYOUT  —  一份可被界面编辑的配置
+   --------------------------------------------------------------------------
+   渲染永远只认这份 config；CONFIG 只提供出厂默认值。
+   首次打开从默认派生，之后所有改动都由 UI 写回这份配置并持久化。
+   导出 JSON = 完整配置，可直接替换 CONFIG，或 POST 给 BFF 存服务端。
+   ========================================================================== */
+const LS_KEY = 'nas-panel:layout:v1';
+// 出厂配置版本：CONFIG 里新增内置卡片时 +1，老浏览器里存的布局会自动补上新增项
+const CONFIG_REV = 5;
+
+/* ---- 尺寸 = 行 × 列，两个维度都是 1~4 --------------------------------
+   列（span）：一行 4 轨，占 1/2/3/4 轨
+   行（rows）：占 1/2/3/4 行，高度 = 行数 × 300 + 行间距 ×（行数−1）
+   常用规格 —— 1×1 数字块 / 1×2 半行 / 1×4 通栏一条
+              2×1 窄高（播放队列）/ 2×2 方形（专辑）/ 2×4 通栏双行（海报带）
+              4×1 超窄高（歌单）/ 4×4 整屏主视觉（海报墙）
+   老配置里写的 span:'half' 仍然认，等价于 2；侧列是一条窄栏，永远 1 轨。      */
+const clampSpan = (n) => Math.max(1, Math.min(4, Math.round(n)));
+const spanOf = (g) => {
+  if (!g) return 4;
+  if (g.span === 'half') return 2;
+  if (g.span === 'full' || g.span === 'wide') return 4;
+  if (typeof g.span === 'number' && isFinite(g.span)) return clampSpan(g.span);
+  return g.zone === 'side' ? 1 : 4;      // 没写就按区域给个默认
+};
+const rowsOf = (g) => {
+  if (!g) return 1;
+  if (typeof g.rows === 'number' && isFinite(g.rows)) return clampSpan(g.rows);
+  return 1;                              // 没写就是一行高，跟老布局完全一致
+};
+// 4 轨网格：手机上 1 列，平板 2 列，桌面 4 列；跨度在各档位自动收窄，不会溢出
+const SPAN_CLS = {
+  1: 'sm:col-span-1 lg:col-span-1',
+  2: 'sm:col-span-2 lg:col-span-2',
+  3: 'sm:col-span-2 lg:col-span-3',
+  4: 'sm:col-span-2 lg:col-span-4',
+};
+// 行跨度只在桌面多栏网格里生效；手机单列按内容长，写了也没用
+const ROWS_CLS = { 1: '', 2: 'nas-r2', 3: 'nas-r3', 4: 'nas-r4' };
+
+/* ---- 内容容量：一张卡最大能撑几轨，由「它有多少东西可展示」决定 ----------
+   WIDGET_META[type].spanMax 声明这个上限（只有一条输出设备就是 1 轨，
+   两张曲线加一栏占用的资源监控 3 轨就到头）。用户在界面里设得再宽，
+   落地时也按 spanMax 裁剪，多出来的轨位由后面排队的卡片自动补上
+   —— 4 轨网格的顺序流会自然把它们往前顶，不需要 dense 打乱阅读顺序。 */
+const spanMaxOf = (g) => {
+  if (!g) return 4;
+  if (g.zone === 'side') return 1;                 // 侧列是一条窄栏
+  // 渲染期才调用，此时 WIDGET_META 已定义（模块初始化早于它，不能在这里读常量）
+  const m = (typeof WIDGET_META !== 'undefined' && WIDGET_META[g.widget]) || null;
+  const cap = m && Number(m.spanMax);
+  return cap ? Math.max(1, Math.min(4, Math.round(cap))) : 4;
+};
+// 真正用于排版/命中的跨度：用户想要的 ∩ 内容撑得住的
+const spanCapped = (g) => Math.min(spanOf(g), spanMaxOf(g));
+
+/* ---- 行容量：一张卡最高能撑几行，同样由「有多少东西可展示」决定 ----------
+   WIDGET_META[type].rowsMax 声明上限（一条输出设备永远 1 行；海报墙能铺 4 行）。
+   和列一样，超出的行数落地时被裁掉，不会出现「拉高两行只放了一个数字」。 */
+const rowsMaxOf = (g) => {
+  if (!g) return 4;
+  const m = (typeof WIDGET_META !== 'undefined' && WIDGET_META[g.widget]) || null;
+  const cap = m && Number(m.rowsMax);
+  return cap ? Math.max(1, Math.min(4, Math.round(cap))) : 1;
+};
+const rowsCapped = (g) => Math.min(rowsOf(g), rowsMaxOf(g));
+
+/* ---- 自动补位（compaction）-----------------------------------------------
+   CSS Grid 顺序流的游标只前进：一张 3 轨卡后面跟 4 轨卡时，4 轨卡放不下
+   剩余的 1 轨就整行跳走，留下空洞；后面哪怕有 1 轨卡也不会回头填。
+   （grid-auto-flow:dense 虽能回填，但视觉序 ≠ DOM 序，拖拽落点与 Tab 导航会错位。）
+
+   这里用 react-grid-layout 的思路：在渲染前把同一 view+zone 的卡做 first-fit
+   装箱 —— 逐卡扫描第一个放得下的 (行,列)，再按位置重排数组。
+   输出即渲染顺序，DOM 序始终 = 视觉序，拖拽落点、键盘导航全部自洽。
+   幂等：对已经紧凑的序列再 compact，结果不变。                              */
+const compactGroups = (all) => {
+  const buckets = new Map();
+  all.forEach((g) => {
+    const key = (g.view || 'home') + '|' + (g.zone || 'primary');
+    if (!buckets.has(key)) buckets.set(key, []);
+    buckets.get(key).push(g);
+  });
+  const out = [];
+  buckets.forEach((list, key) => {
+    const zone = key.split('|')[1];
+    // 侧列是单轨，没有横向空洞可填；单张卡也无需装箱
+    if (zone === 'side' || list.length < 2) { out.push(...list); return; }
+    const grid = [];                      // grid[row][col] = groupId
+    const pos = new Map();
+    const free = (r, c, span, rows) => {
+      if (c + span > 4) return false;
+      for (let rr = r; rr < r + rows; rr++)
+        for (let cc = c; cc < c + span; cc++)
+          if (grid[rr] && grid[rr][cc]) return false;
+      return true;
+    };
+    const mark = (r, c, span, rows, id) => {
+      for (let rr = r; rr < r + rows; rr++) {
+        if (!grid[rr]) grid[rr] = [null, null, null, null];
+        for (let cc = c; cc < c + span; cc++) grid[rr][cc] = id;
+      }
+    };
+    list.forEach((g) => {
+      const span = Math.max(1, Math.min(4, spanCapped(g)));
+      const rows = Math.max(1, Math.min(4, rowsCapped(g)));
+      let spot = null;
+      for (let r = 0; !spot && r < 64; r++)
+        for (let c = 0; c + span <= 4; c++)
+          if (free(r, c, span, rows)) { spot = { r, c }; break; }
+      if (!spot) spot = { r: 0, c: 0 };  // 兜底：理论上不会发生
+      mark(spot.r, spot.c, span, rows, g.id);
+      pos.set(g.id, spot);
+    });
+    list.sort((a, b) => {
+      const pa = pos.get(a.id), pb = pos.get(b.id);
+      return pa.r - pb.r || pa.c - pb.c;
+    });
+    out.push(...list);
+  });
+  return out;
+};
+
+const DEFAULT_LAYOUT = {
+  rev: CONFIG_REV,
+  groups: CONFIG.groups.map((g, i) => ({ ...g, span: spanOf(g), rows: rowsOf(g), order: g.order ?? i * 100 })),
+  services: CONFIG.services.map((s) => ({ ...s })),
+};
+
+const newId = (prefix) => `${prefix}-${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
+
+const loadLayout = () => {
+  try {
+    const raw = localStorage.getItem(LS_KEY);
+    if (!raw) return DEFAULT_LAYOUT;
+    const j = JSON.parse(raw);
+    if (!j || !Array.isArray(j.groups) || !Array.isArray(j.services)) return DEFAULT_LAYOUT;
+    // 出厂配置升版：只补入「新出现的 id」，用户自己加的与改过的顺序都不动
+    if ((j.rev || 0) < CONFIG_REV) {
+      const has = new Set(j.groups.map((g) => g.id));
+      const added = DEFAULT_LAYOUT.groups.filter((g) => !has.has(g.id));
+      const factory = new Map(DEFAULT_LAYOUT.groups.map((g) => [g.id, g]));
+      // 规格升级：出厂卡强制回到新规格，用户自己改的顺序/名字/自定义卡都保留
+      const merged = [...j.groups, ...added].map((g) => {
+        const f = factory.get(g.id);
+        return f ? { ...g, span: f.span, rows: f.rows } : g;
+      });
+      const next = { ...j, groups: merged, rev: CONFIG_REV };
+      // 立刻写回，避免每次启动都重算，也让「导出配置」拿到同一份
+      try { localStorage.setItem(LS_KEY, JSON.stringify(next)); } catch (e) {}
+      return { ...next, groups: next.groups.map((g) => ({ ...g, span: spanOf(g), rows: rowsOf(g) })) };
+    }
+    // 尺寸统一成数字：老版本的 span:'half' 落盘时顺手转成 2，没有 rows 的按 1 行
+    return { ...j, groups: j.groups.map((g) => ({ ...g, span: spanOf(g), rows: rowsOf(g) })) };
+  } catch (e) {
+    return DEFAULT_LAYOUT;
+  }
+};
+
+function useLayout() {
+  const [layout, setLayout] = useState(loadLayout);
+  const remote = CONFIG.live.layoutEndpoint || '';
+  const pushTimer = useRef(0);
+
+  // 配了 layoutEndpoint 就以服务端为准：本机只做离线缓存
+  useEffect(() => {
+    if (!remote) return;
+    let alive = true;
+    fetch(remote, { headers: { Accept: 'application/json' } })
+      .then((r) => r.json())
+      .then((j) => {
+        if (!alive || !j || !Array.isArray(j.groups) || !j.groups.length) return;
+        setLayout({ ...j, rev: CONFIG_REV });
+      })
+      .catch(() => {});
+    return () => { alive = false; };
+  }, [remote]);
+
+  const persist = useCallback((next) => {
+    const withRev = { ...next, rev: CONFIG_REV };
+    setLayout(withRev);
+    try { localStorage.setItem(LS_KEY, JSON.stringify(withRev)); } catch (e) { /* 隐私模式静默失败 */ }
+    if (!remote) return;
+    // 编辑是连续动作（改名、上调顺序），合并 600ms 再写盘
+    clearTimeout(pushTimer.current);
+    pushTimer.current = setTimeout(() => {
+      fetch(remote, { method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify(withRev) })
+        .catch(() => {});
+    }, 600);
+  }, [remote]);
+
+  const api = useMemo(() => {
+    const sorted = [...layout.groups].sort((a, b) => (a.order ?? 0) - (b.order ?? 0));
+    // 紧凑排列：小卡回填大卡留下的轨位空洞。DOM 序 = 视觉序，拖拽落点自洽。
+    const groups = compactGroups(sorted);
+    const services = layout.services;
+
+    const addGroup = ({ name, zone, widget, dataKey, view, span, rows }) => {
+      const sib = groups.filter((g) => g.view === view && g.zone === zone);
+      const order = sib.length ? Math.max(...sib.map((g) => g.order ?? 0)) + 100 : 0;
+      const group = { id: newId('g'), name, zone, view, kind: 'widget', widget, dataKey, order,
+        span: clampSpan(span || (zone === 'side' ? 1 : 4)), rows: clampSpan(rows || 1) };
+      persist({ ...layout, groups: [...layout.groups, group] });
+    };
+
+    const removeGroup = (id) => persist({ ...layout, groups: layout.groups.filter((g) => g.id !== id) });
+
+    const patchGroup = (id, patch) =>
+      persist({ ...layout, groups: layout.groups.map((g) => (g.id === id ? { ...g, ...patch } : g)) });
+
+    // 把卡片放到指定 zone 的第 index 位。拖拽、手柄搬运、编辑条的上下移都走这里，
+    // 保证 order 重新编号成 100/200/300…，不会因为反复交换出现重复或碎片。
+    const placeGroup = (id, zone, index) => {
+      const cur = groups.find((g) => g.id === id);
+      if (!cur) return false;
+      const v = cur.view || 'home';
+      const sib = groups.filter((g) => (g.view || 'home') === v && g.zone === zone && g.id !== id);
+      const at = Math.max(0, Math.min(index, sib.length));
+      const order = new Map();
+      [...sib.slice(0, at), cur, ...sib.slice(at)].forEach((g, i) => order.set(g.id, i * 100));
+      // 从窄栏挪进主区：1 轨太窄，自动回到半行，进来还能按「宽度」再调
+      const fromRail = zone !== 'side' && cur.zone === 'side' && spanOf(cur) < 2;
+      const same = cur.zone === zone && sib.every((g) => order.get(g.id) === g.order);
+      if (same && !fromRail) return false;
+      persist({
+        ...layout,
+        groups: layout.groups.map((g) => (order.has(g.id)
+          ? { ...g, zone: g.id === id ? zone : g.zone, order: order.get(g.id),
+              span: g.id === id && fromRail ? Math.min(2, spanMaxOf(cur)) : spanOf(g) }
+          : g)),
+      });
+      return true;
+    };
+
+    // 某张卡在页面里的位置，手柄搬运用它判断边界
+    const info = (id) => {
+      const cur = groups.find((g) => g.id === id);
+      if (!cur) return null;
+      const v = cur.view || 'home';
+      const sib = groups.filter((g) => (g.view || 'home') === v && g.zone === cur.zone);
+      return { zone: cur.zone, index: sib.findIndex((g) => g.id === id), total: sib.length, view: v };
+    };
+
+    const countIn = (zone, view) =>
+      groups.filter((g) => (g.view || 'home') === view && g.zone === zone).length;
+
+    // 同区上下换序：等价于「移到相邻位」
+    const moveGroup = (id, dir) => {
+      const p = info(id);
+      if (!p) return;
+      const j = p.index + dir;
+      if (j < 0 || j >= p.total) return;
+      placeGroup(id, p.zone, j);
+    };
+
+    const addService = ({ group, name, icon, url }) =>
+      persist({ ...layout, services: [...layout.services, { id: newId('s'), group, name, icon, url, status: 'up' }] });
+
+    const removeService = (id) => persist({ ...layout, services: layout.services.filter((s) => s.id !== id) });
+
+    const reset = () => {
+      try { localStorage.removeItem(LS_KEY); } catch (e) {}
+      setLayout(DEFAULT_LAYOUT);
+    };
+
+    const isDefault = JSON.stringify(layout) === JSON.stringify(DEFAULT_LAYOUT);
+    const exportJSON = () => JSON.stringify(layout, null, 2);
+
+    return {
+      groups, services, addGroup, removeGroup, patchGroup, moveGroup,
+      placeGroup, info, countIn,
+      addService, removeService, reset, exportJSON, isDefault,
+    };
+  }, [layout, persist]);
+
+  return api;
+}
+
+/* ==========================================================================
+   4.6 · INPUT  —  多模态输入层：鼠标 / 键盘 / 手柄 / 遥控器
+   --------------------------------------------------------------------------
+   四个来源收敛成同一组意图，方向移动走「空间导航」而不是 DOM 顺序：
+     鼠标/触屏  原生点击，不接管
+     键盘       方向键移动焦点，Enter 激活，Esc / Backspace 返回
+     手柄       左摇杆 + 十字键移动，A 激活，B 返回，LB/RB 切页，Y 搜索，Start 帮助
+     遥控器     方向键 + OK(Enter) + 返回键，兼容安卓 TV 只发 keyCode 的情况
+   焦点用真实 DOM focus，所以屏幕阅读器、浏览器原生行为都还在。
+   ========================================================================== */
+const NAV_SEL = 'a[href],button:not([disabled]),input:not([disabled]),select:not([disabled]),textarea:not([disabled]),[tabindex]:not([tabindex="-1"])';
+
+// 有弹窗时把导航限制在弹窗内（同时天然形成焦点陷阱）
+const navRoot = () => document.querySelector('[role="dialog"]') || document.getElementById('root');
+
+function navList() {
+  const root = navRoot();
+  if (!root) return [];
+  const out = [];
+  for (const el of root.querySelectorAll(NAV_SEL)) {
+    if (el.disabled || el.getAttribute('tabindex') === '-1') continue;
+    if (el.checkVisibility && !el.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true })) continue;
+    const r = el.getBoundingClientRect();
+    if (r.width < 6 || r.height < 6) continue;
+    out.push(el);
+  }
+  return out;
+}
+
+const _ovl = (a, b, axis) => (axis === 'y'
+  ? Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top)
+  : Math.min(a.right, b.right) - Math.max(a.left, b.left));
+
+// 主轴取边缘间距（大卡片不会挡住邻居），次轴取中心偏移，同列/同行给折扣
+function navNearest(from, dir) {
+  const a = from.getBoundingClientRect();
+  const ax = (a.left + a.right) / 2, ay = (a.top + a.bottom) / 2;
+  let best = null, bestScore = Infinity;
+  for (const el of navList()) {
+    if (el === from || el.contains(from) || from.contains(el)) continue;
+    const b = el.getBoundingClientRect();
+    const bx = (b.left + b.right) / 2, by = (b.top + b.bottom) / 2;
+    let primary, perp, axis;
+    if (dir === 'left')       { if (bx >= ax - 1) continue; primary = a.left - b.right;  perp = Math.abs(by - ay); axis = 'y'; }
+    else if (dir === 'right') { if (bx <= ax + 1) continue; primary = b.left - a.right;  perp = Math.abs(by - ay); axis = 'y'; }
+    else if (dir === 'up')    { if (by >= ay - 1) continue; primary = a.top - b.bottom;  perp = Math.abs(bx - ax); axis = 'x'; }
+    else                      { if (by <= ay + 1) continue; primary = b.top - a.bottom;  perp = Math.abs(bx - ax); axis = 'x'; }
+    const shared = _ovl(a, b, axis);
+    const score = Math.max(0, primary) + perp * 2.2 - (shared > 0 ? Math.min(shared, 200) * 0.2 : 0);
+    if (score < bestScore) { bestScore = score; best = el; }
+  }
+  return best;
+}
+
+function navFocus(el, smooth) {
+  if (!el) return false;
+  el.focus({ preventScroll: true });
+  const r = el.getBoundingClientRect();
+  const pad = 28;
+  // 只在跑出视口时滚动，连续移动不会一直抖
+  if (r.top < pad || r.bottom > innerHeight - pad || r.left < pad || r.right > innerWidth - pad) {
+    el.scrollIntoView({ block: 'center', inline: 'nearest', behavior: smooth ? 'smooth' : 'auto' });
+  }
+  return true;
+}
+
+const navMove = (dir) => {
+  const list = navList();
+  if (!list.length) return;
+  const cur = document.activeElement;
+  if (!cur || !list.includes(cur)) {
+    navFocus(dir === 'up' || dir === 'left' ? list[list.length - 1] : list[0]);
+    return;
+  }
+  navFocus(navNearest(cur, dir));
+};
+
+const navEnter = () => {
+  const el = document.activeElement;
+  if (!el || el === document.body) { navMove('down'); return; }
+  el.click();
+};
+
+const INPUT_MODE_LABEL = { mouse: '鼠标', key: '键盘', pad: '手柄', remote: '遥控器' };
+const INPUT_MODE_ICON = { mouse: 'mouse', key: 'keyboard', pad: 'gamepad', remote: 'tv' };
+
+function setInputMode(m) {
+  if (document.body.dataset.inputMode === m) return;
+  document.body.dataset.inputMode = m;
+  window.dispatchEvent(new CustomEvent('nas:inputmode', { detail: m }));
+}
+
+function useInputMode() {
+  const [m, setM] = useState(() => document.body.dataset.inputMode || 'mouse');
+  useEffect(() => {
+    const fn = (e) => setM(e.detail);
+    window.addEventListener('nas:inputmode', fn);
+    return () => window.removeEventListener('nas:inputmode', fn);
+  }, []);
+  return m;
+}
+
+function useInput(handlers) {
+  const cb = useRef({});
+  cb.current = handlers || {};
+
+  useEffect(() => {
+    const KEY = {
+      ArrowUp: 'up', ArrowDown: 'down', ArrowLeft: 'left', ArrowRight: 'right',
+      Enter: 'enter', ' ': 'enter',
+      Escape: 'back', Backspace: 'back', GoBack: 'back', BrowserBack: 'back',
+      '?': 'help', '/': 'search',
+      PageUp: 'prev', PageDown: 'next',
+    };
+    // 安卓 TV / 机顶盒遥控器常常不发标准 key，只有 keyCode
+    const CODE = { 4: 'back', 19: 'up', 20: 'down', 21: 'left', 22: 'right', 23: 'enter', 66: 'enter', 415: 'enter', 2008: 'help' };
+
+    const inText = (el) => !!el && (
+      (el.tagName === 'INPUT' && !/^(button|submit|checkbox|radio|range)$/i.test(el.type || '')) ||
+      el.tagName === 'TEXTAREA' || el.isContentEditable
+    );
+
+    const onKey = (e) => {
+      if (e.metaKey || e.ctrlKey || e.altKey) return;   // 系统快捷键不拦
+      if (e.defaultPrevented) return;                   // 命令面板等已自行处理
+      const byCode = CODE[e.keyCode];
+      const intent = KEY[e.key] || byCode;
+      if (!intent) return;
+
+      // 文本域内除了「返回」一律放行原生编辑行为
+      if (inText(e.target)) {
+        if (intent !== 'back') return;
+      }
+      if (intent === 'enter' && e.repeat) return;       // 长按不连点
+
+      if (byCode) setInputMode('remote'); else setInputMode('key');
+
+      switch (intent) {
+        case 'up': case 'down': case 'left': case 'right':
+          e.preventDefault();
+          // 搬运模式下由上层接管方向键，否则走空间导航
+          if (!cb.current.onMove || !cb.current.onMove(intent)) navMove(intent);
+          break;
+        case 'enter':
+          e.preventDefault();
+          if (!cb.current.onEnter || !cb.current.onEnter()) navEnter();
+          break;
+        case 'back':
+          cb.current.onBack?.(); break;
+        case 'search':
+          e.preventDefault(); cb.current.onSearch?.(); break;
+        case 'help':
+          e.preventDefault(); cb.current.onHelp?.(); break;
+        case 'prev': cb.current.onPage?.(-1); break;
+        case 'next': cb.current.onPage?.(1); break;
+      }
+    };
+
+    /* ---- 手柄：rAF 轮询，十字键优先，其次左摇杆（死区 0.55） ---- */
+    const DIR_BTN = { 12: 'up', 13: 'down', 14: 'left', 15: 'right' };
+    const ACT_BTN = { 0: 'enter', 1: 'back', 3: 'search', 8: 'help', 9: 'help', 4: 'prev', 6: 'prev', 5: 'next', 7: 'next' };
+    let raf = 0, dir = null, holdAt = 0, repAt = 0;
+    const prev = {};
+
+    const tick = () => {
+      raf = requestAnimationFrame(tick);
+      const pads = navigator.getGamepads ? navigator.getGamepads() : null;
+      if (!pads) return;
+      let gp = null;
+      for (const p of pads) if (p && p.connected) { gp = p; break; }
+      if (!gp) { dir = null; for (const k in prev) prev[k] = false; return; }
+
+      let d = null;
+      for (const i in DIR_BTN) if (gp.buttons[i] && gp.buttons[i].pressed) { d = DIR_BTN[i]; break; }
+      if (!d) {
+        const ax = gp.axes[0] || 0, ay = gp.axes[1] || 0;
+        if (Math.hypot(ax, ay) > 0.55) d = Math.abs(ax) > Math.abs(ay) ? (ax > 0 ? 'right' : 'left') : (ay > 0 ? 'down' : 'up');
+      }
+
+      const now = performance.now();
+      if (d) {
+        setInputMode('pad');
+        const step = () => { if (!cb.current.onMove || !cb.current.onMove(d)) navMove(d); };
+        if (d !== dir) { step(); dir = d; holdAt = now; repAt = now; }
+        else if (now - holdAt > 380 && now - repAt > 110) { step(); repAt = now; }
+      } else dir = null;
+
+      for (const i in ACT_BTN) {
+        const down = !!(gp.buttons[i] && gp.buttons[i].pressed);
+        const was = !!prev[i];
+        prev[i] = down;
+        if (!down || was) continue;
+        setInputMode('pad');
+        const act = ACT_BTN[i];
+        if (act === 'enter') { if (!cb.current.onEnter || !cb.current.onEnter()) navEnter(); }
+        else if (act === 'back') cb.current.onBack?.();
+        else if (act === 'search') cb.current.onSearch?.();
+        else if (act === 'help') cb.current.onHelp?.();
+        else if (act === 'prev') cb.current.onPage?.(-1);
+        else cb.current.onPage?.(1);
+      }
+    };
+
+    const onPointer = () => setInputMode('mouse');
+    const onPadConnect = (e) => { if (e.gamepad && e.gamepad.connected) setInputMode('pad'); };
+
+    window.addEventListener('keydown', onKey);
+    window.addEventListener('pointerdown', onPointer, { passive: true });
+    window.addEventListener('pointermove', onPointer, { passive: true });
+    window.addEventListener('gamepadconnected', onPadConnect);
+    raf = requestAnimationFrame(tick);
+
+    return () => {
+      window.removeEventListener('keydown', onKey);
+      window.removeEventListener('pointerdown', onPointer);
+      window.removeEventListener('pointermove', onPointer);
+      window.removeEventListener('gamepadconnected', onPadConnect);
+      cancelAnimationFrame(raf);
+    };
+  }, []);
+}
+
+const PanelCtx = React.createContext(null);
+const usePanel = () => React.useContext(PanelCtx);
+
+/* ==========================================================================
+   4.7 · SORT  —  卡片搬运
+   --------------------------------------------------------------------------
+   两条路径，最终都调 layout.placeGroup(id, zone, index)：
+     鼠标 / 触屏   长按 190ms 抬起卡片 → 指针走到哪，落点线画到哪 → 松手补位
+     手柄 / 遥控器 焦点在卡片上按确认进入搬运 → 方向键一格一格挪 → 确认放下、返回取消
+   不用「按下即拖」：卡片里全是链接和按钮，按下就拖会到处误触。
+   抬起的卡片是 cloneNode 出来的浮层，拖拽期间不参与 React 渲染，不重排版。
+   ========================================================================== */
+// 横向邻居：只在左右并排的两列之间切，整行区（状态条）不参与左右
+const H_NEIGHBOR = {
+  full:    { left: null, right: 'primary' },
+  primary: { left: null, right: 'side' },
+  side:    { left: 'primary', right: null },
+};
+
+// 指针落在哪个分区（出界时取横向最近的）
+function zoneUnder(x, y) {
+  let best = null, bestD = Infinity;
+  for (const z of document.querySelectorAll('[data-dropzone]')) {
+    const r = z.getBoundingClientRect();
+    if (x >= r.left - 8 && x <= r.right + 8 && y >= r.top - 8 && y <= r.bottom + 8) return z;
+    const d = Math.hypot(x - (r.left + r.right) / 2, y - (r.top + r.bottom) / 2);
+    if (d < bestD) { bestD = d; best = z; }
+  }
+  return best;
+}
+
+// 空位判定：找最近的卡片，再看指针在它前半还是后半
+function dropIndexOf(zoneEl, x, y, skipId) {
+  const cards = [...zoneEl.querySelectorAll('[data-group-id]')]
+    .filter((el) => el.dataset.groupId !== skipId);
+  if (!cards.length) return 0;
+  let best = 0, bestD = Infinity, after = false;
+  cards.forEach((el, i) => {
+    const r = el.getBoundingClientRect();
+    const cx = (r.left + r.right) / 2, cy = (r.top + r.bottom) / 2;
+    const d = Math.hypot((x - cx) * 0.6, y - cy);   // 纵向权重更高，宽卡不会因横向偏移抢判定
+    if (d < bestD) { bestD = d; best = i; after = y > cy + r.height * 0.1; }
+  });
+  return best + (after ? 1 : 0);
+}
+
+function useDragSort(layout, opts) {
+  const [drag, setDrag] = useState(null);    // { id, height } —— 原位置改画虚线框
+  const [drop, setDrop] = useState(null);    // { zone, index } —— 落点
+  const [moved, setMoved] = useState(null);  // 刚落位的卡片，闪一下
+  const ghostRef = useRef(null);
+  const dropRef = useRef(null);
+  const layRef = useRef(layout);
+  const cbRef = useRef({});
+  layRef.current = layout;
+  cbRef.current = opts || {};
+  dropRef.current = drop;
+
+  useEffect(() => {
+    const s = { id: null, el: null, timer: 0, raf: 0, sx: 0, sy: 0, ox: 0, oy: 0, active: false, pending: false,
+      lx: 0, ly: 0, vy: 0, dir: '', loop: 0, scrollEl: null };
+
+    // 卡片本身不带滚动，往上找到真正在滚的那一层（面板里是 <main>，外部嵌入时可能是 window）
+    const scrollBox = (el) => {
+      let n = el && el.parentElement;
+      while (n && n !== document.documentElement && n !== document.body) {
+        const st = getComputedStyle(n);
+        if (/(auto|scroll|overlay)/.test(st.overflowY) && n.scrollHeight - n.clientHeight > 4) return n;
+        n = n.parentElement;
+      }
+      return null;
+    };
+    const scrollTopOf = () => (s.scrollEl ? s.scrollEl.scrollTop : (window.scrollY || 0));
+    const scrollBy = (dy) => {
+      if (s.scrollEl) s.scrollEl.scrollTop += dy; else window.scrollBy(0, dy);
+    };
+
+    const stopClick = () => {
+      let done = false;
+      const stop = (ev) => {
+        if (done) return;
+        done = true;
+        ev.preventDefault(); ev.stopPropagation();
+        window.removeEventListener('click', stop, true);
+      };
+      window.addEventListener('click', stop, true);
+      setTimeout(() => window.removeEventListener('click', stop, true), 180);
+    };
+
+    // 指针跑出滚动区（页头、页脚、屏幕外）时按容器边缘算落点：
+    // 否则 elementFromPoint 一会命中卡片一会命中页头，指示线忽隐忽现，看着就是抽搐
+    const clampIntoView = (x, y) => {
+      const r = s.scrollEl ? s.scrollEl.getBoundingClientRect()
+        : { top: 0, bottom: window.innerHeight, left: 0, right: window.innerWidth };
+      return [
+        Math.min(Math.max(x, r.left + 10), r.right - 10),
+        Math.min(Math.max(y, r.top + 10), r.bottom - 10),
+      ];
+    };
+
+    // 只算落点，不挪浮层：自动滚动时指针没动，浮层也不该动
+    const paintDrop = (x, y) => {
+      const [cx, cy] = clampIntoView(x, y);
+      const z = zoneUnder(cx, cy);
+      const t = z ? { zone: z.dataset.dropzone, index: dropIndexOf(z, cx, cy, s.id) } : null;
+      setDrop((prev) => (prev && t && prev.zone === t.zone && prev.index === t.index ? prev : t));
+    };
+
+    const paint = (x, y) => {
+      s.lx = x; s.ly = y;
+      const g = ghostRef.current;
+      if (g) g.style.transform = `translate3d(${Math.round(x - s.ox)}px, ${Math.round(y - s.oy)}px, 0) rotate(.35deg)`;
+      paintDrop(x, y);
+      autoScroll();
+    };
+
+    /* 拖到「滚动条」里才滚 —— 取代原来的边缘热区。
+       条是横跨整宽的一条隐形带子（DOM 里一直在，靠 body.nas-dragging 显隐），
+       指针进去就持续滚，离开立刻停；真滚不动了才把条压暗，不做任何预判。 */
+    const SPEED_MIN = 6, SPEED_MAX = 16;   // 像素/帧：进条处 6，贴到外沿 16
+    const bars = { up: null, down: null };
+    const readBars = () => {
+      bars.up = document.querySelector('[data-drag-scroll="up"]');
+      bars.down = document.querySelector('[data-drag-scroll="down"]');
+    };
+    // 命中判定：指针纵向落在条内、横向落在条内 —— 条横跨整宽，所以不挑左右
+    const barAt = (dir) => {
+      const el = bars[dir];
+      if (!el) return null;
+      const r = el.getBoundingClientRect();
+      if (r.height < 2) return null;
+      if (s.ly < r.top || s.ly > r.bottom) return null;
+      if (s.lx < r.left - 2 || s.lx > r.right + 2) return null;
+      return r;
+    };
+    const tick = () => {
+      s.loop = 0;
+      if (!s.active || !s.vy) return;
+      const before = scrollTopOf();
+      scrollBy(s.vy);
+      if (scrollTopOf() === before) {               // 已经到顶/到底：停，并把条压暗
+        s.vy = 0;
+        if (s.dir && bars[s.dir]) bars[s.dir].classList.add('is-off');
+        return;
+      }
+      paintDrop(s.lx, s.ly);
+      s.loop = requestAnimationFrame(tick);
+    };
+    const autoScroll = () => {
+      if (!s.active) return;
+      if (!bars.up || !bars.down) readBars();
+      if (!bars.up) return;
+      let v = 0, dir = '';
+      const upR = barAt('up'), downR = barAt('down');
+      const r = upR || downR;
+      if (r) {
+        dir = upR ? 'up' : 'down';
+        // 越靠近屏幕外沿越快：进条处 6px/帧，贴到外沿 16px/帧
+        const k = Math.min(1, Math.max(0, dir === 'up' ? 1 - (s.ly - r.top) / r.height : (s.ly - r.top) / r.height));
+        v = dir === 'up' ? -(SPEED_MIN + (SPEED_MAX - SPEED_MIN) * k) : (SPEED_MIN + (SPEED_MAX - SPEED_MIN) * k);
+        bars[dir].classList.remove('is-off');            // 重新进条，先复位
+        if (bars[dir === 'up' ? 'down' : 'up']) bars[dir === 'up' ? 'down' : 'up'].classList.remove('is-off');
+      } else if (bars.up) {
+        bars.up.classList.remove('is-off');
+        bars.down.classList.remove('is-off');
+      }
+      s.vy = Math.round(v);
+      s.dir = dir;
+      if (s.vy && !s.loop) s.loop = requestAnimationFrame(tick);
+    };
+
+    const finish = () => {
+      cancelAnimationFrame(s.raf); cancelAnimationFrame(s.loop);
+      s.loop = 0; s.vy = 0;
+      document.body.classList.remove('nas-dragging');
+      if (bars.up) bars.up.classList.remove('is-off');
+      if (bars.down) bars.down.classList.remove('is-off');
+      if (ghostRef.current) { ghostRef.current.remove(); ghostRef.current = null; }
+      const was = s.active;
+      s.active = false; s.pending = false; s.id = null; s.el = null;
+      setDrag(null); setDrop(null);
+      if (was) stopClick();      // 松手后紧跟的 click 不该再打开链接
+      return was;
+    };
+
+    const start = () => {
+      const el = s.el;
+      if (!el || !document.body.contains(el)) return finish();
+      const r = el.getBoundingClientRect();
+      s.active = true; s.pending = false;
+      s.ox = s.sx - r.left; s.oy = s.sy - r.top;
+      s.scrollEl = scrollBox(el);
+      s.vy = 0;
+      readBars();
+
+      const g = document.createElement('div');
+      g.className = 'nas-ghost';
+      g.style.width = `${r.width}px`;
+      g.style.height = `${r.height}px`;
+      const clone = el.cloneNode(true);
+      clone.removeAttribute('tabindex');
+      clone.removeAttribute('id');
+      g.appendChild(clone);
+      document.body.appendChild(g);
+      ghostRef.current = g;
+
+      document.body.classList.add('nas-dragging');
+      setDrag({ id: s.id, height: r.height });
+      paint(s.sx, s.sy);
+      if (navigator.vibrate) navigator.vibrate(8);
+    };
+
+    const onDown = (e) => {
+      if (e.button > 0) return;
+      if (e.target.closest('input,textarea,select,[contenteditable],[role=dialog]')) return;
+      if (cbRef.current.blocked && cbRef.current.blocked()) return;
+      const card = e.target.closest('[data-group-id]');
+      if (!card) return;
+      s.id = card.dataset.groupId; s.el = card;
+      s.sx = e.clientX; s.sy = e.clientY;
+      s.pending = true; s.active = false;
+      clearTimeout(s.timer);
+      s.timer = setTimeout(start, e.pointerType === 'touch' ? 340 : 240);
+    };
+
+    const onMove = (e) => {
+      if (s.pending && !s.active) {
+        if (Math.hypot(e.clientX - s.sx, e.clientY - s.sy) > 9) { clearTimeout(s.timer); s.pending = false; }
+        return;
+      }
+      if (!s.active) return;
+      e.preventDefault();
+      const x = e.clientX, y = e.clientY;
+      if (s.raf) return;
+      s.raf = requestAnimationFrame(() => { s.raf = 0; paint(x, y); });
+    };
+
+    const onUp = (e) => {
+      clearTimeout(s.timer); s.pending = false;
+      if (!s.active) { s.id = null; s.el = null; return; }
+      const t = dropRef.current, id = s.id;
+      finish();
+      if (t && id && layRef.current.placeGroup(id, t.zone, t.index)) {
+        setMoved(id);
+        setTimeout(() => setMoved(null), 720);
+      }
+      cbRef.current.onDrop?.(id, t);
+    };
+
+    const onCancel = () => { clearTimeout(s.timer); s.pending = false; if (s.active) finish(); else { s.id = null; s.el = null; } };
+    const onEsc = (e) => {
+      if (!s.active || e.key !== 'Escape') return;
+      e.preventDefault(); e.stopPropagation();
+      finish();
+    };
+    const onTouchMove = (e) => { if (s.active) e.preventDefault(); };
+    const onCtx = (e) => { if (s.active || s.pending) e.preventDefault(); };
+    // 拖拽中也能滚：关掉顶部自动滚之后，鼠标用户靠滚轮回页首，指针不用顶屏幕边
+    const onWheel = (e) => {
+      if (!s.active) return;
+      e.preventDefault();
+      scrollBy(e.deltaY);
+      paintDrop(s.lx, s.ly);
+    };
+
+    window.addEventListener('pointerdown', onDown, true);
+    window.addEventListener('pointermove', onMove, { passive: false, capture: true });
+    window.addEventListener('pointerup', onUp, true);
+    window.addEventListener('pointercancel', onCancel, true);
+    window.addEventListener('touchmove', onTouchMove, { passive: false });
+    window.addEventListener('contextmenu', onCtx);
+    window.addEventListener('wheel', onWheel, { passive: false });
+    window.addEventListener('keydown', onEsc);
+    window.addEventListener('blur', onCancel);
+    return () => {
+      clearTimeout(s.timer); cancelAnimationFrame(s.raf); cancelAnimationFrame(s.loop);
+      window.removeEventListener('pointerdown', onDown, true);
+      window.removeEventListener('pointermove', onMove, true);
+      window.removeEventListener('pointerup', onUp, true);
+      window.removeEventListener('pointercancel', onCancel, true);
+      window.removeEventListener('touchmove', onTouchMove);
+      window.removeEventListener('contextmenu', onCtx);
+      window.removeEventListener('wheel', onWheel);
+      window.removeEventListener('keydown', onEsc);
+      window.removeEventListener('blur', onCancel);
+      document.body.classList.remove('nas-dragging');
+      if (ghostRef.current) ghostRef.current.remove();
+    };
+  }, []);
+
+  return { drag, drop, moved };
+}
+
+// 拖拽状态单独走一条 context：落点一变就重渲染，不该把整页 widget 一起带进去
+const SortCtx = React.createContext(null);
+const useSort = () => React.useContext(SortCtx);
+
+/* 拖拽时的上下滚动条：绝对定位、零占位。
+   平时 opacity:0 + pointer-events:none，不进文档流、不挤卡片、不挡点击；
+   只在 body.nas-dragging 期间淡入，给「拖到这儿会滚」一个落点提示。 */
+const DragBar = ({ dir }) => (
+  <div className={`nas-dragbar nas-dragbar-${dir}`} data-drag-scroll={dir} aria-hidden="true">
+    <span className="nas-dragbar-pill">
+      <Icon name={dir === 'up' ? 'arrowUp' : 'arrowDown'} className="h-3.5 w-3.5" />
+      {dir === 'up' ? '往上' : '往下'}
+    </span>
+  </div>
+);
+
+/* ==========================================================================
+   5 · WIDGETS  —  注册表：type → 组件 + 元信息
+   ========================================================================== */
+const StatusBar = () => {
+  const sys = useLive('system') || {};
+  const ram = sys.ram || {}, st = sys.storage || {}, net = sys.net || {};
+  const t = useLive('transfers');
+  const activeTasks = t ? t.clients.reduce((n, c) => n + c.items.length, 0) : 0;
+
+  const cells = [
+    { icon: 'cpu',       label: 'CPU',  value: sys.cpu ?? '--', unit: '%', sub: `${sys.cores || '--'} 核 ${sys.temp ?? '--'}°C`, pct: sys.cpu || 0 },
+    { icon: 'cpu',       label: 'RAM',  value: ram.total ? Math.round((ram.used / ram.total) * 100) : '--', unit: '%', sub: `${ram.used ?? '--'} / ${ram.total ?? '--'} GB`, pct: ram.total ? (ram.used / ram.total) * 100 : 0 },
+    { icon: 'harddrive', label: '存储', value: st.total ? Math.round((st.used / st.total) * 100) : '--', unit: '%', sub: `${st.used ?? '--'} / ${st.total ?? '--'} TB`, pct: st.total ? (st.used / st.total) * 100 : 0, tone: 'warn' },
+    { icon: 'globe',     label: '网络', value: net.down ?? '--', unit: 'MB/s', sub: `↑ ${net.up ?? '--'} MB/s`,
+      pct: Math.min(100, ((net.down || 0) / (sys.netCap || CONFIG.live.netCap || 125)) * 100) },
+    { icon: 'activity',  label: '任务', value: activeTasks, unit: '', sub: '活动任务', pct: Math.min(100, activeTasks * 20) },
+  ];
+
+  // 外层已有卡片壳（Group 渲染的 Panel），这里只给内边距，不要再套一层
+  return (
+    <div className="p-4">
+      <div className="flex flex-col gap-4 lg:flex-row lg:items-center">
+        <div className="flex items-center gap-3 lg:w-56 lg:shrink-0">
+          <div className="grid h-10 w-10 shrink-0 place-items-center rounded-2xl bg-slate-800/70 text-accent">
+            <Icon name="server" className="h-5 w-5" />
+          </div>
+          <div className="min-w-0">
+            <div className="flex items-center gap-2">
+              <span className="truncate text-sm font-semibold text-slate-100">NAS Status</span>
+              <Chip tone={sys.online === false ? 'danger' : 'ok'}>{sys.online === false ? 'Offline' : 'Online'}</Chip>
+            </div>
+            <div className="mt-0.5 truncate font-mono text-[11px] text-slate-500">
+              {sys.host || CONFIG.meta.host} · uptime {sys.uptime || '--'}
+            </div>
+          </div>
+        </div>
+
+        <div className="grid flex-1 grid-cols-2 gap-x-4 gap-y-3 sm:grid-cols-3 lg:grid-cols-5">
+          {cells.map((c) => (
+            <div key={c.label} className="min-w-0">
+              <div className="flex items-center gap-1.5 text-[11px] text-slate-500">
+                <Icon name={c.icon} className="h-3.5 w-3.5" strokeWidth={2} />
+                <span>{c.label}</span>
+              </div>
+              <div className="mt-1 truncate font-mono text-[17px] leading-none text-slate-100">
+                {c.value}<span className="ml-0.5 text-[11px] text-slate-500">{c.unit}</span>
+              </div>
+              <div className="mt-1.5 truncate font-mono text-[10px] text-slate-500">{c.sub}</div>
+              <Bar value={c.pct} tone={c.tone || 'accent'} className="mt-1.5 h-[3px]" />
+            </div>
+          ))}
+        </div>
+      </div>
+    </div>
+  );
+};
+
+const RESOURCE_RANGES = ['1H', '24H', '7D'];
+
+const ResourcePanel = ({ group }) => {
+  const [range, setRange] = useState('1H');
+  const m = useLive(group?.dataKey || 'monitor') || { cpu: [], net: [] };
+  // 真实后端按 range 返回不同桶；mock 只有一条序列，这里用窗口长度模拟不同粒度
+  const win = (a) => (a || []).slice(range === '1H' ? -40 : range === '24H' ? -28 : -16);
+  const cpu = win(m.cpu), net = win(m.net);
+  const avg = (a) => (a.length ? Math.round(a.reduce((x, y) => x + y, 0) / a.length) : 0);
+  const peak = (a) => (a.length ? Math.round(Math.max(...a)) : 0);
+  // 卡宽到 3 轨以上时补一栏「内存 / 存储」，否则两条曲线会被拉成很长很平的线
+  const sys = useLive('system') || {};
+  const ram = sys.ram || {}, st = sys.storage || {};
+  const ramPct = ram.total ? Math.round((ram.used / ram.total) * 100) : 0;
+  const stPct = st.total ? Math.round((st.used / st.total) * 100) : 0;
+
+  return (
+    <div className="flex min-h-0 flex-1 flex-col px-5 pb-5">
+      <div className="mb-1 flex shrink-0 items-center justify-between gap-3">
+        <div className="flex items-center gap-1">
+          {RESOURCE_RANGES.map((r) => (
+            <button key={r} type="button" onClick={() => setRange(r)}
+              className={`focus-ring rounded-md px-2 py-1 text-[11px] transition-colors ${
+                range === r ? 'bg-accent/10 font-medium text-accent' : 'text-slate-500 hover:text-slate-300'}`}>
+              {r}
+            </button>
+          ))}
+        </div>
+      </div>
+
+      <div className="nas-split nas-split-3 grid min-h-0 flex-1 grid-cols-1 gap-5 sm:grid-cols-2 sm:gap-0 sm:divide-x sm:divide-slate-800/70">
+        {[
+          { key: 'cpu', label: 'CPU 使用率', color: 'var(--accent)', data: cpu, suffix: '%' },
+          { key: 'net', label: '网络吞吐', color: '#34d399', data: net, suffix: ' MB/s' },
+        ].map((s, i) => (
+          <div key={s.key} className={`flex min-h-0 flex-col ${i === 0 ? 'sm:pr-5' : 'sm:pl-5'}`}>
+            <div className="flex shrink-0 items-baseline justify-between gap-3">
+              <span className="text-[13px] text-slate-300">{s.label}</span>
+              <span className="font-mono text-[10px] text-slate-500">
+                均 {avg(s.data)}{s.suffix} · 峰 {peak(s.data)}{s.suffix}
+              </span>
+            </div>
+            {/* 曲线吃掉剩余高度：卡片锁高后不会被压成一条细线，也不会在底部留空 */}
+            <div className="-mx-1 mt-2 min-h-0 flex-1">
+              <Spark values={s.data} color={s.color} label={s.key} height="100%" />
+            </div>
+          </div>
+        ))}
+        <div className="nas-only-xl flex min-h-0 flex-col justify-center sm:pl-5">
+          <div className="flex items-baseline justify-between gap-3">
+            <span className="text-[13px] text-slate-300">内存 / 存储</span>
+            <span className="font-mono text-[10px] text-slate-500">{sys.cores || '--'} 核 · {sys.temp ?? '--'}°C</span>
+          </div>
+          <div className="mt-3 space-y-3">
+            {[
+              { k: 'RAM', p: ramPct, txt: `${ram.used ?? '--'} / ${ram.total ?? '--'} GB`, tone: 'accent' },
+              { k: '存储', p: stPct, txt: `${st.used ?? '--'} / ${st.total ?? '--'} TB`, tone: 'warn' },
+            ].map((x) => (
+              <div key={x.k}>
+                <div className="flex items-baseline justify-between font-mono text-[10px] text-slate-500">
+                  <span>{x.k}</span><span>{x.txt}</span>
+                </div>
+                <Bar value={x.p} tone={x.tone} className="mt-1.5 h-1" />
+              </div>
+            ))}
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+};
+
+const WeatherPanel = ({ group }) => {
+  const w = useLive(group?.dataKey || 'weather');
+  if (!w) return <div className="p-5"><Empty title="没有天气数据" desc="weather 通道还没返回值。" /></div>;
+  // 预报是可选的：后端不给就只剩「当前」两栏，卡片不会留一块空框
+  const fc = Array.isArray(w.forecast) ? w.forecast.slice(0, 7) : [];
+  // sm 档的容量只够一个「当前温度 + 湿度/AQI」；最高最低在预报里每天都写着，留到 md 再出
+  const metrics = [
+    ['湿度', `${w.humidity}%`, ''], ['AQI', w.aqi, ''],
+    ['最高', `${w.high}°`, 'nas-only-md'], ['最低', `${w.low}°`, 'nas-only-md'],
+  ];
+  return (
+    <div className={`nas-w flex-1 px-5 pb-5 ${fc.length ? 'has-fc' : ''}`}>
+      {/* 主区：城市、当前温度、更新时间 */}
+      <div className="nas-w-main">
+        <div className="flex items-center justify-between gap-3">
+          <div className="min-w-0">
+            <div className="truncate text-[11px] text-slate-500">{w.city}</div>
+            <div className="mt-2 flex items-baseline gap-2">
+              <span className="text-[34px] font-semibold leading-none tracking-tight text-slate-100">{w.temp}°</span>
+              <span className="text-[13px] text-slate-300">{w.cond}</span>
+            </div>
+            <div className="nas-only-md mt-2 truncate font-mono text-[10px] text-slate-600">更新于 {w.updated}</div>
+          </div>
+          <Icon name="cloud" className="h-10 w-10 shrink-0 text-accent/55" strokeWidth={1.4} />
+        </div>
+      </div>
+
+      {/* 指标区：自带一条竖分隔线，宽度够时并到右边，不够就落到下方 */}
+      <div className="nas-w-metrics">
+        <div className="nas-metrics grid grid-cols-2 gap-x-3 gap-y-3">
+          {metrics.map(([k, v, cls]) => (
+            <div key={k} className={`min-w-0 ${cls}`}>
+              <div className="text-[10px] text-slate-500">{k}</div>
+              <div className="mt-0.5 truncate font-mono text-[13px] text-slate-300">{v}</div>
+            </div>
+          ))}
+        </div>
+      </div>
+
+      {/* 预报：窄卡露前三天，卡片拉到整行时铺成一整周（列数与显隐都交给容器查询） */}
+      {fc.length > 0 && (
+        <div className="nas-w-fc nas-sec">
+          <div className="nas-w-week-cap">未来一周</div>
+          <div className="nas-w-week">
+            {fc.map((d) => (
+              <div key={d.day} className="nas-w-day">
+                <div className="text-[10px] text-slate-500">{d.day}</div>
+                <div className="mt-1 truncate text-[11px] text-slate-300">{d.cond}</div>
+                <div className="mt-1 truncate font-mono text-[11px] text-slate-200">
+                  {d.hi}°<span className="text-slate-600"> / {d.lo}°</span>
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+};
+
+const ZiweiPanel = ({ group }) => {
+  const z = useLive(group?.dataKey || 'ziwei');
+  if (!z) return <div className="p-5"><Empty title="没有黄历数据" desc="ziwei 通道还没返回值。" /></div>;
+  const good = z.good || [], bad = z.bad || [];
+  const detail = z.detail || null;
+  const dims = (detail && detail.dims) || [];
+  // 宽度决定信息层级：窄格子只给「星象 + 宜忌」摘要，宽格子才展开逐项解读。
+  // 两套结构同时挂载，由 data-size 档位切显隐 —— 数据只取一次，切换不重排。
+  return (
+    <div className="flex flex-1 flex-col p-5">
+      <div className="flex items-center justify-between gap-3 border-b border-amber-900/30 pb-2.5">
+        <span className="font-serif text-[15px] font-bold tracking-[0.18em] text-amber-500/90">紫微斗数</span>
+        <span className="truncate font-serif text-[10px] tracking-[0.24em] text-amber-700/60">{z.day}</span>
+      </div>
+
+      {/* 窄档 / 中档：星象 · 宜 · 忌，三栏靠竖线撑满 */}
+      <div className="nas-z-brief mt-4 flex-1">
+        <div className="z-cell text-center">
+          <div className="z-cap">今日星象</div>
+          <div className="z-sign mt-2 whitespace-nowrap font-serif text-[18px] font-bold tracking-[.12em] text-amber-100">{z.sign}</div>
+          {z.note && <div className="mt-2 font-serif text-[10px] leading-4 text-amber-700/70">{z.note}</div>}
+        </div>
+        <div className="z-cell text-center">
+          <div className="z-cap">宜</div>
+          <div className="nas-z-list mt-1.5 font-serif text-[12px] leading-5 text-emerald-400/90">
+            {good.map((t) => <span key={t}>{t}</span>)}
+          </div>
+        </div>
+        <div className="z-cell text-center">
+          <div className="z-cap">忌</div>
+          <div className="nas-z-list mt-1.5 font-serif text-[12px] leading-5 text-rose-400/80">
+            {bad.map((t) => <span key={t}>{t}</span>)}
+          </div>
+        </div>
+      </div>
+
+      {/* 宽档：左「星象 + 总论」，右「事业/财运/人际/健康」逐项 + 宜忌 */}
+      <div className="nas-z-detail mt-4 flex-1">
+        <div className="z-lead">
+          <div className="z-cap">今日星象</div>
+          <div className="mt-2 font-serif text-[24px] font-bold leading-none tracking-[.14em] text-amber-100">{z.sign}</div>
+          {detail && detail.summary && (
+            <p className="mt-3 font-serif text-[11px] leading-[1.9] text-amber-200/55">{detail.summary}</p>
+          )}
+          <div className="mt-3 flex flex-wrap items-center gap-2 font-serif text-[10px] tracking-[.16em] text-amber-700/60">
+            <span>{z.month}</span>
+            {z.lucky && <span className="h-px w-4 bg-amber-900/40" />}
+            {z.lucky && <span>吉时 {z.lucky}</span>}
+          </div>
+        </div>
+
+        <div className="z-read">
+          {dims.length > 0 && (
+            <div className="nas-z-dims">
+              {dims.map((d) => (
+                <div key={d.k} className="z-dim">
+                  <span className={`z-dim-k z-t-${d.tone || 'mute'}`}>{d.k}</span>
+                  <span className="z-dim-v">{d.v}</span>
+                </div>
+              ))}
+            </div>
+          )}
+          <div className="mt-auto flex flex-wrap items-center gap-x-5 gap-y-1.5 border-t border-amber-900/25 pt-2.5">
+            <span className="flex flex-wrap items-center gap-x-2 font-serif text-[11px] text-emerald-400/90">
+              <span className="text-amber-700/70">宜</span>{good.map((t) => <span key={t}>{t}</span>)}
+            </span>
+            <span className="flex flex-wrap items-center gap-x-2 font-serif text-[11px] text-rose-400/80">
+              <span className="text-amber-700/70">忌</span>{bad.map((t) => <span key={t}>{t}</span>)}
+            </span>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+};
+
+const AlertsPanel = ({ group }) => {
+  const list = useLive(group?.dataKey || 'alerts') || [];
+  return (
+    <div className="flex min-h-0 flex-1 flex-col px-5 pb-5">
+      {list.length === 0 ? (
+        <div className="flex items-center gap-2 py-3 text-[12px] text-emerald-400/90">
+          <Icon name="checkCircle" className="h-4 w-4" />没有待处理项
+        </div>
+      ) : (
+        <ul className="flex flex-1 flex-col justify-between gap-2.5">
+          {list.map((a) => (
+            <li key={a.id} className="flex items-start gap-2 text-[12px] leading-relaxed">
+              <Icon name={a.tone === 'warn' ? 'alert' : 'clock'}
+                className={`mt-0.5 h-3.5 w-3.5 shrink-0 ${a.tone === 'warn' ? 'text-amber-400' : 'text-slate-500'}`} />
+              <span className="min-w-0 flex-1 text-slate-400">{a.title}</span>
+              <span className="shrink-0 font-mono text-[10px] text-slate-600">{a.act}</span>
+            </li>
+          ))}
+        </ul>
+      )}
+    </div>
+  );
+};
+
+const StoragePanel = ({ group }) => {
+  const d = useLive(group?.dataKey || 'storage') || { pools: [] };
+  const pools = d.pools || [];
+  return (
+    <div className="flex min-h-0 flex-1 flex-col px-5 pb-5">
+      <div className="space-y-4">
+      {pools.slice(0, STORAGE_POOLS).map((p) => {
+        const pct = Math.round((p.used / p.total) * 100);
+        const unit = p.unit || 'TB';
+        return (
+          <div key={p.id}>
+            <div className="flex items-baseline justify-between gap-3">
+              <span className="flex min-w-0 items-center gap-2 text-[13px] text-slate-200">
+                <span className="truncate">{p.name}</span>
+                {p.warn && <Chip tone="warn">接近阈值</Chip>}
+              </span>
+              <span className="shrink-0 font-mono text-[11px] text-slate-400">
+                {p.used} / {p.total} {unit}
+              </span>
+            </div>
+            <Bar value={pct} tone={p.warn ? 'warn' : 'accent'} className="mt-2 h-[5px]" />
+          </div>
+        );
+      })}
+      </div>
+      <div className="mt-auto flex items-center justify-between border-t border-slate-800/70 pt-3 text-[11px] text-slate-500">
+        <span>{d.raid || '—'}</span>
+        <span className="font-mono">{pools.length} 个卷</span>
+      </div>
+    </div>
+  );
+};
+
+const ActivityPanel = ({ group }) => {
+  const list = useLive(group?.dataKey || 'activity') || [];
+  if (!list.length) {
+    return <div className="px-5 pb-5"><Empty title="还没有事件" desc="备份、更新、登录这些动作发生后会出现在这里。" /></div>;
+  }
+  return (
+    <ol className="flex min-h-0 flex-1 flex-col px-5 pb-5">
+      {list.slice(0, ACT_ROWS).map((a, i) => (
+        <li key={a.id} className="relative flex flex-1 gap-3 pb-2 last:pb-0">
+          {i < Math.min(list.length, ACT_ROWS) - 1 && <span className="absolute left-[3px] top-3 bottom-0 w-px bg-slate-800" />}
+          <span className={`relative z-10 mt-1.5 h-[7px] w-[7px] shrink-0 rounded-full ${
+            a.tone === 'ok' ? 'bg-emerald-400' : a.tone === 'warn' ? 'bg-amber-400'
+            : a.tone === 'info' ? 'bg-sky-400' : 'bg-slate-600'}`} />
+          <div className="min-w-0 flex-1">
+            <div className="truncate text-[13px] text-slate-200">{a.title}</div>
+            <div className="mt-0.5 flex items-center gap-2 font-mono text-[10px] text-slate-500">
+              <span>{a.time}</span>
+              {a.meta && <span className="truncate">{a.meta}</span>}
+            </div>
+          </div>
+        </li>
+      ))}
+    </ol>
+  );
+};
+
+const DockerPanel = ({ group }) => {
+  const rows = useLive(group?.dataKey || 'docker') || [];
+  const running = rows.filter((r) => r.state === 'running').length;
+  if (!rows.length) {
+    return (
+      <div className="p-5">
+        <Empty title="没有容器数据" desc="BFF 未连上 docker socket，或这台机器没装 Docker。"
+          hint="DOCKER_SOCK=/var/run/docker.sock" />
+      </div>
+    );
+  }
+  return (
+    <div className="p-5 pt-4">
+      <div className="mb-1 flex items-baseline justify-between gap-2 text-[11px] text-slate-500">
+        <span>运行中 {running} / {rows.length}</span>
+        {rows.length > DOCKER_ROWS && (
+          <span className="font-mono text-[10px] text-slate-600">显示前 {DOCKER_ROWS}</span>
+        )}
+      </div>
+      <div className="nas-row-head hidden grid-cols-[minmax(0,1fr)_5rem_4rem_5rem_3rem] items-center gap-4 border-b border-slate-800/80 py-2 text-[11px] font-medium text-slate-500 sm:grid">
+        <span>服务</span><span className="text-right">端口</span>
+        <span className="text-right">CPU</span><span className="text-right">内存</span>
+        <span className="text-right">状态</span>
+      </div>
+      <div className="flex flex-1 flex-col justify-between divide-y divide-slate-800/60">
+        {rows.slice(0, DOCKER_ROWS).map((r) => {
+          const bad = r.state !== 'running';
+          const cpu = r.cpu == null ? '—' : `${r.cpu}%`;
+          const mem = r.mem == null ? '—' : r.mem >= 1024 ? `${(r.mem / 1024).toFixed(1)} GB` : `${r.mem} MB`;
+          return (
+            <div key={r.id}
+              className="nas-row grid grid-cols-[minmax(0,1fr)_auto_3rem] items-center gap-3 py-2 transition-colors sm:grid-cols-[minmax(0,1fr)_5rem_4rem_5rem_3rem] sm:gap-4 sm:rounded-lg sm:px-2 sm:hover:bg-slate-800/40">
+              <span className="flex min-w-0 items-center gap-2 text-[13px] text-slate-200">
+                <Icon name="box" className={`h-3.5 w-3.5 shrink-0 ${bad ? 'text-rose-400' : 'text-slate-500'}`} />
+                <span className="truncate">{r.name}</span>
+              </span>
+              <span className="nas-wide hidden w-16 text-right font-mono text-[11px] text-slate-500 sm:block">:{r.port}</span>
+              <span className="nas-compact text-right font-mono text-[11px] text-slate-500 sm:hidden">{cpu} · {mem}</span>
+              <span className="nas-wide hidden text-right font-mono text-[11px] text-slate-300 sm:block">{cpu}</span>
+              <span className="nas-wide hidden text-right font-mono text-[11px] text-slate-300 sm:block">{mem}</span>
+              <span className={`nas-state text-right text-[11px] ${bad ? 'text-rose-400' : 'text-emerald-400'}`}>
+                {bad ? '异常' : '运行'}
+              </span>
+            </div>
+          );
+        })}
+      </div>
+    </div>
+  );
+};
+
+const TransferPanel = ({ group }) => {
+  const d = useLive(group?.dataKey || 'transfers') || { clients: [] };
+  const clients = d.clients || [];
+  // 总览由明细派生，不另存一份数字
+  const all = clients.flatMap((c) => c.items);
+  const active = all.length;
+  const down = clients.reduce((n, c) => n + c.items.reduce((m, t) => m + t.speed, 0), 0);
+
+  if (!active) {
+    return <div className="px-5 pb-5"><Empty title="当前没有下载任务" desc="qBittorrent 或 Aria2 有活动任务时，这里显示进度与速率。" /></div>;
+  }
+
+  return (
+    <div className="flex min-h-0 flex-1 flex-col px-5 pb-5">
+      {/* 标题归 GroupHead，这里只放派生出来的汇总，避免同屏出现两次「下载入库」 */}
+      <div className="mb-4 flex items-center justify-end gap-3 font-mono text-[11px] text-slate-500">
+        <span>{active} 进行中</span>
+        <span>↓ {fmtSpeed(down)}</span>
+      </div>
+      <div className="nas-split grid min-h-0 flex-1 grid-cols-1 gap-5 sm:grid-cols-2 sm:gap-0 sm:divide-x sm:divide-slate-800/70">
+        {clients.map((c, i) => (
+          <div key={c.id} className={`flex min-h-0 flex-col justify-center ${i === 0 ? 'sm:pr-5' : 'sm:pl-5'}`}>
+            <div className="mb-3 flex items-center justify-between">
+              <span className="flex items-center gap-2 text-[12px] font-medium text-slate-300">
+                <span className={`h-1.5 w-1.5 rounded-full ${c.tone === 'ok' ? 'bg-emerald-400' : 'bg-sky-400'}`} />
+                {c.name}
+              </span>
+              <span className="font-mono text-[10px] text-slate-500">{c.items.length}</span>
+            </div>
+            {/* 条与条 16 > 行与行 8：进度条收尾之后要能读出「这是下一条」，不能贴成一段 */}
+            <div className="space-y-4">
+              {c.items.slice(0, 2).map((t, i) => (
+                <div key={t.id} className={i ? 'nas-only-md' : ''}>
+                  <div className="flex items-baseline justify-between gap-2">
+                    <span className="truncate text-[12px] text-slate-300">{t.name}</span>
+                    <span className="shrink-0 font-mono text-[10px] text-slate-500">{Math.round(t.progress)}%</span>
+                  </div>
+                  <Bar value={t.progress} tone={c.tone === 'ok' ? 'ok' : 'info'} className="mt-2 h-1" />
+                  <div className="mt-1.5 flex justify-between font-mono text-[10px] text-slate-600">
+                    <span>{fmtSpeed(t.speed)}</span><span>{t.size}</span>
+                  </div>
+                </div>
+              ))}
+            </div>
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+};
+
+const ServiceGrid = ({ group }) => {
+  const panel = usePanel();
+  const items = (panel ? panel.services : CONFIG.services).filter((s) => s.group === group.id);
+  const editing = !!(panel && panel.edit);
+
+  return (
+    <div className="px-5 pb-5">
+      {/* auto-fill：窄容器自然退化为单列列表，宽容器自动多列，不用为每个分组单独调列数 */}
+      <div className="nas-svc-grid grid grid-cols-[repeat(auto-fill,minmax(9rem,1fr))] gap-2.5">
+        {items.map((s) => (
+          <div key={s.id} className="relative min-w-0">
+            <Tile href={s.url} label={s.name} inert={editing}>
+              <span className={`grid h-8 w-8 shrink-0 place-items-center rounded-xl ${
+                s.status === 'down' ? 'bg-rose-500/10 text-rose-300' : 'bg-slate-800/80 text-slate-300'}`}>
+                <Icon name={s.icon} className="h-4 w-4" strokeWidth={1.8} />
+              </span>
+              <span className="min-w-0 flex-1">
+                <span className="block truncate text-[12px] leading-tight text-slate-200">{s.name}</span>
+                <span className={`mt-0.5 block truncate text-[10px] leading-tight ${s.status === 'down' ? 'text-rose-400' : 'text-slate-500'}`}>
+                  {s.status === 'down' ? '离线' : '正常'}
+                </span>
+              </span>
+            </Tile>
+            {editing && (
+              <button type="button" aria-label={`移除 ${s.name}`} onClick={() => panel.removeService(s.id)}
+                className="focus-ring absolute -right-1.5 -top-1.5 z-10 grid h-6 w-6 place-items-center rounded-full border border-slate-700 bg-slate-900 text-slate-400 shadow-md transition-colors hover:border-rose-500/60 hover:text-rose-400">
+                <Icon name="x" className="h-3 w-3" strokeWidth={2.6} />
+              </button>
+            )}
+          </div>
+        ))}
+
+        {editing && (
+          <button type="button" onClick={() => panel.openAddService(group.id)}
+            className="focus-ring flex items-center justify-center gap-1.5 rounded-2xl border border-dashed border-slate-700/80 px-3 py-3 text-[12px] text-slate-500 transition-colors hover:border-accent/50 hover:text-slate-300">
+            <Icon name="plus" className="h-3.5 w-3.5" />
+            添加服务
+          </button>
+        )}
+      </div>
+    </div>
+  );
+};
+
+const Placeholder = ({ group }) => {
+  const note = group.note || {};
+  return (
+    <Empty
+      icon="grid"
+      title={note.title || '尚未接入'}
+      desc={note.desc || '在 CONFIG.groups 里把 widget 换成已注册的类型即可。'}
+      hint={`widget: '${group.widget}'`}
+    />
+  );
+};
+
+const FeaturedCarousel = ({ group }) => {
+  const d = useLive(group?.dataKey || 'media');
+  const items = (d && d.featured) || [];
+  const [i, setI] = useState(0);
+  const [paused, setPaused] = useState(false);
+  const reduce = useRef(false);
+  useEffect(() => { reduce.current = matchMedia('(prefers-reduced-motion: reduce)').matches; }, []);
+
+  useEffect(() => {
+    if (paused || items.length < 2 || reduce.current) return;
+    const t = setTimeout(() => setI((x) => (x + 1) % items.length), 6000);
+    return () => clearTimeout(t);
+  }, [i, paused, items.length]);
+
+  if (!items.length) return <div className="p-5"><Empty title="还没有片库数据" desc="接 Jellyfin 后，这里放推荐轮播。" /></div>;
+  const cur = items[Math.min(i, items.length - 1)];
+
+  return (
+    <div className="group/carousel relative h-[280px] overflow-hidden sm:h-[340px] lg:h-[400px]"
+      onMouseEnter={() => setPaused(true)} onMouseLeave={() => setPaused(false)}>
+      {items.map((it, k) => (
+        <div key={it.id}
+          className={`absolute inset-0 transition-opacity duration-700 ${k === i ? 'z-10 opacity-100' : 'pointer-events-none z-0 opacity-0'}`}>
+          <img src={it.img} alt={it.title} className="absolute inset-0 h-full w-full object-cover" />
+          <div className="absolute inset-0 bg-gradient-to-r from-[#0a0f18] via-[#0a0f18]/75 to-transparent" />
+          <div className="absolute inset-0 bg-gradient-to-t from-[#0a0f18] via-transparent to-transparent" />
+        </div>
+      ))}
+
+      <div className="relative z-20 flex h-full max-w-2xl flex-col justify-end p-5 md:p-8">
+        <span className="inline-flex w-max items-center gap-1.5 rounded-md border border-accent/25 bg-accent/10 px-2.5 py-1 text-[10px] font-bold uppercase tracking-widest text-accent backdrop-blur-sm">
+          <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-accent" />{cur.tag}
+        </span>
+        <h2 className="mt-3 text-[22px] font-bold leading-tight tracking-tight text-white md:text-[32px]">{cur.title}</h2>
+        <div className="mt-2 flex items-center gap-2.5 text-[11px] text-slate-300 md:text-[12px]">
+          <span className="font-semibold text-amber-400">★ {cur.rating}</span>
+          <span className="h-3 w-px bg-slate-600" />
+          <span>{cur.meta}</span>
+        </div>
+        <p className="mt-2 hidden max-w-lg text-[12px] leading-relaxed text-slate-400 sm:block">{cur.desc}</p>
+        <div className="mt-4 flex flex-wrap gap-2.5">
+          <button type="button"
+            className="focus-ring flex items-center gap-2 rounded-xl bg-white px-4 py-2 text-[13px] font-semibold text-slate-900 transition-colors hover:bg-slate-200">
+            <Icon name="play" className="h-3.5 w-3.5" />继续播放
+          </button>
+          <button type="button"
+            className="focus-ring rounded-xl border border-white/15 bg-white/10 px-4 py-2 text-[13px] font-medium text-white backdrop-blur transition-colors hover:bg-white/15">
+            ＋ 加入片单
+          </button>
+        </div>
+      </div>
+
+      {items.length > 1 && (
+        <>
+          <button type="button" aria-label="上一部" onClick={() => setI((x) => (x - 1 + items.length) % items.length)}
+            className="focus-ring absolute left-3 top-1/2 z-20 hidden h-9 w-9 -translate-y-1/2 items-center justify-center rounded-full border border-white/10 bg-black/40 text-white backdrop-blur transition-opacity hover:bg-black/60 md:flex">
+            <Icon name="chevronRight" className="h-4 w-4 rotate-180" />
+          </button>
+          <button type="button" aria-label="下一部" onClick={() => setI((x) => (x + 1) % items.length)}
+            className="focus-ring absolute right-3 top-1/2 z-20 hidden h-9 w-9 -translate-y-1/2 items-center justify-center rounded-full border border-white/10 bg-black/40 text-white backdrop-blur transition-opacity hover:bg-black/60 md:flex">
+            <Icon name="chevronRight" className="h-4 w-4" />
+          </button>
+          <div className="absolute bottom-4 right-4 z-20 flex items-center gap-1.5">
+            {items.map((it, k) => (
+              <button key={it.id} type="button" aria-label={`第 ${k + 1} 部`} onClick={() => setI(k)}
+                className={`h-1.5 rounded-full transition-all ${k === i ? 'w-4 bg-accent' : 'w-1.5 bg-white/30 hover:bg-white/50'}`} />
+            ))}
+          </div>
+        </>
+      )}
+    </div>
+  );
+};
+
+const ContinueWatching = ({ group }) => {
+  const d = useLive(group?.dataKey || 'media');
+  const c = d && d.continue;
+  if (!c) return <div className="p-5"><Empty title="没有播放记录" desc="Jellyfin 有进度大于 5% 的条目后出现。" /></div>;
+  return (
+    <a href="#jellyfin" className="group relative block min-h-[210px] overflow-hidden bg-slate-800">
+      <img src={c.img} alt={c.title}
+        className="absolute inset-0 h-full w-full object-cover opacity-55 transition duration-500 group-hover:scale-[1.03] group-hover:opacity-70" />
+      <div className="absolute inset-0 bg-gradient-to-t from-slate-950 via-slate-950/25 to-transparent" />
+      <span className="absolute left-4 top-4 rounded-md bg-black/45 px-2 py-1 text-[10px] font-bold uppercase tracking-widest text-slate-200 backdrop-blur">
+        上次观看
+      </span>
+      <div className="absolute inset-0 grid place-items-center opacity-0 transition-opacity group-hover:opacity-100">
+        <span className="grid h-12 w-12 place-items-center rounded-full bg-white/20 backdrop-blur">
+          <Icon name="play" className="ml-0.5 h-5 w-5 text-white" />
+        </span>
+      </div>
+      <div className="absolute inset-x-0 bottom-0 p-4">
+        <div className="text-[15px] font-bold text-white">{c.title}</div>
+        <div className="mt-0.5 text-[11px] text-slate-300">{c.sub}</div>
+        <Bar value={c.progress} className="mt-2 h-1.5" />
+      </div>
+    </a>
+  );
+};
+
+const RecentPosters = ({ group }) => {
+  const d = useLive(group?.dataKey || 'media');
+  const imgs = (d && d.recent) || [];
+  return (
+    <div className="nas-poster-grid min-h-0 flex-1 px-5 pb-5">
+      {imgs.map((src, k) => (
+        <a key={k} href="#jellyfin" className="focus-ring relative block min-h-0 overflow-hidden rounded-lg bg-slate-800">
+          <img src={src} alt={`海报 ${k + 1}`}
+            className="absolute inset-0 h-full w-full object-cover opacity-80 transition-opacity hover:opacity-100" />
+        </a>
+      ))}
+    </div>
+  );
+};
+
+const GameHero = ({ group }) => {
+  const d = useLive(group?.dataKey || 'games');
+  const h = d && d.hero;
+  if (!h) return <div className="p-5"><Empty title="没有游戏数据" desc="ES-DE 的 gamelist 就位后出现。" /></div>;
+  return (
+    <div className="relative h-full min-h-[300px] overflow-hidden lg:min-h-0">
+      <img src={h.img} alt={h.title} className="absolute inset-0 h-full w-full object-cover opacity-70" />
+      <div className="absolute inset-0 bg-gradient-to-r from-slate-950 via-slate-950/80 to-transparent" />
+      <div className="relative flex h-full flex-col justify-end p-6">
+        <span className="text-[10px] font-bold uppercase tracking-wider text-accent">Last Played</span>
+        <h3 className="mt-2 text-[26px] font-bold leading-tight text-white">{h.title}</h3>
+        <div className="mt-2 flex flex-wrap items-center gap-3 text-[12px] text-slate-300">
+          <span className="flex items-center gap-1"><Icon name="clock" className="h-3.5 w-3.5" />{h.played} played</span>
+          <span className="rounded-md bg-white/10 px-2 py-1 backdrop-blur-sm">{h.platform}</span>
+        </div>
+        <button type="button"
+          className="focus-ring mt-4 flex w-max items-center gap-2 rounded-xl bg-accent px-5 py-2 text-[13px] font-semibold text-slate-950 transition-colors hover:bg-accent/85">
+          <Icon name="play" className="h-3.5 w-3.5" />Play Now
+        </button>
+      </div>
+    </div>
+  );
+};
+
+const GamePick = ({ group }) => {
+  const d = useLive(group?.dataKey || 'games');
+  const p = d && d.pick;
+  if (!p) return <div className="p-5"><Empty title="没有推荐" desc="每日推荐来自 ES-DE 的游玩时长与评分。" /></div>;
+  return (
+    <div className="flex min-h-0 flex-1 flex-col justify-between p-5">
+      <div>
+        <span className="mb-1 block text-[10px] font-bold uppercase tracking-wider text-purple-300">Daily Pick</span>
+        <h3 className="text-[19px] font-bold text-white">{p.title}</h3>
+        <p className="mt-1.5 line-clamp-3 text-[12px] leading-relaxed text-slate-400">{p.desc}</p>
+      </div>
+      <div className="relative mt-4 h-28 overflow-hidden rounded-xl">
+        <img src={p.img} alt={p.title} className="h-full w-full object-cover opacity-75" />
+        <div className="absolute inset-0 grid place-items-center bg-black/20">
+          <Icon name="gamepad" className="h-7 w-7 text-white/80" />
+        </div>
+      </div>
+    </div>
+  );
+};
+
+const GameLibrary = ({ group }) => {
+  const d = useLive(group?.dataKey || 'games');
+  const list = (d && d.library) || [];
+  if (!list.length) return <div className="p-5"><Empty title="游戏库是空的" desc="接入 ES-DE 的 gamelist.xml 后自动填充。" /></div>;
+  return (
+    <div className="nas-poster-grid min-h-0 flex-1 px-5 pb-5">
+      {list.map((g) => (
+        <a key={g.id} href={`#game-${g.id}`}
+          className="focus-ring group flex min-h-0 flex-col rounded-2xl border border-slate-800/80 bg-slate-900/50 p-2 transition duration-300 hover:-translate-y-1 hover:border-slate-700 hover:shadow-lg hover:shadow-purple-950/30">
+          <span className="relative block min-h-0 flex-1 overflow-hidden rounded-xl bg-slate-800">
+            <img src={g.img} alt={g.title}
+              className="absolute inset-0 h-full w-full object-cover opacity-80 transition-opacity group-hover:opacity-100" />
+          </span>
+          <span className="mt-2 block shrink-0 truncate px-1 text-[12px] text-slate-200">{g.title}</span>
+        </a>
+      ))}
+    </div>
+  );
+};
+
+const MusicPlayer = ({ group }) => {
+  const d = useLive(group?.dataKey || 'music');
+  const n = d && d.now;
+  const out = (d && d.output) || { volume: 60 };
+  const [playing, setPlaying] = useState(true);
+  const [liked, setLiked] = useState(true);
+  const [vol, setVol] = useState(out.volume);
+
+  useEffect(() => { setVol(out.volume); }, [out.volume]);
+  useEffect(() => { if (n && typeof n.playing === 'boolean') setPlaying(n.playing); }, [n && n.playing]);
+  useEffect(() => { if (n && typeof n.liked === 'boolean') setLiked(n.liked); }, [n && n.liked]);
+
+  if (!n) return <div className="p-5"><Empty title="没有正在播放" desc="接 YesPlayMusic 或 mpd 后，这里放当前曲目。" /></div>;
+
+  const btn = 'focus-ring grid place-items-center rounded-full text-slate-300 transition-colors hover:bg-slate-800/70 hover:text-white';
+
+  return (
+    <div className="relative flex min-h-0 flex-1 flex-col gap-5 bg-gradient-to-br from-slate-800/30 to-transparent p-5 sm:flex-row sm:gap-7 sm:p-6">
+      <div className="pointer-events-none absolute -left-24 -top-24 h-72 w-72 rounded-full bg-accent/10 blur-3xl" />
+
+      <div className="relative mx-auto shrink-0 sm:mx-0">
+        <img src={n.cover} alt={n.album}
+          className="h-44 w-44 rounded-2xl object-cover shadow-2xl shadow-black/60 ring-1 ring-white/10 sm:h-52 sm:w-52 2xl:h-60 2xl:w-60" />
+      </div>
+
+      <div className="relative flex min-w-0 flex-1 flex-col justify-between gap-4">
+        <div className="min-w-0">
+          <div className="flex items-center gap-1.5 text-[10px] font-bold uppercase tracking-[0.2em] text-accent">
+            <span className="h-1.5 w-1.5 rounded-full bg-accent" />正在播放
+          </div>
+          <h3 className="mt-2 truncate text-[22px] font-bold leading-tight text-white sm:text-[26px]">{n.title}</h3>
+          <p className="mt-1 truncate text-[13px] text-slate-400">
+            {n.artist}<span className="mx-1.5 text-slate-600">·</span>{n.album}
+          </p>
+          <div className="nas-only-r2 mt-5 border-l border-slate-700/70 pl-3">
+            <div className="mb-2 text-[9px] font-bold uppercase tracking-[0.2em] text-slate-600">歌词</div>
+            {(d.lyrics || []).slice(0, 4).map((line, i) => (
+              <div key={i} className="truncate py-0.5 text-[12px] leading-relaxed text-slate-400">{line}</div>
+            ))}
+          </div>
+          <div className="mt-3 flex flex-wrap items-center gap-2">
+            <span className="rounded-md border border-white/10 bg-white/5 px-2 py-1 font-mono text-[10px] text-accent">{n.qual}</span>
+            <span className="truncate rounded-md border border-white/10 bg-white/5 px-2 py-1 font-mono text-[10px] text-slate-400">{n.source}</span>
+            <button type="button" onClick={() => setLiked((v) => !v)}
+              className={`focus-ring flex items-center gap-1 rounded-md border px-2 py-1 text-[10px] transition-colors ${
+                liked ? 'border-rose-500/20 bg-rose-500/10 text-rose-300' : 'border-white/10 bg-white/5 text-slate-400 hover:text-slate-200'}`}>
+              <Icon name="heart" className="h-3 w-3" />{liked ? '已收藏' : '收藏'}
+            </button>
+          </div>
+        </div>
+
+        <div>
+          <div className="relative h-1.5 rounded-full bg-slate-700/70">
+            <div className="absolute inset-y-0 left-0 rounded-full bg-gradient-to-r from-accent to-blue-400" style={{ width: `${n.progress}%` }} />
+            <div className="absolute top-1/2 h-3 w-3 -translate-y-1/2 rounded-full bg-white shadow-md ring-2 ring-accent/40"
+              style={{ left: `calc(${n.progress}% - 6px)` }} />
+          </div>
+          <div className="mt-1.5 flex justify-between font-mono text-[10px] text-slate-500">
+            <span>{n.elapsed}</span><span>{n.duration}</span>
+          </div>
+        </div>
+
+        <div className="flex items-center justify-between gap-3">
+          <div className="flex items-center gap-0.5 sm:gap-1">
+            <button type="button" aria-label="随机" className={`${btn} h-8 w-8`}><Icon name="shuffle" className="h-4 w-4" /></button>
+            <button type="button" aria-label="上一首" className={`${btn} h-9 w-9`}><Icon name="skipBack" className="h-4 w-4" /></button>
+            <button type="button" aria-label={playing ? '暂停' : '播放'} onClick={() => setPlaying((v) => !v)}
+              className="focus-ring mx-1 grid h-12 w-12 place-items-center rounded-full bg-white text-slate-900 transition-colors hover:bg-slate-200">
+              <Icon name={playing ? 'pause' : 'play'} className="h-5 w-5" />
+            </button>
+            <button type="button" aria-label="下一首" className={`${btn} h-9 w-9`}><Icon name="skipForward" className="h-4 w-4" /></button>
+            <button type="button" aria-label="循环" className={`${btn} h-8 w-8`}><Icon name="repeat" className="h-4 w-4" /></button>
+          </div>
+
+          <div className="hidden items-center gap-2 md:flex">
+            <Icon name="volume" className="h-4 w-4 shrink-0 text-slate-500" />
+            <input type="range" min="0" max="100" value={vol} aria-label="音量"
+              onChange={(e) => setVol(Number(e.target.value))}
+              className="focus-ring h-1 w-24 cursor-pointer accent-cyan-400" />
+            <span className="w-6 shrink-0 text-right font-mono text-[10px] text-slate-500">{vol}</span>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+};
+
+const MusicQueue = ({ group }) => {
+  const d = useLive(group?.dataKey || 'music');
+  const songs = (d && d.queue) || [];
+  const lyrics = (d && d.lyrics) || [];
+  const [tab, setTab] = useState('queue');
+
+  return (
+    <div className="flex min-h-[320px] flex-1 flex-col p-5 lg:min-h-0">
+      <div className="mb-3 flex items-center gap-2">
+        <div className="flex items-center gap-1 rounded-xl bg-slate-800/60 p-1">
+          {[['queue', '队列', 'list'], ['lyrics', '歌词', 'text']].map(([k, l, ic]) => (
+            <button key={k} type="button" onClick={() => setTab(k)}
+              className={`focus-ring flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-[12px] font-medium transition-colors ${
+                tab === k ? 'bg-slate-700/90 text-slate-100' : 'text-slate-400 hover:text-slate-200'}`}>
+              <Icon name={ic} className="h-3.5 w-3.5" />{l}
+            </button>
+          ))}
+        </div>
+        <span className="ml-auto font-mono text-[10px] text-slate-500">
+          {tab === 'queue' ? `${songs.length} 首` : `${lyrics.length} 行`}
+        </span>
+      </div>
+
+      <div className="min-h-0 flex-1 overflow-y-auto scroll-thin">
+        {tab === 'queue' ? (
+          <ul className="space-y-1">
+            {songs.map((s, i) => (
+              <li key={s.id}>
+                <button type="button"
+                  className={`focus-ring flex w-full items-center gap-3 rounded-xl px-3 py-2.5 text-left transition-colors ${
+                    i === 0 ? 'bg-accent/10 text-slate-100' : 'text-slate-400 hover:bg-slate-800/50 hover:text-slate-200'}`}>
+                  <span className={`w-4 shrink-0 font-mono text-[10px] ${i === 0 ? 'text-accent' : 'text-slate-600'}`}>
+                    {String(i + 1).padStart(2, '0')}
+                  </span>
+                  <span className="min-w-0 flex-1">
+                    <span className="block truncate text-[12px] font-medium">{s.title}</span>
+                    <span className="mt-0.5 block truncate text-[10px] opacity-70">{s.artist}</span>
+                  </span>
+                  <span className="shrink-0 font-mono text-[10px] opacity-50">{s.dur}</span>
+                </button>
+              </li>
+            ))}
+          </ul>
+        ) : (
+          <div className="space-y-2 px-1">
+            {lyrics.map((l, i) => (
+              <p key={i} className={`text-[12px] leading-relaxed transition-colors ${
+                i === 3 ? 'font-medium text-accent' : 'text-slate-500'}`}>{l}</p>
+            ))}
+            <p className="pt-2 font-mono text-[10px] text-slate-600">— {d.now.artist} · {d.now.title}</p>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+};
+
+const MusicOutput = ({ group }) => {
+  const d = useLive(group?.dataKey || 'music');
+  const o = (d && d.output) || null;
+  if (!o) return <div className="p-5"><Empty title="没有输出设备" desc="AirPlay / UPnP 设备会出现在这里。" /></div>;
+  return (
+    <div className="p-5">
+      <div className="truncate text-[13px] text-slate-200">{o.device}</div>
+      <div className="mt-1 truncate font-mono text-[10px] text-slate-500">{o.path}</div>
+      <div className="mt-3 flex items-center gap-2">
+        <Icon name="volume" className="h-4 w-4 shrink-0 text-slate-500" />
+        <div className="h-1 flex-1 rounded-full bg-slate-700">
+          <div className="h-full rounded-full bg-slate-300" style={{ width: `${o.volume}%` }} />
+        </div>
+        <span className="w-6 shrink-0 text-right font-mono text-[10px] text-slate-500">{o.volume}</span>
+      </div>
+    </div>
+  );
+};
+
+const AlbumRow = ({ group }) => {
+  const d = useLive(group?.dataKey || 'music');
+  const list = (d && d.albums) || [];
+  if (!list.length) return <div className="p-5"><Empty title="没有专辑" desc="曲库扫描完成后出现。" /></div>;
+  return (
+    <div className="nas-poster-grid min-h-0 flex-1 px-5 pb-5">
+      {list.map((a) => (
+        <a key={a.id} href="#music" className="focus-ring group flex min-h-0 min-w-0 flex-col">
+          <span className="relative block min-h-0 flex-1 overflow-hidden rounded-xl bg-slate-800">
+            <img src={a.img} alt={a.title}
+              className="absolute inset-0 h-full w-full object-cover opacity-85 transition duration-300 group-hover:scale-[1.04] group-hover:opacity-100" />
+          </span>
+          <span className="mt-1.5 block shrink-0 truncate text-[11px] text-slate-200">{a.title}</span>
+          <span className="block shrink-0 truncate text-[10px] text-slate-500">{a.artist}</span>
+        </a>
+      ))}
+    </div>
+  );
+};
+
+const WIDGETS = {
+  statusbar:   StatusBar,
+  resource:    ResourcePanel,
+  storage:     StoragePanel,
+  activity:    ActivityPanel,
+  docker:      DockerPanel,
+  transfer:    TransferPanel,
+  services:    ServiceGrid,
+  weather:     WeatherPanel,
+  ziwei:       ZiweiPanel,
+  alerts:      AlertsPanel,
+  carousel:    FeaturedCarousel,
+  continue:    ContinueWatching,
+  posters:     RecentPosters,
+  gameHero:    GameHero,
+  gamePick:    GamePick,
+  gameLibrary: GameLibrary,
+  musicPlayer: MusicPlayer,
+  musicQueue:  MusicQueue,
+  musicOutput: MusicOutput,
+  albums:      AlbumRow,
+  placeholder: Placeholder,
+};
+
+// 元信息：添加面板据此生成类型列表与默认值。注册新 widget 时一并给出 meta 即可出现在选择器里。
+/* 每类卡片的元信息。spanMax = 这张卡的内容最多撑得住几轨（1 行 4 轨）：
+   只有一条输出设备就 1 轨，两张曲线加一栏 3 轨封顶。用户在界面上设得更宽时，
+   排版按 spanMax 落地，多出来的轨位自动让给后面排队的卡片。 */
+const WIDGET_META = {
+  statusbar: { label: '主机状态条', icon: 'server',    desc: 'CPU、内存、存储、网络横向一条',    name: '系统状态', dataKey: 'system',    zones: ['full'], spanMax: 4, rowsMax: 1, autoHeight: true },
+  resource:  { label: '资源监控',   icon: 'activity',  desc: 'CPU 与网络的历史折线',              name: '资源监控', dataKey: 'monitor',   zones: ['primary', 'side'], spanMax: 4, rowsMax: 1 },
+  docker:    { label: '容器列表',   icon: 'box',       desc: '端口、CPU 与内存、运行状态',        name: 'Docker 服务', dataKey: 'docker', zones: ['primary', 'side'], spanMax: 3, rowsMax: 2 },
+  transfer:  { label: '下载进度',   icon: 'download',  desc: '两级客户端任务与实时速率',          name: '下载入库', dataKey: 'transfers', zones: ['primary', 'side'], spanMax: 2, rowsMax: 1 },
+  storage:   { label: '存储池',     icon: 'harddrive', desc: '按卷显示容量与阈值告警',            name: '存储池',   dataKey: 'storage',   zones: ['primary', 'side'], spanMax: 3, rowsMax: 1 },
+  activity:  { label: '最近活动',   icon: 'clock',     desc: '事件时间线，最新的在最上',          name: '最近活动', dataKey: 'activity',  zones: ['primary', 'side'], spanMax: 2, rowsMax: 1 },
+
+  weather:   { label: '天气',       icon: 'cloud',     desc: '温度、湿度与空气质量',              name: '天气',     dataKey: 'weather',   zones: ['primary', 'side'], spanMax: 3, rowsMax: 1, tint: 'indigo' },
+  ziwei:     { label: '紫微斗数',   icon: 'star',      desc: '今日星象与宜忌',                    name: '紫微斗数', dataKey: 'ziwei',     zones: ['primary', 'side'], spanMax: 3, rowsMax: 1, bare: true, tint: 'amber' },
+  alerts:    { label: '待处理',     icon: 'alert',     desc: '只写「要人做什么」的告警清单',      name: '待处理',   dataKey: 'alerts',    zones: ['primary', 'side'], spanMax: 2, rowsMax: 1 },
+
+  carousel:  { label: '推荐轮播',   icon: 'film',      desc: '海报轮播，6 秒自动切换，悬停暂停',  name: '推荐',     dataKey: 'media',     zones: ['primary', 'full'], spanMax: 4, rowsMax: 1, bare: true },
+  continue:  { label: '上次观看',   icon: 'play',      desc: '封面、播放进度与继续播放',          name: '上次观看', dataKey: 'media',     zones: ['primary', 'side'], spanMax: 2, rowsMax: 1, bare: true },
+  posters:   { label: '最近添加',   icon: 'image',     desc: '竖版海报网格',                      name: '最近添加', dataKey: 'media',     zones: ['primary', 'side'], spanMax: 4, rowsMax: 4 },
+
+  gameHero:   { label: '最近在玩',  icon: 'gamepad',   desc: '大图、时长与启动按钮',              name: '最近在玩', dataKey: 'games',     zones: ['primary', 'full'], spanMax: 4, rowsMax: 2, bare: true },
+  gamePick:   { label: '每日推荐',  icon: 'star',      desc: '一句话推荐加封面',                  name: '每日推荐', dataKey: 'games',     zones: ['primary', 'side'], spanMax: 2, rowsMax: 1, tint: 'purple' },
+  gameLibrary:{ label: '游戏库',    icon: 'grid',      desc: '封面网格，宽屏最多 6 列',           name: '游戏库',   dataKey: 'games',     zones: ['primary', 'full'], spanMax: 4, rowsMax: 4 },
+
+  musicPlayer:{ label: '正在播放',  icon: 'music',     desc: '封面、进度、播放控制与音量',        name: '正在播放', dataKey: 'music',     zones: ['primary', 'full'], spanMax: 4, rowsMax: 2, bare: true },
+  musicQueue: { label: '队列 / 歌词', icon: 'list',    desc: '播放队列与歌词双视图',              name: '播放队列', dataKey: 'music',     zones: ['primary', 'side'], spanMax: 2, rowsMax: 4 },
+  musicOutput:{ label: '输出设备',  icon: 'volume',    desc: '当前音频出口与音量',                name: '输出设备', dataKey: 'music',     zones: ['primary', 'side'], spanMax: 1, rowsMax: 1 },
+  albums:     { label: '最近专辑',  icon: 'layers',    desc: '方形封面自动排列',                  name: '最近专辑', dataKey: 'music',     zones: ['primary', 'full'], spanMax: 4, rowsMax: 4 },
+};
+
+const ICON_PICKER = ['box', 'film', 'music', 'image', 'folder', 'shield', 'activity', 'download',
+  'globe', 'layers', 'database', 'terminal', 'server', 'cpu', 'harddrive', 'play', 'radio', 'clock',
+  'grid', 'cloud', 'star', 'heart', 'volume', 'list', 'gamepad', 'tv'];
+
+const ZONES = [['primary', '主列'], ['side', '侧列'], ['full', '整行']];
+
+// 对外扩展点：window.NAS.registerWidget('coverWall', CoverWall, { label, icon, desc, zones, dataKey })
+window.NAS = {
+  config: CONFIG, store, useLive,
+  registerWidget: (type, Comp, meta) => {
+    WIDGETS[type] = Comp;
+    if (meta) WIDGET_META[type] = meta;
+  },
+  widgets: WIDGETS, meta: WIDGET_META,
+  layoutKey: LS_KEY,
+};
+
+/* ==========================================================================
+   6 · SHELL
+   ========================================================================== */
+const Sidebar = ({ view, onView, onSearch, mode, onEdit, editing, inputMode, onHelp }) => (
+  <aside className="relative z-10 hidden w-56 shrink-0 flex-col border-r border-slate-800/70 px-3 py-5 lg:flex">
+    <div className="flex items-center gap-2.5 px-2">
+      <span className="grid h-8 w-8 place-items-center rounded-xl bg-accent/10 text-accent">
+        <Icon name="server" className="h-[18px] w-[18px]" />
+      </span>
+      <span className="truncate text-[15px] font-semibold text-slate-100">{CONFIG.meta.name}</span>
+      {mode === 'mock' && <span className="ml-auto font-mono text-[9px] tracking-wider text-slate-600">DEMO</span>}
+    </div>
+
+    <nav className="mt-7 space-y-1">
+      {CONFIG.nav.map((n) => {
+        const on = n.id === view;
+        return (
+          <button key={n.id} type="button" onClick={() => onView(n.id)} aria-current={on ? 'page' : undefined}
+            className={`focus-ring flex w-full items-center gap-3 rounded-xl px-3 py-2.5 text-left text-[13px] transition-colors
+              ${on ? 'bg-slate-800/70 text-slate-100' : 'text-slate-400 hover:bg-slate-800/40 hover:text-slate-200'}`}>
+            <Icon name={n.icon} className={`h-[18px] w-[18px] ${on ? 'text-accent' : ''}`} strokeWidth={1.9} />
+            <span className="truncate">{n.name}</span>
+          </button>
+        );
+      })}
+    </nav>
+
+    <button type="button" onClick={onSearch}
+      className="focus-ring mt-6 flex items-center gap-2 rounded-xl border border-slate-800 px-3 py-2 text-[12px] text-slate-500 transition-colors hover:border-slate-700 hover:text-slate-300">
+      <Icon name="search" className="h-3.5 w-3.5" />
+      <span>搜索服务</span>
+      <kbd className="ml-auto rounded border border-slate-700 px-1 font-mono text-[10px] text-slate-500">⌘K</kbd>
+    </button>
+
+    <button type="button" onClick={onEdit}
+      className={`focus-ring mt-2 flex items-center gap-2 rounded-xl px-3 py-2 text-[12px] transition-colors
+        ${editing ? 'accent-soft text-accent' : 'text-slate-500 hover:bg-slate-800/40 hover:text-slate-300'}`}>
+      <Icon name="edit" className="h-3.5 w-3.5" />
+      <span>{editing ? '退出编辑' : '编辑面板'}</span>
+    </button>
+
+    <div className="mt-auto">
+      <button type="button" onClick={onHelp} title="操作方式与快捷键"
+        className="focus-ring mb-1 flex w-full items-center gap-2 rounded-xl px-3 py-2 text-[11px] text-slate-500 transition-colors hover:bg-slate-800/40 hover:text-slate-300">
+        <Icon name={INPUT_MODE_ICON[inputMode] || 'mouse'} className="h-3.5 w-3.5" />
+        <span>{INPUT_MODE_LABEL[inputMode] || '鼠标'}</span>
+        <kbd className="ml-auto rounded border border-slate-700 px-1 font-mono text-[10px] text-slate-600">?</kbd>
+      </button>
+      <div className="flex items-center gap-2.5 rounded-xl px-2 py-2">
+        <span className="grid h-8 w-8 place-items-center rounded-full bg-accent/15 font-mono text-[12px] text-accent">
+          {CONFIG.meta.user.slice(0, 1)}
+        </span>
+        <span className="min-w-0">
+          <span className="block truncate text-[12px] text-slate-300">{CONFIG.meta.user}</span>
+          <span className="block text-[10px] text-slate-500">Settings</span>
+        </span>
+      </div>
+    </div>
+  </aside>
+);
+
+const MobileHeader = ({ onSearch, mode, onEdit, editing }) => (
+  <header className="sticky top-0 z-20 flex items-center gap-3 border-b border-slate-800/70 bg-[#0a0f18]/90 px-4 py-3 backdrop-blur-md lg:hidden">
+    <span className="grid h-8 w-8 place-items-center rounded-xl bg-accent/10 text-accent">
+      <Icon name="server" className="h-[18px] w-[18px]" />
+    </span>
+    <span className="truncate text-[14px] font-semibold text-slate-100">{CONFIG.meta.name}</span>
+    {mode === 'mock' && <span className="font-mono text-[9px] tracking-wider text-slate-600">DEMO</span>}
+    <div className="ml-auto flex items-center gap-2">
+      <button type="button" onClick={onEdit} aria-label={editing ? '退出编辑' : '编辑面板'}
+        className={`focus-ring grid h-9 w-9 place-items-center rounded-xl border transition-colors ${
+          editing ? 'border-accent/50 bg-accent/10 text-accent' : 'border-slate-800 text-slate-400'}`}>
+        <Icon name={editing ? 'check' : 'edit'} className="h-4 w-4" />
+      </button>
+      <button type="button" onClick={onSearch} aria-label="搜索服务"
+        className="focus-ring grid h-9 w-9 place-items-center rounded-xl border border-slate-800 text-slate-400">
+        <Icon name="search" className="h-4 w-4" />
+      </button>
+    </div>
+  </header>
+);
+
+const BottomNav = ({ view, onView }) => (
+  <nav className="fixed inset-x-0 bottom-0 z-20 border-t border-slate-800/80 bg-[#0a0f18]/95 pb-[env(safe-area-inset-bottom)] backdrop-blur-md lg:hidden">
+    <ul className="grid grid-cols-4">
+      {CONFIG.nav.map((n) => {
+        const on = n.id === view;
+        return (
+          <li key={n.id}>
+            <button type="button" onClick={() => onView(n.id)} aria-current={on ? 'page' : undefined}
+              className="focus-ring flex w-full flex-col items-center gap-1 py-2.5 text-[10px]">
+              <Icon name={n.icon} className={`h-[19px] w-[19px] ${on ? 'text-accent' : 'text-slate-500'}`} strokeWidth={1.9} />
+              <span className={on ? 'text-slate-200' : 'text-slate-500'}>{n.name}</span>
+            </button>
+          </li>
+        );
+      })}
+    </ul>
+  </nav>
+);
+
+const CommandPalette = ({ open, onClose, onView }) => {
+  const panel = usePanel();
+  const [q, setQ] = useState('');
+  const [idx, setIdx] = useState(0);
+  const inputRef = useRef(null);
+
+  const results = useMemo(() => {
+    const kw = q.trim().toLowerCase();
+    const svc = (panel ? panel.services : CONFIG.services)
+      .filter((s) => !kw || s.name.toLowerCase().includes(kw))
+      .map((s) => ({ kind: 'service', id: s.id, label: s.name, sub: s.url, icon: s.icon, url: s.url }));
+    const nav = CONFIG.nav
+      .filter((n) => !kw || n.name.includes(q.trim()))
+      .map((n) => ({ kind: 'view', id: n.id, label: n.name, sub: '切换页面', icon: n.icon }));
+    return [...nav, ...svc].slice(0, 12);
+  }, [q, panel && panel.services]);
+
+  useEffect(() => { if (open) { setQ(''); setIdx(0); setTimeout(() => inputRef.current && inputRef.current.focus(), 20); } }, [open]);
+  useEffect(() => { setIdx(0); }, [q]);
+
+  if (!open) return null;
+
+  const run = (r) => {
+    if (!r) return;
+    if (r.kind === 'view') onView(r.id);
+    else window.open(r.url, '_blank', 'noopener');
+    onClose();
+  };
+
+  return (
+    <div className="fade fixed inset-0 z-50 flex items-start justify-center bg-[#0a0f18]/70 px-4 pt-[12vh] backdrop-blur-sm" onClick={onClose}>
+      <div className="w-full max-w-lg overflow-hidden rounded-2xl border border-slate-700/80 bg-slate-900 shadow-2xl shadow-black/60"
+           onClick={(e) => e.stopPropagation()} role="dialog" aria-modal="true" aria-label="搜索服务">
+        <div className="flex items-center gap-2.5 border-b border-slate-800 px-4">
+          <Icon name="search" className="h-4 w-4 text-slate-500" />
+          <input ref={inputRef} value={q} onChange={(e) => setQ(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Escape') onClose();
+              if (e.key === 'ArrowDown') { e.preventDefault(); setIdx((i) => Math.min(i + 1, results.length - 1)); }
+              if (e.key === 'ArrowUp') { e.preventDefault(); setIdx((i) => Math.max(i - 1, 0)); }
+              if (e.key === 'Enter') { e.preventDefault(); run(results[idx]); }
+            }}
+            placeholder="搜索服务或页面…"
+            className="h-12 w-full bg-transparent text-[13px] text-slate-100 outline-none placeholder:text-slate-600" />
+          <kbd className="rounded border border-slate-700 px-1 font-mono text-[10px] text-slate-500">ESC</kbd>
+        </div>
+        <ul className="max-h-[min(58vh,26rem)] overflow-y-auto scroll-thin p-1.5">
+          {results.length === 0 && <li className="px-3 py-6 text-center text-[12px] text-slate-500">没有匹配的服务</li>}
+          {results.map((r, i) => (
+            <li key={`${r.kind}-${r.id}`}>
+              <button type="button" onMouseEnter={() => setIdx(i)} onClick={() => run(r)}
+                className={`focus-ring flex w-full items-center gap-3 rounded-lg px-3 py-2.5 text-left ${i === idx ? 'bg-slate-800' : ''}`}>
+                <Icon name={r.icon} className="h-4 w-4 shrink-0 text-slate-400" strokeWidth={1.9} />
+                <span className="min-w-0 flex-1">
+                  <span className="block truncate text-[13px] text-slate-200">{r.label}</span>
+                  <span className="block truncate font-mono text-[10px] text-slate-500">{r.sub}</span>
+                </span>
+                {r.kind === 'service' && <Icon name="external" className="h-3.5 w-3.5 text-slate-600" />}
+              </button>
+            </li>
+          ))}
+        </ul>
+      </div>
+    </div>
+  );
+};
+
+const EditIconBtn = ({ icon, label, onClick, disabled, danger }) => (
+  <button type="button" title={label} aria-label={label} onClick={onClick} disabled={disabled}
+    className={`focus-ring grid h-6 w-6 place-items-center rounded-md border border-slate-700/70 bg-slate-900/80 transition-colors
+      ${disabled ? 'cursor-not-allowed text-slate-700' : danger
+        ? 'text-slate-400 hover:border-rose-500/60 hover:text-rose-400'
+        : 'text-slate-400 hover:border-slate-600 hover:text-slate-200'}`}>
+    <Icon name={icon} className="h-3 w-3" strokeWidth={2.2} />
+  </button>
+);
+
+// 9 种合法规格：行×列。禁止出现 2×3 / 3×2 / 4×3 这类「看着能选、其实规格表没有」的组合。
+// 布局从上到下按 4 行 → 2 行 → 1 行，每行按列排；空格用占位撑住网格。
+const SIZE_GRID = [
+  [[4, 1], null, null, [4, 4]],
+  [[2, 1], [2, 2], null, [2, 4]],
+  [[1, 1], [1, 2], [1, 3], [1, 4]],
+];
+const SizePicker = ({ span = 1, rows = 1, spanMax = 4, rowsMax = 4, onChange }) => (
+  <div role="group" aria-label="卡片尺寸"
+    className="flex items-center gap-1.5 rounded-lg bg-slate-950/55 p-1 ring-1 ring-inset ring-slate-800">
+    <div className="grid grid-cols-4 gap-[2px]">
+      {SIZE_GRID.flat().map((size, i) => {
+        if (!size) return <span key={i} />;
+        const [r, c] = size;
+        const over = r > rowsMax || c > spanMax;
+        const on = r === rows && c === span;
+        return (
+          <button key={`${r}-${c}`} type="button" disabled={over}
+            onClick={() => { if (!over) onChange({ rows: r, span: c }); }}
+            aria-pressed={on} aria-disabled={over || undefined}
+            title={over ? `内容上限 ${rowsMax} 行 × ${spanMax} 轨` : `${r} 行 × ${c} 轨`}
+            aria-label={`${r} 行 ${c} 轨`}
+            className={`focus-ring grid h-[15px] w-[26px] place-items-center rounded-[3px] font-mono text-[8px] leading-none transition-colors ${
+              over ? 'cursor-not-allowed bg-slate-800/40 text-slate-700'
+                : on ? 'bg-accent/20 text-accent ring-1 ring-accent/50'
+                : 'bg-slate-700/60 text-slate-400 hover:bg-slate-600 hover:text-slate-100'}`}>
+            {r}×{c}
+          </button>
+        );
+      })}
+    </div>
+    <span className="font-mono text-[10px] tabular-nums text-slate-400">{rows}×{span}</span>
+  </div>
+);
+
+const GroupEditBar = ({ group, index, total }) => {
+  const panel = usePanel();
+  const rail = group.zone === 'side';       // 窄栏宽度固定 1 轨，但可以往下拉高
+  const capC = spanMaxOf(group);            // 内容撑得住的最大轨数
+  const capR = rowsMaxOf(group);            // 内容撑得住的最大行数
+  const wantC = spanOf(group), wantR = rowsOf(group);
+  const shownC = Math.min(wantC, capC), shownR = Math.min(wantR, capR);
+  const clipped = wantC > capC || wantR > capR;
+  return (
+    <div className="flex flex-wrap items-center gap-x-2 gap-y-1.5 border-b border-dashed border-slate-700/50 px-3 py-1.5">
+      <span className="flex min-w-0 flex-1 items-center gap-1.5 truncate font-mono text-[10px] text-slate-500">
+        <span className="truncate">{(WIDGET_META[group.widget] && WIDGET_META[group.widget].label) || group.kind}</span>
+        {rail && <span className="shrink-0 text-slate-600">· 窄栏</span>}
+        {clipped && (
+          <span className="shrink-0 rounded bg-amber-500/10 px-1 text-amber-500/80" title="超出的行列已让给后面的卡片">
+            内容上限 {capR}×{capC}
+          </span>
+        )}
+      </span>
+      <div className="flex shrink-0 items-center gap-1">
+        <SizePicker span={rail ? 1 : shownC} rows={shownR} spanMax={rail ? 1 : capC} rowsMax={capR}
+          onChange={({ span, rows }) => panel.patchGroup(group.id, rail ? { rows } : { span, rows })} />
+        <EditIconBtn icon="edit" label="重命名" onClick={() => {
+          const v = window.prompt('卡片标题', group.name || '');
+          if (v && v.trim()) panel.patchGroup(group.id, { name: v.trim() });
+        }} />
+        <EditIconBtn icon="arrowUp" label="上移" disabled={index === 0} onClick={() => panel.moveGroup(group.id, -1)} />
+        <EditIconBtn icon="arrowDown" label="下移" disabled={index === total - 1} onClick={() => panel.moveGroup(group.id, 1)} />
+        <EditIconBtn icon="trash" label="删除卡片" danger onClick={() => panel.removeGroup(group.id)} />
+      </div>
+    </div>
+  );
+};
+
+const AddCardTile = ({ zone, label = '添加卡片', span }) => {
+  const panel = usePanel();
+  return (
+    <button type="button" onClick={() => panel.openAdd(zone)}
+      className={`focus-ring flex w-full items-center justify-center gap-2 rounded-3xl border border-dashed border-slate-700/70 px-5 py-6 text-[13px] text-slate-500 transition-colors hover:border-accent/50 hover:bg-slate-900/50 hover:text-slate-200 ${span === 'full' ? 'sm:col-span-2 lg:col-span-4' : ''}`}>
+      <Icon name="plus" className="h-4 w-4" />{label}
+    </button>
+  );
+};
+
+const TINTS = {
+  indigo: 'bg-gradient-to-br from-indigo-950/55 via-slate-900/10 to-transparent',
+  amber:  'bg-gradient-to-b from-amber-950/38 to-[#1a1110]/55 ring-1 ring-inset ring-amber-900/30',
+  purple: 'bg-gradient-to-br from-purple-950/35 to-transparent',
+};
+
+const Group = ({ group, index, total }) => {
+  const panel = usePanel();
+  const editing = !!(panel && panel.edit);
+  const Comp = WIDGETS[group.kind === 'services' ? 'services' : group.widget];
+  if (!Comp) {
+    return (
+      <Panel className="p-5">
+        <GroupHead title={group.name} />
+        <Empty title="未注册的 widget" desc={`配置里引用了 ${group.widget}，但 WIDGETS 里没有这个类型。`} hint={`NAS.registerWidget('${group.widget}', Comp)`} />
+      </Panel>
+    );
+  }
+  // 视觉型 widget 自带整块排版（状态条、轮播、播放器、大图 Hero），不套标题与内边距
+  const meta = WIDGET_META[group.widget];
+  const tint = TINTS[(group.tint || (meta && meta.tint))] || '';
+  const bare = group.widget === 'statusbar' || !!group.bare || !!(meta && meta.bare);
+  return (
+    <Panel className={`${editing ? 'ring-1 ring-accent/20' : ''} ${tint} ${meta && meta.autoHeight ? 'is-auto' : ''}`}
+      auto={!!(meta && meta.autoHeight)} focusable label={group.name} rows={rowsCapped(group)}
+      groupId={group.id} zone={group.zone} moving={!!panel && panel.carryId === group.id}>
+      {editing && <GroupEditBar group={group} index={index} total={total} />}
+      {!bare && (
+        <div className={`px-5 pt-5 ${group.kind === 'services' ? 'mb-3' : ''}`}>
+          <GroupHead title={group.name} action={group.action} />
+        </div>
+      )}
+      <Comp group={group} />
+    </Panel>
+  );
+};
+
+// 一张卡的外壳：负责列跨度、拖拽时改画虚线占位、落点指示线、刚落位的脉冲
+const CardWrap = ({ group, index, total, zone }) => {
+  const sort = useSort();
+  const drag = sort && sort.drag;
+  const drop = sort && sort.drop;
+  const moved = sort && sort.moved;
+  // 侧列是窄栏，一张一行；主区/整行区按 4 轨算跨度
+  const spanCls = zone === 'side' ? '' : SPAN_CLS[spanCapped(group)];
+  // 行跨度：窄栏也能拉高（2×1 播放队列），所以不限 zone
+  const rowCls = ROWS_CLS[rowsCapped(group)] || '';
+
+  if (drag && drag.id === group.id) {
+    return <div aria-hidden="true" className={`nas-slot ${spanCls} ${rowCls}`} style={{ height: `${drag.height}px` }} />;
+  }
+  const inZone = drop && drop.zone === zone;
+  const before = inZone && drop.index === index;
+  const after = inZone && drop.index >= total && index === total - 1;
+  return (
+    <div className={`rise relative flex min-w-0 flex-col ${spanCls} ${rowCls} ${
+      before ? 'nas-drop-before' : ''} ${after ? 'nas-drop-after' : ''} ${
+      moved === group.id ? 'nas-moved' : ''}`}>
+      <Group group={group} index={index} total={total} />
+    </div>
+  );
+};
+
+const Workspace = ({ view }) => {
+  const panel = usePanel();
+  const all = panel ? panel.groups : CONFIG.groups;
+  const groups = all.filter((g) => (g.view || 'home') === view);
+  const full = groups.filter((g) => g.zone === 'full');
+  const primary = groups.filter((g) => g.zone === 'primary');
+  const side = groups.filter((g) => g.zone !== 'full' && g.zone !== 'primary');
+  const editing = !!(panel && panel.edit);
+
+  return (
+    <div className="grid grid-cols-1 gap-5 xl:grid-cols-3">
+      {!groups.length && !editing && (
+        <div className="xl:col-span-3">
+          <Panel className="p-5">
+            <Empty icon="grid" title="这一页还没有卡片"
+              desc="点侧栏（移动端在顶部）的编辑按钮，往主列或侧列添加第一张卡片。"
+              hint="编辑面板 → 添加卡片" />
+          </Panel>
+        </div>
+      )}
+
+      <div className="grid grid-cols-1 content-start gap-5 self-start sm:grid-cols-2 lg:grid-cols-4 xl:col-span-3" data-dropzone="full">
+        {full.map((g, i) => <CardWrap key={g.id} group={g} index={i} total={full.length} zone="full" />)}
+        {editing && !full.length && <AddCardTile zone="full" label="添加整行卡片" span="full" />}
+      </div>
+
+      <div className="grid grid-cols-1 content-start gap-5 self-start sm:grid-cols-2 lg:grid-cols-4 xl:col-span-2" data-dropzone="primary">
+        {primary.map((g, i) => <CardWrap key={g.id} group={g} index={i} total={primary.length} zone="primary" />)}
+        {editing && <AddCardTile zone="primary" span="full" />}
+      </div>
+
+      <div className="grid grid-cols-1 content-start gap-5 self-start" data-dropzone="side">
+        {side.map((g, i) => <CardWrap key={g.id} group={g} index={i} total={side.length} zone="side" />)}
+        {editing && <AddCardTile zone="side" />}
+      </div>
+    </div>
+  );
+};
+
+/* ---------- 添加卡片面板 ---------- */
+const inputCls = "h-9 w-full rounded-lg border border-slate-700 bg-slate-950/60 px-3 text-[13px] text-slate-100 outline-none transition-colors placeholder:text-slate-600 focus:border-accent/70 focus:ring-2 focus:ring-accent/15";
+
+const Field = ({ label, hint, children }) => (
+  <label className="block">
+    <span className="mb-1.5 block text-[12px] text-slate-400">{label}</span>
+    {children}
+    {hint && <span className="mt-1 block text-[11px] leading-relaxed text-slate-500">{hint}</span>}
+  </label>
+);
+
+const Segmented = ({ value, onChange, options }) => (
+  <div className="flex gap-1 rounded-lg border border-slate-700 bg-slate-950/60 p-1">
+    {options.map(([v, l]) => (
+      <button key={v} type="button" onClick={() => onChange(v)}
+        className={`focus-ring flex-1 rounded-md py-1.5 text-[12px] transition-colors ${
+          value === v ? 'bg-slate-700/80 text-slate-100' : 'text-slate-400 hover:text-slate-200'}`}>
+        {l}
+      </button>
+    ))}
+  </div>
+);
+
+const AddCardDialog = ({ state, onClose }) => {
+  const panel = usePanel();
+  const isService = state.mode === 'service';
+  const [type, setType] = useState(state.presetType || '');
+  const [name, setName] = useState('');
+  const [zone, setZone] = useState(state.zone || 'primary');
+  const [span, setSpan] = useState(state.zone === 'side' ? 1 : 4);
+  const [rows, setRows] = useState(1);
+  const [dataKey, setDataKey] = useState('');
+  const [svc, setSvc] = useState({
+    group: state.groupId || (panel.groups.find((g) => g.kind === 'services') || {}).id || '',
+    name: '', url: '', icon: 'box',
+  });
+
+  const meta = type ? WIDGET_META[type] : null;
+
+  const pick = (t) => {
+    const m = WIDGET_META[t];
+    const z = (m.zones && m.zones[0]) || 'primary';
+    setType(t);
+    setName(m.name || '');
+    setDataKey(m.dataKey || '');
+    setZone(z);
+    setSpan(z === 'side' ? 1 : Math.min(4, m.spanMax || 4));   // 别一上来就摆成整行
+    setRows(1);                                                // 也不一上来就拉高
+  };
+
+  const canSubmit = isService
+    ? svc.name.trim() && svc.url.trim() && svc.group
+    : type && name.trim();
+
+  const submit = () => {
+    if (!canSubmit) return;
+    if (isService) {
+      panel.addService({ group: svc.group, name: svc.name.trim(), icon: svc.icon, url: svc.url.trim() });
+    } else {
+      panel.addGroup({ name: name.trim(), zone, widget: type, dataKey: (dataKey || meta.dataKey || '').trim(),
+        view: panel.view, span: zone === 'side' ? 1 : span, rows });
+    }
+    onClose();
+  };
+
+  useEffect(() => {
+    const onKey = (e) => { if (e.key === 'Escape') onClose(); };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [onClose]);
+
+  const types = Object.keys(WIDGET_META).filter((k) => WIDGETS[k]);
+
+  return (
+    <div className="fade fixed inset-0 z-50 flex items-end justify-center bg-[#0a0f18]/75 backdrop-blur-sm sm:items-center sm:px-4"
+      onClick={onClose}>
+      <div className="flex max-h-[88vh] w-full max-w-lg flex-col overflow-hidden rounded-t-2xl border border-slate-700/80 bg-slate-900 shadow-2xl shadow-black/60 sm:rounded-2xl"
+        onClick={(e) => e.stopPropagation()} role="dialog" aria-modal="true"
+        aria-label={isService ? '添加服务入口' : '添加卡片'}>
+
+        <div className="flex items-center gap-2 border-b border-slate-800 px-5 py-3.5">
+          <Icon name={isService ? 'grid' : 'plus'} className="h-4 w-4 text-accent" />
+          <span className="text-[14px] font-medium text-slate-100">{isService ? '添加服务入口' : '添加卡片'}</span>
+          <button type="button" onClick={onClose} aria-label="关闭"
+            className="focus-ring ml-auto grid h-7 w-7 place-items-center rounded-lg text-slate-500 hover:bg-slate-800 hover:text-slate-300">
+            <Icon name="x" className="h-4 w-4" />
+          </button>
+        </div>
+
+        <div className="flex-1 overflow-y-auto scroll-thin px-5 py-4">
+          {/* 服务入口表单 */}
+          {isService && (
+            <div className="space-y-4">
+              <Field label="所属分组">
+                <select className={inputCls} value={svc.group} onChange={(e) => setSvc({ ...svc, group: e.target.value })}>
+                  {panel.groups.filter((g) => g.kind === 'services').map((g) => (
+                    <option key={g.id} value={g.id}>{g.name}</option>
+                  ))}
+                </select>
+              </Field>
+              <Field label="名称">
+                <input className={inputCls} value={svc.name} autoFocus placeholder="例如 Immich"
+                  onChange={(e) => setSvc({ ...svc, name: e.target.value })} />
+              </Field>
+              <Field label="地址" hint="支持 http(s)，也支持 #hash 跳站内页">
+                <input className={inputCls} value={svc.url} placeholder="http://nas.local:2283"
+                  onChange={(e) => setSvc({ ...svc, url: e.target.value })} />
+              </Field>
+              <Field label="图标">
+                <div className="grid grid-cols-8 gap-1.5 sm:grid-cols-10">
+                  {ICON_PICKER.map((n) => (
+                    <button key={n} type="button" onClick={() => setSvc({ ...svc, icon: n })} title={n}
+                      className={`focus-ring grid h-8 place-items-center rounded-lg border transition-colors ${
+                        svc.icon === n ? 'border-accent/70 bg-accent/10 text-accent' : 'border-slate-700/70 text-slate-400 hover:border-slate-600 hover:text-slate-200'}`}>
+                      <Icon name={n} className="h-4 w-4" strokeWidth={1.8} />
+                    </button>
+                  ))}
+                </div>
+              </Field>
+            </div>
+          )}
+
+          {/* 卡片类型选择 */}
+          {!isService && !type && (
+            <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+              {types.map((t) => {
+                const m = WIDGET_META[t];
+                return (
+                  <button key={t} type="button" onClick={() => pick(t)}
+                    className="focus-ring flex items-start gap-3 rounded-xl border border-slate-800 bg-slate-900/60 px-3 py-3 text-left transition-colors hover:border-slate-700 hover:bg-slate-800/50">
+                    <span className="grid h-8 w-8 shrink-0 place-items-center rounded-lg bg-slate-800/80 text-slate-300">
+                      <Icon name={m.icon} className="h-4 w-4" strokeWidth={1.8} />
+                    </span>
+                    <span className="min-w-0">
+                      <span className="block truncate text-[13px] text-slate-200">{m.label}</span>
+                      <span className="mt-0.5 line-clamp-2 block text-[11px] leading-snug text-slate-500">{m.desc}</span>
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+          )}
+
+          {/* 卡片参数 */}
+          {!isService && meta && (
+            <div className="space-y-4">
+              <div className="flex items-center gap-2 rounded-xl border border-slate-800 bg-slate-900/60 px-3 py-2">
+                <Icon name={meta.icon} className="h-4 w-4 text-accent" />
+                <span className="text-[13px] text-slate-200">{meta.label}</span>
+                <button type="button" onClick={() => setType('')} className="focus-ring ml-auto rounded px-1.5 text-[11px] text-slate-500 hover:text-slate-300">更换类型</button>
+              </div>
+              <Field label="卡片标题">
+                <input className={inputCls} value={name} autoFocus onChange={(e) => setName(e.target.value)} />
+              </Field>
+              <Field label="摆放位置">
+                <Segmented value={zone} onChange={(z) => { setZone(z); if (z === 'side') setSpan(1); }} options={ZONES.filter(([z]) => meta.zones.includes(z))} />
+              </Field>
+              {zone !== 'side' && (
+                <Field label="宽度"
+                  hint={`一行分 4 轨。这类内容最多撑 ${(meta && meta.spanMax) || 4}/4，更宽只会留白，多出的轨位让给后面的卡片`}>
+                  <Segmented value={Math.min(span, (meta && meta.spanMax) || 4)} onChange={setSpan}
+                    options={[[1, '1/4'], [2, '半行'], [3, '3/4'], [4, '整行']]
+                      .filter(([n]) => n <= ((meta && meta.spanMax) || 4))} />
+                </Field>
+              )}
+              {((meta && meta.rowsMax) || 1) > 1 && (
+                <Field label="高度"
+                  hint={`一行 300px。这类内容最多占 ${(meta && meta.rowsMax) || 1} 行，拉得再高也只会留白`}>
+                  <Segmented value={Math.min(rows, (meta && meta.rowsMax) || 1)} onChange={setRows}
+                    options={[[1, '1 行'], [2, '2 行'], [3, '3 行'], [4, '4 行']]
+                      .filter(([n]) => n <= ((meta && meta.rowsMax) || 1))} />
+                </Field>
+              )}
+              <Field label="数据键" hint="对应 BFF /api/panel 返回的字段名；两个同类型卡片可用不同键看不同数据">
+                <input className={inputCls + ' font-mono text-[12px]'} value={dataKey} onChange={(e) => setDataKey(e.target.value)} />
+              </Field>
+            </div>
+          )}
+        </div>
+
+        <div className="flex items-center gap-2 border-t border-slate-800 px-5 py-3">
+          <span className="text-[11px] text-slate-500">
+            {isService ? '加进该分组的入口网格' : `添加到「${CONFIG.nav.find((n) => n.id === panel.view)?.name || '首页'}」`}
+          </span>
+          <div className="ml-auto flex gap-2">
+            <button type="button" onClick={onClose}
+              className="focus-ring h-9 rounded-lg border border-slate-700 px-3.5 text-[13px] text-slate-300 transition-colors hover:bg-slate-800">取消</button>
+            <button type="button" onClick={submit} disabled={!canSubmit}
+              className={`focus-ring h-9 rounded-lg px-3.5 text-[13px] font-medium transition-colors ${
+                canSubmit ? 'bg-accent text-slate-950 hover:bg-accent/85' : 'cursor-not-allowed bg-accent/25 text-slate-950/50'}`}>
+              添加
+            </button>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+};
+
+const HELP_ROWS = [
+  { mode: 'mouse', icon: 'mouse', title: '鼠标 / 触屏', items: [
+    ['点击', '打开服务或触发按钮'],
+    ['长按卡片 0.2 秒', '抬起整张卡片，拖到别处松手'],
+    ['拖到上/下滚动带', '进入才滚、离开就停，不占版面'],
+    ['拖到其他列', '换列，同列内自动补位'],
+    ['编辑条上的四条小格', '调这张卡的宽度：1/4 ~ 整行'],
+    ['滚轮', '滚动内容区，拖拽中也能用'],
+    ['编辑面板 → 添加卡片 / 添加服务', '增删卡片与服务入口'],
+  ] },
+  { mode: 'key', icon: 'keyboard', title: '键盘', items: [
+    ['方向键', '按位置在卡片与服务间移动焦点'],
+    ['Enter / 空格', '激活；焦点在卡片上则进入搬运'],
+    ['搬运时方向键', '区内挪一格，到头再跨列'],
+    ['Esc / Backspace', '取消搬运、关闭浮层、退出编辑'],
+    ['⌘K 或 /', '搜索服务'],
+    ['?', '打开这份说明'],
+    ['Tab', '按 DOM 顺序跳转（原生长按）'],
+  ] },
+  { mode: 'pad', icon: 'gamepad', title: '手柄', items: [
+    ['左摇杆 / 十字键', '移动焦点，按住可连发'],
+    ['A', '激活；焦点在卡片上则进入搬运'],
+    ['搬运时十字键', '上下换位、左右换列'],
+    ['B', '取消搬运 / 返回'],
+    ['LB / LT · RB / RT', '上一页 · 下一页'],
+    ['Y', '搜索服务'],
+    ['Start / Select', '打开这份说明'],
+  ] },
+  { mode: 'remote', icon: 'tv', title: '遥控器 / 安卓 TV', items: [
+    ['方向键', '移动焦点'],
+    ['OK / Enter', '激活；焦点在卡片上则进入搬运'],
+    ['搬运时方向键', '区内挪一格，到头再跨列'],
+    ['返回键', '取消搬运、关闭浮层、退出编辑'],
+    ['频道 +/- 或 PgUp/PgDn', '切换页面'],
+    ['用浏览器打开同一地址即可', '无需装 App'],
+  ] },
+];
+
+const HelpOverlay = ({ open, onClose, inputMode }) => {
+  const closeRef = useRef(null);
+  useEffect(() => { if (open) closeRef.current?.focus(); }, [open]);
+  if (!open) return null;
+  return (
+    <div className="fixed inset-0 z-50 flex items-end justify-center bg-black/60 backdrop-blur-sm sm:items-center sm:p-6"
+      onMouseDown={onClose}>
+      <div role="dialog" aria-modal="true" aria-label="操作说明"
+        className="fade flex max-h-[92vh] w-full max-w-3xl flex-col overflow-hidden rounded-t-3xl border border-slate-800 bg-[#0d1420] shadow-2xl shadow-black/60 sm:rounded-3xl"
+        onMouseDown={(e) => e.stopPropagation()}>
+        <div className="flex items-center gap-2.5 border-b border-slate-800 px-4 py-3.5">
+          <Icon name={INPUT_MODE_ICON[inputMode] || 'mouse'} className="h-4 w-4 text-accent" />
+          <span className="text-[13px] font-medium text-slate-100">操作方式</span>
+          <span className="hidden text-[11px] text-slate-500 sm:inline">当前：{INPUT_MODE_LABEL[inputMode] || '鼠标'}</span>
+          <button ref={closeRef} type="button" onClick={onClose} aria-label="关闭"
+            className="focus-ring ml-auto grid h-7 w-7 place-items-center rounded-lg text-slate-500 hover:bg-slate-800 hover:text-slate-300">
+            <Icon name="x" className="h-4 w-4" />
+          </button>
+        </div>
+        <div className="grid flex-1 grid-cols-1 gap-3 overflow-y-auto scroll-thin p-4 sm:grid-cols-2">
+          {HELP_ROWS.map((g) => {
+            const on = g.mode === inputMode;
+            return (
+              <div key={g.mode}
+                className={`rounded-2xl border p-3.5 ${on ? 'border-accent/35 bg-accent-soft' : 'border-slate-800 bg-slate-900/50'}`}>
+                <div className="flex items-center gap-2">
+                  <Icon name={g.icon} className={`h-4 w-4 ${on ? 'text-accent' : 'text-slate-400'}`} strokeWidth={1.9} />
+                  <span className="text-[12px] font-medium text-slate-200">{g.title}</span>
+                  {on && <span className="ml-auto font-mono text-[10px] text-accent">当前</span>}
+                </div>
+                <dl className="mt-2.5 space-y-1.5">
+                  {g.items.map(([k, v]) => (
+                    <div key={k} className="flex items-baseline gap-2">
+                      <dt className="shrink-0 rounded border border-slate-700/80 px-1.5 py-0.5 font-mono text-[10px] text-slate-300">{k}</dt>
+                      <dd className="min-w-0 text-[11px] leading-snug text-slate-500">{v}</dd>
+                    </div>
+                  ))}
+                </dl>
+              </div>
+            );
+          })}
+        </div>
+        <div className="border-t border-slate-800 px-4 py-3 text-[11px] text-slate-600">
+          焦点用真实 DOM focus，读屏与浏览器原生行为保留；插上手柄后自动识别，无需设置。
+        </div>
+      </div>
+    </div>
+  );
+};
+
+/* ==========================================================================
+   7 · APP
+   ========================================================================== */
+// 搬运模式的提示条：手柄/遥控器没有拖影，靠它告诉用户「现在在挪东西」
+const MoveHint = ({ name, onDone, onCancel }) => (
+  <div className="pointer-events-none fixed inset-x-0 bottom-20 z-40 flex justify-center px-4 lg:bottom-5">
+    <div className="fade pointer-events-auto flex max-w-full items-center gap-2 rounded-2xl border border-accent/40 bg-[#0d1420]/95 px-3 py-2 shadow-2xl shadow-black/60 backdrop-blur">
+      <Icon name="move" className="h-4 w-4 shrink-0 text-accent" />
+      <span className="min-w-0 truncate text-[12px] text-slate-300">
+        移动 <span className="font-medium text-slate-100">{name}</span>
+        <span className="ml-1.5 hidden text-[11px] text-slate-500 sm:inline">方向键调整 · ⏎ 放下 · Esc 取消</span>
+      </span>
+      <button type="button" onClick={onDone}
+        className="focus-ring ml-1 h-7 shrink-0 rounded-lg bg-accent px-2.5 text-[11px] font-medium text-slate-950 hover:bg-accent/85">放下</button>
+      <button type="button" onClick={onCancel}
+        className="focus-ring h-7 shrink-0 rounded-lg px-2 text-[11px] text-slate-400 transition-colors hover:bg-slate-800 hover:text-slate-200">取消</button>
+    </div>
+  </div>
+);
+
+const App = () => {
+  const validView = (v) => (CONFIG.nav.some((n) => n.id === v) ? v : 'home');
+  const [view, setViewState] = useState(() => validView((location.hash || '').slice(1)));
+  const [search, setSearch] = useState(false);
+  const [edit, setEdit] = useState(false);
+  const [dialog, setDialog] = useState(null);
+  const [carry, setCarry] = useState(null);       // 搬运模式：{ id, zone, index, name }
+  const carryRef = useRef(null);
+  carryRef.current = carry;
+  const mode = useMode();
+  const layout = useLayout();
+
+  // 搬运中不让鼠标再起拖拽，否则两套逻辑会互相踩
+  const dragSort = useDragSort(layout, { blocked: () => !!carryRef.current });
+
+  const focusCard = useCallback((id, reveal) => {
+    requestAnimationFrame(() => requestAnimationFrame(() => {
+      const el = document.querySelector(`[data-group-id="${id}"]`);
+      if (!el) return;
+      el.focus({ preventScroll: true });
+      if (reveal) el.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+    }));
+  }, []);
+
+  // 焦点正好落在卡片本身时，确认键进入搬运；落在卡内按钮/链接上则让它正常点
+  const startCarry = () => {
+    const el = document.activeElement;
+    if (!el || el === document.body || !el.closest) return false;
+    const card = el.closest('[data-group-id]');
+    if (!card || card !== el) return false;
+    const info = layout.info(card.dataset.groupId);
+    if (!info) return false;
+    document.body.dataset.carry = '1';
+    setCarry({
+      id: card.dataset.groupId, zone: info.zone, index: info.index,
+      name: el.getAttribute('aria-label') || '卡片',
+    });
+    return true;
+  };
+
+  const endCarry = (keep) => {
+    const c = carryRef.current;
+    if (!c) return false;
+    document.body.removeAttribute('data-carry');
+    setCarry(null);
+    if (!keep) layout.placeGroup(c.id, c.zone, c.index);   // 取消 → 回到进来时那一格
+    focusCard(c.id);
+    return true;
+  };
+
+  const carryMove = (dir) => {
+    const c = carryRef.current;
+    if (!c) return false;
+    const info = layout.info(c.id);
+    if (!info) return true;
+    if (dir === 'up' || dir === 'down') {
+      const j = info.index + (dir === 'up' ? -1 : 1);
+      if (j < 0 || j >= info.total) return true;      // 到边了，把按键吃掉，别让焦点跑掉
+      layout.placeGroup(c.id, info.zone, j);
+    } else {
+      // 主区是 4 轨网格，左右先在区内挪一格；挪到头上才跨区
+      const step = dir === 'left' ? -1 : 1;
+      const j = info.index + step;
+      if (j >= 0 && j < info.total) {
+        layout.placeGroup(c.id, info.zone, j);
+      } else {
+        const target = (H_NEIGHBOR[info.zone] || {})[dir];
+        if (!target) return true;
+        layout.placeGroup(c.id, target, Math.min(info.index, layout.countIn(target, info.view)));
+      }
+    }
+    focusCard(c.id, true);
+    return true;
+  };
+
+  // 搬运时点空白处 = 放下（保留位置）
+  useEffect(() => {
+    if (!carry) return;
+    const onDown = (e) => { if (!e.target.closest('[data-group-id]')) endCarry(true); };
+    window.addEventListener('pointerdown', onDown, true);
+    return () => window.removeEventListener('pointerdown', onDown, true);
+  }, [carry]);
+
+  // hash 路由：刷新保持当前页，也方便直接分享 #media
+  const setView = useCallback((v) => {
+    setViewState(validView(v));
+    if (location.hash !== `#${v}`) history.replaceState(null, '', `#${v}`);
+  }, []);
+
+  useEffect(() => {
+    const onHash = () => setViewState(validView((location.hash || '').slice(1)));
+    window.addEventListener('hashchange', onHash);
+    return () => window.removeEventListener('hashchange', onHash);
+  }, []);
+
+  const [help, setHelp] = useState(false);
+  const inputMode = useInputMode();
+
+  // 方向键 / 手柄 / 遥控器统一走这里；⌘K 仍在 keydown 里单独处理（带修饰键，输入层不管）
+  useInput({
+    // 搬运模式接管方向键与确认键，其余时候返回 false 让空间导航照常工作
+    onMove: (dir) => (carryRef.current ? carryMove(dir) : false),
+    onEnter: () => (carryRef.current ? endCarry(true) : startCarry()),
+    onBack: () => {
+      if (carryRef.current) { endCarry(false); return; }
+      if (dialog) { setDialog(null); return; }
+      if (search) { setSearch(false); return; }
+      if (help) { setHelp(false); return; }
+      if (edit) { setEdit(false); }
+    },
+    onSearch: () => setSearch((v) => !v),
+    onHelp: () => setHelp((v) => !v),
+    onPage: (d) => {
+      const i = CONFIG.nav.findIndex((n) => n.id === view);
+      const next = CONFIG.nav[(i + d + CONFIG.nav.length) % CONFIG.nav.length];
+      if (next) setView(next.id);
+    },
+  });
+
+  useEffect(() => {
+    const onKey = (e) => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') { e.preventDefault(); setSearch((v) => !v); }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, []);
+
+  const ctx = useMemo(() => ({
+    ...layout,
+    edit,
+    setEdit,
+    view,
+    carryId: carry && carry.id,
+    openAdd: (zone) => setDialog({ mode: 'widget', zone }),
+    openAddService: (groupId) => setDialog({ mode: 'service', groupId }),
+  }), [layout, edit, view, carry]);
+
+  const exportConfig = () => {
+    const blob = new Blob([layout.exportJSON()], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = 'nas-panel-layout.json';
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  };
+
+  const resetConfig = () => {
+    if (window.confirm('恢复默认布局？界面上的增删改会全部丢弃。')) layout.reset();
+  };
+
+  return (
+    <PanelCtx.Provider value={ctx}>
+      <SortCtx.Provider value={dragSort}>
+      <div className="relative flex h-full">
+        <Sidebar view={view} onView={setView} onSearch={() => setSearch(true)} mode={mode}
+          editing={edit} onEdit={() => setEdit((v) => !v)}
+          inputMode={inputMode} onHelp={() => setHelp(true)} />
+        <div className="relative z-10 flex min-w-0 flex-1 flex-col">
+          <MobileHeader onSearch={() => setSearch(true)} mode={mode}
+            editing={edit} onEdit={() => setEdit((v) => !v)} />
+          <div className="relative flex min-h-0 flex-1 flex-col">
+            <main className="flex-1 overflow-y-auto scroll-thin px-4 pb-28 pt-4 lg:px-6 lg:pb-8 lg:pt-6">
+              <div className="mx-auto w-full max-w-[1680px] 3xl:max-w-[1960px]">
+
+                {edit && (
+                  <div className="sticky top-0 z-30 mb-4 flex flex-wrap items-center gap-x-3 gap-y-2 rounded-2xl border border-accent/25 bg-[#0d1420]/95 px-4 py-2.5 backdrop-blur">
+                    <Icon name="edit" className="h-4 w-4 shrink-0 text-accent" />
+                    <span className="text-[12px] font-medium text-slate-200">编辑模式</span>
+                    <span className="hidden text-[11px] text-slate-500 sm:inline">改动实时保存到本机浏览器</span>
+                    <div className="ml-auto flex items-center gap-2">
+                      <button type="button" onClick={exportConfig}
+                        className="focus-ring flex h-8 items-center gap-1.5 rounded-lg px-2.5 text-[12px] text-slate-400 transition-colors hover:bg-slate-800 hover:text-slate-200">
+                        <Icon name="download" className="h-3.5 w-3.5" />导出配置
+                      </button>
+                      <button type="button" onClick={resetConfig} disabled={layout.isDefault}
+                        className={`focus-ring flex h-8 items-center gap-1.5 rounded-lg px-2.5 text-[12px] transition-colors ${
+                          layout.isDefault ? 'cursor-not-allowed text-slate-700' : 'text-slate-400 hover:bg-slate-800 hover:text-slate-200'}`}>
+                        <Icon name="trash" className="h-3.5 w-3.5" />恢复默认
+                      </button>
+                      <button type="button" onClick={() => setEdit(false)}
+                        className="focus-ring h-8 rounded-lg bg-accent px-3 text-[12px] font-medium text-slate-950 transition-colors hover:bg-accent/85">
+                        完成
+                      </button>
+                    </div>
+                  </div>
+                )}
+
+                <Workspace view={view} />
+              </div>
+            </main>
+          <DragBar dir="up" />
+          <DragBar dir="down" />
+          </div>
+        </div>
+        <BottomNav view={view} onView={setView} />
+        <CommandPalette open={search} onClose={() => setSearch(false)} onView={setView} />
+        {dialog && <AddCardDialog state={dialog} onClose={() => setDialog(null)} />}
+        <HelpOverlay open={help} onClose={() => setHelp(false)} inputMode={inputMode} />
+        {carry && (
+          <MoveHint name={carry.name} onDone={() => endCarry(true)} onCancel={() => endCarry(false)} />
+        )}
+      </div>
+      </SortCtx.Provider>
+    </PanelCtx.Provider>
+  );
+};
+
+const boot = document.getElementById('boot');
+if (boot) boot.remove();
+ReactDOM.createRoot(document.getElementById('root')).render(<App />);
+</script>
+</body>
+</html>

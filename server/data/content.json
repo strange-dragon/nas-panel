@@ -1,0 +1,672 @@
+{
+  "activity": [
+    {
+      "id": "a1",
+      "title": "Hyper Backup 完成",
+      "meta": "1.2 TB",
+      "time": "2 分钟前",
+      "tone": "ok"
+    },
+    {
+      "id": "a2",
+      "title": "Docker 镜像清理",
+      "meta": "释放 4.2 GB",
+      "time": "40 分钟前",
+      "tone": "info"
+    },
+    {
+      "id": "a3",
+      "title": "Nextcloud 更新至 28.0.4",
+      "meta": "",
+      "time": "2 小时前",
+      "tone": "info"
+    },
+    {
+      "id": "a4",
+      "title": "Jellyfin 转码任务结束",
+      "meta": "2 个任务",
+      "time": "5 小时前",
+      "tone": "ok"
+    },
+    {
+      "id": "a5",
+      "title": "新设备登录 MacBook Pro",
+      "meta": "",
+      "time": "5 小时前",
+      "tone": "warn"
+    },
+    {
+      "id": "a6",
+      "title": "快照策略已执行",
+      "meta": "",
+      "time": "昨天 03:00",
+      "tone": "muted"
+    },
+    {
+      "id": "a7",
+      "title": "系统更新已安装",
+      "meta": "",
+      "time": "2 天前",
+      "tone": "muted"
+    }
+  ],
+  "alerts": [
+    {
+      "id": "w1",
+      "tone": "warn",
+      "title": "Volume 1 已用 84%，过 90% 会停写入",
+      "act": "清理",
+      "key": "存储"
+    },
+    {
+      "id": "w2",
+      "tone": "warn",
+      "title": "Photoprism 一小时重启 3 次",
+      "act": "看日志",
+      "key": "容器"
+    },
+    {
+      "id": "w3",
+      "tone": "info",
+      "title": "快照占 1.8 TB，超出 30 天保留策略",
+      "act": "归档",
+      "key": "备份"
+    },
+    {
+      "id": "w4",
+      "tone": "info",
+      "title": "证书 12 天后到期",
+      "act": "续期",
+      "key": "入口"
+    }
+  ],
+  "weather": {
+    "city": "Shenzhen, CN",
+    "temp": 27,
+    "cond": "多云",
+    "high": 30,
+    "low": 23,
+    "humidity": 72,
+    "aqi": 32,
+    "updated": "5 分钟前",
+    "forecast": [
+      {
+        "day": "周六",
+        "cond": "雷阵雨",
+        "hi": 31,
+        "lo": 24
+      },
+      {
+        "day": "周日",
+        "cond": "晴",
+        "hi": 29,
+        "lo": 22
+      },
+      {
+        "day": "周一",
+        "cond": "阴",
+        "hi": 28,
+        "lo": 22
+      },
+      {
+        "day": "周二",
+        "cond": "多云",
+        "hi": 27,
+        "lo": 21
+      },
+      {
+        "day": "周三",
+        "cond": "小雨",
+        "hi": 26,
+        "lo": 21
+      },
+      {
+        "day": "周四",
+        "cond": "晴",
+        "hi": 28,
+        "lo": 22
+      },
+      {
+        "day": "周五",
+        "cond": "多云",
+        "hi": 29,
+        "lo": 23
+      }
+    ]
+  },
+  "ziwei": {
+    "month": "丁未月",
+    "day": "庚子日",
+    "sign": "紫微天相",
+    "note": "天相守命，宜稳中求进",
+    "lucky": "酉时",
+    "good": [
+      "部署服务",
+      "整理数据"
+    ],
+    "bad": [
+      "冲动升级",
+      "批量删除"
+    ],
+    "detail": {
+      "summary": "紫微与天相同宫，主调和与守成。今天适合把手上没闭环的事收尾，不适合另起炉灶；有人牵线的场合值得去。",
+      "dims": [
+        {
+          "k": "事业",
+          "tone": "good",
+          "v": "适合交付与复盘，已有方案往前推一步就行。"
+        },
+        {
+          "k": "财运",
+          "tone": "warn",
+          "v": "正财平稳，偏财别动，尤其别为「限时」两个字买单。"
+        },
+        {
+          "k": "人际",
+          "tone": "good",
+          "v": "天相主调和，谈判、协调、牵线搭桥都占便宜。"
+        },
+        {
+          "k": "健康",
+          "tone": "mute",
+          "v": "夜里容易亢奋，子时前躺下比多喝一杯有用。"
+        }
+      ]
+    }
+  },
+  "media": {
+    "featured": [
+      {
+        "id": "f1",
+        "title": "沙丘 2",
+        "tag": "4K HDR · 杜比全景声",
+        "rating": 8.6,
+        "meta": "2024 · 166 分钟 · 科幻",
+        "desc": "厄拉科斯的风沙之下，权力与预言同时收紧。",
+        "img": "https://picsum.photos/seed/dune2/1400/800"
+      },
+      {
+        "id": "f2",
+        "title": "三体",
+        "tag": "4K · 国产剧集",
+        "rating": 8.9,
+        "meta": "S01 · 30 集 · 已收藏",
+        "desc": "红岸基地的余波，穿过四十年抵达今天。",
+        "img": "https://picsum.photos/seed/threebody/1400/800"
+      },
+      {
+        "id": "f3",
+        "title": "奥本海默",
+        "tag": "4K · IMAX 画幅",
+        "rating": 8.8,
+        "meta": "2023 · 180 分钟 · 传记",
+        "desc": "他改变了世界，世界随后改变了他。",
+        "img": "https://picsum.photos/seed/oppen/1400/800"
+      }
+    ],
+    "continue": {
+      "title": "人生切割术",
+      "sub": "S02E04 · 已看 32 分钟 / 51",
+      "progress": 62,
+      "img": "https://picsum.photos/seed/severance/900/600"
+    },
+    "recent": [
+      "https://picsum.photos/seed/p1/300/450",
+      "https://picsum.photos/seed/p2/300/450",
+      "https://picsum.photos/seed/p3/300/450",
+      "https://picsum.photos/seed/p4/300/450",
+      "https://picsum.photos/seed/p5/300/450",
+      "https://picsum.photos/seed/p6/300/450",
+      "https://picsum.photos/seed/p7/300/450",
+      "https://picsum.photos/seed/p8/300/450",
+      "https://picsum.photos/seed/p9/300/450",
+      "https://picsum.photos/seed/p10/300/450",
+      "https://picsum.photos/seed/p11/300/450",
+      "https://picsum.photos/seed/p12/300/450",
+      "https://picsum.photos/seed/p13/300/450",
+      "https://picsum.photos/seed/p14/300/450",
+      "https://picsum.photos/seed/p15/300/450",
+      "https://picsum.photos/seed/p16/300/450",
+      "https://picsum.photos/seed/p17/300/450",
+      "https://picsum.photos/seed/p18/300/450",
+      "https://picsum.photos/seed/p19/300/450",
+      "https://picsum.photos/seed/p20/300/450",
+      "https://picsum.photos/seed/p21/300/450",
+      "https://picsum.photos/seed/p22/300/450",
+      "https://picsum.photos/seed/p23/300/450",
+      "https://picsum.photos/seed/p24/300/450"
+    ]
+  },
+  "games": {
+    "hero": {
+      "title": "Neon Knights",
+      "played": "42h",
+      "platform": "PC / Steam",
+      "img": "https://picsum.photos/seed/neonk/1400/800"
+    },
+    "pick": {
+      "title": "Hades II",
+      "desc": "以冥界巫术对抗时间泰坦，每次死亡都在推进同一个故事。",
+      "img": "https://picsum.photos/seed/hades2/600/400"
+    },
+    "library": [
+      {
+        "id": "g1",
+        "title": "Elden Ring",
+        "img": "https://picsum.photos/seed/g1/300/400"
+      },
+      {
+        "id": "g2",
+        "title": "Hades II",
+        "img": "https://picsum.photos/seed/g2/300/400"
+      },
+      {
+        "id": "g3",
+        "title": "Baldur's Gate 3",
+        "img": "https://picsum.photos/seed/g3/300/400"
+      },
+      {
+        "id": "g4",
+        "title": "Hollow Knight",
+        "img": "https://picsum.photos/seed/g4/300/400"
+      },
+      {
+        "id": "g5",
+        "title": "Stray",
+        "img": "https://picsum.photos/seed/g5/300/400"
+      },
+      {
+        "id": "g6",
+        "title": "Disco Elysium",
+        "img": "https://picsum.photos/seed/g6/300/400"
+      },
+      {
+        "id": "g7",
+        "title": "Outer Wilds",
+        "img": "https://picsum.photos/seed/g7/300/400"
+      },
+      {
+        "id": "g8",
+        "title": "Celeste",
+        "img": "https://picsum.photos/seed/g8/300/400"
+      },
+      {
+        "id": "g9",
+        "title": "Cyberpunk 2077",
+        "img": "https://picsum.photos/seed/g9/300/400"
+      },
+      {
+        "id": "g10",
+        "title": "Stardew Valley",
+        "img": "https://picsum.photos/seed/g10/300/400"
+      },
+      {
+        "id": "g11",
+        "title": "Portal 2",
+        "img": "https://picsum.photos/seed/g11/300/400"
+      },
+      {
+        "id": "g12",
+        "title": "Overwatch 2",
+        "img": "https://picsum.photos/seed/g12/300/400"
+      },
+      {
+        "id": "g13",
+        "title": "The Witcher 3",
+        "img": "https://picsum.photos/seed/g13/300/400"
+      },
+      {
+        "id": "g14",
+        "title": "Dead Cells",
+        "img": "https://picsum.photos/seed/g14/300/400"
+      },
+      {
+        "id": "g15",
+        "title": "Minecraft",
+        "img": "https://picsum.photos/seed/g15/300/400"
+      },
+      {
+        "id": "g16",
+        "title": "Terraria",
+        "img": "https://picsum.photos/seed/g16/300/400"
+      },
+      {
+        "id": "g17",
+        "title": "No Man's Sky",
+        "img": "https://picsum.photos/seed/g17/300/400"
+      },
+      {
+        "id": "g18",
+        "title": "Forza Horizon 5",
+        "img": "https://picsum.photos/seed/g18/300/400"
+      },
+      {
+        "id": "g19",
+        "title": "It Takes Two",
+        "img": "https://picsum.photos/seed/g19/300/400"
+      },
+      {
+        "id": "g20",
+        "title": "Hades",
+        "img": "https://picsum.photos/seed/g20/300/400"
+      },
+      {
+        "id": "g21",
+        "title": "Divinity 2",
+        "img": "https://picsum.photos/seed/g21/300/400"
+      },
+      {
+        "id": "g22",
+        "title": "Cuphead",
+        "img": "https://picsum.photos/seed/g22/300/400"
+      },
+      {
+        "id": "g23",
+        "title": "Subnautica",
+        "img": "https://picsum.photos/seed/g23/300/400"
+      },
+      {
+        "id": "g24",
+        "title": "Ori and the Will",
+        "img": "https://picsum.photos/seed/g24/300/400"
+      }
+    ]
+  },
+  "music": {
+    "now": {
+      "title": "夜航西飞",
+      "artist": "房东的猫",
+      "album": "云端",
+      "cover": "https://picsum.photos/seed/album1/500/500",
+      "qual": "FLAC 24bit / 96kHz",
+      "source": "NAS · Music/华语",
+      "elapsed": "2:14",
+      "duration": "4:38",
+      "progress": 48,
+      "liked": true,
+      "playing": true
+    },
+    "queue": [
+      {
+        "id": "q1",
+        "title": "夜航西飞",
+        "artist": "房东的猫",
+        "dur": "4:00"
+      },
+      {
+        "id": "q2",
+        "title": "雨夜曼彻斯特",
+        "artist": "The Shanghai Restoration",
+        "dur": "5:07"
+      },
+      {
+        "id": "q3",
+        "title": "Kite",
+        "artist": "Uyama Hiroto",
+        "dur": "6:14"
+      },
+      {
+        "id": "q4",
+        "title": "晚安 Miss",
+        "artist": "陈粒",
+        "dur": "4:21"
+      },
+      {
+        "id": "q5",
+        "title": "A Walk",
+        "artist": "Tycho",
+        "dur": "5:28"
+      },
+      {
+        "id": "q6",
+        "title": "长夜",
+        "artist": "落日飞车",
+        "dur": "6:35"
+      },
+      {
+        "id": "q7",
+        "title": "云端",
+        "artist": "房东的猫",
+        "dur": "4:42"
+      },
+      {
+        "id": "q8",
+        "title": "Aurora",
+        "artist": "Tycho",
+        "dur": "5:49"
+      },
+      {
+        "id": "q9",
+        "title": "Solitude",
+        "artist": "Bill Evans",
+        "dur": "6:56"
+      },
+      {
+        "id": "q10",
+        "title": "潮汐",
+        "artist": "裘德",
+        "dur": "4:03"
+      },
+      {
+        "id": "q11",
+        "title": "Blue Train",
+        "artist": "John Coltrane",
+        "dur": "5:10"
+      },
+      {
+        "id": "q12",
+        "title": "Kind of Blue",
+        "artist": "Miles Davis",
+        "dur": "6:17"
+      },
+      {
+        "id": "q13",
+        "title": "Abbey Road",
+        "artist": "The Beatles",
+        "dur": "4:24"
+      },
+      {
+        "id": "q14",
+        "title": "Discovery",
+        "artist": "Daft Punk",
+        "dur": "5:31"
+      },
+      {
+        "id": "q15",
+        "title": "Random Access",
+        "artist": "Daft Punk",
+        "dur": "6:38"
+      },
+      {
+        "id": "q16",
+        "title": "Blue",
+        "artist": "Joni Mitchell",
+        "dur": "4:45"
+      },
+      {
+        "id": "q17",
+        "title": "Rumours",
+        "artist": "Fleetwood Mac",
+        "dur": "5:52"
+      },
+      {
+        "id": "q18",
+        "title": "OK Computer",
+        "artist": "Radiohead",
+        "dur": "6:59"
+      },
+      {
+        "id": "q19",
+        "title": "The Dark Side",
+        "artist": "Pink Floyd",
+        "dur": "4:06"
+      },
+      {
+        "id": "q20",
+        "title": "Jazz",
+        "artist": "Amazon",
+        "dur": "5:13"
+      }
+    ],
+    "lyrics": [
+      "穿过云层的航线 没有尽头",
+      "我把窗外的黑 当作海",
+      "如果城市失眠 就让灯替它说话",
+      "而我正好 在往北飞",
+      "——",
+      "夜航西飞 不问归期",
+      "风把所有告别 都吹成顺风"
+    ],
+    "output": {
+      "device": "客厅 · Sonos Era 300",
+      "path": "AirPlay 2 · 16bit / 44.1kHz",
+      "volume": 62
+    },
+    "albums": [
+      {
+        "id": "al1",
+        "title": "云端",
+        "artist": "NAS · Music",
+        "img": "https://picsum.photos/seed/album1/300/300"
+      },
+      {
+        "id": "al2",
+        "title": "Gruppen",
+        "artist": "NAS · Music",
+        "img": "https://picsum.photos/seed/album2/300/300"
+      },
+      {
+        "id": "al3",
+        "title": "Aurora",
+        "artist": "NAS · Music",
+        "img": "https://picsum.photos/seed/album3/300/300"
+      },
+      {
+        "id": "al4",
+        "title": "落日落",
+        "artist": "NAS · Music",
+        "img": "https://picsum.photos/seed/album4/300/300"
+      },
+      {
+        "id": "al5",
+        "title": "Solitude",
+        "artist": "NAS · Music",
+        "img": "https://picsum.photos/seed/album5/300/300"
+      },
+      {
+        "id": "al6",
+        "title": "潮汐",
+        "artist": "NAS · Music",
+        "img": "https://picsum.photos/seed/album6/300/300"
+      },
+      {
+        "id": "al7",
+        "title": "Blue Train",
+        "artist": "NAS · Music",
+        "img": "https://picsum.photos/seed/album7/300/300"
+      },
+      {
+        "id": "al8",
+        "title": "Kind of Blue",
+        "artist": "NAS · Music",
+        "img": "https://picsum.photos/seed/album8/300/300"
+      },
+      {
+        "id": "al9",
+        "title": "Abbey Road",
+        "artist": "NAS · Music",
+        "img": "https://picsum.photos/seed/album9/300/300"
+      },
+      {
+        "id": "al10",
+        "title": "Discovery",
+        "artist": "NAS · Music",
+        "img": "https://picsum.photos/seed/album10/300/300"
+      },
+      {
+        "id": "al11",
+        "title": "Random Access Memories",
+        "artist": "NAS · Music",
+        "img": "https://picsum.photos/seed/album11/300/300"
+      },
+      {
+        "id": "al12",
+        "title": "Rumours",
+        "artist": "NAS · Music",
+        "img": "https://picsum.photos/seed/album12/300/300"
+      },
+      {
+        "id": "al13",
+        "title": "OK Computer",
+        "artist": "NAS · Music",
+        "img": "https://picsum.photos/seed/album13/300/300"
+      },
+      {
+        "id": "al14",
+        "title": "The Dark Side of the Moon",
+        "artist": "NAS · Music",
+        "img": "https://picsum.photos/seed/album14/300/300"
+      },
+      {
+        "id": "al15",
+        "title": "Jazz",
+        "artist": "NAS · Music",
+        "img": "https://picsum.photos/seed/album15/300/300"
+      },
+      {
+        "id": "al16",
+        "title": "Kind of Blue II",
+        "artist": "NAS · Music",
+        "img": "https://picsum.photos/seed/album16/300/300"
+      },
+      {
+        "id": "al17",
+        "title": "Abbey Road II",
+        "artist": "NAS · Music",
+        "img": "https://picsum.photos/seed/album17/300/300"
+      },
+      {
+        "id": "al18",
+        "title": "Discovery II",
+        "artist": "NAS · Music",
+        "img": "https://picsum.photos/seed/album18/300/300"
+      },
+      {
+        "id": "al19",
+        "title": "Aurora II",
+        "artist": "NAS · Music",
+        "img": "https://picsum.photos/seed/album19/300/300"
+      },
+      {
+        "id": "al20",
+        "title": "Solitude II",
+        "artist": "NAS · Music",
+        "img": "https://picsum.photos/seed/album20/300/300"
+      },
+      {
+        "id": "al21",
+        "title": "潮汐 II",
+        "artist": "NAS · Music",
+        "img": "https://picsum.photos/seed/album21/300/300"
+      },
+      {
+        "id": "al22",
+        "title": "云端 II",
+        "artist": "NAS · Music",
+        "img": "https://picsum.photos/seed/album22/300/300"
+      },
+      {
+        "id": "al23",
+        "title": "Gruppen II",
+        "artist": "NAS · Music",
+        "img": "https://picsum.photos/seed/album23/300/300"
+      },
+      {
+        "id": "al24",
+        "title": "落日落 II",
+        "artist": "NAS · Music",
+        "img": "https://picsum.photos/seed/album24/300/300"
+      }
+    ]
+  }
+}

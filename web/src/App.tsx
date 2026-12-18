@@ -1,0 +1,236 @@
+import React, { useState, useEffect, useRef, useCallback, useMemo } from 'react';
+import { CONFIG } from './config';
+import { useMode } from './store';
+import { useLayout } from './layout';
+import { useDragSort, PanelCtx, SortCtx, DragBar, H_NEIGHBOR } from './sort';
+import { useInputMode, useInput } from './input';
+import { Icon } from './primitives';
+import {
+  Sidebar, MobileHeader, BottomNav, CommandPalette, AddCardDialog, HelpOverlay, Workspace,
+} from './shell';
+
+const MoveHint = ({ name, onDone, onCancel }) => (
+  <div className="pointer-events-none fixed inset-x-0 bottom-20 z-40 flex justify-center px-4 lg:bottom-5">
+    <div className="fade pointer-events-auto flex max-w-full items-center gap-2 rounded-2xl border border-accent/40 bg-[#0d1420]/95 px-3 py-2 shadow-2xl shadow-black/60 backdrop-blur">
+      <Icon name="move" className="h-4 w-4 shrink-0 text-accent" />
+      <span className="min-w-0 truncate text-[12px] text-slate-300">
+        移动 <span className="font-medium text-slate-100">{name}</span>
+        <span className="ml-1.5 hidden text-[11px] text-slate-500 sm:inline">方向键调整 · ⏎ 放下 · Esc 取消</span>
+      </span>
+      <button type="button" onClick={onDone}
+        className="focus-ring ml-1 h-7 shrink-0 rounded-lg bg-accent px-2.5 text-[11px] font-medium text-slate-950 hover:bg-accent/85">放下</button>
+      <button type="button" onClick={onCancel}
+        className="focus-ring h-7 shrink-0 rounded-lg px-2 text-[11px] text-slate-400 transition-colors hover:bg-slate-800 hover:text-slate-200">取消</button>
+    </div>
+  </div>
+);
+
+const App = () => {
+  const validView = (v) => (CONFIG.nav.some((n) => n.id === v) ? v : 'home');
+  const [view, setViewState] = useState(() => validView((location.hash || '').slice(1)));
+  const [search, setSearch] = useState(false);
+  const [edit, setEdit] = useState(false);
+  const [dialog, setDialog] = useState(null);
+  const [carry, setCarry] = useState(null);       // 搬运模式：{ id, zone, index, name }
+  const carryRef = useRef(null);
+  carryRef.current = carry;
+  const mode = useMode();
+  const layout = useLayout();
+
+  // 搬运中不让鼠标再起拖拽，否则两套逻辑会互相踩
+  const dragSort = useDragSort(layout, { blocked: () => !!carryRef.current });
+
+  const focusCard = useCallback((id, reveal) => {
+    requestAnimationFrame(() => requestAnimationFrame(() => {
+      const el = document.querySelector(`[data-group-id="${id}"]`);
+      if (!el) return;
+      el.focus({ preventScroll: true });
+      if (reveal) el.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+    }));
+  }, []);
+
+  // 焦点正好落在卡片本身时，确认键进入搬运；落在卡内按钮/链接上则让它正常点
+  const startCarry = () => {
+    const el = document.activeElement;
+    if (!el || el === document.body || !el.closest) return false;
+    const card = el.closest('[data-group-id]');
+    if (!card || card !== el) return false;
+    const info = layout.info(card.dataset.groupId);
+    if (!info) return false;
+    document.body.dataset.carry = '1';
+    setCarry({
+      id: card.dataset.groupId, zone: info.zone, index: info.index,
+      name: el.getAttribute('aria-label') || '卡片',
+    });
+    return true;
+  };
+
+  const endCarry = (keep) => {
+    const c = carryRef.current;
+    if (!c) return false;
+    document.body.removeAttribute('data-carry');
+    setCarry(null);
+    if (!keep) layout.placeGroup(c.id, c.zone, c.index);   // 取消 → 回到进来时那一格
+    focusCard(c.id);
+    return true;
+  };
+
+  const carryMove = (dir) => {
+    const c = carryRef.current;
+    if (!c) return false;
+    const info = layout.info(c.id);
+    if (!info) return true;
+    if (dir === 'up' || dir === 'down') {
+      const j = info.index + (dir === 'up' ? -1 : 1);
+      if (j < 0 || j >= info.total) return true;      // 到边了，把按键吃掉，别让焦点跑掉
+      layout.placeGroup(c.id, info.zone, j);
+    } else {
+      // 主区是 4 轨网格，左右先在区内挪一格；挪到头上才跨区
+      const step = dir === 'left' ? -1 : 1;
+      const j = info.index + step;
+      if (j >= 0 && j < info.total) {
+        layout.placeGroup(c.id, info.zone, j);
+      } else {
+        const target = (H_NEIGHBOR[info.zone] || {})[dir];
+        if (!target) return true;
+        layout.placeGroup(c.id, target, Math.min(info.index, layout.countIn(target, info.view)));
+      }
+    }
+    focusCard(c.id, true);
+    return true;
+  };
+
+  // 搬运时点空白处 = 放下（保留位置）
+  useEffect(() => {
+    if (!carry) return;
+    const onDown = (e) => { if (!e.target.closest('[data-group-id]')) endCarry(true); };
+    window.addEventListener('pointerdown', onDown, true);
+    return () => window.removeEventListener('pointerdown', onDown, true);
+  }, [carry]);
+
+  // hash 路由：刷新保持当前页，也方便直接分享 #media
+  const setView = useCallback((v) => {
+    setViewState(validView(v));
+    if (location.hash !== `#${v}`) history.replaceState(null, '', `#${v}`);
+  }, []);
+
+  useEffect(() => {
+    const onHash = () => setViewState(validView((location.hash || '').slice(1)));
+    window.addEventListener('hashchange', onHash);
+    return () => window.removeEventListener('hashchange', onHash);
+  }, []);
+
+  const [help, setHelp] = useState(false);
+  const inputMode = useInputMode();
+
+  // 方向键 / 手柄 / 遥控器统一走这里；⌘K 仍在 keydown 里单独处理（带修饰键，输入层不管）
+  useInput({
+    // 搬运模式接管方向键与确认键，其余时候返回 false 让空间导航照常工作
+    onMove: (dir) => (carryRef.current ? carryMove(dir) : false),
+    onEnter: () => (carryRef.current ? endCarry(true) : startCarry()),
+    onBack: () => {
+      if (carryRef.current) { endCarry(false); return; }
+      if (dialog) { setDialog(null); return; }
+      if (search) { setSearch(false); return; }
+      if (help) { setHelp(false); return; }
+      if (edit) { setEdit(false); }
+    },
+    onSearch: () => setSearch((v) => !v),
+    onHelp: () => setHelp((v) => !v),
+    onPage: (d) => {
+      const i = CONFIG.nav.findIndex((n) => n.id === view);
+      const next = CONFIG.nav[(i + d + CONFIG.nav.length) % CONFIG.nav.length];
+      if (next) setView(next.id);
+    },
+  });
+
+  useEffect(() => {
+    const onKey = (e) => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') { e.preventDefault(); setSearch((v) => !v); }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, []);
+
+  const ctx = useMemo(() => ({
+    ...layout,
+    edit,
+    setEdit,
+    view,
+    carryId: carry && carry.id,
+    openAdd: (zone) => setDialog({ mode: 'widget', zone }),
+    openAddService: (groupId) => setDialog({ mode: 'service', groupId }),
+  }), [layout, edit, view, carry]);
+
+  const exportConfig = () => {
+    const blob = new Blob([layout.exportJSON()], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = 'nas-panel-layout.json';
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  };
+
+  const resetConfig = () => {
+    if (window.confirm('恢复默认布局？界面上的增删改会全部丢弃。')) layout.reset();
+  };
+
+  return (
+    <PanelCtx.Provider value={ctx}>
+      <SortCtx.Provider value={dragSort}>
+      <div className="relative flex h-full">
+        <Sidebar view={view} onView={setView} onSearch={() => setSearch(true)} mode={mode}
+          editing={edit} onEdit={() => setEdit((v) => !v)}
+          inputMode={inputMode} onHelp={() => setHelp(true)} />
+        <div className="relative z-10 flex min-w-0 flex-1 flex-col">
+          <MobileHeader onSearch={() => setSearch(true)} mode={mode}
+            editing={edit} onEdit={() => setEdit((v) => !v)} />
+          <div className="relative flex min-h-0 flex-1 flex-col">
+            <main className="flex-1 overflow-y-auto scroll-thin px-4 pb-28 pt-4 lg:px-6 lg:pb-8 lg:pt-6">
+              <div className="mx-auto w-full max-w-[1680px] 3xl:max-w-[1960px]">
+
+                {edit && (
+                  <div className="sticky top-0 z-30 mb-4 flex flex-wrap items-center gap-x-3 gap-y-2 rounded-2xl border border-accent/25 bg-[#0d1420]/95 px-4 py-2.5 backdrop-blur">
+                    <Icon name="edit" className="h-4 w-4 shrink-0 text-accent" />
+                    <span className="text-[12px] font-medium text-slate-200">编辑模式</span>
+                    <span className="hidden text-[11px] text-slate-500 sm:inline">改动实时保存到本机浏览器</span>
+                    <div className="ml-auto flex items-center gap-2">
+                      <button type="button" onClick={exportConfig}
+                        className="focus-ring flex h-8 items-center gap-1.5 rounded-lg px-2.5 text-[12px] text-slate-400 transition-colors hover:bg-slate-800 hover:text-slate-200">
+                        <Icon name="download" className="h-3.5 w-3.5" />导出配置
+                      </button>
+                      <button type="button" onClick={resetConfig} disabled={layout.isDefault}
+                        className={`focus-ring flex h-8 items-center gap-1.5 rounded-lg px-2.5 text-[12px] transition-colors ${
+                          layout.isDefault ? 'cursor-not-allowed text-slate-700' : 'text-slate-400 hover:bg-slate-800 hover:text-slate-200'}`}>
+                        <Icon name="trash" className="h-3.5 w-3.5" />恢复默认
+                      </button>
+                      <button type="button" onClick={() => setEdit(false)}
+                        className="focus-ring h-8 rounded-lg bg-accent px-3 text-[12px] font-medium text-slate-950 transition-colors hover:bg-accent/85">
+                        完成
+                      </button>
+                    </div>
+                  </div>
+                )}
+
+                <Workspace view={view} />
+              </div>
+            </main>
+          <DragBar dir="up" />
+          <DragBar dir="down" />
+          </div>
+        </div>
+        <BottomNav view={view} onView={setView} />
+        <CommandPalette open={search} onClose={() => setSearch(false)} onView={setView} />
+        {dialog && <AddCardDialog state={dialog} onClose={() => setDialog(null)} />}
+        <HelpOverlay open={help} onClose={() => setHelp(false)} inputMode={inputMode} />
+        {carry && (
+          <MoveHint name={carry.name} onDone={() => endCarry(true)} onCancel={() => endCarry(false)} />
+        )}
+      </div>
+      </SortCtx.Provider>
+    </PanelCtx.Provider>
+  );
+};
+
+export { App };
