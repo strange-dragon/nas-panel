@@ -18,10 +18,17 @@ jobs:
       github.event.pull_request.head.ref == 'feat/service-integration-platform'
     runs-on: ubuntu-latest
     steps:
+      - name: Check out main with write-capable workflow token
+        uses: actions/checkout@v4
+        with:
+          ref: main
+          token: ${{ github.token }}
       - name: Delete the merged integration branch
         env:
           BRANCH_NAME: ${{ github.event.pull_request.head.ref }}
-        run: git push "https://x-access-token:${GITHUB_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" --delete "$BRANCH_NAME"
-        env:
-          GITHUB_TOKEN: ${{ github.token }}
-          BRANCH_NAME: ${{ github.event.pull_request.head.ref }}
+        run: |
+          if git ls-remote --exit-code --heads origin "refs/heads/$BRANCH_NAME" >/dev/null; then
+            git push origin --delete "$BRANCH_NAME"
+          else
+            echo "Feature branch was already deleted."
+          fi
