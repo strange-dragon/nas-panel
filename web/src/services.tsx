@@ -371,7 +371,16 @@ export const ServiceCenter = ({ user }: { user: PanelUser }) => {
               </div>
               <label className="block">
                 <span className="mb-1.5 block text-[11px] text-slate-400">集成类型</span>
-                <select value={form.adapter_id} onChange={(e) => updateForm('adapter_id', e.target.value)}
+                <select value={form.adapter_id} onChange={(e) => {
+                  const adapterId = e.target.value;
+                  const manifest = integrationMap.get(adapterId);
+                  setForm((current) => ({
+                    ...current,
+                    adapter_id: adapterId,
+                    credential_mode: manifest?.default_credential_mode || 'per-user',
+                  }));
+                  setDiscovery(null);
+                }}
                   className="h-10 w-full rounded-xl border border-slate-700 bg-slate-950/60 px-3 text-[12px] text-slate-100 outline-none focus:border-accent/60">
                   {integrations.map((item) => (
                     <option key={item.id} value={item.id}>{item.name}{item.implementation === 'manifest-only' ? '（模板阶段）' : ''}</option>
