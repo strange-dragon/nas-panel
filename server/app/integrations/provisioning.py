@@ -122,7 +122,7 @@ def build_preview(service: dict[str, Any], auth_mode: str = "forward_auth") -> d
         "service_id": str(service.get("id") or ""),
         "auth_mode": auth_mode,
         "haproxy_global": "global\n    lua-prepend-path /usr/local/etc/haproxy/?/http.lua\n    lua-load /usr/local/etc/haproxy/auth-request.lua\n",
-        "haproxy_common": "\\n".join([
+        "haproxy_common": "\n".join([
             "    # Strip client-supplied forwarding headers unless a trusted upstream proxy is explicitly configured.",
             "    http-request del-header X-Forwarded-For",
             "    acl hdr-xff_exists req.hdr(X-Forwarded-For) -m found",
