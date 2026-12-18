@@ -52,7 +52,12 @@ async def _jellyfin(service: dict[str, Any], user_id: str) -> dict[str, Any]:
             return {"adapter": "jellyfin", "state": "unreachable"}
         if response.status_code != 200:
             return {"adapter": "jellyfin", "state": "unhealthy", "status_code": response.status_code}
-        info = response.json() if response.content else {}
+        try:
+            info = response.json() if response.content else {}
+        except ValueError:
+            info = {}
+        if not isinstance(info, dict):
+            info = {}
         result: dict[str, Any] = {
             "adapter": "jellyfin",
             "state": "healthy",
@@ -92,6 +97,11 @@ async def _jellyfin(service: dict[str, Any], user_id: str) -> dict[str, Any]:
         return result
 
 
+def _qbit_login_succeeded(status_code: int, response_text: str) -> bool:
+    # qBittorrent >= 5.2 returns 204 on successful login; older releases return "Ok.".
+    return status_code == 204 or (status_code == 200 and response_text.strip().lower() == "ok.")
+
+
 def _qbit_summary(state: dict[str, Any], torrents: list[dict[str, Any]]) -> dict[str, Any]:
     return {
         "adapter": "qbittorrent",
@@ -123,10 +133,15 @@ async def _qbittorrent(service: dict[str, Any], user_id: str) -> dict[str, Any]:
     base = _base(service)
     async with httpx.AsyncClient(timeout=_TIMEOUT, follow_redirects=False, trust_env=False) as client:
         try:
-            login = await client.post(base + "/api/v2/auth/login", data={"username": username, "password": password})
-            if login.status_code != 200 or login.text.strip().lower() != "ok.":
+            headers = {"Referer": base + "/"}
+            login = await client.post(
+                base + "/api/v2/auth/login",
+                data={"username": username, "password": password},
+                headers=headers,
+            )
+            if not _qbit_login_succeeded(login.status_code, login.text):
                 return {"adapter": "qbittorrent", "state": "invalid_credentials", "status_code": login.status_code}
-            response = await client.get(base + "/api/v2/sync/maindata")
+            response = await client.get(base + "/api/v2/sync/maindata", headers=headers)
             if response.status_code != 200:
                 return {"adapter": "qbittorrent", "state": "unhealthy", "status_code": response.status_code}
             payload = response.json()
@@ -139,14 +154,16 @@ async def _qbittorrent(service: dict[str, Any], user_id: str) -> dict[str, Any]:
 
 
 def _subsonic_params(credentials: dict[str, str]) -> dict[str, str]:
+    params = {"v": "1.16.1", "c": "nas-panel", "f": "json"}
+    api_key = credentials.get("api_key") or credentials.get("token")
+    if api_key:
+        # OpenSubsonic API-key mode identifies the account and MUST omit "u".
+        params["apiKey"] = api_key
+        return params
     username = credentials.get("username") or ""
     if not username:
         return {}
-    params = {"u": username, "v": "1.16.1", "c": "nas-panel", "f": "json"}
-    api_key = credentials.get("api_key") or credentials.get("token")
-    if api_key:
-        params["apiKey"] = api_key
-        return params
+    params["u"] = username
     password = credentials.get("password") or ""
     if password:
         salt = secrets.token_hex(8)
@@ -163,7 +180,7 @@ async def _opensubsonic(service: dict[str, Any], user_id: str) -> dict[str, Any]
     base = _base(service) + "/rest"
     async with httpx.AsyncClient(timeout=_TIMEOUT, follow_redirects=False, trust_env=False) as client:
         async def call(method: str, extra: dict[str, Any] | None = None) -> dict[str, Any] | None:
-            response = await client.get(base + "/" + method + ".view", params={**params, **(extra or {})})
+            response = await client.post(base + "/" + method + ".view", data={**params, **(extra or {})})
             if response.status_code != 200:
                 return None
             body = response.json().get("subsonic-response") or {}

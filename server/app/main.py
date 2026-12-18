@@ -339,6 +339,7 @@ async def put_service_credentials(service_id: str, request: Request):
         return JSONResponse({"error": "credentials_object_required"}, status_code=400)
     try:
         service_store.save_credentials(service_id, user["id"], data["credentials"], user["id"])
+        integration_runtime.clear_service_cache(service_id)
     except ValueError as exc:
         return JSONResponse({"error": "invalid_credentials", "message": str(exc)}, status_code=400)
     return JSONResponse({"ok": True, "credentials_configured": bool(data["credentials"])})
@@ -353,6 +354,7 @@ async def remove_service_credentials(service_id: str, request: Request):
     if service["credential_mode"] == "shared" and user.get("role") != "admin":
         return JSONResponse({"error": "admin_required_for_shared_credentials"}, status_code=403)
     service_store.delete_credentials(service_id, user["id"], user["id"])
+    integration_runtime.clear_service_cache(service_id)
     return JSONResponse({"ok": True})
 
 

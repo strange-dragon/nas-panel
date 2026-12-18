@@ -4,7 +4,7 @@ import tempfile, unittest
 from pathlib import Path
 from unittest.mock import patch
 from app.integrations import detector, registry, store
-from app.integrations.runtime import _qbit_summary, _subsonic_params
+from app.integrations.runtime import _qbit_login_succeeded, _qbit_summary, _subsonic_params
 
 class ServiceStoreTests(unittest.TestCase):
     def setUp(self):
@@ -129,6 +129,13 @@ class RuntimeAdapterTests(unittest.TestCase):
         self.assertEqual(params["apiKey"], "private-key")
         self.assertNotIn("p", params)
         self.assertNotIn("password", params)
+        self.assertNotIn("u", params)
+
+    def test_qbittorrent_accepts_current_and_legacy_success_responses(self):
+        self.assertTrue(_qbit_login_succeeded(204, ""))
+        self.assertTrue(_qbit_login_succeeded(200, "Ok."))
+        self.assertFalse(_qbit_login_succeeded(401, "Fails."))
+        self.assertFalse(_qbit_login_succeeded(200, "Fails."))
 
     def test_subsonic_password_uses_salted_token_not_plaintext(self):
         params = _subsonic_params({"username": "family", "password": "private-password"})
