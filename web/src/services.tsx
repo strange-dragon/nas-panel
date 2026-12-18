@@ -208,7 +208,7 @@ export const ServiceCenter = ({ user }: { user: PanelUser }) => {
     try {
       const payload = {
         name: form.name.trim(), base_url: form.base_url.trim(),
-        public_url: form.public_url.trim() || (form.visibility !== 'admin' ? form.base_url.trim() : null), adapter_id: form.adapter_id,
+        public_url: form.public_url.trim() || null, adapter_id: form.adapter_id,
         visibility: form.visibility,
         allowed_groups: form.visibility === 'groups'
           ? form.allowed_groups.split(',').map((item) => item.trim()).filter(Boolean) : [],
@@ -643,7 +643,7 @@ export const ServiceCenter = ({ user }: { user: PanelUser }) => {
             <footer className="flex items-center justify-end gap-2 border-t border-slate-800 px-5 py-3">
               <button type="button" onClick={() => setFormOpen(false)}
                 className="focus-ring h-9 rounded-lg border border-slate-700 px-3.5 text-[12px] text-slate-300 hover:bg-slate-800">取消</button>
-              <button type="button" onClick={() => void save()} disabled={saving || !form.name.trim() || !form.base_url.trim() || (form.visibility === 'groups' && !form.allowed_groups.trim())}
+              <button type="button" onClick={() => void save()} disabled={saving || !form.name.trim() || !form.base_url.trim() || (form.visibility !== 'admin' && !form.public_url.trim()) || (form.visibility === 'groups' && !form.allowed_groups.trim())}
                 className="focus-ring h-9 rounded-lg bg-accent px-4 text-[12px] font-semibold text-slate-950 hover:bg-accent/85 disabled:cursor-not-allowed disabled:opacity-40">
                 {saving ? '保存中…' : '保存服务'}
               </button>
