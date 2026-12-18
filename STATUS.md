@@ -5,6 +5,16 @@
 > 历史交付：`nas-panel-framework.html`（单文件 SPA，file:// 可跑，版式基线已迁入 web/）
 > 规范：`CARD-SPEC.md`　启动/接入说明：`README.md`
 
+## 自动化服务集成平台 — 设计基线已建立（2026-12-18）
+- [x] 明确目标：页面关联已有服务后自动识别、测试、匹配 Adapter、生成默认 UI 和认证配置
+- [x] 明确认证边界：OIDC/SAML/LDAP、可信代理、Forward Auth、应用原生登录分别标记；不承诺所有服务都能免二次登录
+- [x] 明确基础设施：Authentik 作为身份中心，Caddy 负责 HTTPS/反向代理，Panel 负责服务编排与用户授权
+- [x] 明确服务集成 Manifest、通用 Widget Renderer、SQLite 用户/服务数据模型、安全与验收要求
+- [ ] 后续实施：身份与安全底座 → 服务注册/Adapter → 认证与代理自动配置 → 动态服务中心 → 多用户隔离测试
+- 设计文档：`SERVICE-INTEGRATION-PLATFORM.md`
+- 当前代码仍是原型；本节表示设计完成，不表示 SSO、自动发现或动态服务 UI 已实现
+- 开发分支：`feat/service-integration-platform`
+
 ## 真数据接入 — 已完成（2026-11-18 11:50）
 - [x] **紫微接真盘**：转调用户本机已做好的只读 API（`2026-11-03-18-49-04/work/server.js`，本机 3011 端口）。`/api/divine` → 面板卡字段映射（命宫主星/五行局/农历日/格局/落陷星/四维解读），1 小时缓存，失败回退静态示例。API 强制的 limitations 全带出，窄档露一行、宽档露摘要、title 看全文（不可剔除）。标签语义化：真盘=格局/留意，静态=宜/忌。
 - [x] **天气接真数据**：Open-Meteo 免 key（深圳 22.54/114.06），当前温度/天气码转中文/湿度/AQI/7 天预报；字段对齐前端，10 分钟缓存。
