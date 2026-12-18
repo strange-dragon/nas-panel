@@ -139,6 +139,11 @@ Authelia 当前的 Discovery 文档没有发布 `end_session_endpoint`。NAS Pan
 - **webMusic**（[用户仓库](https://github.com/strange-dragon/webMusic)）：选择 webMusic，填现有服务基础地址（默认 7654）；已有 HTTPS 反代地址优先。每位用户在自己 webMusic 的「设置 → MCP Server」启用 MCP 并复制 Bearer Token，分别在 Panel 保存并验证。Token 验证可在浏览器离线时完成；播放摘要需要对应 webMusic 用户页面保持在线，离线显示不可用而不是空播放历史。音乐页面支持当前曲目、播放/暂停状态，服务详情支持队列数量；暂不执行播放控制、不共享账号、不假定 OIDC。
 - 上游凭据默认只允许 HTTPS；确需受信内网 HTTP 时使用现有 `UPSTREAM_ALLOW_HTTP_CREDENTIALS` 与明确限定的 `UPSTREAM_ALLOWED_CIDRS` 配置，避免公开 RPC 端口。无需修改已确认的 HAProxy/Authelia 方案。
 
+### 已有 Dockcg 管理入口
+
+在服务中心选择 Dockcg，填写现有部署的 Web 基础地址（仓库默认端口 5001，若有反代则使用实际地址）；识别依据公开 PWA manifest，确认后注册。只允许管理员访问此入口；Panel 不保存 Dockcg 管理密码/Token，也不生成代理配置。管理操作继续在现有 Dockcg 页面完成并使用其本地登录。首页 Docker 卡片出现管理入口（多个 Dockcg 实例时进入服务中心选择）。Dockcg 状态只代表 Web 入口可达，不代表 Docker 守护进程或 Agent 健康。
+已注册的本机 Docker Engine 服务详情按容器 Compose 项目标签显示堆栈摘要与运行数量，无须额外采集或访问 Dockcg 管理 API；这不是远端 Dockcg 堆栈清单，不包括未启动且没有容器记录的 Compose 项目。真实环境仍待验收。
+
 ## 动态服务中心
 
 顶部/侧栏的「服务」入口从服务实例数据库加载项目。管理员可手动关联现有 Web 服务、运行只读指纹探测、测试健康状态、设置访问范围，并查看适配器提供的数据摘要。普通成员只能看到管理员开放的项目；成员/组共享项目必须配置浏览器可访问的 public_url，API 不会把内部上游地址泄露给普通用户。

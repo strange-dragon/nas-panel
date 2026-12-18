@@ -29,7 +29,11 @@ def _base(service: dict[str, Any]) -> str:
 
 def _cached(service_id: str, user_id: str, revision: int) -> dict[str, Any] | None:
     value = _CACHE.get((service_id, user_id))
-    if value and value[1] == revision and time.monotonic() - value[0] < (30 if value[2].get("adapter") == "webmusic" and value[2].get("now_state") == "unavailable" else _CACHE_TTL):
+    if not value or value[1] != revision:
+        return None
+    data = value[2]
+    ttl = 60 if data.get("adapter") == "dockcg" else 30 if data.get("adapter") == "webmusic" and data.get("now_state") == "unavailable" else _CACHE_TTL
+    if time.monotonic() - value[0] < ttl:
         return dict(value[2])
     return None
 
@@ -361,6 +365,13 @@ async def collect_service_data(service: dict[str, Any], user: dict[str, Any], re
         result = await asyncio.to_thread(esde.read_library, service.get("settings") or {}, service_id)
     elif adapter == "docker":
         result = {"adapter": "docker", **await asyncio.to_thread(docker_collector.read_docker_result)}
+    elif adapter == "dockcg":
+        try:
+            probe = await detector.probe_service(service["base_url"], "dockcg", verify_selected=True)
+            result = {"adapter": "dockcg", "state": probe["health_state"] if probe["reachable"] else "unreachable",
+                      "status_code": probe.get("status_code"), "scope": "web_only"}
+        except (ValueError, httpx.HTTPError, TimeoutError):
+            result = {"adapter": "dockcg", "state": "unreachable", "scope": "web_only"}
     elif adapter == "generic-http":
         probe = await detector.probe_service(service["base_url"], "generic-http", verify_selected=True)
         result = {"adapter": "generic-http", "state": probe["health_state"],

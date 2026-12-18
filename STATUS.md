@@ -170,6 +170,9 @@
   - [x] R20.b：根据 strange-dragon/webMusic main 源码实现产品识别、按用户 MCP Bearer Token 验证、当前曲目/播放或暂停状态、队列数量摘要；浏览器离线独立于 Token 验证，关闭 MCP 会话，不调用控制工具。
   - [ ] R20.c：真实部署版本、账号与浏览器桥接验收；队列详情、持久播放会话及双向控制待确认需求后开发，不声称已有 SSO。后续自有服务（如 Dockcg、metaX）先读用户仓库，保持已有服务，不擅自引入替代服务。
 
+  - [x] R20.d：Dockcg 管理入口（管理员专属）、PWA Manifest 产品指纹与 Web 可达性，既有 Docker 卡片提供管理链接；本机 Docker 详情从已有容器清单统计 Compose 项目/运行数/无项目容器，不等同于 Dockcg 远端堆栈。
+  - [ ] R20.e：真实 Dockcg Web/多实例和 Docker Engine 验收；远端资源摘要需 Dockcg 专用只读授权接口或经确认的受限集成，暂不保存全权限管理会话、执行写入或改变 Dockcg 仓库。
+
 - [ ] **R21｜代理配置事务化应用**（待确认管理通道，依赖 R04/R05/R08/R09）  
   现有 preview 明确 applied=false。先完善确定性多实例配置渲染、域名冲突检查、OIDC callback 与 secret/hash 生命周期（已有 create-oidc-client.sh 只做人工准备），再设计管理员确认 diff、临时文件、合并校验、原子替换、受控 reload、健康自检和自动回滚。禁止让公开 Panel 任意执行命令/写宿主机配置；如需新增独立 helper/管理服务先确认。  
   验收：无效配置、域名冲突、并发变更、reload 失败、重启均保留最后已知可用配置，密钥不出日志/UI。
@@ -408,3 +411,11 @@
 - webMusic 仅 per-user 模式。按其 MCP 实现执行 initialize → initialized → resources/read (ypm://now-playing) → DELETE，会话标识不进入前端；验证 Token 只需握手，浏览器无需在线；实时曲目读取最多 5 秒，失败明确 unavailable，缓存 30 秒避免反复唤醒离线桥接。禁止共享 Token、播放控制、收藏修改，不返回原始 MCP 数据。复用服务 ACL、加密存储、DNS pinning、响应体上限、实例版本检查；未调整现有 HAProxy/Authelia。
 - 本地：Python 3.12 compileall + 97/97 unittest 通过（FastAPI 0.141.1 / httpx 0.28.1 / PyJWT 2.13.0 / psutil 7.2.2，非全部锁定版本；既有 TLS 测试连接重置日志无失败）；Node v24.24.0 typecheck、Vite 6.4.6 build、5/5 前端测试通过。新增 7 项后端回归覆盖 RPC 白名单、secret 失败、MCP 握手/关闭、离线、身份与 ACL、多用户真实凭据存储隔离及识别；扩展前端凭据校验。GitHub Actions：[运行 50299664460](https://github.com/strange-dragon/nas-panel/actions/runs/50299664460)（提交 0702c4d）：backend、frontend、authelia-config 全部通过。未新增服务或依赖。
 - R20.c 待真实环境验收；下一步可以按源码继续 Dockcg 管理端只读接入及其他既有服务的接口研究，或优先清理其余 P0/P1 项。任何控制能力/新服务选型另行确认。
+
+## R20 Dockcg 管理入口与本机 Compose 摘要（2026-12-18）
+
+- 来源：[strange-dragon/dockcg commit 275c3b1](https://github.com/strange-dragon/dockcg/tree/275c3b1a1f29083a01ffc2872e1f1e6a32e839d2)，package.json 1.5.14；`frontend/public/manifest.json`、`backend/routers/main-router.ts`、`backend/dockcg-server.ts` 与 `backend/agent-socket-handlers/docker-resource-socket-handler.ts`。此版本资源读取与写操作同属 Socket.IO 管理会话，登录触发堆栈/Agent 列表及其他实例连接，未发现独立只读 Token。因此本轮既不模拟 Socket.IO 登录，也不保存 Dockcg 管理凭据，不假设 SSO。
+- R20.d：增加 dockcg Manifest、明确 PWA 指纹（name、short_name、start_url、display、两图标），匹配需用户确认；只 GET /manifest.json，使用原 SSRF/DNS pinning/上游响应大小限制，不访问 Socket.IO、不检测 Docker daemon；状态标 Web-only，60 秒缓存、主动刷新按既有逻辑。仅管理员可注册/读取/收藏/打开；后端拒绝成员开放和写入非空凭据；不生成 Dockcg 代理配置。首页 Docker 卡片复用既有空间，单已授权 Dockcg 显示打开入口，多实例进入服务中心，编辑时不跳转。
+- 原 Docker Engine 采集复用 /containers/json 清单，读取标准 com.docker.compose.project 标签，统计全清单容器总数、运行中数、Compose 项目数、无项目标签数，最多展示 24 个项目和原有 24 个容器详情。无新增 Docker 请求、无全路径/环境/原始标签输出；仅从有容器记录的本机 Docker 项目统计，不包含未部署堆栈、远端 Agent 及 Dockcg 全局资源。Docker 本机数据继续使用原实例 ACL；不会因 Dockcg 未授权/离线而冒用或复制其数据。
+- 本地：Python 3.12 compileall、100/100 unittest 通过（FastAPI 0.141.1 / httpx 0.28.1 / PyJWT 2.13.0 / psutil 7.2.2，非全部锁定版本，TLS fixture 有连接重置日志但无失败）；Node v24.24.0 typecheck、Vite 6.4.6 build、5/5 前端测试通过。新增三项后端回归验证真实 PWA 指纹/错误产品、本机完整列表计数无额外请求、管理员 ACL 和无凭据；前端扩展管理链接及路由禁用测试。GitHub Actions 待本次提交。
+- 未修改 Dockcg 仓库、未新增依赖或服务，不改变 HAProxy/Authelia。真实环境、九尺寸和 Firefox/遥控器交互待验收。远端 Dockcg 资源只读接口若需新增，先确认接口授权策略；下一批继续审查 metaX / metaX-jellyfin 的已公开接口。

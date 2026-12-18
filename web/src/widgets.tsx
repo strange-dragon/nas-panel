@@ -4,6 +4,7 @@ import { useBusinessData, businessEmpty } from './business-data';
 import { CONFIG } from './config';
 import { WIDGET_META } from './meta';
 import { usePanel } from './sort';
+import { dockcgEntry } from './service-view';
 import {
   Icon, Panel, Tile, GroupHead, Bar, Stat, Chip, Spark, Empty, fmtSpeed,
   DOCKER_ROWS, ACT_ROWS, STORAGE_POOLS,
@@ -490,12 +491,18 @@ const ActivityPanel = ({ group }) => {
 
 const DockerPanel = ({ group }) => {
   const rows = useLive(group?.dataKey || 'docker') || [];
-  const sources = (useLive('services') || []).filter(s => s.adapter_id === 'docker');
+  const services = useLive('services') || [];
+  const sources = services.filter(s => s.adapter_id === 'docker');
+  const panel = usePanel();
+  const manager = panel?.edit ? null : dockcgEntry(services);
+  const manageLink = manager && <a href={manager.href} target={manager.external ? '_blank' : undefined}
+    rel={manager.external ? 'noopener noreferrer' : undefined}
+    className="focus-ring shrink-0 text-[11px] text-accent hover:underline">{manager.label}</a>;
   const running = rows.filter((r) => r.state === 'running').length;
   if (!rows.length) {
     return (
       <div className="p-5">
-        <Empty title={sources.some(s => s.data_state === 'healthy' || s.data_state === 'empty') ? "当前没有容器" : sources.length ? "Docker 数据暂不可用" : "没有已授权的 Docker 实例"} desc="可在服务中心检查连接或关联已有实例。" hint={null} />
+        <Empty title={sources.some(s => s.data_state === 'healthy' || s.data_state === 'empty') ? "当前没有容器" : sources.length ? "Docker 数据暂不可用" : "没有已授权的 Docker 实例"} desc={manageLink || "可在服务中心检查连接或关联已有实例。"} hint={null} />
       </div>
     );
   }
@@ -503,9 +510,7 @@ const DockerPanel = ({ group }) => {
     <div className="p-5 pt-4">
       <div className="mb-1 flex items-baseline justify-between gap-2 text-[11px] text-slate-500">
         <span>运行中 {running} / {rows.length}</span>
-        {rows.length > DOCKER_ROWS && (
-          <span className="font-mono text-[10px] text-slate-600">显示前 {DOCKER_ROWS}</span>
-        )}
+        {manageLink || (rows.length > DOCKER_ROWS && <span className="font-mono text-[10px] text-slate-600">显示前 {DOCKER_ROWS}</span>)}
       </div>
       <div className="nas-row-head hidden grid-cols-[minmax(0,1fr)_5rem_4rem_5rem_3rem] items-center gap-4 border-b border-slate-800/80 py-2 text-[11px] font-medium text-slate-500 sm:grid">
         <span>服务</span><span className="text-right">端口</span>

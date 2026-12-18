@@ -176,6 +176,7 @@ def _row(row: sqlite3.Row) -> dict[str, Any]:
 
 def can_access(service: dict[str, Any], user: dict[str, Any]) -> bool:
     if user.get("role") == "admin": return True
+    if service.get("adapter_id") == "dockcg": return False
     visibility = service.get("visibility", "admin")
     if visibility == "members": return user.get("role") == "member"
     if visibility == "groups":
@@ -217,6 +218,7 @@ def create_service(data: dict[str, Any], actor_id: str) -> dict[str, Any]:
     public_url = normalize_service_url(data["public_url"]) if data.get("public_url") else ""
     visibility = str(data.get("visibility") or "admin")
     if visibility not in _VISIBILITIES: raise ValueError("visibility 只能是 admin、members 或 groups")
+    if adapter_id == "dockcg" and visibility != "admin": raise ValueError("Dockcg 管理入口仅允许管理员访问")
     if visibility != "admin" and not public_url:
         raise ValueError("向成员或用户组开放服务时，必须设置浏览器可访问的 public_url")
     credential_mode = str(data.get("credential_mode") or manifest.get("default_credential_mode") or "per-user")
@@ -301,6 +303,7 @@ def update_service(service_id: str, data: dict[str, Any], actor_id: str) -> dict
     public_url = normalize_service_url(merged["public_url"]) if merged["public_url"] else ""
     visibility = str(merged["visibility"])
     if visibility not in _VISIBILITIES: raise ValueError("visibility 只能是 admin、members 或 groups")
+    if merged["adapter_id"] == "dockcg" and visibility != "admin": raise ValueError("Dockcg 管理入口仅允许管理员访问")
     if visibility != "admin" and not public_url:
         raise ValueError("向成员或用户组开放服务时，必须设置浏览器可访问的 public_url")
     credential_mode = str(merged["credential_mode"])
@@ -347,6 +350,8 @@ def save_credentials(service_id: str, user_id: str, credentials: Any, actor_id: 
         if expected_revision is not None and service["revision"] != expected_revision:
             raise ServiceChanged("服务已变更，请刷新后重新填写凭据")
         fields = (get_manifest(service["adapter_id"]) or {}).get("credential_fields", [])
+        if service["adapter_id"] == "dockcg" and clean:
+            raise ValueError("Dockcg 集成不保存管理账号或 Token")
         if fields and not set(clean).issubset({field["key"] for field in fields}):
             raise ValueError("凭据字段不属于该适配器声明的字段")
         if service["credential_mode"] == "shared":

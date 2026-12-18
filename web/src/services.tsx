@@ -89,7 +89,7 @@ const ManifestWidgetRenderer = ({ widgets, data }: ManifestWidgetRendererProps) 
               <div className="text-[10px] text-slate-500">{({
                 download_speed: '下载速度 (B/s)', upload_speed: '上传速度 (B/s)',
                 free_space: '剩余空间 (B)', visible_torrents: '可见任务',
-                downloading: '活动任务', seeding: '做种中', completed: '已完成', waiting: '等待/暂停', stopped: '已停止', queue_length: '队列曲目数',
+                downloading: '活动任务', seeding: '做种中', completed: '已完成', waiting: '等待/暂停', stopped: '已停止', queue_length: '队列曲目数', containers_total: '本机容器总数', running_containers: '运行中容器', compose_projects: 'Compose 项目数', unmanaged_containers: '无 Compose 项目标记',
                 recent_albums: '最近专辑', now_playing: '正在播放',
                 games: '游戏数量', played: '累计游玩次数', media_items: '片库媒体数量',
               } as Record<string, string>)[key] || key}</div>
@@ -105,6 +105,19 @@ const ManifestWidgetRenderer = ({ widgets, data }: ManifestWidgetRendererProps) 
       {has('album-grid') && Array.isArray(data.recent_albums) && renderCollection(data.recent_albums, '最近专辑', false)}
       {has('continue-watching') && data.continue && renderCollection([data.continue], '继续观看', true)}
       {has('transfer-list') && Array.isArray(data.recent) && renderCollection(data.recent, '传输任务', false)}
+      {data.scope === 'web_only' && <p className="text-xs text-slate-400">仅检测 Dockcg Web 入口，不代表 Docker daemon、登录会话或远端 Agent 健康。</p>}
+      {has('compose-stack-list') && Array.isArray(data.compose_projects) && (
+        <section className="space-y-2">
+          <h3 className="text-[11px] font-medium text-slate-400">本机 Docker · Compose 项目</h3>
+          {data.compose_projects.length ? data.compose_projects.map((project: {name: string; running: number; total: number}) =>
+            <div key={project.name} className="flex items-center justify-between gap-3 rounded-lg border border-slate-800 px-3 py-2">
+              <span className="truncate text-xs text-slate-200">{project.name}</span>
+              <span className="shrink-0 text-[11px] tabular-nums text-slate-400">运行 {project.running}/{project.total}</span>
+            </div>) : <p className="text-xs text-slate-400">未发现已创建容器的 Compose 项目。</p>}
+          {data.counts?.compose_projects > data.compose_projects.length && <p className="text-[11px] text-slate-500">显示前 {data.compose_projects.length} 项</p>}
+          <p className="text-[10px] text-slate-500">按本机容器 Compose 标签统计，不包含 Dockcg 未部署堆栈或远端 Agent。</p>
+        </section>
+      )}
       {has('container-list') && Array.isArray(data.containers) && renderCollection(data.containers, '容器', false)}
       {!['game-library', 'media-grid', 'album-grid', 'continue-watching', 'transfer-list', 'container-list', 'now-playing'].some(has)
         && rows.length > 0 && renderCollection(rows, '最近内容', false)}
@@ -377,6 +390,7 @@ export const ServiceCenter = ({ user }: { user: PanelUser }) => {
     return '';
   };
   const validatePermissions = () => {
+    if (form.adapter_id === 'dockcg' && form.visibility !== 'admin') return 'Dockcg 管理入口仅允许管理员访问。';
     if (form.visibility !== 'admin' && !form.public_url.trim()) return '向成员开放时必须设置浏览器访问地址。';
     if (form.public_url.trim()) {
       try {
@@ -671,7 +685,7 @@ export const ServiceCenter = ({ user }: { user: PanelUser }) => {
                 <>
                   <div className="flex flex-wrap items-center gap-2">
                     <span className={'rounded-full border px-2.5 py-1 text-[11px] ' + healthTone(serviceData.state === 'healthy' ? 'healthy' : serviceData.state === 'unhealthy' || serviceData.state === 'unreachable' || serviceData.state === 'invalid_credentials' ? 'unhealthy' : 'unknown')}>
-                      {serviceData.state === 'healthy' ? '服务正常' :
+                      {serviceData.state === 'healthy' ? (serviceData.scope === 'web_only' ? '管理页面可达' : '服务正常') :
                         serviceData.state === 'credentials_required' ? '需要配置账号' :
                         serviceData.state === 'invalid_credentials' ? '账号验证失败' :
                         serviceData.state === 'manifest_only' ? '尚无运行时采集器' : '状态未知'}
@@ -679,7 +693,7 @@ export const ServiceCenter = ({ user }: { user: PanelUser }) => {
                     <span className="text-[10px] text-slate-600">{integrationMap.get(detailsService.adapter_id)?.name || detailsService.adapter_id}</span>
                   </div>
                   <ManifestWidgetRenderer widgets={integrationMap.get(detailsService.adapter_id)?.default_widgets || []} data={serviceData} />
-                  {isAdmin && !['docker', 'es-de', 'aria2'].includes(detailsService.adapter_id) && (
+                  {isAdmin && !['docker', 'es-de', 'aria2', 'dockcg'].includes(detailsService.adapter_id) && (
                     <section className="space-y-3 rounded-xl border border-slate-800 bg-slate-950/40 p-3">
                       <div className="flex flex-wrap items-center gap-2">
                         <span className="mr-auto text-[11px] font-medium text-slate-300">认证与反向代理配置</span>
@@ -806,6 +820,7 @@ export const ServiceCenter = ({ user }: { user: PanelUser }) => {
                       setForm((current) => ({
                         ...current, name: candidate.name, base_url: candidate.base_url,
                         adapter_id: adapter,
+                        ...(adapter === 'dockcg' ? {visibility: 'admin' as const} : {}),
                         credential_mode: integrationMap.get(adapter)?.default_credential_mode || 'per-user',
                       }));
                       setDiscovery(null);
@@ -831,7 +846,7 @@ export const ServiceCenter = ({ user }: { user: PanelUser }) => {
                 )}
               </div>
               {discovery?.requestedUrl === form.base_url && !discovery.requires_confirmation && discovery.matched && integrationMap.has(discovery.adapter_id) && discovery.adapter_id !== form.adapter_id && (
-                <button type="button" onClick={() => setForm(current => ({ ...current, adapter_id: discovery.adapter_id, credential_mode: integrationMap.get(discovery.adapter_id)?.default_credential_mode || 'per-user' }))}
+                <button type="button" onClick={() => setForm(current => ({ ...current, adapter_id: discovery.adapter_id, ...(discovery.adapter_id === 'dockcg' ? {visibility: 'admin' as const} : {}), credential_mode: integrationMap.get(discovery.adapter_id)?.default_credential_mode || 'per-user' }))}
                   className="focus-ring rounded-lg border border-accent/30 px-3 py-2 text-left text-xs text-accent">采用识别结果：{integrationMap.get(discovery.adapter_id)?.name}</button>
               )}
               {discovery?.requestedUrl === form.base_url && discovery.requires_confirmation && <p className="text-[11px] text-amber-300">未取得明确产品签名，请手动选择 Adapter；当前选择不变。</p>}
@@ -851,6 +866,7 @@ export const ServiceCenter = ({ user }: { user: PanelUser }) => {
                   setForm((current) => ({
                     ...current,
                     adapter_id: adapterId,
+                    ...(adapterId === 'dockcg' ? {visibility: 'admin' as const} : {}),
                     base_url: adapterId === 'docker' ? 'docker://local' : (current.base_url.startsWith('docker://') ? '' : current.base_url),
                     credential_mode: manifest?.default_credential_mode || 'per-user',
                   }));
@@ -864,6 +880,7 @@ export const ServiceCenter = ({ user }: { user: PanelUser }) => {
               </label>
               </>}
               {(editingId || step === 1) && <>
+              {form.adapter_id === 'dockcg' && <p className="text-xs text-slate-400">仅管理员可见；请在原 Dockcg 页面登录。Panel 不保存 Dockcg 管理账号，不检查 Docker daemon 或远端 Agent，不生成反代。</p>}
               {form.adapter_id === 'aria2' && <p className="text-xs text-amber-400">RPC Secret 可访问整个 Aria2 实例。仅向允许查看全部任务的成员授权；浏览器打开地址请填写现有下载 WebUI，不要公开 RPC 端口。</p>}
               {form.adapter_id === 'webmusic' && <p className="text-xs text-slate-400">在 webMusic 的设置 → MCP Server 启用并复制当前账号 Token；浏览器在线时读取播放状态。</p>}
               <label className="block">
@@ -877,8 +894,8 @@ export const ServiceCenter = ({ user }: { user: PanelUser }) => {
                 <select value={form.visibility} onChange={(e) => updateForm('visibility', e.target.value as ServiceForm['visibility'])}
                   className="h-10 w-full rounded-xl border border-slate-700 bg-slate-950/60 px-3 text-[12px] text-slate-100 outline-none focus:border-accent/60">
                   <option value="admin">仅管理员（新服务默认）</option>
-                  <option value="members">所有家庭成员</option>
-                  <option value="groups">指定用户组</option>
+                  <option value="members" disabled={form.adapter_id === 'dockcg'}>所有家庭成员</option>
+                  <option value="groups" disabled={form.adapter_id === 'dockcg'}>指定用户组</option>
                 </select>
               </label>
               <label className="block">

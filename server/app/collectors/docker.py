@@ -29,6 +29,28 @@ def ping_docker() -> bool:
     except (httpx.HTTPError, OSError):
         return False
 
+def _compose_summary(listing: list[dict[str, Any]]) -> dict[str, Any]:
+    """Count actual local Docker containers; not a remote Dockcg stack inventory."""
+    projects: dict[str, dict[str, Any]] = {}
+    running = unmanaged = 0
+    for row in listing:
+        if not isinstance(row, dict):
+            raise ValueError("invalid container row")
+        active = row.get("State") == "running"
+        running += int(active)
+        labels = row.get("Labels")
+        project = labels.get("com.docker.compose.project") if isinstance(labels, dict) else None
+        if not isinstance(project, str) or not re.fullmatch(r"[a-z0-9][a-z0-9_-]{0,127}", project):
+            unmanaged += 1
+            continue
+        record = projects.setdefault(project, {"name": project, "total": 0, "running": 0})
+        record["total"] += 1
+        record["running"] += int(active)
+    return {"counts": {"containers_total": len(listing), "running_containers": running,
+                       "compose_projects": len(projects), "unmanaged_containers": unmanaged},
+            "compose_projects": sorted(projects.values(), key=lambda p: p["name"])[:24]}
+
+
 def read_docker_result() -> dict[str, Any]:
     client = _client()
     if client is None:
@@ -42,6 +64,7 @@ def read_docker_result() -> dict[str, Any]:
             listing = response.json()
             if not isinstance(listing, list):
                 return {"state": "unreachable", "containers": []}
+            summary = _compose_summary(listing)
             for container in listing[:24]:
                 container_id = str(container.get("Id") or "")[:12]
                 names = container.get("Names") or [""]
@@ -76,7 +99,7 @@ def read_docker_result() -> dict[str, Any]:
                              "state": "running" if container.get("State") == "running" else "stopped"})
     except (httpx.HTTPError, ValueError, TypeError):
         return {"state": "unreachable", "containers": []}
-    return {"state": "healthy", "containers": rows}
+    return {"state": "healthy", "containers": rows, **summary}
 
 
 

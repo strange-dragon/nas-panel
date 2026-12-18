@@ -66,11 +66,46 @@ class DetectionTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result["health_state"], "redirect")
         self.assertEqual(len(result["checked_paths"]), 1)
 
+    async def test_dockcg_manifest_not_generic_spa_or_dockge(self):
+        manifest = {"name":"Dockcg","short_name":"Dockcg","start_url":"/","display":"standalone",
+                    "icons":[{"src":"icon-192x192.png"},{"src":"icon-512x512.png"}]}
+        def handler(req):
+            if req.url.path == "/manifest.json":
+                return httpx.Response(200,json=manifest,headers={"Content-Type":"application/manifest+json"})
+            return httpx.Response(404)
+        result = await self.probe(handler)
+        self.assertEqual(result["adapter_id"],"dockcg")
+        self.assertIsNone(result["version"])
+        self.assertEqual(result["confidence"],0.85)
+        selected = await self.probe(handler,"dockcg",True)
+        self.assertEqual(selected["checked_paths"],[{"path":"/manifest.json","status_code":200}])
+        manifest["name"] = "Dockge"
+        self.assertEqual((await self.probe(handler,"dockcg",True))["health_state"],"unhealthy")
+        result = await self.probe(lambda req: httpx.Response(200,headers={"Content-Type":"text/html"},text="<title>Dockcg</title>"),"dockcg",True)
+        self.assertFalse(result["matched"])
+
+    def test_docker_compose_summary_uses_full_listing_without_extra_requests(self):
+        calls = []
+        listing = [{"Id":str(i),"Names":[f"/app-{i}"],"State":"exited",
+                    "Labels":{"com.docker.compose.project":"example","com.docker.compose.project.working_dir":"/private"}}
+                   for i in range(25)]
+        listing.append({"Id":"unmanaged","State":"exited","Labels":{}})
+        def handler(req):
+            calls.append(req.url.path)
+            return httpx.Response(200,json=listing)
+        with patch.object(docker,"_client",return_value=httpx.Client(transport=httpx.MockTransport(handler))):
+            result = docker.read_docker_result()
+        self.assertEqual(calls,["/containers/json"])
+        self.assertEqual(len(result["containers"]),24)
+        self.assertEqual(result["counts"],{"containers_total":26,"running_containers":0,"compose_projects":1,"unmanaged_containers":1})
+        self.assertEqual(result["compose_projects"],[{"name":"example","total":25,"running":0}])
+        self.assertNotIn("/private",str(result))
+
     def test_docker_empty_inventory_distinct_from_failure(self):
         def client(handler):
             return httpx.Client(transport=httpx.MockTransport(handler))
         with patch.object(docker, "_client", return_value=client(lambda req: httpx.Response(200, json=[]))):
-            self.assertEqual(docker.read_docker_result(), {"state":"healthy", "containers":[]})
+            self.assertEqual(docker.read_docker_result(), {"state":"healthy", "containers":[], "counts":{"containers_total":0,"running_containers":0,"compose_projects":0,"unmanaged_containers":0},"compose_projects":[]})
         with patch.object(docker, "_client", return_value=client(lambda req: httpx.Response(500))):
             self.assertEqual(docker.read_docker_result()["state"], "unreachable")
         with patch.object(docker, "_client", return_value=client(lambda req: httpx.Response(200, text="OK"))):

@@ -16,3 +16,11 @@ export function filterServices<T extends Entry>(services: T[], manifests: Map<st
         .some(value => value?.toLowerCase().includes(term)));
   }).sort((a, b) => Number(!!b.favorite) - Number(!!a.favorite) || a.name.localeCompare(b.name));
 }
+
+// Use authorized entries only, and do not silently select a remote manager among several.
+export function dockcgEntry(services: {adapter_id: string; url?: string}[]) {
+  const managers = services.filter(item => item.adapter_id === 'dockcg' && item.url);
+  if (managers.length === 1) return { href: managers[0].url!, external: true, label: '打开 Dockcg' };
+  if (managers.length > 1) return { href: '#services', external: false, label: '选择 Dockcg' };
+  return null;
+}

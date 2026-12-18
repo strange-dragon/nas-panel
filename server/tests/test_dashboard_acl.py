@@ -121,6 +121,30 @@ class DashboardACLTests(unittest.TestCase):
             self.assertEqual(payload["media"]["instances"][0]["recent"][0]["title"], self.other["id"])
             self.assertNotIn(self.member["id"], str(payload))
 
+    def test_dockcg_management_entry_is_admin_only_and_never_collects_credentials(self):
+        service = store.create_service({"name":"Dockcg","base_url":"https://dockcg.internal","adapter_id":"dockcg"},self.admin["id"])
+        with self.assertRaises(ValueError):
+            store.create_service({"name":"Public","base_url":"https://dockcg.internal","public_url":"https://dockcg.example.com","visibility":"members","adapter_id":"dockcg"},self.admin["id"])
+        with self.assertRaises(ValueError):
+            store.update_service(service["id"],{"visibility":"members","public_url":"https://dockcg.example.com"},self.admin["id"])
+        with self.assertRaises(ValueError):
+            store.save_credentials(service["id"],self.admin["id"],{"token":"test-token"},self.admin["id"])
+        # Even a corrupted or older row cannot open management to members.
+        self.assertFalse(store.can_access({**service,"visibility":"members"},self.member))
+        self.login(self.member)
+        self.assertEqual(self.client.get(f"/api/services/{service['id']}/data").status_code,404)
+        self.assertNotIn(service["id"],self.client.get("/api/panel").text)
+        self.login(self.admin)
+        with patch.object(runtime.detector,"probe_service",new=AsyncMock(return_value={"health_state":"healthy","reachable":True,"status_code":200})), patch.object(runtime.store,"load_credentials",side_effect=AssertionError("Dockcg must not load credentials")):
+            result = self.client.get(f"/api/services/{service['id']}/data")
+            self.assertEqual(result.status_code,200)
+            self.assertEqual(result.json()["data"]["scope"],"web_only")
+            result = self.client.get("/api/panel").json()
+            row = next(item for item in result["services"] if item["id"] == service["id"])
+            self.assertEqual(row["scope"],"web_only")
+            self.assertEqual(row["status"],"up")
+            self.assertEqual(result["docker"],[])
+
     def test_owned_services_use_instance_acl_and_per_user_music_credentials(self):
         aria = store.create_service({"name":"Downloads","base_url":"https://aria.internal",
             "adapter_id":"aria2"}, self.admin["id"])

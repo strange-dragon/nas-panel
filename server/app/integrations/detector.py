@@ -109,7 +109,7 @@ async def _read_limited(client: httpx.AsyncClient, url: str, params: dict[str, s
 
 
 _VERSION = re.compile(r"v?\d+\.\d+(?:\.\d+){0,2}(?:[-+~][A-Za-z0-9.+~-]+)?", re.ASCII)
-_HTTP_ADAPTERS = ("jellyfin", "qbittorrent", "opensubsonic", "webmusic", "aria2", "generic-http")
+_HTTP_ADAPTERS = ("jellyfin", "qbittorrent", "opensubsonic", "webmusic", "aria2", "dockcg", "generic-http")
 
 
 def fingerprint(candidate: str, status: int, content_type: str, body: str) -> tuple[bool, str | None, str]:
@@ -156,6 +156,18 @@ def fingerprint(candidate: str, status: int, content_type: str, body: str) -> tu
                 if isinstance(error, dict) and error.get("message") == "Unauthorized":
                     # Generic RPC auth error is not proof of product identity.
                     return False, None, "auth_required"
+    if candidate == "dockcg" and status == 200 and content_type in {"application/json", "application/manifest+json"}:
+        try:
+            manifest = json.loads(body)
+        except ValueError:
+            manifest = None
+        if (isinstance(manifest, dict) and manifest.get("name") == "Dockcg"
+                and manifest.get("short_name") == "Dockcg" and manifest.get("start_url") == "/"
+                and manifest.get("display") == "standalone" and isinstance(manifest.get("icons"), list)
+                and {"icon-192x192.png", "icon-512x512.png"}.issubset(
+                    {icon.get("src") for icon in manifest["icons"] if isinstance(icon, dict) and isinstance(icon.get("src"), str)})):
+            # Static PWA identity is evidence of product Web reachability only.
+            return True, None, "healthy"
     if status in (401, 403):
         return False, None, "auth_required"
     if 300 <= status < 400:
@@ -208,7 +220,7 @@ async def probe_service(value: Any, adapter_hint: str | None = None, *, verify_s
                 if title:
                     result["title"] = re.sub(r"\s+", " ", title.group(1)).strip()[:160]
             if matched and candidate != "generic-http":
-                result.update(adapter_id=candidate, confidence=0.95, version=version,
+                result.update(adapter_id=candidate, confidence=0.85 if candidate == "dockcg" else 0.95, version=version,
                               matched=True, requires_confirmation=False)
                 break
             if candidate == "generic-http" and matched:
