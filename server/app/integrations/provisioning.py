@@ -64,9 +64,10 @@ def build_preview(service: dict[str, Any], auth_mode: str = "forward_auth") -> d
     if service.get("visibility") == "admin":
         groups = ["nas-admins"]
     elif service.get("visibility") == "groups":
-        groups = list(service.get("allowed_groups") or [])
+        groups = [item for item in (service.get("allowed_groups") or []) if isinstance(item, str)]
     else:
-        groups = settings.get("authelia_groups") or []
+        raw_groups = settings.get("authelia_groups") or []
+        groups = [item for item in raw_groups if isinstance(item, str)] if isinstance(raw_groups, list) else []
     access_fragment = ""
     if groups:
         quoted = ", ".join(json.dumps("group:" + str(group), ensure_ascii=False) for group in groups)
@@ -89,7 +90,7 @@ def build_preview(service: dict[str, Any], auth_mode: str = "forward_auth") -> d
             "  oidc:\n"
             "    clients:\n"
             f"      - client_id: {client_id}\n"
-            f"        client_name: {str(service.get('name') or 'NAS Service')}\n"
+            f"        client_name: {json.dumps(str(service.get('name') or 'NAS Service'), ensure_ascii=False)}\n"
             "        client_secret: '$pbkdf2-sha512$REPLACE_WITH_AUTHELIA_CLI_HASH'\n"
             "        public: false\n"
             "        authorization_policy: two_factor\n"
