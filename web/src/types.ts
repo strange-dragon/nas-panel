@@ -21,6 +21,7 @@ export interface Group {
   zone: 'full' | 'primary' | 'side';
   kind: 'widget' | 'services';
   widget?: string;
+  serviceInstanceId?: string;
   span?: number;
   rows?: number;
   order?: number;

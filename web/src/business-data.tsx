@@ -1,6 +1,7 @@
 import React, { createContext, useContext, useState } from 'react';
 import { useLive } from './store';
 import { CONFIG } from './config';
+import type { Group } from './types';
 
 type Instance = { id: string; name: string; url: string; state: string; [key: string]: any };
 export function resolveInstance(instances: Instance[], selected: string | null): Instance | null {
@@ -37,6 +38,38 @@ export function useBusinessData(key: string) {
   if (CONFIG.live.mode === 'mock') return root;
   if (!root?.instances) return null;
   return resolveInstance(root.instances, selection.view === key ? selection.id : null);
+}
+
+export function canPinPosterService(group: Group) {
+  return group.kind === 'widget' && group.widget === 'posters' && (group.dataKey || 'media') === 'media';
+}
+
+export function posterServicePin(group: Group): string {
+  return canPinPosterService(group) && typeof group.serviceInstanceId === 'string' ? group.serviceInstanceId : '';
+}
+
+export function posterServiceOptions(instances: Instance[] | undefined, services: unknown): Instance[] {
+  if (!Array.isArray(instances) || !Array.isArray(services)) return [];
+  // Only the current account's snapshot can supply a binding. The layout stores
+  // an opaque ID, not a display name, upstream URL or grant.
+  const available = new Set<string>();
+  for (const service of services) {
+    if (typeof service?.id === 'string' && Array.isArray(service.widgets) && service.widgets.includes('media-grid')) {
+      available.add(service.id);
+    }
+  }
+  return instances.filter(item => typeof item?.name === 'string' && available.has(item.id));
+}
+
+export function usePosterServiceOptions(): Instance[] {
+  const media = useLive('media');
+  const services = useLive('services');
+  return CONFIG.live.mode === 'mock' ? [] : posterServiceOptions(media?.instances, services);
+}
+
+export function resolvePosterService(followed: Instance | null, options: Instance[], pin: string): Instance | null {
+  // Losing access must not silently change the meaning of an explicit binding.
+  return pin ? options.find(item => item.id === pin) ?? null : followed;
 }
 
 const stateLabels: Record<string, string> = {

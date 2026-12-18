@@ -7,7 +7,7 @@ import { Icon, Panel, Tile, GroupHead, Empty } from './primitives';
 import { usePanel, useSort } from './sort';
 import { INPUT_MODE_LABEL, INPUT_MODE_ICON, setInputMode, useInputMode } from './input';
 import { WIDGETS } from './widgets';
-import { BusinessScope } from './business-data';
+import { BusinessScope, canPinPosterService, posterServicePin, usePosterServiceOptions } from './business-data';
 import type { Group } from './types';
 
 const Sidebar = ({ view, onView, onSearch, mode, onEdit, editing, inputMode, onHelp, user, onLogout }) => (
@@ -230,6 +230,34 @@ const SizePicker = ({ span = 1, rows = 1, spanMax = 4, rowsMax = 4, onChange }) 
   </div>
 );
 
+const PosterSourceEditor = ({ group }: { group: Group }) => {
+  const panel = usePanel();
+  const options = usePosterServiceOptions();
+  const pin = posterServicePin(group);
+  const missing = Boolean(pin && !options.some(item => item.id === pin));
+  return (
+    <label className="flex min-w-0 basis-full flex-wrap items-center gap-1.5 text-[11px] text-slate-400">
+      <span>来源</span>
+      <select aria-label={`来源：${group.name}`} value={missing ? '__missing__' : pin}
+        disabled={!pin && options.length === 0}
+        onKeyDown={(event) => {
+          if (event.key.startsWith('Arrow') || ['Home', 'End', 'Enter', ' '].includes(event.key)) event.stopPropagation();
+        }}
+        onChange={(event) => {
+          const id = event.currentTarget.value;
+          if (id === '' || options.some(item => item.id === id)) {
+            panel.patchGroup(group.id, { serviceInstanceId: id || undefined });
+          }
+        }}
+        className="focus-ring min-w-0 max-w-full truncate rounded-lg border border-slate-700 bg-slate-950 px-2 py-1 text-slate-200">
+        <option value="">自动（跟随页面或默认实例）</option>
+        {missing && <option value="__missing__" disabled>所选服务不可用或无权访问</option>}
+        {options.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}
+      </select>
+    </label>
+  );
+};
+
 const GroupEditBar = ({ group, index, total }) => {
   const panel = usePanel();
   const rail = group.zone === 'side';       // 窄栏宽度固定 1 轨，但可以往下拉高
@@ -258,6 +286,7 @@ const GroupEditBar = ({ group, index, total }) => {
         <EditIconBtn icon="arrowDown" label="下移" disabled={index === total - 1} onClick={() => panel.moveGroup(group.id, 1)} />
         <EditIconBtn icon="trash" label="删除卡片" danger onClick={() => panel.removeGroup(group.id)} />
       </div>
+      {CONFIG.live.mode !== 'mock' && canPinPosterService(group) && <PosterSourceEditor group={group} />}
     </div>
   );
 };

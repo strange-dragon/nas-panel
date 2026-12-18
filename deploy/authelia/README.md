@@ -179,15 +179,25 @@ Authelia 的宿主机端口仍只绑定 `127.0.0.1:9091`；容器间通过 `auth
 
 官方集成说明：[Authelia + HAProxy](https://www.authelia.com/integration/proxies/haproxy/)。HAProxy 的 ForwardAuth 依赖 Lua 插件；不能把它当成 HAProxy 内置原生指令。
 
-## 5. 启动与校验
+## 5. 启动前预检与运行校验
+
+### 先验证候选配置，不启动服务
+
+- 在仓库根目录按[本地验收说明](../../docs/local-acceptance.md)用已有项目 Python 环境运行 `python tools/check_local.py --compose`，前提是本机已有 Docker Compose。此步骤用隔离样例、静默校验 Compose，不读取真实部署的凭据、不拉取镜像、不启动容器。校验通过只说明仓库的 Authelia Compose 样例可解析。
+- Dockge 中的 HAProxy/Panel 网络示例和服务中心「生成预览」都是片段，不是完整可部署配置。预览的 `applied: false` 表示配置没有应用。先在隔离候选配置中核对 Host 不重复、未知 Host 默认拒绝、Panel 保留原生 OIDC、不叠加 ForwardAuth，并明确核对共享网络的归属、真实证书路径以及 Lua 插件路径。
+- 已有并获准使用与部署匹配的 HAProxy（含 Lua 插件）及 Authelia 工具时，再对隔离候选配置运行两者的原生配置校验。缺工具或尚无完整候选文件就记录未测，不用 `up`、reload 或生产环境代替预检。原生校验通过仍不证明实际登录、MFA、错误时拒绝访问或 WS/SSE 工作；这些留到获准的隔离环境验收。
+
+### 授权部署后再启动
 
 确认 Panel 的 `server/.env` 已合并环境变量，用户文件至少有一个 `nas-admins` 管理员，然后：
 
 ```bash
-docker compose -f compose.yml config
+docker compose -f compose.yml config --quiet
 docker compose -f compose.yml up -d
 docker compose -f compose.yml exec authelia authelia config validate --config /config/configuration.yml
 ```
+
+第一条只作静态校验，避免把展开的配置打印到终端；后两条是实际启动和容器内复核，不属于本地只读预检。
 
 Compose 使用 Authelia 内置 healthcheck，不覆盖它。文件通知会写入 `config/notification.txt`，不会发送电子邮件；由于尚未配置 SMTP，密码修改和自助重置在模板中关闭。需要邮件时再配置 SMTP 并启用相关流程。
 

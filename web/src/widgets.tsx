@@ -6,7 +6,7 @@ import { formatWeatherMetric, readWeatherCard } from './weather-data';
 import { activeTransferCount, summarizeTransfers } from './transfer-data';
 import { isBirthGender, isBirthSchool, loadBirthProfile, saveBirthProfile } from './profile-api';
 import type { BirthFields } from './profile-api';
-import { useBusinessData, businessEmpty } from './business-data';
+import { useBusinessData, businessEmpty, posterServicePin, resolvePosterService, usePosterServiceOptions } from './business-data';
 import { CONFIG } from './config';
 import { WIDGET_META } from './meta';
 import { usePanel } from './sort';
@@ -786,9 +786,15 @@ const ContinueWatching = ({ group }) => {
 };
 
 const RecentPosters = ({ group }) => {
-  const d = useBusinessData(group?.dataKey || 'media');
+  const followed = useBusinessData(group?.dataKey || 'media');
+  const options = usePosterServiceOptions();
+  const pin = group ? posterServicePin(group) : '';
+  const d = resolvePosterService(followed, options, pin);
   const items = (d && d.recent) || [];
-  if (!items.length) return <div className="p-5"><Empty title={businessEmpty(d, "没有最近入库内容", d?.recent_state)} desc="仅显示当前实例授权片库。" hint={null} /></div>;
+  if (!items.length) {
+    const title = pin && !d ? '所选服务不可用或无权访问' : businessEmpty(d, '没有最近入库内容', d?.recent_state);
+    return <div className="p-5"><Empty title={title} desc="仅显示当前实例授权片库。" hint={null} /></div>;
+  }
   return (
     <div className="nas-poster-grid min-h-0 flex-1 px-5 pb-5">
       {items.map((item, k) => {
