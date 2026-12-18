@@ -225,6 +225,80 @@ class DashboardACLTests(unittest.TestCase):
         self.assertEqual(response.status_code, 200)
         self.assertEqual(store.load_credentials(sid, self.member["id"]), {"password": "new"})
 
+    def test_verify_and_save_preserves_old_credentials_on_failed_validation(self):
+        self.login(self.member)
+        sid = self.shared["id"]
+        store.save_credentials(sid, self.member["id"], {"username": "old", "password": "old-secret"}, self.member["id"])
+        rev = store.get_service(sid)["revision"]
+        url = f"/api/services/{sid}/credentials/verify-and-save"
+        headers = {"origin": config.PANEL_PUBLIC_ORIGIN, "X-NAS-User-ID": self.member["id"]}
+        payload = {"revision": rev, "credentials": {"username": "new", "password": "new-secret"}}
+        with patch.object(runtime, "verify_draft_credentials", new_callable=AsyncMock, return_value="invalid_credentials") as verify:
+            response = self.client.post(url, headers=headers, json=payload)
+            self.assertEqual(response.status_code, 200)
+            self.assertFalse(response.json()["saved"])
+            self.assertNotIn("new-secret", response.text)
+            self.assertEqual(store.load_credentials(sid, self.member["id"])["password"], "old-secret")
+            self.assertEqual(store.get_service(sid)["revision"], rev)
+            self.assertEqual(verify.await_args.args[2], payload["credentials"])
+            verify.return_value = "verified"
+            response = self.client.post(url, headers=headers, json=payload)
+            self.assertEqual(response.status_code, 200)
+            self.assertTrue(response.json()["saved"])
+            self.assertEqual(response.json()["service"]["revision"], rev + 1)
+            self.assertNotIn("new-secret", response.text)
+            self.assertEqual(store.load_credentials(sid, self.member["id"])["password"], "new-secret")
+            self.assertEqual(store.load_credentials(sid, self.other["id"]), {})
+            self.assertEqual(self.client.post(url, headers=headers, json=payload).status_code, 409)
+
+    def test_verify_and_save_rejects_wrong_account_acl_and_invalid_combination(self):
+        self.login(self.member)
+        sid = self.shared["id"]
+        url = f"/api/services/{sid}/credentials/verify-and-save"
+        rev = store.get_service(sid)["revision"]
+        headers = {"origin": config.PANEL_PUBLIC_ORIGIN, "X-NAS-User-ID": self.member["id"]}
+        payload = {"revision": rev, "credentials": {"username": "new", "password": "secret"}}
+        with patch.object(runtime, "verify_draft_credentials", new_callable=AsyncMock) as verify:
+            self.assertEqual(self.client.post(url, headers={**headers, "X-NAS-User-ID": self.other["id"]}, json=payload).status_code, 409)
+            self.assertEqual(self.client.post(url, headers=headers, json={**payload,"credentials":{"password":"incomplete"}}).status_code, 400)
+            self.login(self.other)
+            self.assertEqual(self.client.post(url, headers={**headers,"X-NAS-User-ID":self.other["id"]}, json=payload).status_code, 404)
+            store.update_service(sid, {"credential_mode": "shared", "confirm_credentials_reset":True}, self.admin["id"])
+            self.login(self.member)
+            self.assertEqual(self.client.post(url, headers=headers, json={**payload, "revision":store.get_service(sid)["revision"]}).status_code, 403)
+            verify.assert_not_awaited()
+
+    def test_verification_discards_draft_on_service_revision_or_session_change(self):
+        token = self.login(self.member)
+        sid = self.shared["id"]
+        url = f"/api/services/{sid}/credentials/verify-and-save"
+        headers = {"origin": config.PANEL_PUBLIC_ORIGIN, "X-NAS-User-ID": self.member["id"]}
+        def payload():
+            return {"revision":store.get_service(sid)["revision"], "credentials":{"username":"draft","password":"secret"}}
+        async def change(service,user,credentials):
+            store.update_service(sid, {"name":"Updated"}, self.admin["id"])
+            return "verified"
+        with patch.object(runtime,"verify_draft_credentials",side_effect=change):
+            self.assertEqual(self.client.post(url, headers=headers, json=payload()).status_code,409)
+        async def revoke(service,user,credentials):
+            auth.revoke_session(token)
+            return "verified"
+        with patch.object(runtime,"verify_draft_credentials",side_effect=revoke):
+            self.assertEqual(self.client.post(url, headers=headers, json=payload()).status_code,401)
+        self.assertEqual(store.load_credentials(sid,self.member["id"]),{})
+
+    def test_setup_test_and_preview_reject_stale_revision_before_work(self):
+        self.login(self.admin)
+        sid = self.shared["id"]
+        rev = store.get_service(sid)["revision"]
+        headers = {"origin": config.PANEL_PUBLIC_ORIGIN, "X-NAS-User-ID": self.admin["id"],
+                   "X-NAS-Service-Revision": str(rev - 1)}
+        with patch("app.main.service_detector.probe_service", new_callable=AsyncMock) as probe, patch("app.main.service_provisioning.build_preview") as preview:
+            self.assertEqual(self.client.post(f"/api/services/{sid}/test", headers=headers).status_code,409)
+            self.assertEqual(self.client.post(f"/api/services/{sid}/provision/preview", headers=headers, json={"auth_mode":"forward_auth"}).status_code,409)
+            probe.assert_not_awaited()
+            preview.assert_not_called()
+
     def test_layout_write_cannot_cross_accounts_after_cookie_switch(self):
         self.login(self.other)
         with patch("app.main._atomic_json_write") as write, patch("app.main._user_data_dir") as directory:

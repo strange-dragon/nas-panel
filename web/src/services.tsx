@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Icon } from './primitives';
 import { categoryLabels, filterServices } from './service-view';
+import { credentialProblem, routeModes, verificationLabel, type SetupVerification } from './service-setup-state';
 import type { PanelUser } from './auth';
 
 type Integration = {
@@ -117,6 +118,134 @@ const ManifestWidgetRenderer = ({ widgets, data }: ManifestWidgetRendererProps) 
   );
 };
 
+const ProvisionFragments = ({ preview }: { preview: any }) => (
+<div className="space-y-3">
+                          {preview.warnings?.map((warning: string, index: number) => <p key={index} className="text-[10px] leading-5 text-amber-300">{warning}</p>)}
+                          <div><div className="mb-1 text-[10px] text-slate-400">HAProxy global（仅配置一次）</div><pre className="max-h-32 overflow-auto rounded-lg border border-slate-800 bg-black/30 p-3 text-[10px] leading-5 text-slate-300">{preview.haproxy_global}</pre></div><div><div className="mb-1 text-[10px] text-slate-400">HAProxy frontend 公共头部（仅配置一次）</div><pre className="max-h-48 overflow-auto rounded-lg border border-slate-800 bg-black/30 p-3 text-[10px] leading-5 text-slate-300">{preview.haproxy_common}</pre></div><div><div className="mb-1 text-[10px] text-slate-400">HAProxy frontend 服务路由</div><pre className="max-h-48 overflow-auto rounded-lg border border-slate-800 bg-black/30 p-3 text-[10px] leading-5 text-slate-300">{preview.haproxy_frontend}</pre></div><div><div className="mb-1 text-[10px] text-slate-400">HAProxy backend 服务上游</div><pre className="max-h-40 overflow-auto rounded-lg border border-slate-800 bg-black/30 p-3 text-[10px] leading-5 text-slate-300">{preview.haproxy_backend}</pre></div><div><div className="mb-1 text-[10px] text-slate-400">Authelia backend（仅配置一次）</div><pre className="max-h-32 overflow-auto rounded-lg border border-slate-800 bg-black/30 p-3 text-[10px] leading-5 text-slate-300">{preview.haproxy_authelia_backend}</pre></div>
+                          {preview.authelia_access_control && <div><div className="mb-1 text-[10px] text-slate-400">Authelia access_control 片段</div><pre className="max-h-40 overflow-auto rounded-lg border border-slate-800 bg-black/30 p-3 text-[10px] leading-5 text-slate-300">{preview.authelia_access_control}</pre></div>}
+                          {preview.authelia_oidc_client && <div><div className="mb-1 text-[10px] text-slate-400">Authelia OIDC Client 片段</div><pre className="max-h-56 overflow-auto rounded-lg border border-slate-800 bg-black/30 p-3 text-[10px] leading-5 text-slate-300">{preview.authelia_oidc_client}</pre></div>}
+                          <p className="text-[10px] text-slate-500">状态：待人工合并 · 未应用</p>
+                        </div>
+);
+
+const setupButton = 'focus-ring rounded-lg border border-slate-700 px-3 py-2 text-xs text-slate-300 hover:bg-slate-800 disabled:opacity-40';
+const setupPrimary = 'focus-ring rounded-lg bg-accent px-4 py-2 text-xs font-semibold text-slate-950 disabled:opacity-40';
+
+function ServiceSetup({ initial, integration, user, onClose, onChanged }: {
+  initial: ServiceRecord; integration?: Integration; user: PanelUser;
+  onClose: () => void; onChanged: () => void;
+}) {
+  const [service, setService] = useState(initial);
+  const [step, setStep] = useState(0);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const [connection, setConnection] = useState<string | null>(null);
+  const [verification, setVerification] = useState<SetupVerification | null>(null);
+  const [values, setValues] = useState<Record<string, string>>({});
+  const fields = integration?.credential_fields || [];
+  const modes = routeModes(service.adapter_id, integration?.auth.modes || []);
+  const [mode, setMode] = useState(modes.includes('forward_auth') ? 'forward_auth' : modes[0] || '');
+  const [preview, setPreview] = useState<any>(null);
+  const endpoint = '/api/services/' + encodeURIComponent(service.id);
+  const headers = {'X-NAS-User-ID': user.id, 'X-NAS-Service-Revision': String(service.revision)};
+  const run = async (action: () => Promise<void>) => {
+    setBusy(true); setError('');
+    try { await action(); } catch (e) { setError(e instanceof Error ? e.message : '操作失败'); }
+    finally { setBusy(false); }
+  };
+  const test = () => run(async () => {
+    setConnection(null);
+    const result = await api<{result: {health_state: string}}> (endpoint + '/test', {method: 'POST', headers});
+    setConnection(result.result.health_state || 'unknown');
+    onChanged();
+  });
+  const verify = () => {
+    const problem = credentialProblem(service.adapter_id, values);
+    if (problem) { setError(problem); return; }
+    return run(async () => {
+      setVerification(null);
+      const result = await api<{verification: SetupVerification; saved: boolean; service?: ServiceRecord}>(
+        endpoint + '/credentials/verify-and-save', {method: 'POST', headers, body: JSON.stringify({revision: service.revision,
+          credentials: Object.fromEntries(Object.entries(values).filter(([, value]) => value.length > 0))})});
+      setVerification(result.verification);
+      if (result.saved && result.service) {
+        setService(result.service); setValues({}); setPreview(null); onChanged();
+      }
+    });
+  };
+  const generate = () => run(async () => {
+    setPreview(null);
+    const result = await api<{preview: any}>(endpoint + '/provision/preview', {method: 'POST', headers,
+      body: JSON.stringify({auth_mode: mode})});
+    setPreview(result.preview);
+  });
+  const move = (next: number) => { setError(''); setStep(next); };
+  const close = () => { setValues({}); onClose(); };
+  const stateText = verification ? verificationLabel[verification] : service.credentials_configured ? '已保存凭据（本次未验证）' : '未配置凭据';
+  return (
+    <div className="fixed inset-0 z-50 flex items-end justify-center bg-black/70 p-0 backdrop-blur-sm sm:items-center sm:p-4">
+      <section role="dialog" aria-modal="true" aria-label={'服务配置向导 · ' + service.name}
+        className="flex max-h-[92vh] w-full max-w-xl flex-col overflow-hidden rounded-t-2xl border border-slate-700 bg-slate-900 shadow-2xl sm:rounded-2xl">
+        <header className="flex items-center gap-2 border-b border-slate-800 px-5 py-4">
+          <Icon name="check" className="h-4 w-4 text-accent" />
+          <h2 className="min-w-0 flex-1 truncate text-sm font-medium text-slate-100">服务已注册 · {service.name}</h2>
+          <button type="button" aria-label="关闭配置向导" disabled={busy} onClick={close} className={setupButton}><Icon name="x" className="h-4 w-4" /></button>
+        </header>
+        <ol className="grid grid-cols-3 gap-2 border-b border-slate-800 px-5 py-3 text-[11px]">
+          {['连接检测', '账号验证', '认证路由'].map((label, i) => <li key={label} aria-current={step === i ? 'step' : undefined}
+            className={step === i ? 'font-semibold text-accent' : 'text-slate-500'}>{i + 1}. {label}</li>)}
+        </ol>
+        <div className="flex-1 space-y-4 overflow-y-auto p-5 text-xs text-slate-300">
+          {error && <p role="alert" className="rounded-lg bg-rose-500/10 p-3 text-rose-200">{error}</p>}
+          {step === 0 && <>
+            <p className="break-all text-slate-400">{service.base_url}</p>
+            <p>检测 NAS 后端能否识别和连接当前服务，不代表账号已授权。</p>
+            <p aria-live="polite">本次检测：{connection ? healthLabel(connection) : '尚未检测'}</p>
+            <button type="button" disabled={busy} onClick={() => void test()} className={setupPrimary}>{busy ? '检测中…' : '检测连接'}</button>
+          </>}
+          {step === 1 && <>
+            {fields.length ? <>
+              <p>凭据验证通过后才加密保存，失败不会覆盖旧凭据。{service.credential_mode === 'shared' ? '共享账号将供已授权成员使用。' : '只设置当前 NAS 用户的服务账号，其他成员独立配置。'}</p>
+              {fields.map(field => <label key={field.key} className="block">
+                <span className="mb-1.5 block text-slate-400">{field.label}</span>
+                <input type={field.secret ? 'password' : 'text'} autoComplete={field.secret ? 'new-password' : 'off'} maxLength={8192}
+                  disabled={busy} value={values[field.key] || ''} onChange={e => { setVerification(null); setError(''); setValues(old => ({...old, [field.key]: e.target.value})); }}
+                  className="h-10 w-full rounded-xl border border-slate-700 bg-slate-950/70 px-3 text-slate-100 outline-none focus:border-accent/60" />
+              </label>)}
+              <p aria-live="polite" className={verification === 'verified' ? 'text-emerald-300' : 'text-slate-400'}>{stateText}</p>
+              <button type="button" disabled={busy || !Object.values(values).some(Boolean)} onClick={() => void verify()} className={setupPrimary}>{busy ? '验证中…' : '验证并加密保存'}</button>
+            </> : <p>此集成不需要采集账号，可直接进入下一步。</p>}
+          </>}
+          {step === 2 && <>
+            <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-2 rounded-xl border border-slate-800 p-3">
+              <dt className="text-slate-500">连接</dt><dd>{connection ? healthLabel(connection) : '本次未检测'}</dd>
+              <dt className="text-slate-500">账号</dt><dd>{fields.length ? stateText : '不需要采集账号'}</dd>
+              <dt className="text-slate-500">业务卡片</dt><dd>{integration?.default_widgets?.length ? '已注册，授权数据就绪后显示' : '通用入口'}</dd>
+            </dl>
+            {!modes.length ? <p>此集成不提供 HTTP 反向代理配置预览。</p> : !service.public_url ? <p>未设置浏览器访问地址；如需代理配置，请先在服务编辑中设置 HTTPS 域名。</p> : <>
+              <p>仅生成 HAProxy / Authelia 配置供审查，不会自动应用、重载或保证应用免二次登录。</p>
+              <label className="block"><span className="mb-1 block text-slate-400">认证方式</span>
+                <select aria-label="认证方式" value={mode} disabled={busy} onChange={e => { setMode(e.target.value); setPreview(null); setError(''); }}
+                  className="h-9 w-full rounded-lg border border-slate-700 bg-slate-950 px-3">
+                  {modes.map(item => <option key={item} value={item}>{({forward_auth:'Forward Auth',oidc:'原生 OIDC',trusted_proxy:'可信代理身份头',local:'保留应用本地登录'} as Record<string,string>)[item]}</option>)}
+                </select>
+              </label>
+              <button type="button" disabled={busy} onClick={() => void generate()} className={setupPrimary}>{busy ? '生成中…' : '生成配置预览'}</button>
+              {preview && <ProvisionFragments preview={preview} />}
+            </>}
+          </>}
+        </div>
+        <footer className="flex flex-wrap items-center justify-end gap-2 border-t border-slate-800 px-5 py-3">
+          <button type="button" disabled={busy} onClick={close} className={setupButton}>稍后配置</button>
+          {step > 0 && <button type="button" disabled={busy} onClick={() => move(step - 1)} className={setupButton}>上一步</button>}
+          {step < 2 ? <button type="button" disabled={busy} onClick={() => move(step + 1)} className={setupPrimary}>下一步</button> :
+            <button type="button" disabled={busy} onClick={close} className={setupPrimary}>完成注册</button>}
+        </footer>
+      </section>
+    </div>
+  );
+}
+
 export const ServiceCenter = ({ user }: { user: PanelUser }) => {
   const isAdmin = user.role === 'admin';
   const [services, setServices] = useState<ServiceRecord[]>([]);
@@ -134,6 +263,7 @@ export const ServiceCenter = ({ user }: { user: PanelUser }) => {
   const [testing, setTesting] = useState<string | null>(null);
   const [deleting, setDeleting] = useState<string | null>(null);
   const [formOpen, setFormOpen] = useState(false);
+  const [setupService, setSetupService] = useState<ServiceRecord | null>(null);
   const [editingRecord, setEditingRecord] = useState<ServiceRecord | null>(null);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [form, setForm] = useState<ServiceForm>(emptyForm);
@@ -143,6 +273,7 @@ export const ServiceCenter = ({ user }: { user: PanelUser }) => {
   const [discoveringDocker, setDiscoveringDocker] = useState(false);
   const [credentialService, setCredentialService] = useState<ServiceRecord | null>(null);
   const [credentialValues, setCredentialValues] = useState<Record<string, string>>({});
+  const [credentialError, setCredentialError] = useState('');
   const [detailsService, setDetailsService] = useState<ServiceRecord | null>(null);
   const [serviceData, setServiceData] = useState<any>(null);
   const [loadingDetails, setLoadingDetails] = useState(false);
@@ -281,9 +412,10 @@ export const ServiceCenter = ({ user }: { user: PanelUser }) => {
         icon: 'box', credential_mode: form.credential_mode,
         ...(editingRecord ? { revision: editingRecord.revision, confirm_credentials_reset: reset } : {}),
       };
-      await api(editingId ? '/api/services/' + encodeURIComponent(editingId) : '/api/services', {
-        method: editingId ? 'PATCH' : 'POST', body: JSON.stringify(payload),
+      const result = await api<{service: ServiceRecord}>(editingId ? '/api/services/' + encodeURIComponent(editingId) : '/api/services', {
+        method: editingId ? 'PATCH' : 'POST', headers: {'X-NAS-User-ID': user.id}, body: JSON.stringify(payload),
       });
+      if (!editingId && result.service) setSetupService(result.service);
       setFormOpen(false); setEditingId(null); await load();
     } catch (e) {
       setFormError(e instanceof Error ? e.message : '保存服务失败');
@@ -294,7 +426,7 @@ export const ServiceCenter = ({ user }: { user: PanelUser }) => {
   const test = async (service: ServiceRecord) => {
     setTesting(service.id); setError('');
     try {
-      await api('/api/services/' + encodeURIComponent(service.id) + '/test', { method: 'POST' });
+      await api('/api/services/' + encodeURIComponent(service.id) + '/test', { method: 'POST', headers: {'X-NAS-User-ID': user.id, 'X-NAS-Service-Revision': String(service.revision)} });
       await load();
     } catch (e) {
       setError(e instanceof Error ? e.message : '检测服务失败');
@@ -325,7 +457,7 @@ export const ServiceCenter = ({ user }: { user: PanelUser }) => {
     setProvisionLoading(true); setProvisionPreview(null); setError('');
     try {
       const result = await api<{ preview: any }>('/api/services/' + encodeURIComponent(service.id) + '/provision/preview', {
-        method: 'POST', body: JSON.stringify({ auth_mode: provisionMode }),
+        method: 'POST', headers: {'X-NAS-User-ID': user.id, 'X-NAS-Service-Revision': String(service.revision)}, body: JSON.stringify({ auth_mode: provisionMode }),
       });
       setProvisionPreview(result.preview);
     } catch (e) {
@@ -334,22 +466,32 @@ export const ServiceCenter = ({ user }: { user: PanelUser }) => {
   };
   const openCredentials = (service: ServiceRecord) => {
     setCredentialService(service);
-    setCredentialValues({});
+    setCredentialError(''); setCredentialValues({});
   };
-  const saveCredentials = async () => {
+  const saveCredentials = async (verify: boolean) => {
     if (!credentialService) return;
-    setError('');
+    setCredentialError('');
     const credentials = Object.fromEntries(Object.entries(credentialValues).filter(([, value]) => value.length > 0));
-    if (!Object.keys(credentials).length && !window.confirm('确定清除该服务已保存的账号凭据？')) return;
+    if (verify) {
+      const problem = credentialProblem(credentialService.adapter_id, credentials);
+      if (problem) { setCredentialError(problem); return; }
+    } else if (!Object.keys(credentials).length && !window.confirm('确定清除该服务已保存的账号凭据？')) return;
+    else if (Object.keys(credentials).length && !window.confirm('确定跳过验证并保存？凭据可能无效或无法连接。')) return;
     setSaving(true);
     try {
-      await api('/api/services/' + encodeURIComponent(credentialService.id) + '/credentials', {
-        method: 'PUT', body: JSON.stringify({ credentials, revision: credentialService.revision }),
+      const endpoint = '/api/services/' + encodeURIComponent(credentialService.id) + '/credentials';
+      const result = await api<{saved?: boolean; verification?: SetupVerification}>(endpoint + (verify ? '/verify-and-save' : ''), {
+        method: verify ? 'POST' : 'PUT', headers: {'X-NAS-User-ID': user.id},
+        body: JSON.stringify({ credentials, revision: credentialService.revision }),
       });
+      if (verify && !result.saved) {
+        setCredentialError(result.verification ? verificationLabel[result.verification] : '验证失败，未保存');
+        return;
+      }
       setCredentialService(null); setCredentialValues({});
       await load();
     } catch (e) {
-      setError(e instanceof Error ? e.message : '保存账号凭据失败');
+      setCredentialError(e instanceof Error ? e.message : '保存账号凭据失败');
     } finally { setSaving(false); }
   };
   const remove = async (service: ServiceRecord) => {
@@ -451,6 +593,7 @@ export const ServiceCenter = ({ user }: { user: PanelUser }) => {
                     <Icon name="star" className="h-4 w-4" />
                   </button>
                 </div>
+                {isAdmin && <button type="button" onClick={() => setSetupService(service)} className="focus-ring mt-2 text-xs text-accent hover:underline">配置向导</button>}
                 <div className="mt-4 flex items-center justify-between gap-2 border-t border-slate-800 pt-3">
                   <span className="truncate text-[10px] text-slate-600">
                     {isAdmin ? visibilityLabel(service.visibility) : '已授权服务'}
@@ -550,15 +693,7 @@ export const ServiceCenter = ({ user }: { user: PanelUser }) => {
                         </button>
                       </div>
                       <p className="text-[10px] leading-5 text-slate-600">只生成 HAProxy / Authelia 配置片段，不会修改代理或 Authelia。需要管理员检查后手动合并；不会假设 Authelia 提供动态 Client 管理 API。</p>
-                      {provisionPreview && (
-                        <div className="space-y-3">
-                          {provisionPreview.warnings?.map((warning: string, index: number) => <p key={index} className="text-[10px] leading-5 text-amber-300">{warning}</p>)}
-                          <div><div className="mb-1 text-[10px] text-slate-400">HAProxy global（仅配置一次）</div><pre className="max-h-32 overflow-auto rounded-lg border border-slate-800 bg-black/30 p-3 text-[10px] leading-5 text-slate-300">{provisionPreview.haproxy_global}</pre></div><div><div className="mb-1 text-[10px] text-slate-400">HAProxy frontend 公共头部（仅配置一次）</div><pre className="max-h-48 overflow-auto rounded-lg border border-slate-800 bg-black/30 p-3 text-[10px] leading-5 text-slate-300">{provisionPreview.haproxy_common}</pre></div><div><div className="mb-1 text-[10px] text-slate-400">HAProxy frontend 服务路由</div><pre className="max-h-48 overflow-auto rounded-lg border border-slate-800 bg-black/30 p-3 text-[10px] leading-5 text-slate-300">{provisionPreview.haproxy_frontend}</pre></div><div><div className="mb-1 text-[10px] text-slate-400">HAProxy backend 服务上游</div><pre className="max-h-40 overflow-auto rounded-lg border border-slate-800 bg-black/30 p-3 text-[10px] leading-5 text-slate-300">{provisionPreview.haproxy_backend}</pre></div><div><div className="mb-1 text-[10px] text-slate-400">Authelia backend（仅配置一次）</div><pre className="max-h-32 overflow-auto rounded-lg border border-slate-800 bg-black/30 p-3 text-[10px] leading-5 text-slate-300">{provisionPreview.haproxy_authelia_backend}</pre></div>
-                          {provisionPreview.authelia_access_control && <div><div className="mb-1 text-[10px] text-slate-400">Authelia access_control 片段</div><pre className="max-h-40 overflow-auto rounded-lg border border-slate-800 bg-black/30 p-3 text-[10px] leading-5 text-slate-300">{provisionPreview.authelia_access_control}</pre></div>}
-                          {provisionPreview.authelia_oidc_client && <div><div className="mb-1 text-[10px] text-slate-400">Authelia OIDC Client 片段</div><pre className="max-h-56 overflow-auto rounded-lg border border-slate-800 bg-black/30 p-3 text-[10px] leading-5 text-slate-300">{provisionPreview.authelia_oidc_client}</pre></div>}
-                          <p className="text-[10px] text-slate-500">状态：待人工合并 · 未应用</p>
-                        </div>
-                      )}
+                      {provisionPreview && <ProvisionFragments preview={provisionPreview} />}
                     </section>
                   )}
                 </>
@@ -573,13 +708,13 @@ export const ServiceCenter = ({ user }: { user: PanelUser }) => {
       )}
       {credentialService && (user.role === 'admin' || credentialService.credential_mode === 'per-user') && (
         <div className="fixed inset-0 z-[60] flex items-end justify-center bg-black/70 p-0 backdrop-blur-sm sm:items-center sm:p-4"
-          onMouseDown={(event) => { if (event.target === event.currentTarget) { setCredentialService(null); setCredentialValues({}); } }}>
+          onMouseDown={(event) => { if (event.target === event.currentTarget && !saving) { setCredentialService(null); setCredentialValues({}); } }}>
           <section role="dialog" aria-modal="true" aria-label="配置服务账号"
             className="flex max-h-[88vh] w-full max-w-xl flex-col overflow-hidden rounded-t-2xl border border-slate-700 bg-slate-900 shadow-2xl sm:rounded-2xl">
             <header className="flex items-center gap-2 border-b border-slate-800 px-5 py-4">
               <Icon name="key-round" className="h-4 w-4 text-accent" />
               <h2 className="text-[14px] font-medium text-slate-100">配置账号 · {credentialService.name}</h2>
-              <button type="button" onClick={() => { setCredentialService(null); setCredentialValues({}); }} aria-label="关闭"
+              <button type="button" onClick={() => { setCredentialService(null); setCredentialValues({}); }} disabled={saving} aria-label="关闭"
                 className="focus-ring ml-auto grid h-7 w-7 place-items-center rounded-lg text-slate-500 hover:bg-slate-800 hover:text-slate-200">
                 <Icon name="x" className="h-4 w-4" />
               </button>
@@ -590,12 +725,13 @@ export const ServiceCenter = ({ user }: { user: PanelUser }) => {
                   ? '这是 NAS 共享账号，保存后所有获授权成员都会使用此凭据。只有管理员可修改。'
                   : '凭据只保存在当前面板账号下；上游账号本身是否隔离取决于应用权限。其他家庭成员无法读取或覆盖。'}
               </p>
+              {credentialError && <p role="alert" className="rounded-lg bg-rose-500/10 p-3 text-xs text-rose-200">{credentialError}</p>}
               {(integrationMap.get(credentialService.adapter_id)?.credential_fields || []).map(field => (
                 <label key={field.key} className="block">
                   <span className="mb-1.5 block text-[11px] text-slate-400">{field.label}</span>
                   <input type={field.secret ? 'password' : 'text'} value={credentialValues[field.key] || ''}
                     autoComplete={field.secret ? 'new-password' : 'off'} maxLength={8192}
-                    onChange={e => setCredentialValues(current => ({ ...current, [field.key]: e.target.value }))}
+                    disabled={saving} onChange={e => { setCredentialError(''); setCredentialValues(current => ({ ...current, [field.key]: e.target.value })); }}
                     className="h-10 w-full rounded-xl border border-slate-700 bg-slate-950/70 px-3 text-[12px] text-slate-100 outline-none focus:border-accent/60" />
                 </label>
               ))}
@@ -605,25 +741,30 @@ export const ServiceCenter = ({ user }: { user: PanelUser }) => {
               </p>
             </div>
             <footer className="flex justify-end gap-2 border-t border-slate-800 px-5 py-3">
-              <button type="button" onClick={() => { setCredentialService(null); setCredentialValues({}); }}
+              <button type="button" disabled={saving} onClick={() => { setCredentialService(null); setCredentialValues({}); }}
                 className="focus-ring h-9 rounded-lg border border-slate-700 px-3.5 text-[12px] text-slate-300 hover:bg-slate-800">取消</button>
-              <button type="button" onClick={() => void saveCredentials()} disabled={saving}
-                className="focus-ring h-9 rounded-lg bg-accent px-4 text-[12px] font-semibold text-slate-950 hover:bg-accent/85 disabled:opacity-40">
-                {saving ? '保存中…' : '保存并加密'}
+              <button type="button" onClick={() => void saveCredentials(false)} disabled={saving} className={setupButton}>
+                {Object.values(credentialValues).some(Boolean) ? '仅保存（不验证）' : '清除凭据'}
+              </button>
+              <button type="button" onClick={() => void saveCredentials(true)} disabled={saving || !Object.values(credentialValues).some(Boolean)} className={setupPrimary}>
+                {saving ? '处理中…' : '验证并加密保存'}
               </button>
             </footer>
           </section>
         </div>
       )}
+      {isAdmin && setupService && <ServiceSetup key={setupService.id} initial={setupService}
+        integration={integrationMap.get(setupService.adapter_id)} user={user}
+        onClose={() => setSetupService(null)} onChanged={() => { void load(); }} />}
       {isAdmin && formOpen && (
         <div className="fixed inset-0 z-50 flex items-end justify-center bg-black/70 p-0 backdrop-blur-sm sm:items-center sm:p-4"
-          onMouseDown={(event) => { if (event.target === event.currentTarget) setFormOpen(false); }}>
+          onMouseDown={(event) => { if (event.target === event.currentTarget && !saving) setFormOpen(false); }}>
           <section role="dialog" aria-modal="true" aria-label={editingId ? '编辑服务' : '添加服务'}
             className="flex max-h-[92vh] w-full max-w-xl flex-col overflow-hidden rounded-t-2xl border border-slate-700 bg-slate-900 shadow-2xl sm:rounded-2xl">
             <header className="flex items-center gap-2 border-b border-slate-800 px-5 py-4">
               <Icon name="plus" className="h-4 w-4 text-accent" />
               <h2 className="text-[14px] font-medium text-slate-100">{editingId ? '编辑服务' : '添加服务'}</h2>
-              <button type="button" onClick={() => setFormOpen(false)} aria-label="关闭"
+              <button type="button" onClick={() => setFormOpen(false)} disabled={saving} aria-label="关闭"
                 className="focus-ring ml-auto grid h-7 w-7 place-items-center rounded-lg text-slate-500 hover:bg-slate-800 hover:text-slate-200">
                 <Icon name="x" className="h-4 w-4" />
               </button>
@@ -775,11 +916,11 @@ export const ServiceCenter = ({ user }: { user: PanelUser }) => {
                   <dt className="text-slate-500">账号模式</dt><dd>{form.credential_mode === 'per-user' ? '每用户独立' : '共享'}</dd>
                   <dt className="text-slate-500">连接探测</dt><dd>{discovery?.requestedUrl === form.base_url ? (discovery.reachable ? '已响应（不代表凭据有效）' : '未响应') : '尚未探测'}</dd>
                 </dl>
-                <p className="leading-5 text-slate-400">保存仅注册服务，之后可在服务卡片中测试连接、设置凭据及预览认证与路由建议；不会自动修改 HAProxy 或 Authelia。</p>
+                <p className="leading-5 text-slate-400">保存即注册服务，并进入连接检测、账号验证、认证路由预览向导；每一步可稍后配置，不会自动修改 HAProxy 或 Authelia。</p>
               </div>}
             </div>
             <footer className="flex items-center justify-end gap-2 border-t border-slate-800 px-5 py-3">
-              <button type="button" onClick={() => setFormOpen(false)}
+              <button type="button" onClick={() => setFormOpen(false)} disabled={saving}
                 className="focus-ring h-9 rounded-lg border border-slate-700 px-3.5 text-[12px] text-slate-300 hover:bg-slate-800">取消</button>
               {!editingId && step > 0 && <button type="button" disabled={saving} onClick={() => { setStep(value => value - 1); setFormError(''); }}
                 className="focus-ring h-9 rounded-lg border border-slate-700 px-3 text-xs text-slate-300">上一步</button>}

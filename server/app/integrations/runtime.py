@@ -69,8 +69,9 @@ def _jellyfin_item(item: dict, service_id: str, *, progress: bool = False) -> di
     return row
 
 
-async def _jellyfin(service: dict[str, Any], user_id: str) -> dict[str, Any]:
-    credentials = store.load_credentials(service["id"], user_id, expected_revision=service["revision"])
+async def _jellyfin(service: dict[str, Any], user_id: str, credentials: dict[str, str] | None = None) -> dict[str, Any]:
+    if credentials is None:
+        credentials = store.load_credentials(service["id"], user_id, expected_revision=service["revision"])
     token = credentials.get("api_key") or credentials.get("token") or ""
     headers = {"X-Emby-Token": token} if token else {}
     base = _base(service)
@@ -167,8 +168,9 @@ def _qbit_summary(state: dict[str, Any], torrents: list[dict[str, Any]]) -> dict
     }
 
 
-async def _qbittorrent(service: dict[str, Any], user_id: str) -> dict[str, Any]:
-    credentials = store.load_credentials(service["id"], user_id, expected_revision=service["revision"])
+async def _qbittorrent(service: dict[str, Any], user_id: str, credentials: dict[str, str] | None = None) -> dict[str, Any]:
+    if credentials is None:
+        credentials = store.load_credentials(service["id"], user_id, expected_revision=service["revision"])
     username = credentials.get("username") or ""
     password = credentials.get("password") or ""
     if not username or not password:
@@ -215,8 +217,9 @@ def _subsonic_params(credentials: dict[str, str]) -> dict[str, str]:
     return params
 
 
-async def _opensubsonic(service: dict[str, Any], user_id: str) -> dict[str, Any]:
-    credentials = store.load_credentials(service["id"], user_id, expected_revision=service["revision"])
+async def _opensubsonic(service: dict[str, Any], user_id: str, credentials: dict[str, str] | None = None) -> dict[str, Any]:
+    if credentials is None:
+        credentials = store.load_credentials(service["id"], user_id, expected_revision=service["revision"])
     params = _subsonic_params(credentials)
     if not params:
         return {"adapter": "opensubsonic", "state": "credentials_required"}
@@ -295,6 +298,26 @@ async def jellyfin_artwork(service: dict[str, Any], user: dict[str, Any], item_i
     except (httpx.HTTPError, ValueError, TypeError, AttributeError):
         pass
     return None
+
+
+async def verify_draft_credentials(service: dict[str, Any], user: dict[str, Any],
+                                   credentials: dict[str, str]) -> str:
+    """Read-only upstream validation; never persist, cache or expose draft credentials/data."""
+    adapter = service["adapter_id"]
+    methods = {"jellyfin": _jellyfin, "qbittorrent": _qbittorrent, "opensubsonic": _opensubsonic}
+    if adapter not in methods:
+        return "unsupported"
+    if not store.can_access(service, user):
+        return "unavailable"
+    try:
+        data = await asyncio.wait_for(methods[adapter](service, user["id"], credentials), 15)
+    except (ValueError, TypeError, AttributeError, httpx.HTTPError, TimeoutError):
+        return "unavailable"
+    state = data.get("account_state") or data.get("state")
+    if state == "ready" or (adapter == "qbittorrent" and state == "healthy"):
+        return "verified"
+    return state if state in {"invalid_credentials", "credentials_required", "partial",
+                              "unhealthy", "unreachable", "unavailable"} else "unavailable"
 
 
 async def collect_service_data(service: dict[str, Any], user: dict[str, Any], refresh: bool = False) -> dict[str, Any]:

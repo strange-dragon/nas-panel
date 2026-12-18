@@ -99,6 +99,23 @@ def _clean_credentials(credentials: Any) -> dict[str, str]:
     if len(raw) > 65536: raise ValueError("凭据总长度超限")
     return clean
 
+def validate_draft_credentials(adapter_id: str, credentials: Any) -> dict[str, str]:
+    """Verify only declared credential combinations; do not accept ambiguous fallbacks."""
+    clean = _clean_credentials(credentials)
+    keys = set(clean)
+    if adapter_id == "jellyfin":
+        valid = keys in ({"token"}, {"api_key"})
+    elif adapter_id == "qbittorrent":
+        valid = keys == {"username", "password"}
+    elif adapter_id == "opensubsonic":
+        valid = keys in ({"token"}, {"api_key"}, {"username", "password"})
+    else:
+        raise ValueError("当前集成未提供账号验证能力")
+    if not valid:
+        raise ValueError("请填写一种完整账号凭据组合，避免同时提供多个 Token 或账号模式")
+    return clean
+
+
 def _encrypt_credentials(credentials: Any, service_id: str, scope: str) -> str:
     clean = _clean_credentials(credentials)
     raw = json.dumps(clean, ensure_ascii=False, separators=(",", ":")).encode("utf-8")

@@ -31,6 +31,18 @@ class BusinessRuntimeTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("/private", str(result))
         self.assertNotIn("secret", str(result))
 
+    async def test_draft_verification_never_reads_saved_credentials_or_writes_cache(self):
+        service = {**SERVICE, "adapter_id":"jellyfin"}
+        user = {"id":"draft-user","role":"member"}
+        before = dict(runtime._CACHE)
+        with patch.object(runtime, "_jellyfin", new_callable=unittest.mock.AsyncMock, return_value={"state":"healthy","account_state":"ready"}) as collector:
+            with patch.object(runtime.store,"load_credentials",side_effect=AssertionError("no fallback")):
+                self.assertEqual(await runtime.verify_draft_credentials(service,user,{"token":"draft"}),"verified")
+            collector.assert_awaited_once_with(service,user["id"],{"token":"draft"})
+            collector.return_value = {"state":"healthy","account_state":"invalid_credentials"}
+            self.assertEqual(await runtime.verify_draft_credentials(service,user,{"token":"bad"}),"invalid_credentials")
+        self.assertEqual(runtime._CACHE,before)
+
     async def test_artwork_requires_upstream_account_item_access(self):
         seen = []
         async def handler(req):
