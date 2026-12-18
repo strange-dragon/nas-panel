@@ -20,6 +20,7 @@ from .integrations import detector as service_detector
 from .integrations import registry as integration_registry
 from .integrations import store as service_store
 from .integrations import runtime as integration_runtime
+from .integrations import provisioning as service_provisioning
 
 app = FastAPI(title="NAS Panel API", version="1.1.0", docs_url=None, redoc_url=None, openapi_url=None)
 
@@ -446,6 +447,27 @@ async def service_overview(service_id: str, request: Request):
         "widgets": (manifest or {}).get("default_widgets", []),
         "data_status": "manifest-only" if (manifest or {}).get("implementation") != "ready" else "health-only",
     })
+
+
+@app.post("/api/services/{service_id}/provision/preview")
+async def preview_service_provisioning(service_id: str, request: Request):
+    """Return review-only Caddy / Authelia fragments; never writes external config."""
+    user = request.state.user
+    if not _is_admin(user):
+        return JSONResponse({"error": "admin_required"}, status_code=403)
+    service = service_store.get_service(service_id)
+    if not service:
+        return JSONResponse({"error": "service_not_found"}, status_code=404)
+    try:
+        data = await request.json()
+    except Exception:
+        data = {}
+    auth_mode = data.get("auth_mode", "forward_auth") if isinstance(data, dict) else "forward_auth"
+    try:
+        result = service_provisioning.build_preview(service, str(auth_mode))
+    except ValueError as exc:
+        return JSONResponse({"error": "provisioning_preview_invalid", "message": str(exc)}, status_code=400)
+    return JSONResponse({"preview": result})
 
 
 @app.get("/api/services/{service_id}/media/{media_id}")
