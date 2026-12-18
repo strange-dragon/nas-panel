@@ -71,7 +71,7 @@ bash ./create-oidc-client.sh <service-slug> <client-name> <https-redirect-uri>
 bash ./create-oidc-client.sh jellyfin "Jellyfin" "https://media.example.com/sso/OID/redirect"
 ```
 
-脚本默认使用 `authelia/authelia:latest`，只运行 `authelia crypto hash generate`，不会启动或要求连接 Authelia。它会在 `config/clients/` 生成 YAML 片段，并将原始 Client Secret 单独保存为权限 0600 的文件。将 YAML 列表项人工合并到 `configuration.yml` 的 `identity_providers.oidc.clients`，再把原始 Secret 配置到目标应用。脚本拒绝覆盖同名文件；不要提交 `config/clients/`。
+先运行 `./init.sh` 生成基础配置。脚本默认使用 `authelia/authelia:latest`，只运行 `authelia crypto hash generate`，不会启动或要求连接 Authelia。它会在 `config/clients/` 生成 YAML 片段，并将原始 Client Secret 单独保存为权限 0600 的文件。将 YAML 列表项人工合并到 `configuration.yml` 的 `identity_providers.oidc.clients`，再把原始 Secret 配置到目标应用。脚本拒绝覆盖同名文件；不要提交 `config/clients/`。
 
 此步骤仍需管理员确认应用回调地址、应用侧 OIDC 设置和授权策略。Authelia 不提供本项目可依赖的动态 Client 管理 API，因此脚本不会自动修改配置或重启服务。
 
