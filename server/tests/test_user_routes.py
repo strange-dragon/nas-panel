@@ -1,4 +1,6 @@
 """Contract tests through FastAPI middleware and real isolated per-user storage."""
+import asyncio
+import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
@@ -24,28 +26,85 @@ class UserRouteContracts(unittest.IsolatedAsyncioTestCase):
         self.client = httpx.AsyncClient(transport=httpx.ASGITransport(app=main.app), base_url="https://panel.test")
         self.addAsyncCleanup(self.client.aclose)
 
+    async def put_layout(self, index: int, payload, etag: str | None = None):
+        headers = self.headers[index]
+        if etag is None:
+            etag = (await self.client.get("/api/layout", headers=headers)).headers["etag"]
+        return await self.client.put("/api/layout", headers={**headers, "If-Match": etag}, json=payload)
+
     async def test_layout_preserves_empty_entries_and_extension_fields_without_cross_user_reads(self):
         body = {"groups": [{"id": "card", "extension": {"flags": [True, None]}}],
                 "services": [], "rev": 7, "experiment": "retained"}
-        self.assertEqual((await self.client.put("/api/layout", headers=self.headers[0], json=body)).json(),
+        self.assertEqual((await self.put_layout(0, body)).json(),
                          {"ok": True, "groups": 1, "services": 0})
         self.assertEqual((await self.client.get("/api/layout", headers=self.headers[0])).json(), body)
         self.assertEqual((await self.client.get("/api/layout", headers=self.headers[1])).json(),
                          {"groups": None, "services": None})
         empty = {"groups": [], "services": []}
-        self.assertEqual((await self.client.put("/api/layout", headers=self.headers[0], json=empty)).status_code, 200)
+        self.assertEqual((await self.put_layout(0, empty)).status_code, 200)
         self.assertEqual((await self.client.get("/api/layout", headers=self.headers[0])).json(), empty)
 
     async def test_layout_rejects_wrong_shapes_without_overwriting(self):
         empty = {"groups": [], "services": []}
-        self.assertEqual((await self.client.put("/api/layout", headers=self.headers[0], json=empty)).status_code, 200)
+        self.assertEqual((await self.put_layout(0, empty)).status_code, 200)
         for body in ([], {"groups": [None], "services": []}, {"groups": [], "services": [], "rev": True},
                      {"groups": [{}] * 257, "services": []}, {"groups": [], "services": [{}] * 513}):
             with self.subTest(body_type=type(body).__name__):
-                r = await self.client.put("/api/layout", headers=self.headers[0], json=body)
+                r = await self.put_layout(0, body)
                 self.assertEqual(r.status_code, 400)
                 self.assertEqual(r.json(), {"error": "groups/services required"})
         self.assertEqual((await self.client.get("/api/layout", headers=self.headers[0])).json(), empty)
+
+    async def test_layout_cas_prevents_parallel_tabs_from_overwriting_each_other(self):
+        path = "/api/layout"
+        user = self.users[0]
+        headers = self.headers[0]
+        slot = await self.client.get(path, headers=headers)
+        self.assertEqual(slot.headers["X-NAS-User-ID"], user["id"])
+        self.assertEqual(slot.headers["Cache-Control"], "no-store")
+        etag = slot.headers["etag"]
+        left = {"groups": [{"id": "left"}], "services": []}
+        right = {"groups": [{"id": "right"}], "services": []}
+        first, second = await asyncio.gather(self.put_layout(0, left, etag), self.put_layout(0, right, etag))
+        self.assertCountEqual([first.status_code, second.status_code], [200, 412])
+        saved, other = (first, left) if first.status_code == 200 else (second, right)
+        conflict = second if first.status_code == 200 else first
+        self.assertEqual(conflict.json(), {"error": "layout_revision_conflict"})
+        self.assertEqual(conflict.headers["etag"], saved.headers["etag"])
+        self.assertEqual((await self.client.get(path, headers=headers)).json(), other)
+
+        missing = await self.client.put(path, headers=headers, json=left)
+        self.assertEqual(missing.status_code, 428)
+        wildcard = await self.put_layout(0, left, "*")
+        self.assertEqual(wildcard.status_code, 412)
+        self.assertEqual((await self.client.get(path, headers=headers)).json(), other)
+        self.assertEqual((await self.client.get(path, headers=self.headers[1])).json(),
+                         {"groups": None, "services": None})
+
+        new = await self.put_layout(0, {"groups": [], "services": []}, saved.headers["etag"])
+        self.assertEqual(new.status_code, 200)
+        self.assertNotEqual(new.headers["etag"], saved.headers["etag"])
+        self.assertEqual((await self.client.get(path, headers=headers)).json(), {"groups": [], "services": []})
+
+    async def test_legacy_layout_is_preserved_and_corruption_is_not_mistaken_for_empty(self):
+        directory = config.DATA_DIR / "users" / self.users[0]["id"]
+        directory.mkdir(parents=True)
+        file = directory / "layout.json"
+        legacy = {"groups": [{"id": "one", "span": "half"}], "services": [], "rev": 2}
+        raw = json.dumps(legacy).encode()
+        file.write_bytes(raw)
+        path = "/api/layout"
+        load = await self.client.get(path, headers=self.headers[0])
+        self.assertEqual(load.json(), legacy)
+        self.assertEqual(file.read_bytes(), raw)
+        saved = await self.put_layout(0, {"groups": [], "services": []}, load.headers["etag"])
+        self.assertEqual(saved.status_code, 200)
+        self.assertNotEqual(saved.headers["etag"], load.headers["etag"])
+        broken = b"{broken old file"
+        file.write_bytes(broken)
+        self.assertEqual((await self.client.get(path, headers=self.headers[0])).status_code, 500)
+        self.assertEqual((await self.put_layout(0, legacy, saved.headers["etag"])).status_code, 500)
+        self.assertEqual(file.read_bytes(), broken)
 
     async def test_malformed_and_non_json_values_are_not_echoed(self):
         for body in (b'{"payload":"form-data"', b'{"groups":[1e999]}', b'{"groups":["\\uD800"]}',

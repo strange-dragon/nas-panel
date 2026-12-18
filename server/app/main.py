@@ -7,6 +7,7 @@ from fastapi import FastAPI, Request, Response, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse, JSONResponse, RedirectResponse, StreamingResponse
 
 from . import auth, config
+from .health import PROBE_PATHS, ReadinessProbe, router as health_router
 from .user_routes import router as user_router
 from .service_routes import router as service_router
 from .service_actions import router as service_actions_router
@@ -15,6 +16,7 @@ from .snapshot import snapshot
 from .integrations import store as service_store
 
 app = FastAPI(title="NAS Panel API", version="1.1.0", docs_url=None, redoc_url=None, openapi_url=None)
+app.include_router(health_router)
 app.include_router(user_router)
 app.include_router(service_router)
 app.include_router(service_actions_router)
@@ -23,14 +25,16 @@ app.include_router(service_runtime_router)
 
 @app.on_event("startup")
 async def startup() -> None:
+    app.state.readiness = None
     auth.initialize_store()
     service_store.initialize_store()
+    app.state.readiness = ReadinessProbe(config.AUTH_DB_PATH)
 
 
 @app.middleware("http")
 async def authentication_and_security(request: Request, call_next):
     path = request.url.path
-    if (path == "/api" or path.startswith("/api/")) and path != "/api/health":
+    if (path == "/api" or path.startswith("/api/")) and path not in PROBE_PATHS:
         public_paths = {
             "/api/auth/me",
             "/api/auth/login",

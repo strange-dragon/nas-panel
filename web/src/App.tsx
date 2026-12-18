@@ -7,7 +7,7 @@ import { useDragSort, PanelCtx, SortCtx, DragBar, H_NEIGHBOR } from './sort';
 import { useInputMode, useInput } from './input';
 import { Icon } from './primitives';
 import { ServiceCenter } from './services';
-import { SettingsPage } from './settings';
+import { LayoutStatus, SettingsPage } from './settings';
 import {
   Sidebar, MobileHeader, BottomNav, CommandPalette, AddCardDialog, HelpOverlay, Workspace,
 } from './shell';
@@ -207,7 +207,7 @@ const PanelApp = ({ user, onLogout }: { user: PanelUser; onLogout: () => Promise
                   <div className="sticky top-0 z-30 mb-4 flex flex-wrap items-center gap-x-3 gap-y-2 rounded-2xl border border-accent/25 bg-[#0d1420]/95 px-4 py-2.5 backdrop-blur">
                     <Icon name="edit" className="h-4 w-4 shrink-0 text-accent" />
                     <span className="text-[12px] font-medium text-slate-200">编辑模式</span>
-                    <span className="hidden text-[11px] text-slate-500 sm:inline">改动实时保存到本机浏览器</span>
+                    <LayoutStatus sync={layout.sync} retrySync={layout.retrySync} loadServerLayout={layout.loadServerLayout} />
                     <div className="ml-auto flex items-center gap-2">
                       <button type="button" onClick={exportConfig}
                         className="focus-ring flex h-8 items-center gap-1.5 rounded-lg px-2.5 text-[12px] text-slate-400 transition-colors hover:bg-slate-800 hover:text-slate-200">
@@ -228,7 +228,8 @@ const PanelApp = ({ user, onLogout }: { user: PanelUser; onLogout: () => Promise
 
                 {view === 'services' ? <ServiceCenter user={user} /> : view === 'settings' ?
                   <SettingsPage user={user} onServices={() => setView('services')}
-                    onLogout={onLogout} onExport={exportConfig} onReset={resetConfig} isDefault={layout.isDefault} />
+                    onLogout={onLogout} onExport={exportConfig} onReset={resetConfig} isDefault={layout.isDefault}
+                    sync={layout.sync} retrySync={layout.retrySync} loadServerLayout={layout.loadServerLayout} />
                   : <Workspace view={view} />}
               </div>
             </main>

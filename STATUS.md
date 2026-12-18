@@ -120,6 +120,8 @@
   证据：`collectors/music.py:23-31` 使用未定义的 config.MUSIC_AUTH（本地调用抛 AttributeError），`main.py:533` 封面同样受影响；旧 API key 模式带 username 与新 runtime 模式不同；`collectors/transfers.py:10-57` 全局 SID；`collectors/updates.py:29-38` 仅 apt，不适合 CachyOS/Arch；`collectors/system.py:60-132` 叠加所有非 lo 网卡，按挂载点计容量，Docker bridge/Btrfs 子卷有重复统计风险，容器视角也未必是宿主机。  
   改动：R01 后保留单一实例采集实现，修正 OpenSubsonic 参数与错误处理；支持已用 OS 的只读更新检测（不自动更新软件包）；可配置主网卡、数据盘与温度传感器；以设备/文件系统去重并区分 GiB/GB、TB 的口径。  
   验收：CachyOS + KDE、Debian 环境（适用时）分别检验；N150、NVMe + HDD、容器桥接网络的真实指标对照系统工具；不自动刷新包索引、不执行升级、不默认扫描休眠数据盘。
+  - [x] R12.a：系统包更新按发行版选择只读 apt/pacman；确认 Pacman 无升级的退码与错误不同判定，缓存过期/缺失不冒充最新。已本地模拟回归。
+  - [ ] R12.b：真实 CachyOS/Debian、网卡与存储去重/传感器及其他旧采集器验收。
 
 - [ ] **R13｜发现/健康检查按 Adapter 契约而不是猜测（进行中）**  
   证据：`detector.py:114-169` 任意 /api/v2/app/version 200/401/403 被认定为 qBittorrent（普通认证网关可误判）；任何低于 500 的响应含 404 被记 reachable；adapter_hint 只警告；`main.py:404-422` ES-DE 也走 HTTP 探测而非本地库；Docker 空容器列表被当 unknown；`collectors/docker.py:85-115` 以临时 IPv4 容器 IP 为主。  
@@ -147,7 +149,8 @@
   改动：有上限的退避及自动恢复 WS，轮询单飞，后台降频，明确连接/更新时间；统一布局 schema/版本、完整空布局、保存状态及多终端冲突策略；保留现有九规格/编辑/键盘/遥控的卡片约束。  
   验收：断网重连/代理重启/后台恢复/慢响应/空布局/两端修改，面板不重复请求、不回弹、不丢配置。
   - [x] R16.a：限退避 WS 重连，首条有效数据后停止备用轮询，轮询单飞；后台/离线暂停，恢复后重连，状态和最后成功时间可见。模拟本地回归和 Firefox/Chromium 断线恢复通过。
-  - [ ] R16.b：布局版本冲突、空布局、保存失败反馈及真实 NAS/HAProxy 端到端验收。
+  - [x] R16.b：布局按账号保存带 ETag 版本，保留空布局、多标签冲突拒绝覆盖，显示失败及草稿可靠性并支持先导出。真实本地 FastAPI / Chromium / Firefox 两标签验收通过。
+  - [ ] R16.c：真实 NAS/HAProxy 的重启、断网及多端端到端验收。
 
 - [ ] **R17｜类型、模块拆分、错误与接口规范**  
   证据：`main.py` 约 560 行手工 request.json/散落权限判断，Settings 校验较宽；`web/src/services.tsx` 约 46KB、`widgets.tsx` 约 55KB，any/error 分支多；`tsconfig.json` strict=false、noImplicitAny=false；`web/package.json` build 只 vite build。  
@@ -198,6 +201,8 @@
   证据：`store.py:123-126` 已记录基础 CRUD 审计但未有查询 API/清理；健康记录只有手动 test 更新；`main.py:548-551` health 永远 ok，不表示 readiness。  
   改动：管理员可查看脱敏审计、每服务最后成功和故障原因，健康/就绪分开，磁盘日志限额、备份/恢复文档；先用现有应用能力，无需额外监控堆栈。  
   验收：服务下线/认证错误/数据库不可用可辨识，日志无秘密，不增加持续高频探测。
+  - [x] R22.a：保留进程存活，新增仅本地的身份配置/初始化/SQLite 就绪探测；请求触发、短缓存、单次在途与有界等待，脱敏原因。模拟 ASGI 回归通过。
+  - [ ] R22.b：脱敏审计查询/清理、每服务最后成功和诊断、真实代理部署验收。
 
 - [ ] **R23｜交互、布局与文档整理**  
   保留原视觉和 9 规格；服务中心改成清晰的实例/认证/可见性/数据能力界面，修复后台任务、移动/Firefox 操作、输入校验/确认；清理历史 BFF/HTML 与旧架构文档的入口或移入 archive（先确认需保留的设计历史），解决原台账已知的触屏自动滚动/重命名/list 框架任务。  
@@ -226,6 +231,8 @@
 
 - [x] **R00｜已获批准的旧反向代理残留清理**（本轮唯一代码/文件清理）  
   文件树发现遗留部署示例及 `server/app/main.py:454` 过时 docstring；本次删除旧模板并校正注释，运行架构仍为 HAProxy。此项不代表完成 R09。
+  - [x] R18.a：`tools/check_local.py` 以隔离临时副本统一编译、单测、类型/生产构建、Bash 检查；可选 Compose 静态校验，明确区分通过、失败、跳过。没有改 CI 触发策略。
+  - [ ] R18.b：真实代理/浏览器端到端与 CI 成本策略仍待；本地工具不启动服务。
 
 ### 4. 执行顺序和更新规则
 
@@ -488,3 +495,24 @@
 
 - WebSocket 掉线时单飞轮询，限时退避重试；新 WS 收到第一条有效数据才停止轮询。后台、离线、退出或切号会取消旧接收，页面重新激活时及时恢复。面板显示当前模式与最后成功时间。
 - 分支隔离模拟的 Chromium 159 / Firefox 153 断线恢复通过。合并 R11.a、R15.a 后重新执行 Python 编译/142 项后端、15 项前端、严格 TypeScript 和生产构建均通过。实际 HAProxy/NAS 及布局写入冲突不在本批验收。
+
+### R12.a：按发行版只读查询已有软件包索引（2026-12-19）
+
+- CachyOS/Arch 读取标准本机 Pacman 索引和 `pacman -Qu`，Debian/Ubuntu 仍使用 `apt list --upgradable`。对照 [Arch 官方 Pacman 7.1.0 源码](https://gitlab.archlinux.org/pacman/pacman/-/archive/v7.1.0/pacman-v7.1.0.tar.gz) 的 `pacman_query`：完整索引且 stdout/stderr 均空才允许把退出 1 当成无升级；查询错误不等于零。
+- 不读取自定义 Pacman DBPath，也不跟随包索引链接；缺失时不报可升级数量，最旧的仓库文件超过 7 天或时间明显异常时标过期；Arch 不推断安全更新分类。只代表 Panel 运行环境的本地索引，不刷新、不安装、不升级，不借容器访问宿主包索引。
+- Python 编译与 149 项后端测试（新增 7 项）、15 项前端、TypeScript/生产构建通过。使用模拟索引和命令输出，未在真实 NAS 启动 Pacman 或 APT 查询；没有实际磁盘休眠结论。
+
+### R18.a：隔离的本地验收入口（2026-12-19）
+
+- 新增 [本地验收指南](docs/local-acceptance.md) 和统一命令：只复制当前必需源码到临时目录，用已有依赖检查 Python 编译、后端、工具自测、前端、严格 TypeScript/生产构建和 Authelia 引导脚本 Bash 语法。没有读取本机环境密钥、部署、安装依赖或触发 Actions。
+- 本轮集成从该入口实际通过 149 项后端、5 项工具自测、15 项前端及构建/脚本检查。Compose 默认可选且本地未执行，真实服务、恢复和代理验证不在此范围。
+
+### R16.b：有版本的跨端布局（2026-12-19）
+
+- 保存以同账号 GET 返回的 ETag 作 `If-Match` 前置条件；空布局可同步。无版本返回 428，版本冲突返回 412，保留最新服务器布局，不自动重放旧标签写入。浏览器显示保存/失败/冲突，保留并允许导出本标签草稿，再由用户决定何时读取服务器版本。
+- 实际本地 FastAPI 与 Chromium/Firefox 分别验证双标签删除到空、另一标签改名 412、保留草稿、手动读取与刷新仍为空；不是实际 NAS、OIDC 或 HAProxy。连同 R12.a/R18.a 在同批集成通过 151 后端、5 工具自测、20 前端、编译/严格类型/生产构建和 Bash 检查。
+
+### R22.a：区分存活与本地就绪（2026-12-19）
+
+- `GET /api/health` 保持仅表示进程存活；`GET /api/ready` 检查本地身份配置、启动初始化和 SQLite schema。失败返回 503 与固定原因，不返回路径、凭据、账号或内部异常；不联系 Authelia、DNS 或业务服务。每进程 2 秒缓存、共享一次在途工作、调用最多等约 250 ms，不增加后台轮询。
+- 同批 R12.a/R16.b/R18.a/R22.a 通过隔离 runner：Python 编译及后端 157 项、工具自测 5 项、前端 20 项、严格 TypeScript/生产构建和 Bash。就绪不代表真实 OIDC、反向代理或上游可达。

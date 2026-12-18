@@ -169,11 +169,15 @@ Authelia 当前的 Discovery 文档没有发布 `end_session_endpoint`。NAS Pan
 - 所有面板与详情合计最多 3 个活动适配器、24 个候位任务；只保留最近 256 份用户级摘要。通过受限 transport 的服务 HTTP 请求最多 6 个在途（`UPSTREAM_CONCURRENCY`，1–32）、每秒补充 12 个启动令牌（`UPSTREAM_STARTS_PER_SECOND`，1–100，允许首批突发）。以上不是针对整个 NAS 所有流量的限速；Docker Socket、外部天气等有独立采样策略。多 worker 不共享计数或内存缓存。
 - 在 `server/` 可运行 `python -m unittest discover -s tests -p test_sampling.py`，本地复验 1/2/5 个 WebSocket 连接和 HTTP 轮询。测试使用模拟采集源，不预测 N150 功耗或保证机械盘休眠。
 
+**系统更新提示**：Debian/Ubuntu 查询现有 APT 索引（不确认索引年龄）；CachyOS/Arch 仅查询标准本地 Pacman DB。缺失索引或命令失败不会显示「无更新」；Pacman 本地索引超过 7 天或时间异常时提示过期，不猜测安全更新数量。不刷新索引、不升级。容器里只反映容器运行环境，不是宿主的包状态。
+
 **服务登记 API**：`POST /api/services` 和 `PATCH /api/services/{id}` 限 64 KiB，`POST /api/services/discover` 限 4 KiB，收藏写入限 1 KiB。错误请求格式返回 400，超限返回 413，旧配置 revision 或需确认凭据清除时仍返回 409。权限仍由服务目录统一判断；普通成员不会收到内部访问地址和服务配置。
 
 **凭据与配置预览**：账号保存与验证请求体限 128 KiB，仍要求当前实例 `revision` 和凭据对象；删除仍使用 `?revision=...`，旧窗口应带 `X-NAS-User-ID`，账号不匹配返回 409。预览限 4 KiB，仅空正文默认 forward_auth，畸形 JSON 返回 400，合法结果仅供核对，不应用配置。
 
 **运行期服务 API**：服务健康/摘要结果若不符合基本契约，返回 502；正常不可达仍按原 `health_state`/`state` 返回。详情页关闭或切换实例时取消旧摘要和预览请求。实例图片仍由当前服务 ACL 保护且不缓存，旧全局媒体路由继续返回 404。
+
+**布局同步版本**：`GET /api/layout` 回传 ETag；`PUT` 用 `If-Match` 传同一账号读取的版本，并带 `X-NAS-User-ID`。无版本返回 428，版本冲突返回 412。空卡片列表可以保存；冲突时页面保留草稿，不静默覆盖服务器布局。
 
 **账户数据 API**：`PUT /api/layout` 限 256 KiB，`groups` / `services` 分别最多 256 / 512 个对象；允许空数组，保留原有布局扩展字段。`GET /api/profile/birth` 返回当前账号的 `X-NAS-User-ID` 响应头，`PUT` 必须带回该账号标识（换账号的旧表单应重新打开），并限制 4 KiB；`hour` 必须是 0–12 的 JSON 整数。两者格式错误返回 400，体积超限返回 413，账号不匹配返回 409。
 

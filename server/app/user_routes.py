@@ -1,15 +1,14 @@
 """Authenticated, per-account layout and profile endpoints."""
 from __future__ import annotations
 
-import json
-import os
 from pathlib import Path
 
 from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse
 from pydantic import ValidationError
+from starlette.concurrency import run_in_threadpool
 
-from . import auth, config, profile
+from . import auth, config, layout_storage, profile
 from .contracts import BirthInput, LayoutInput, RequestBodyError, json_object
 
 router = APIRouter()
@@ -24,35 +23,39 @@ def _user_data_dir(user: dict) -> Path:
     return directory
 
 
-def _atomic_json_write(path: Path, data: dict) -> None:
-    temporary = path.with_suffix(path.suffix + ".tmp")
-    with open(temporary, "w", encoding="utf-8") as file:
-        json.dump(data, file, ensure_ascii=False, indent=2)
-        file.write("\n")
-    try:
-        os.chmod(temporary, 0o600)
-    except OSError:
-        pass
-    os.replace(temporary, path)
+def _layout_reply(body: dict, user_id: str, *, etag: str | None = None,
+                  status: int = 200) -> JSONResponse:
+    headers = {"Cache-Control": "no-store", "X-NAS-User-ID": user_id}
+    if etag is not None:
+        headers["ETag"] = etag
+    return JSONResponse(body, status_code=status, headers=headers)
 
 
 @router.get("/api/layout")
 async def get_layout(request: Request):
-    try:
-        path = _user_data_dir(request.state.user) / "layout.json"
-        with open(path, "r", encoding="utf-8") as file:
-            data = json.load(file)
-        return JSONResponse(LayoutInput.model_validate(data).model_dump(exclude_unset=True))
-    except FileNotFoundError:
-        return JSONResponse({"groups": None, "services": None})
-    except (OSError, ValueError):
-        return JSONResponse({"groups": None, "services": None})
+    user = request.state.user
+    expected_user = request.headers.get("X-NAS-User-ID")
+    if expected_user is not None and expected_user != user["id"]:
+        return _layout_reply({"error": "layout_user_mismatch"}, user["id"], status=409)
+    token = request.cookies.get(auth.SESSION_COOKIE)
+
+    def read():
+        try:
+            data, etag = layout_storage.read_layout(_user_data_dir(user) / "layout.json")
+        except (OSError, ValueError):
+            return _layout_reply({"error": "layout_read_failed"}, user["id"], status=500)
+        if auth.session_user(token) != user:
+            return _layout_reply({"error": "unauthorized"}, user["id"], status=401)
+        return _layout_reply(data, user["id"], etag=etag)
+
+    return await run_in_threadpool(read)
 
 
 @router.put("/api/layout")
 async def put_layout(request: Request):
-    if request.headers.get("X-NAS-User-ID") != request.state.user["id"]:
-        return JSONResponse({"error": "layout_user_mismatch"}, status_code=409)
+    user = request.state.user
+    if request.headers.get("X-NAS-User-ID") != user["id"]:
+        return _layout_reply({"error": "layout_user_mismatch"}, user["id"], status=409)
     try:
         raw = await json_object(request, limit=256 * 1024, invalid_shape="groups/services required")
         data = LayoutInput.model_validate(raw).model_dump(exclude_unset=True)
@@ -60,13 +63,29 @@ async def put_layout(request: Request):
         return exc.response()
     except ValidationError:
         return JSONResponse({"error": "groups/services required"}, status_code=400)
-    if auth.session_user(request.cookies.get(auth.SESSION_COOKIE)) != request.state.user:
-        return JSONResponse({"error": "unauthorized"}, status_code=401)
-    try:
-        _atomic_json_write(_user_data_dir(request.state.user) / "layout.json", data)
-    except (OSError, ValueError):
-        return JSONResponse({"error": "layout_save_failed"}, status_code=500)
-    return JSONResponse({"ok": True, "groups": len(data["groups"]), "services": len(data["services"])})
+    expected = request.headers.get("If-Match")
+    if expected is None:
+        return _layout_reply({"error": "layout_revision_required"}, user["id"], status=428)
+    token = request.cookies.get(auth.SESSION_COOKIE)
+
+    def save():
+        try:
+            path = _user_data_dir(user) / "layout.json"
+            with layout_storage.lock_layout(path):
+                # A queued or slow request must not save after session revocation.
+                if auth.session_user(token) != user:
+                    return _layout_reply({"error": "unauthorized"}, user["id"], status=401)
+                _, current = layout_storage.read_layout(path)
+                if expected != current:
+                    return _layout_reply({"error": "layout_revision_conflict"}, user["id"],
+                                         etag=current, status=412)
+                etag = layout_storage.replace_layout(path, data)
+        except (OSError, ValueError):
+            return _layout_reply({"error": "layout_save_failed"}, user["id"], status=500)
+        return _layout_reply({"ok": True, "groups": len(data["groups"]), "services": len(data["services"])},
+                             user["id"], etag=etag)
+
+    return await run_in_threadpool(save)
 
 
 @router.get("/api/profile/birth")

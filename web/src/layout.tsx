@@ -1,6 +1,7 @@
-import { useCallback, useEffect, useState, useRef, useMemo } from 'react';
+import { useEffect, useMemo, useSyncExternalStore } from 'react';
 import { CONFIG } from './config';
 import { WIDGET_META } from './meta';
+import { createLayoutSync } from './layout-sync';
 import type { Group, Service, Layout } from './types';
 
 const LS_KEY = 'nas-panel:layout:v1';
@@ -120,7 +121,7 @@ const compactGroups = (all) => {
   return out;
 };
 
-const DEFAULT_LAYOUT = {
+const DEFAULT_LAYOUT: Layout = {
   rev: CONFIG_REV,
   groups: CONFIG.groups.map((g, i) => ({ ...g, span: spanOf(g), rows: rowsOf(g), order: g.order ?? i * 100 })),
   services: CONFIG.live.mode === 'mock' ? CONFIG.services.map((s) => ({ ...s })) : [],
@@ -136,7 +137,7 @@ const loadLayout = (userId = 'anonymous') => {
     const j = JSON.parse(raw);
     if (!j || !Array.isArray(j.groups) || !Array.isArray(j.services)) return DEFAULT_LAYOUT;
     // 出厂配置升版：只补入「新出现的 id」，用户自己加的与改过的顺序都不动
-    if ((j.rev || 0) < CONFIG_REV) {
+    if (j.groups.length > 0 && (j.rev || 0) < CONFIG_REV) {
       const has = new Set(j.groups.map((g) => g.id));
       const added = DEFAULT_LAYOUT.groups.filter((g) => !has.has(g.id));
       const factory = new Map(DEFAULT_LAYOUT.groups.map((g) => [g.id, g]));
@@ -151,76 +152,72 @@ const loadLayout = (userId = 'anonymous') => {
       return { ...next, groups: next.groups.map((g) => ({ ...g, span: spanOf(g), rows: rowsOf(g) })) };
     }
     // 尺寸统一成数字：老版本的 span:'half' 落盘时顺手转成 2，没有 rows 的按 1 行
-    return { ...j, groups: j.groups.map((g) => ({ ...g, span: spanOf(g), rows: rowsOf(g) })) };
+    return normalizeLayout(j);
   } catch (e) {
     return DEFAULT_LAYOUT;
   }
 };
 
+function normalizeLayout(layout: Layout): Layout {
+  return {
+    ...layout,
+    rev: CONFIG_REV,
+    groups: layout.groups.map(g => ({ ...g, span: spanOf(g), rows: rowsOf(g) })),
+  };
+}
+
+function storage(kind: 'localStorage' | 'sessionStorage') {
+  try { return window[kind]; } catch { return undefined; }
+}
+
+function compactLayout(layout: Layout) {
+  return compactGroups([...layout.groups].sort((a, b) => (a.order ?? 0) - (b.order ?? 0)));
+}
+
 function useLayout(userId: string) {
   const storageKey = LS_KEY + ':' + userId;
-  const [layout, setLayout] = useState(() => loadLayout(userId));
-  const remote = CONFIG.live.layoutEndpoint || '';
-  const pushTimer = useRef(0);
-  const pendingWrite = useRef<AbortController | null>(null);
-
-  // 配了 layoutEndpoint 就以服务端为准：本机只做离线缓存
+  const endpoint = CONFIG.live.layoutEndpoint || '';
+  const controller = useMemo(() => createLayoutSync({
+    account: userId, endpoint, storageKey,
+    fallback: loadLayout(userId), normalize: normalizeLayout,
+    shared: storage('localStorage'), tab: storage('sessionStorage'),
+    events: typeof window === 'undefined' ? undefined : window,
+  }), [userId, storageKey, endpoint]);
+  const sync = useSyncExternalStore(controller.subscribe, controller.get, controller.get);
+  const { layout } = sync;
+  const persist = controller.change;
   useEffect(() => {
-    if (!remote) return;
-    let alive = true;
-    const controller = new AbortController();
-    fetch(remote, { headers: { Accept: 'application/json' }, credentials: 'same-origin', cache: 'no-store', signal: controller.signal })
-      .then((r) => { if (!r.ok) throw new Error('layout read failed'); return r.json(); })
-      .then((j) => {
-        if (!alive || !j || !Array.isArray(j.groups) || !j.groups.length) return;
-        setLayout({ ...j, rev: CONFIG_REV });
-      })
-      .catch(() => {});
-    return () => { alive = false; controller.abort(); clearTimeout(pushTimer.current); pendingWrite.current?.abort(); };
-  }, [remote, userId]);
-
-  const persist = useCallback((next) => {
-    const withRev = { ...next, rev: CONFIG_REV };
-    setLayout(withRev);
-    try { localStorage.setItem(storageKey, JSON.stringify(withRev)); } catch (e) { /* 隐私模式静默失败 */ }
-    if (!remote) return;
-    // 编辑是连续动作（改名、上调顺序），合并 600ms 再写盘
-    clearTimeout(pushTimer.current);
-    pushTimer.current = setTimeout(() => {
-      pendingWrite.current?.abort();
-      const controller = new AbortController();
-      pendingWrite.current = controller;
-      fetch(remote, { signal: controller.signal, method: 'PUT', credentials: 'same-origin', headers: { 'content-type': 'application/json', 'X-NAS-User-ID': userId }, body: JSON.stringify(withRev) })
-        .catch(() => {});
-    }, 600);
-  }, [remote, storageKey, userId]);
+    controller.start();
+    return controller.stop;
+  }, [controller]);
 
   const api = useMemo(() => {
-    const sorted = [...layout.groups].sort((a, b) => (a.order ?? 0) - (b.order ?? 0));
     // 紧凑排列：小卡回填大卡留下的轨位空洞。DOM 序 = 视觉序，拖拽落点自洽。
-    const groups = compactGroups(sorted);
+    const groups = compactLayout(layout);
     const services = layout.services;
 
-    const addGroup = ({ name, zone, widget, dataKey, view, span, rows }) => {
-      const sib = groups.filter((g) => g.view === view && g.zone === zone);
+    const addGroup = ({ name, zone, widget, dataKey, view, span, rows }) => persist(current => {
+      const sib = current.groups.filter((g) => g.view === view && g.zone === zone);
       const order = sib.length ? Math.max(...sib.map((g) => g.order ?? 0)) + 100 : 0;
-      const group = { id: newId('g'), name, zone, view, kind: 'widget', widget, dataKey, order,
+      const group: Group = { id: newId('g'), name, zone, view, kind: 'widget', widget, dataKey, order,
         span: clampSpan(span || (zone === 'side' ? 1 : 4)), rows: clampSpan(rows || 1) };
-      persist({ ...layout, groups: [...layout.groups, group] });
-    };
+      return { ...current, groups: [...current.groups, group] };
+    });
 
-    const removeGroup = (id) => persist({ ...layout, groups: layout.groups.filter((g) => g.id !== id) });
+    const removeGroup = (id) => persist(current => ({ ...current, groups: current.groups.filter((g) => g.id !== id) }));
 
-    const patchGroup = (id, patch) =>
-      persist({ ...layout, groups: layout.groups.map((g) => (g.id === id ? { ...g, ...patch } : g)) });
+    const patchGroup = (id, patch) => persist(current => ({
+      ...current, groups: current.groups.map((g) => (g.id === id ? { ...g, ...patch } : g)),
+    }));
 
     // 把卡片放到指定 zone 的第 index 位。拖拽、手柄搬运、编辑条的上下移都走这里，
     // 保证 order 重新编号成 100/200/300…，不会因为反复交换出现重复或碎片。
     const placeGroup = (id, zone, index) => {
-      const cur = groups.find((g) => g.id === id);
+      const currentGroups = compactLayout(controller.get().layout);
+      const cur = currentGroups.find((g) => g.id === id);
       if (!cur) return false;
       const v = cur.view || 'home';
-      const sib = groups.filter((g) => (g.view || 'home') === v && g.zone === zone && g.id !== id);
+      const sib = currentGroups.filter((g) => (g.view || 'home') === v && g.zone === zone && g.id !== id);
       const at = Math.max(0, Math.min(index, sib.length));
       const order = new Map();
       [...sib.slice(0, at), cur, ...sib.slice(at)].forEach((g, i) => order.set(g.id, i * 100));
@@ -228,13 +225,13 @@ function useLayout(userId: string) {
       const fromRail = zone !== 'side' && cur.zone === 'side' && spanOf(cur) < 2;
       const same = cur.zone === zone && sib.every((g) => order.get(g.id) === g.order);
       if (same && !fromRail) return false;
-      persist({
-        ...layout,
-        groups: layout.groups.map((g) => (order.has(g.id)
+      persist(current => ({
+        ...current,
+        groups: current.groups.map((g) => (order.has(g.id)
           ? { ...g, zone: g.id === id ? zone : g.zone, order: order.get(g.id),
               span: g.id === id && fromRail ? Math.min(2, spanMaxOf(cur)) : spanOf(g) }
           : g)),
-      });
+      }));
       return true;
     };
 
@@ -259,25 +256,26 @@ function useLayout(userId: string) {
       placeGroup(id, p.zone, j);
     };
 
-    const addService = ({ group, name, icon, url }) =>
-      persist({ ...layout, services: [...layout.services, { id: newId('s'), group, name, icon, url, status: 'up' }] });
+    const addService = ({ group, name, icon, url }) => persist(current => ({
+      ...current, services: [...current.services, { id: newId('s'), group, name, icon, url, status: 'up' }],
+    }));
 
-    const removeService = (id) => persist({ ...layout, services: layout.services.filter((s) => s.id !== id) });
+    const removeService = (id) => persist(current => ({
+      ...current, services: current.services.filter((s) => s.id !== id),
+    }));
 
-    const reset = () => {
-      try { localStorage.removeItem(storageKey); } catch (e) {}
-      persist(DEFAULT_LAYOUT);
-    };
-
-    const isDefault = JSON.stringify(layout) === JSON.stringify(DEFAULT_LAYOUT);
-    const exportJSON = () => JSON.stringify(layout, null, 2);
+    const reset = () => persist(() => DEFAULT_LAYOUT);
+    const isDefault = JSON.stringify(layout.groups) === JSON.stringify(DEFAULT_LAYOUT.groups)
+      && JSON.stringify(layout.services) === JSON.stringify(DEFAULT_LAYOUT.services);
+    const exportJSON = () => JSON.stringify(controller.get().layout, null, 2);
 
     return {
       groups, services, addGroup, removeGroup, patchGroup, moveGroup,
       placeGroup, info, countIn,
       addService, removeService, reset, exportJSON, isDefault,
+      sync, retrySync: controller.retry, loadServerLayout: controller.readServer,
     };
-  }, [layout, persist]);
+  }, [controller, layout, persist, sync]);
 
   return api;
 }

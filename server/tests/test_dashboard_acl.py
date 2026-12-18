@@ -377,17 +377,17 @@ class DashboardACLTests(unittest.TestCase):
 
     def test_layout_write_cannot_cross_accounts_after_cookie_switch(self):
         self.login(self.other)
-        with patch("app.user_routes._atomic_json_write") as write, patch("app.user_routes._user_data_dir") as directory:
-            payload = {"groups": [], "services": []}
-            headers = {"origin": config.PANEL_PUBLIC_ORIGIN, "X-NAS-User-ID": self.member["id"]}
-            response = self.client.put("/api/layout", json=payload, headers=headers)
-            self.assertEqual(response.status_code, 409)
-            write.assert_not_called()
-            headers["X-NAS-User-ID"] = self.other["id"]
-            response = self.client.put("/api/layout", json=payload, headers=headers)
-            self.assertEqual(response.status_code, 200)
-            directory.assert_called_once_with(self.other)
-            write.assert_called_once()
+        payload = {"groups": [], "services": []}
+        headers = {"origin": config.PANEL_PUBLIC_ORIGIN, "X-NAS-User-ID": self.member["id"]}
+        self.assertEqual(self.client.get("/api/layout", headers=headers).status_code, 409)
+        self.assertEqual(self.client.put("/api/layout", json=payload, headers=headers).status_code, 409)
+        headers["X-NAS-User-ID"] = self.other["id"]
+        document = self.client.get("/api/layout", headers=headers)
+        self.assertEqual(document.status_code, 200)
+        headers["If-Match"] = document.headers["ETag"]
+        response = self.client.put("/api/layout", json=payload, headers=headers)
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(self.client.get("/api/layout", headers=headers).json(), payload)
 
     def test_static_paths_confined_to_dist_and_unknown_api_is_json_404(self):
         self.login(self.member)

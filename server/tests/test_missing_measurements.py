@@ -40,6 +40,7 @@ class MissingMeasurements(unittest.TestCase):
     def test_missing_or_failed_apt_is_not_an_up_to_date_result(self):
         with patch.object(config, "UPDATES_ENABLE", True), \
              patch.object(updates.platform, "system", return_value="Linux"), \
+             patch.object(updates, "_provider", return_value="apt"), \
              patch.multiple(updates, _cache={}, _cache_at=0.0), \
              patch.object(updates.subprocess, "run", side_effect=[
                  FileNotFoundError(), subprocess.TimeoutExpired("apt", 10),
@@ -48,7 +49,7 @@ class MissingMeasurements(unittest.TestCase):
              ]) as run:
             for _ in range(3):
                 self.assertIsNone(updates.read_updates())
-            self.assertEqual(updates.read_updates(), {"total": 0, "security": 0, "sample": []})
-            self.assertEqual(updates.read_updates(), {"total": 0, "security": 0, "sample": []})
+            self.assertEqual(updates.read_updates(), {"total": 0, "security": 0, "sample": [], "provider": "apt", "index_status": "age_unknown"})
+            self.assertEqual(updates.read_updates(), {"total": 0, "security": 0, "sample": [], "provider": "apt", "index_status": "age_unknown"})
             self.assertEqual(run.call_count, 4)
             self.assertEqual(run.call_args.args[0], ["apt", "list", "--upgradable"])

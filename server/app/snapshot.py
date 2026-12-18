@@ -33,9 +33,12 @@ def _build_alerts(pools: list[dict], docker: list[dict], updates: dict | None = 
                 "id": f"ct-{d['id']}", "tone": "warn", "key": "容器",
                 "title": f"{d.get('name', d['id'])} 不在运行状态", "act": "看日志",
             })
-    if updates and updates.get("total"):
+    if updates and updates.get("index_status") == "stale":
+        out.append({"id": "sys-updates", "tone": "warn", "key": "系统",
+                    "title": "本地软件包索引已过期或时间异常，无法判断更新", "act": "检查索引"})
+    elif updates and updates.get("total"):
         sec = updates.get("security") or 0
-        title = f"{updates['total']} 个包可升级"
+        title = f"本地索引：{updates['total']} 个包可升级"
         if sec:
             title += f"（{sec} 个安全更新）"
         out.append({"id": "sys-updates", "tone": "warn" if sec else "info",
