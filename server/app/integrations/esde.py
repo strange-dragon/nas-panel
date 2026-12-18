@@ -61,9 +61,10 @@ def _iter_games(root: Path, library: Path):
     count = 0
     for xml_path in sorted(library.glob("gamelists/*/gamelist.xml")):
         try:
-            if xml_path.stat().st_size > _MAX_XML_BYTES:
+            resolved_xml = xml_path.resolve(strict=True)
+            if not resolved_xml.is_relative_to(root) or resolved_xml.stat().st_size > _MAX_XML_BYTES:
                 continue
-            tree = ET.parse(xml_path)
+            tree = ET.parse(resolved_xml)
         except (OSError, ET.ParseError, ValueError):
             continue
         system = xml_path.parent.name[:80]
