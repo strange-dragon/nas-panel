@@ -1,4 +1,4 @@
-"""Deterministic, review-only Caddy and Authelia provisioning previews.
+"""Deterministic, review-only HAProxy and Authelia provisioning previews.
 
 No live configuration is modified here. Authelia manages OIDC clients from its
 static configuration file; the generated fragments must be reviewed and merged
@@ -41,22 +41,36 @@ def build_preview(service: dict[str, Any], auth_mode: str = "forward_auth") -> d
     if urlsplit(upstream).path not in ("", "/"):
         raise ValueError("当前模板要求服务端地址不带路径前缀")
     site, host = _host_label(public_url)
-    lines = [f"{site} {{", "    encode zstd gzip"]
+    slug = str(service.get("slug") or service.get("id") or "service")
+    slug = "".join(ch.lower() if ch.isalnum() else "-" for ch in slug).strip("-") or "service"
+    backend_name = "be_" + slug.replace("-", "_")
+    host_acl = "host_" + slug.replace("-", "_")
+    protected_acl = "protected_" + slug.replace("-", "_")
+    frontend_lines = [
+        f"    acl {host_acl} hdr(Host) -i {site}",
+    ]
     if auth_mode in {"trusted_proxy", "forward_auth", "local"}:
-        lines.extend([
-            "    forward_auth authelia:9091 {",
-            "        uri /api/authz/forward-auth",
-            "        copy_headers Remote-User Remote-Groups Remote-Name Remote-Email",
-            "    }",
+        frontend_lines.extend([
+            f"    acl {protected_acl} hdr(Host) -i {site}",
+            f"    http-request lua.auth-intercept be_authelia /api/authz/forward-auth HEAD * remote-user,remote-groups,remote-name,remote-email - if {protected_acl}",
+            f"    http-request deny if {protected_acl} !{{ var(txn.auth_response_successful) -m bool }} {{ var(txn.auth_response_code) -m int 403 }}",
+            f"    http-request redirect location %[var(txn.auth_response_location)] if {protected_acl} !{{ var(txn.auth_response_successful) -m bool }}",
         ])
-    lines.extend([f"    reverse_proxy {upstream}", "}"])
-    warnings: list[str] = []
+    frontend_lines.append(f"    use_backend {backend_name} if {host_acl}")
+    backend_lines = [
+        f"backend {backend_name}",
+        "    mode http",
+        f"    server {slug.replace('-', '_')} {urlsplit(upstream).netloc} check",
+    ]
+    warnings: list[str] = [
+        "此为单个服务的 HAProxy 片段；共享 frontend 中的 Lua/ForwardAuth 公共配置和 be_authelia 后端只需配置一次。"
+    ]
     if auth_mode == "forward_auth":
         warnings.append("Forward Auth 只保护代理入口；应用自身可能仍要求登录。")
     elif auth_mode == "local":
         warnings.append("统一认证后仍保留应用原生账号登录，可能出现二次登录。")
     elif auth_mode == "trusted_proxy":
-        warnings.append("应用必须只信任来自 Caddy 的身份头，并禁止绕过代理直接访问上游端口。")
+        warnings.append("应用必须只信任来自 HAProxy 的身份头，并禁止绕过代理直接访问上游端口。")
     else:
         warnings.append("OIDC Client 片段含回调地址和 Secret Hash 占位符，必须按应用文档填写后再合并。")
 
