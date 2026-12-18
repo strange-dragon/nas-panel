@@ -34,6 +34,15 @@ class DockerDiscoveryTests(unittest.TestCase):
         self.assertNotIn("private.token", str(result))
         self.assertNotIn("Labels", result)
 
+    def test_prefers_the_shared_proxy_network(self):
+        container = self._container({"nas-panel.enable": "true", "nas-panel.port": "8096"})
+        container["NetworkSettings"]["Networks"] = {
+            "bridge": {"IPAddress": "172.17.0.2"},
+            "nas-panel-proxy": {"IPAddress": "172.20.0.8"},
+        }
+        result = _docker_service_candidate(container)
+        self.assertEqual(result["base_url"], "http://172.20.0.8:8096")
+
     def test_rejects_invalid_ports_and_non_running_containers(self):
         invalid = _docker_service_candidate(self._container({
             "nas-panel.enable": "true", "nas-panel.port": "70000",
