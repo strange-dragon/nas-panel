@@ -15,6 +15,19 @@
 - 当前代码仍是原型；本节表示设计完成，不表示 SSO、自动发现或动态服务 UI 已实现
 - 开发分支：`feat/service-integration-platform`
 
+## Phase 1 · OIDC 身份底座（开发中，2026-12-18）
+- [x] 添加 Authentik OIDC 授权码 + PKCE（S256）登录、state/nonce 校验和 JWKS ID Token 验签
+- [x] 建立 SQLite 服务端会话；浏览器只持有 HttpOnly Cookie，会话摘要使用 SESSION_SECRET 做 HMAC
+- [x] 增加 /api/auth/me、login、callback、logout；加入当前用户资料及登录/未配置界面
+- [x] HTTP API、SSE、WebSocket、布局、个人资料和媒体图片代理统一要求同源会话
+- [x] 布局和紫微个人资料按 OIDC issuer + subject 隔离；快照缓存和紫微采集改为用户作用域
+- [x] Jellyfin / OpenSubsonic 封面 URL 不再暴露 API Key，改为服务端受保护图片代理
+- [x] 固定 PyJWT 版本并加入身份/会话/个人资料隔离单元测试
+- [ ] 运行构建和测试，验证 Authentik 实际登录/登出流程
+- [ ] 部署配置向导、Authentik 全局登出和正式生产部署文档
+- 注意：当前退出仅撤销 NAS Panel 本地会话；身份提供商会话登出尚未接入。现有采集服务凭据仍为服务端全局配置。
+- 本阶段部署前需要配置 `OIDC_*`、`PANEL_PUBLIC_ORIGIN` 与 `SESSION_SECRET`；未配置时面板保持登录页，不允许匿名访问。
+
 ## 真数据接入 — 已完成（2026-11-18 11:50）
 - [x] **紫微接真盘**：转调用户本机已做好的只读 API（`2026-11-03-18-49-04/work/server.js`，本机 3011 端口）。`/api/divine` → 面板卡字段映射（命宫主星/五行局/农历日/格局/落陷星/四维解读），1 小时缓存，失败回退静态示例。API 强制的 limitations 全带出，窄档露一行、宽档露摘要、title 看全文（不可剔除）。标签语义化：真盘=格局/留意，静态=宜/忌。
 - [x] **天气接真数据**：Open-Meteo 免 key（深圳 22.54/114.06），当前温度/天气码转中文/湿度/AQI/7 天预报；字段对齐前端，10 分钟缓存。

@@ -2,7 +2,7 @@
 
 > Vite + React 18 + TypeScript 前端 + FastAPI 后端。前端由 3668 行单文件按模块拆分而来，版式/CSS/逻辑逐字保留；后端由已验证的 BFF 移植，数据契约不变。
 >
-> **目标架构升级**：本项目后续将演进为自动化服务集成平台，支持服务识别、适配器驱动 UI、统一身份认证和多用户隔离。设计基线见 [SERVICE-INTEGRATION-PLATFORM.md](SERVICE-INTEGRATION-PLATFORM.md)。注意：该文档描述目标，不代表这些能力已在当前代码中实现。
+> **目标架构**：本项目正演进为自动化服务集成平台，支持服务识别、适配器驱动 UI、统一身份认证和多用户隔离。设计基线见 [SERVICE-INTEGRATION-PLATFORM.md](SERVICE-INTEGRATION-PLATFORM.md)。第一阶段 OIDC 身份底座正在实现；需配置 Authentik 后才可登录。
 
 ## 目录
 
@@ -72,7 +72,18 @@ WS 地址留空时按页面协议自动推导同源地址（https→wss）；也
 | `GET/PUT /api/layout` | 布局读写，换设备不丢 |
 | `GET /api/health` | 健康检查 |
 
-设置 `PANEL_TOKEN` 后，所有 API/WS 需带 `Authorization: Bearer <token>`。
+所有业务 API、SSE、WebSocket 和用户数据接口均要求同源 OIDC 会话 Cookie。浏览器不持有 Bearer Token。身份认证由 Authentik 提供，NAS Panel 后端负责授权码 + PKCE 回调、ID Token 验签和会话管理。静态 `PANEL_TOKEN` 已弃用，不再提供安全保护。
+
+## Authentik OIDC 配置
+
+1. 在 Authentik 创建 OAuth2/OpenID Provider，并附加 Application。
+2. Redirect URI 使用面板公开地址的 `/api/auth/callback`，例如 `https://panel.example.com/api/auth/callback`。
+3. 把 Provider 的精确 Issuer、Client ID、Client Secret 填入 `server/.env`。
+4. 执行 `openssl rand -hex 32` 生成 `SESSION_SECRET`，并设置 `PANEL_PUBLIC_ORIGIN`。
+5. 在 Authentik 创建 `nas-admins` Group，并将管理员加入；`OIDC_ADMIN_GROUPS=nas-admins` 会将该组映射为面板管理员，其余已认证用户为 member。
+6. 重启后端并访问面板。登录密码只在 Authentik 页面输入。
+
+首次配置示例见 `server/.env.example`。生产环境要求 HTTPS；HTTP 仅允许明确启用后用于 localhost 开发。当前退出操作撤销 NAS Panel 本地会话，不代表已实现 Authentik 全局单点登出。
 
 ## 服务接入
 
@@ -82,14 +93,31 @@ WS 地址留空时按页面协议自动推导同源地址（https→wss）；也
 
 - **Docker Engine API** — `/containers/json` + `/containers/{id}/stats?stream=false`，CPU 按官方公式。配置 `DOCKER_SOCK`（Linux 通常 `/var/run/docker.sock`）。
 - **qBittorrent WebUI API** — `POST /api/v2/auth/login` 取 SID，`GET /api/v2/torrents/info`。配置 `QBIT_URL/USER/PASSWORD`。
-- **Jellyfin API** — `X-Emby-Token` 鉴权，`/Items` 取最近 + 续播。配置 `JELLYFIN_URL/KEY`。
+- **Jellyfin API** — `X-Emby-Token` 鉴权，`/Items` 取最近 + 续播。配置 `JELLYFIN_URL/KEY`。图片改为经由登录保护的后端代理，避免 API Key 暴露在浏览器 URL。
 - **紫微斗数** — 转调本机已做好的只读 API（`2026-11-03-18-49-04/work/server.js` 的 `/api/divine`），iztro 2.6.4 真排盘 + 第二引擎核对。配置 `ZIWEI_API`（如 `http://127.0.0.1:3011`）+ `ZIWEI_DATE/HOUR/GENDER/SIHUA` 生辰。目标机需先起该服务：`PORT=3011 node server.js`。API 强制的 limitations 前端不可剔除。
 - **天气** — Open-Meteo 免 key，当前值 + 7 天预报。配置 `WEATHER_LAT/LON/CITY`（默认深圳），`WEATHER_ENABLE=0` 可关。
 - **系统升级** — Linux `apt list --upgradable` 查可升级包/安全更新，派生到待办卡。配置 `UPDATES_ENABLE`，非 Linux 自动跳过。
-- **音乐** — OpenSubsonic 兼容（Navidrome/Ampache 等），`getAlbumList2` + `getNowPlaying`。配置 `MUSIC_API/USER/KEY`（密码鉴权加 `MUSIC_AUTH=password`）。
+- **音乐** — OpenSubsonic 兼容（Navidrome/Ampache 等），`getAlbumList2` + `getNowPlaying`。配置 `MUSIC_API/USER/KEY`（密码鉴权加 `MUSIC_AUTH=password`）。封面通过受保护的后端代理加载，不向浏览器返回 API Key。
 - **游戏** — 解析 ES-DE `gamelist.xml` + 封面目录，无 REST API。配置 `ESDE_ROOT`（如 `/home/nas/ES-DE`）。
 
 未配置的服务自动降级到静态示例或空状态（非报错）。静态兜底数据在 `server/data/content.json`，可自行替换；图片走 `picsum.photos` 占位，加载失败有兜底。缓存：紫微 1h / 天气 10min / 升级 30min，避免频繁打外部 API。
+
+## 身份与数据隔离说明
+
+- 登录身份使用 OIDC 的 `issuer + sub` 作为稳定用户标识；用户名或邮箱变化不会导致账号串号。
+- 会话 Cookie 为 HttpOnly、SameSite=Lax；生产 HTTPS 下自动启用 Secure。会话 Token 只以 HMAC 摘要形式存入 SQLite。
+- 布局和紫微个人资料按用户分开存储；旧版全局 `profile.json` 不会自动分配给某个家庭成员，避免把原有个人资料泄露给其他账号。
+- 旧版共享 LocalStorage 布局不会自动导入新用户空间；原键保留在浏览器中，可在确认归属后手工导出迁移。
+- 图片代理、HTTP API、SSE 和 WebSocket 都要求登录；WebSocket 使用同源 Cookie，校验 Origin。
+- 当前服务采集凭据仍属于 NAS 管理端配置；多用户级别的独立上游账号将在服务适配器阶段实现。
+
+## 后端测试
+
+在 `server/` 目录执行：
+
+```bash
+python -m unittest discover -s tests -v
+```
 
 ## 部署提示
 

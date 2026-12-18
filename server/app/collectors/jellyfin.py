@@ -9,12 +9,10 @@ from .. import config
 
 
 def _image_url(item_id: str, size: int) -> str:
-    if not config.JELLYFIN_URL or not config.JELLYFIN_KEY:
+    if not config.JELLYFIN_URL or not config.JELLYFIN_KEY or not item_id:
         return ""
-    return (
-        f"{config.JELLYFIN_URL}/Items/{item_id}/Images/Primary"
-        f"?fillHeight={size}&quality=80&api_key={config.JELLYFIN_KEY}"
-    )
+    # The API key stays server-side; the authenticated panel proxies the image.
+    return f"/api/media/jellyfin/{item_id}?height={size}"
 
 
 def read_media() -> dict[str, Any] | None:

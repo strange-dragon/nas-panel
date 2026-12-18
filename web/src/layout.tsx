@@ -128,9 +128,10 @@ const DEFAULT_LAYOUT = {
 
 const newId = (prefix) => `${prefix}-${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
 
-const loadLayout = () => {
+const loadLayout = (userId = 'anonymous') => {
+  const storageKey = LS_KEY + ':' + userId;
   try {
-    const raw = localStorage.getItem(LS_KEY);
+    const raw = localStorage.getItem(storageKey);
     if (!raw) return DEFAULT_LAYOUT;
     const j = JSON.parse(raw);
     if (!j || !Array.isArray(j.groups) || !Array.isArray(j.services)) return DEFAULT_LAYOUT;
@@ -146,7 +147,7 @@ const loadLayout = () => {
       });
       const next = { ...j, groups: merged, rev: CONFIG_REV };
       // 立刻写回，避免每次启动都重算，也让「导出配置」拿到同一份
-      try { localStorage.setItem(LS_KEY, JSON.stringify(next)); } catch (e) {}
+      try { localStorage.setItem(storageKey, JSON.stringify(next)); } catch (e) {}
       return { ...next, groups: next.groups.map((g) => ({ ...g, span: spanOf(g), rows: rowsOf(g) })) };
     }
     // 尺寸统一成数字：老版本的 span:'half' 落盘时顺手转成 2，没有 rows 的按 1 行
@@ -156,8 +157,9 @@ const loadLayout = () => {
   }
 };
 
-function useLayout() {
-  const [layout, setLayout] = useState(loadLayout);
+function useLayout(userId: string) {
+  const storageKey = LS_KEY + ':' + userId;
+  const [layout, setLayout] = useState(() => loadLayout(userId));
   const remote = CONFIG.live.layoutEndpoint || '';
   const pushTimer = useRef(0);
 
@@ -165,7 +167,7 @@ function useLayout() {
   useEffect(() => {
     if (!remote) return;
     let alive = true;
-    fetch(remote, { headers: { Accept: 'application/json' } })
+    fetch(remote, { headers: { Accept: 'application/json' }, credentials: 'same-origin', cache: 'no-store' })
       .then((r) => r.json())
       .then((j) => {
         if (!alive || !j || !Array.isArray(j.groups) || !j.groups.length) return;
@@ -173,20 +175,20 @@ function useLayout() {
       })
       .catch(() => {});
     return () => { alive = false; };
-  }, [remote]);
+  }, [remote, userId]);
 
   const persist = useCallback((next) => {
     const withRev = { ...next, rev: CONFIG_REV };
     setLayout(withRev);
-    try { localStorage.setItem(LS_KEY, JSON.stringify(withRev)); } catch (e) { /* 隐私模式静默失败 */ }
+    try { localStorage.setItem(storageKey, JSON.stringify(withRev)); } catch (e) { /* 隐私模式静默失败 */ }
     if (!remote) return;
     // 编辑是连续动作（改名、上调顺序），合并 600ms 再写盘
     clearTimeout(pushTimer.current);
     pushTimer.current = setTimeout(() => {
-      fetch(remote, { method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify(withRev) })
+      fetch(remote, { method: 'PUT', credentials: 'same-origin', headers: { 'content-type': 'application/json' }, body: JSON.stringify(withRev) })
         .catch(() => {});
     }, 600);
-  }, [remote]);
+  }, [remote, storageKey]);
 
   const api = useMemo(() => {
     const sorted = [...layout.groups].sort((a, b) => (a.order ?? 0) - (b.order ?? 0));
@@ -258,8 +260,8 @@ function useLayout() {
     const removeService = (id) => persist({ ...layout, services: layout.services.filter((s) => s.id !== id) });
 
     const reset = () => {
-      try { localStorage.removeItem(LS_KEY); } catch (e) {}
-      setLayout(DEFAULT_LAYOUT);
+      try { localStorage.removeItem(storageKey); } catch (e) {}
+      persist(DEFAULT_LAYOUT);
     };
 
     const isDefault = JSON.stringify(layout) === JSON.stringify(DEFAULT_LAYOUT);

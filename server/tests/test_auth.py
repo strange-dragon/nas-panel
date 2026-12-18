@@ -1,0 +1,84 @@
+"""Unit tests for the OIDC session store and per-user profile isolation."""
+from __future__ import annotations
+
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+from app import auth, profile
+
+
+class AuthStoreTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.database = Path(self.temp.name) / "auth.sqlite3"
+        self.secret = "test-session-secret-that-is-at-least-32-bytes-long"
+        self.config_patchers = [
+            patch.object(auth.config, "AUTH_DB_PATH", self.database),
+            patch.object(auth.config, "SESSION_SECRET", self.secret),
+            patch.object(auth.config, "SESSION_TTL_SECONDS", 3600),
+            patch.object(auth.config, "OIDC_ADMIN_GROUPS", ["nas-admins"]),
+            patch.object(auth.config, "OIDC_GROUPS_CLAIM", "groups"),
+        ]
+        for patcher in self.config_patchers:
+            patcher.start()
+        auth.initialize_store()
+
+    def tearDown(self):
+        for patcher in reversed(self.config_patchers):
+            patcher.stop()
+        self.temp.cleanup()
+
+    def test_session_is_opaque_and_can_be_revoked(self):
+        user = {"id": "a" * 64, "username": "member", "role": "member"}
+        token = auth.create_session(user)
+        self.assertNotEqual(token, user["id"])
+        self.assertEqual(auth.session_user(token), user)
+        auth.revoke_session(token)
+        self.assertIsNone(auth.session_user(token))
+
+    def test_session_hash_uses_server_secret(self):
+        first = auth._hash("same-token")
+        with patch.object(auth.config, "SESSION_SECRET", "different-secret-value-which-is-long-enough"):
+            second = auth._hash("same-token")
+        self.assertNotEqual(first, second)
+
+    def test_authentik_group_maps_to_admin_role(self):
+        user = auth.build_user({
+            "iss": "https://auth.example.com/application/o/nas-panel/",
+            "sub": "subject-1",
+            "preferred_username": "administrator",
+            "groups": ["nas-admins", "family"],
+        })
+        self.assertEqual(user["role"], "admin")
+        self.assertEqual(user["username"], "administrator")
+        self.assertEqual(len(user["id"]), 64)
+
+    def test_untrusted_email_is_not_returned_as_verified(self):
+        user = auth.build_user({
+            "iss": "https://auth.example.com/application/o/nas-panel/",
+            "sub": "subject-2",
+            "email": "not-verified@example.com",
+            "email_verified": False,
+        })
+        self.assertIsNone(user["email"])
+
+
+class ProfileIsolationTests(unittest.TestCase):
+    def test_profiles_are_isolated_by_user_id(self):
+        with tempfile.TemporaryDirectory() as directory:
+            with patch.object(profile, "BASE", Path(directory)):
+                profile.save({
+                    "date": "1990-1-2",
+                    "hour": 3,
+                    "gender": "男",
+                    "sihua": "feixing",
+                }, "user-a")
+                self.assertEqual(profile.load("user-a")["date"], "1990-1-2")
+                self.assertEqual(profile.load("user-b")["configured"], False)
+                self.assertEqual(profile.load("user-b")["date"], profile.DEFAULT["date"])
+
+
+if __name__ == "__main__":
+    unittest.main()

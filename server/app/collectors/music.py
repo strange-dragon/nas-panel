@@ -22,7 +22,7 @@ _TTL = 60.0
 
 def _auth_params() -> dict[str, str]:
     base = {"u": config.MUSIC_USER, "v": "1.16.1", "c": "nas-panel", "f": "json"}
-    auth = os.getenv("MUSIC_AUTH", "token").strip().lower()
+    auth = config.MUSIC_AUTH
     if auth == "password":
         base["p"] = config.MUSIC_KEY
     else:
@@ -33,8 +33,8 @@ def _auth_params() -> dict[str, str]:
 def _cover(album_id: str) -> str:
     if not album_id:
         return ""
-    return (f"{config.MUSIC_API}/rest/getCoverArt"
-            f"?id={album_id}&size=300&{_auth_params_str()}")
+    # Keep the Subsonic API key/password in the backend; the panel proxies the image.
+    return f"/api/media/music/{album_id}"
 
 
 def _auth_params_str() -> str:

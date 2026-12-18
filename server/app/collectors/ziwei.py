@@ -30,13 +30,13 @@ def _cache_key(p: dict, today: str) -> str:
     return f"{p['date']}|{p['hour']}|{p['gender']}|{p['sihua']}|{today}"
 
 
-def read_ziwei() -> dict[str, Any] | None:
-    """返回面板紫微「今日」卡数据；未配置或失败返回 None。"""
+def read_ziwei(user_id: str | None = None) -> dict[str, Any] | None:
+    """返回当前用户的紫微「今日」卡数据；未配置或失败返回 None。"""
     global _cache, _cache_at
-    if not config.ZIWEI_API:
+    if not config.ZIWEI_API or not user_id:
         return None
 
-    p = profile.load()
+    p = profile.load(user_id)
     today = _date.today().isoformat()
     key = _cache_key(p, today)
     now = time.time()
