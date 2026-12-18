@@ -33,6 +33,14 @@ class ProvisioningPreviewTests(unittest.TestCase):
         self.assertIn("REPLACE_WITH_AUTHELIA_CLI_HASH", result["authelia_oidc_client"])
         self.assertNotIn("forward_auth", result["caddyfile"])
 
+    def test_yaml_values_are_quoted_not_interpreted_as_structure(self):
+        service = self._service(name='Media\n      public: true', settings={
+            "authelia_groups": ['family",\n        - group:intruder']
+        })
+        result = build_preview(service, "oidc")
+        self.assertIn('client_name: "Media\\n      public: true"', result["authelia_oidc_client"])
+        self.assertIn('group:family\\",\\n        - group:intruder', result["authelia_access_control"] or "")
+
     def test_admin_visibility_maps_to_admin_group(self):
         result = build_preview(self._service(visibility="admin"), "forward_auth")
         self.assertIn("group:nas-admins", result["authelia_access_control"])
