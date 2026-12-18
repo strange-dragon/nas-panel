@@ -80,7 +80,7 @@ NAS Panel 默认使用 Authelia 作为后台 OIDC Provider。普通用户只访�
 
 > **浮动版本策略：** Authelia 默认使用 `authelia/authelia:latest`，Compose 设置 `pull_policy: always`；可通过 `AUTHELIA_IMAGE_TAG` 临时覆盖版本。执行 `docker compose pull authelia && docker compose up -d authelia` 才会更新正在运行的容器，单纯使用 latest 标签不会自动替换现有容器。CI 每周拉取 latest 并校验模板。Authelia OIDC Provider 仍为 Open Beta，真实浏览器登录/MFA 流程须部署后验收。官方文档：[OIDC Provider](https://www.authelia.com/configuration/identity-providers/openid-connect/provider/)、[OIDC Clients](https://www.authelia.com/configuration/identity-providers/openid-connect/clients/)、[Secrets](https://www.authelia.com/configuration/methods/secrets/)。
 
-**不需要启动 Authelia、Caddy 或 NAS Panel，也可以先生成全部配置与密钥。** 在 NAS 上执行：
+**不需要启动 Authelia、HAProxy 或 NAS Panel，也可以先生成全部配置与密钥。** 在 NAS 上执行：
 
 ```bash
 cd deploy/authelia
@@ -99,7 +99,7 @@ docker run --rm -it authelia/authelia:latest authelia crypto hash generate argon
 
 管理员必须属于 `nas-admins` 组；其他已认证用户默认映射为普通成员。组名大小写必须与 `OIDC_ADMIN_GROUPS` 精确一致。OIDC Client 使用 Authorization Code + PKCE S256、RS256 ID Token 签名和 two-factor 授权策略；用户组、用户名和邮箱通过 UserInfo 返回，后端会核对 UserInfo `sub` 与已验签 ID Token 的 `sub` 一致。
 
-完整部署、Caddy 路由、网络连接、配置校验、备份和通知方式见 [deploy/authelia/README.md](deploy/authelia/README.md)。Authelia 的独立 Compose 使用 `deploy/authelia/compose.yml`；NAS Panel 只需合并 `server/.env.example` 对应配置，不依赖其容器编排。Compose 将 Authelia 的宿主机端口绑定到 `127.0.0.1:9091`；Docker Caddy 和 NAS Panel 应加入 `nas-panel-proxy` 网络。Dockge 多 Stack 场景使用 `external: true` 引用同一网络。不要在 Panel 域名前再叠加 Caddy `forward_auth`，否则会造成双重认证并可能拦截 OIDC 回调。
+完整部署、HAProxy 路由、网络连接、配置校验、备份和通知方式见 [deploy/authelia/README.md](deploy/authelia/README.md)。Authelia 的独立 Compose 使用 `deploy/authelia/compose.yml`；NAS Panel 只需合并 `server/.env.example` 对应配置，不依赖其容器编排。Compose 将 Authelia 的宿主机端口绑定到 `127.0.0.1:9091`；Docker HAProxy 和 NAS Panel 应加入 `nas-panel-proxy` 网络。Dockge 多 Stack 场景使用 `external: true` 引用同一网络。不要在 Panel 域名前再叠加 HAProxy ForwardAuth，否则会造成双重认证并可能拦截 OIDC 回调。
 
 Authelia 当前的 Discovery 文档没有发布 `end_session_endpoint`。NAS Panel 的退出会立即撤销本地 HttpOnly Session，但不会注销 Authelia 自己的 SSO 会话；用户主动重新进入时可能再次直接 SSO。本项目未实现 Authelia Back-Channel Logout。
 
@@ -142,7 +142,7 @@ Authelia 当前的 Discovery 文档没有发布 `end_session_endpoint`。NAS Pan
 
 已接入只读摘要：Jellyfin 当前用户/片库，qBittorrent 速度/任务，OpenSubsonic 专辑/播放状态，Docker 容器状态。ES-DE 已读取 ESDE_ROOT 下的 gamelists/*/gamelist.xml，服务实例可通过 settings.library_subdir 选择 ESDE_ROOT 内的相对目录；游戏封面不暴露宿主机路径，必须通过登录会话和服务 ACL 访问。面板不提供任意服务代理，不把密码、Token、Cookie 或任务哈希发送到浏览器。
 
-主要 API：GET /api/integrations、POST /api/services/discover、GET /api/services/discover/docker、服务 CRUD、POST /api/services/{id}/test、GET /api/services/{id}/data、PUT/DELETE /api/services/{id}/credentials、POST /api/services/{id}/provision/preview。配置预览只输出 Caddyfile、Authelia access_control 和 OIDC Client 片段，不会直接修改外部服务；Client Secret Hash 与应用回调地址必须由管理员按应用文档补齐。全都受 OIDC 会话保护，管理操作由后端检查角色和服务授权。
+主要 API：GET /api/integrations、POST /api/services/discover、GET /api/services/discover/docker、服务 CRUD、POST /api/services/{id}/test、GET /api/services/{id}/data、PUT/DELETE /api/services/{id}/credentials、POST /api/services/{id}/provision/preview。配置预览只输出 HAProxy global/frontend/backend 片段、Authelia access_control 和 OIDC Client 片段，不会直接修改外部服务；Client Secret Hash 与应用回调地址必须由管理员按应用文档补齐。全都受 OIDC 会话保护，管理操作由后端检查角色和服务授权。
 
 ## 后端测试
 
@@ -155,5 +155,5 @@ python -m unittest discover -s tests -v
 ## 部署提示
 
 - 2 核 2G 环境跑 FastAPI + 这些采集器内存占用很低，无需额外调优。
-- 若前端域名与 API 不同源，需配反向代理把 `/api` 和 `/api/ws` 转发到后端，WS 需代理支持 upgrade（Caddy/Nginx 默认支持）。
+- 若前端域名与 API 不同源，需配反向代理把 `/api` 和 `/api/ws` 转发到后端，WS 需代理支持 upgrade（HAProxy/Nginx 均可支持）。
 - 前端版式规范见 `CARD-SPEC.md`，项目进度见 `STATUS.md`。
