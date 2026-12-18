@@ -24,7 +24,7 @@ HISTORY = 40
 _cpu_hist: list[int] = []
 _net_hist: list[float] = []
 _prev_cpu: tuple[int, int] | None = None  # (idle, total) 累计节拍
-_prev_net: tuple[float, float, float] | None = None  # (rx, tx, ts)
+_prev_net: tuple[dict[str, tuple[int, int]], float] | None = None  # counters by NIC, monotonic time
 
 
 def read_cpu() -> int | None:
@@ -57,27 +57,39 @@ def read_mem() -> dict[str, float] | None:
 
 
 def read_net() -> dict[str, float] | None:
-    """非 lo 网卡的收发速率 MB/s，差分计算。"""
+    """Read the selected NICs (or the old non-loopback total) without inventing rates."""
     global _prev_net
     try:
-        rx = tx = 0
-        for name, stats in psutil.net_io_counters(pernic=True).items():
-            if name == "lo":
-                continue
-            rx += stats.bytes_recv
-            tx += stats.bytes_sent
+        counters = psutil.net_io_counters(pernic=True, nowrap=False)
+        names = config.NET_INTERFACES or tuple(name for name in counters if name != "lo")
+        # A missing selection never silently switches to a different device or to a bridge.
+        if not names or any(name not in counters for name in names):
+            _prev_net = None
+            return None
+        current = {name: (counters[name].bytes_recv, counters[name].bytes_sent) for name in names}
+        if any(type(value) is not int or value < 0 for pair in current.values() for value in pair):
+            _prev_net = None
+            return None
     except Exception:
+        _prev_net = None
         return None
-    now = time.time()
-    if _prev_net is None:
-        _prev_net = (rx, tx, now)
-        return None
-    dt = max(now - _prev_net[2], 0.001)
-    down = max(0.0, (rx - _prev_net[0]) / MB / dt)
-    up = max(0.0, (tx - _prev_net[1]) / MB / dt)
-    _prev_net = (rx, tx, now)
-    return {"down": round(down, 1), "up": round(up, 1)}
 
+    tick = time.monotonic()
+    previous = _prev_net
+    _prev_net = (current, tick)
+    if previous is None:
+        return None
+    last, when = previous
+    elapsed = tick - when
+    if elapsed <= 0 or current.keys() != last.keys():
+        return None
+    deltas = [(rx - last[name][0], tx - last[name][1]) for name, (rx, tx) in current.items()]
+    # A reset on one NIC makes this interval invalid even if another NIC masks it in the total.
+    if any(rx < 0 or tx < 0 for rx, tx in deltas):
+        return None
+    down = sum(rx for rx, _ in deltas) / MB / elapsed
+    up = sum(tx for _, tx in deltas) / MB / elapsed
+    return {"down": round(down, 1), "up": round(up, 1)}
 
 _SKIP_MNTS = ("/snap", "/var/lib/docker", "/proc", "/sys", "/dev")
 

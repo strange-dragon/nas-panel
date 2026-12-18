@@ -47,6 +47,15 @@ class AuditRoutesTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(response.json(), {"error": message})
                 self.assertEqual(response.headers["cache-control"], "no-store")
 
+    async def test_optional_request_account_binding_rejects_a_stale_admin_tab(self):
+        headers = {"cookie": f"{auth.SESSION_COOKIE}={self.admin_token}", "X-NAS-User-ID": self.member["id"]}
+        with patch.object(audit_routes, "_read_page", side_effect=AssertionError):
+            response = await self.client.get(audit_routes.AUDIT_PATH, headers=headers)
+        self.assertEqual((response.status_code, response.json()), (409, {"error": "audit_user_mismatch"}))
+        headers["X-NAS-User-ID"] = self.admin["id"]
+        self.assertEqual((await self.client.get(audit_routes.AUDIT_PATH, headers=headers)).status_code, 200)
+        self.assertEqual((await self.get_audit(self.admin_token)).status_code, 200)
+
     async def test_page_count_cursor_and_new_events_do_not_repeat_or_skip_old_events(self):
         self.add_events(105)
         first = (await self.get_audit(self.admin_token)).json()

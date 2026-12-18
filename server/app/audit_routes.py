@@ -87,6 +87,9 @@ async def list_audit_events(request: Request):
     user = request.state.user
     if user.get("role") != "admin":
         return _audit_error("admin_required", 403)
+    expected_user = request.headers.get("X-NAS-User-ID")
+    if expected_user is not None and expected_user != user["id"]:
+        return _audit_error("audit_user_mismatch", 409)
     try:
         limit = _query_number(request.query_params.getlist("limit"), _MAX_LIMIT) or _DEFAULT_LIMIT
         before = _query_number(request.query_params.getlist("before"), _MAX_SQLITE_ID)

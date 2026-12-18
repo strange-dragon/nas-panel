@@ -1,0 +1,175 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { createServer } from 'vite';
+
+function deferred() {
+  let resolve;
+  const promise = new Promise((complete) => { resolve = complete; });
+  return { promise, resolve };
+}
+const account = (id) => Response.json({ configured: true, authenticated: true, user: { id } });
+const anonymous = () => Response.json({ configured: true, authenticated: false, user: null });
+const expire = () => Response.json({}, { status: 401 });
+
+test('authentication entry point invalidates old reads and preserves explicit sign-out', async (t) => {
+  const server = await createServer({
+    server: { middlewareMode: true, hmr: false },
+    optimizeDeps: { noDiscovery: true, include: [] },
+    appType: 'custom',
+  });
+  t.after(() => server.close());
+  const { createAuthLifecycle } = await server.ssrLoadModule('/src/auth.ts');
+
+  function harness(t, checkTimeoutMs) {
+    const probes = [], logouts = [], redirects = [];
+    let state = { loading: true, configured: false, authenticated: false,
+      autoLoginSuppressed: false, user: null, configurationError: null, error: null };
+    const auth = createAuthLifecycle({
+      checkTimeoutMs,
+      request(url, init) {
+        const request = { init, ...deferred() };
+        assert.equal(init.credentials, 'same-origin');
+        if (url === '/api/auth/me') {
+          assert.equal(init.cache, 'no-store');
+          probes.push(request);
+        } else {
+          assert.equal(url, '/api/auth/logout');
+          assert.equal(init.method, 'POST');
+          logouts.push(request);
+        }
+        return request.promise;
+      },
+      navigate: (url) => redirects.push(url),
+      update: (apply) => { state = apply(state); },
+    });
+    t.after(auth.dispose);
+    return { auth, probes, logouts, redirects, state: () => state };
+  }
+
+  await t.test('logout takes priority over a pending JSON body, shows local sign-out, then permits a fresh account', async (t) => {
+    const { auth, probes, logouts, redirects, state } = harness(t);
+    const start = auth.refresh();
+    probes[0].resolve(account('A'));
+    await start;
+    assert.equal(state().user.id, 'A');
+
+    const read = auth.refresh();
+    const oldBody = deferred();
+    probes[1].resolve({ ok: true, status: 200, json: () => oldBody.promise });
+    await Promise.resolve();
+    const signOut = auth.logout();
+    assert.equal(auth.logout(), signOut, 'the same user action must not send two POSTs');
+    await auth.refresh();
+    auth.login();
+    assert.equal(probes.length, 2);
+    assert.equal(logouts.length, 1);
+    assert.deepEqual(redirects, []);
+    assert.equal(probes[1].init.signal.aborted, true);
+
+    logouts[0].resolve(Response.json({ ok: true, logout_url: null }));
+    await signOut;
+    oldBody.resolve({ configured: true, authenticated: true, user: { id: 'A' } });
+    await read;
+    assert.equal(state().user, null);
+    assert.equal(state().loading, false);
+    assert.equal(state().autoLoginSuppressed, true);
+
+    const afterLogout = auth.refresh();
+    probes[2].resolve(anonymous());
+    await afterLogout;
+    assert.equal(state().autoLoginSuppressed, true, 'anonymous refresh must not start transparent login after explicit logout');
+    const newSession = auth.refresh();
+    probes[3].resolve(account('B'));
+    await newSession;
+    assert.equal(state().user.id, 'B');
+    assert.equal(state().autoLoginSuppressed, false);
+  });
+
+  await t.test('a stale 401 cannot expire the newest account and a current 403 remains a distinct failure', async (t) => {
+    const { auth, probes, state } = harness(t);
+    const old = auth.refresh();
+    const active = auth.refresh();
+    assert.equal(probes[0].init.signal.aborted, true);
+    probes[1].resolve(account('B'));
+    await active;
+    probes[0].resolve(expire());
+    await old;
+    assert.equal(state().user.id, 'B');
+    assert.equal(state().error, null);
+
+    const forbidden = auth.refresh();
+    probes[2].resolve(Response.json({}, { status: 403 }));
+    await forbidden;
+    assert.match(state().error, /HTTP 403/);
+    assert.doesNotMatch(state().error, /过期/);
+
+    const recheck = auth.refresh();
+    probes[3].resolve(expire());
+    await recheck;
+    assert.equal(state().user, null);
+    assert.match(state().error, /过期/);
+  });
+
+  await t.test('expiry and explicit login invalidate in-flight checks without undoing logout priority', async (t) => {
+    const { auth, probes, logouts, redirects, state } = harness(t);
+    const active = auth.refresh();
+    probes[0].resolve(account('A'));
+    await active;
+    const old = auth.refresh();
+    auth.expired();
+    assert.equal(probes[1].init.signal.aborted, true);
+    probes[1].resolve(account('A'));
+    await old;
+    assert.equal(state().user, null);
+    assert.equal(state().configured, true);
+    assert.match(state().error, /过期/);
+
+    const beforeLogin = auth.refresh();
+    auth.login();
+    assert.deepEqual(redirects, ['/api/auth/login']);
+    probes[2].resolve(account('A'));
+    await beforeLogin;
+    assert.equal(state().user, null);
+
+    const signOut = auth.logout();
+    auth.expired();
+    assert.equal(state().loading, true, 'expiry during sign-out must not initiate automatic login');
+    await Promise.resolve();
+    logouts[0].resolve(Response.json({}, { status: 403 }));
+    await assert.rejects(signOut, /HTTP 403/);
+    assert.equal(state().loading, false);
+    assert.match(state().error, /过期/);
+  });
+
+  await t.test('the deadline bounds response body reads and prevents later state reappearance', async (t) => {
+    const { auth, probes, state } = harness(t, 20);
+    const started = auth.refresh();
+    const body = deferred();
+    probes[0].resolve({ ok: true, status: 200, json: () => body.promise });
+    const { signal } = probes[0].init;
+    await new Promise((resolve) => signal.addEventListener('abort', resolve, { once: true }));
+    assert.equal(state().loading, false);
+    assert.match(state().error, /超时/);
+    const current = auth.refresh();
+    probes[1].resolve(account('B'));
+    await current;
+    body.resolve({ configured: true, authenticated: true, user: { id: 'A' } });
+    await started;
+    assert.equal(state().user.id, 'B');
+  });
+
+  await t.test('an old unmounted lifecycle cannot publish state or redirect a new page lifecycle', async (t) => {
+    const { auth, probes, logouts, redirects, state } = harness(t);
+    const check = auth.refresh();
+    const signOut = auth.logout();
+    await Promise.resolve();
+    auth.dispose();
+    probes[0].resolve(account('A'));
+    logouts[0].resolve(Response.json({ ok: true, logout_url: '/mock-idp/end-session' }));
+    const lastState = state();
+    await Promise.all([check, signOut]);
+    assert.equal(probes[0].init.signal.aborted, true);
+    assert.equal(state(), lastState);
+    assert.deepEqual(redirects, []);
+  });
+});

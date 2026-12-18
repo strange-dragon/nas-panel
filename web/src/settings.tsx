@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import type { PanelUser } from './auth';
+import { AdminAudit } from './admin-audit';
 import { Icon } from './primitives';
 import { useLiveStatus } from './store';
 import type { useLayout } from './layout';
@@ -92,5 +93,6 @@ export function SettingsPage({ user, onServices, onLogout, onExport, onReset, is
         {user.role === 'admin' && <p className="mt-4 text-xs leading-5 text-slate-500">认证与代理配置须在部署端修改；此页面不会自动改写配置。</p>}
       </article>
     </div>
+    <AdminAudit user={user} />
   </section>;
 }

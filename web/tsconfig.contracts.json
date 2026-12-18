@@ -4,5 +4,5 @@
     "strict": true,
     "noImplicitAny": true
   },
-  "include": ["src/profile-api.ts", "src/service-api.ts", "src/service-actions-api.ts", "src/service-runtime-api.ts", "src/source-status.ts"]
+  "include": ["src/admin-audit-api.ts", "src/admin-audit.tsx", "src/profile-api.ts", "src/service-api.ts", "src/service-actions-api.ts", "src/service-runtime-api.ts", "src/source-status.ts"]
 }

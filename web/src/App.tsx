@@ -291,7 +291,7 @@ const App = () => {
     }
   }, [auth.loading, auth.configured, auth.authenticated, auth.autoLoginSuppressed, authError]);
 
-  if (auth.loading || (auth.configured && !auth.authenticated && !authError)) {
+  if (auth.loading || (auth.configured && !auth.authenticated && !auth.autoLoginSuppressed && !authError)) {
     return <AuthScreen>
       <div className="py-8 text-center text-sm text-slate-400">正在验证登录状态…</div>
     </AuthScreen>;
