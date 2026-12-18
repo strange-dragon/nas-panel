@@ -6,6 +6,7 @@ import { useLayout } from './layout';
 import { useDragSort, PanelCtx, SortCtx, DragBar, H_NEIGHBOR } from './sort';
 import { useInputMode, useInput } from './input';
 import { Icon } from './primitives';
+import { ServiceCenter } from './services';
 import {
   Sidebar, MobileHeader, BottomNav, CommandPalette, AddCardDialog, HelpOverlay, Workspace,
 } from './shell';
@@ -219,7 +220,7 @@ const PanelApp = ({ user, onLogout }: { user: PanelUser; onLogout: () => Promise
                   </div>
                 )}
 
-                <Workspace view={view} />
+                {view === 'services' ? <ServiceCenter user={user} /> : <Workspace view={view} />}
               </div>
             </main>
           <DragBar dir="up" />

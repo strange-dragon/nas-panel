@@ -97,7 +97,7 @@ const MobileHeader = ({ onSearch, mode, onEdit, editing, user, onLogout }) => (
 
 const BottomNav = ({ view, onView }) => (
   <nav className="fixed inset-x-0 bottom-0 z-20 border-t border-slate-800/80 bg-[#0a0f18]/95 pb-[env(safe-area-inset-bottom)] backdrop-blur-md lg:hidden">
-    <ul className="grid grid-cols-4">
+    <ul className="grid grid-cols-5">
       {CONFIG.nav.map((n) => {
         const on = n.id === view;
         return (
