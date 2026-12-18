@@ -114,3 +114,11 @@
 - [x] 凭据 API：获授权用户可保存/删除自己的每用户凭据；共享模式仅管理员可维护；任何 API 都不回传凭据明文。
 - [x] 普通成员读取服务资料时，服务端隐藏内部 base_url、settings 与创建者信息；保留浏览器入口 URL。
 - [ ] 将 Jellyfin、OpenSubsonic、qBittorrent 采集器逐个接到 instance_id + user_id 凭据加载器；完成多账号 Cookie/播放状态验证。
+
+## 实例级运行时采集（2026-12-18）
+- [x] Jellyfin：按当前用户凭据读取服务器及账户/片库摘要。
+- [x] qBittorrent：每次请求使用短生命周期独立 HTTP 会话，不在进程全局缓存 SID/Cookie；按用户隔离任务视图。
+- [x] OpenSubsonic：支持每用户 API Key，或密码 salted-token 认证；只返回播放/专辑摘要。
+- [x] Docker：复用现有只读 Docker Socket 采集器，Manifest 限制为 shared 模式。
+- [x] `/api/services/{id}/data` 按 service ACL 与 user_id 加载数据，短 TTL 缓存按 service + user 双键隔离。
+- [ ] ES-DE 本地文件采集和媒体封面代理的用户权限适配；其他业务操作保持只读，不提供远程管理命令。

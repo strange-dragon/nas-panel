@@ -4,6 +4,7 @@ import tempfile, unittest
 from pathlib import Path
 from unittest.mock import patch
 from app.integrations import detector, registry, store
+from app.integrations.runtime import _qbit_summary, _subsonic_params
 
 class ServiceStoreTests(unittest.TestCase):
     def setUp(self):
@@ -92,6 +93,33 @@ class ServiceStoreTests(unittest.TestCase):
             store.create_service({"name":"Unknown","base_url":"https://unknown.example.com","adapter_id":"no-such-adapter"},"admin-1")
         with self.assertRaises(ValueError):
             store.create_service({"name":"No Group","base_url":"https://nogroup.example.com","visibility":"groups"},"admin-1")
+
+class RuntimeAdapterTests(unittest.TestCase):
+    def test_qbittorrent_summary_uses_only_display_safe_fields(self):
+        result = _qbit_summary(
+            {"dl_info_speed": 1000, "up_info_speed": 200, "free_space_on_disk": 4096},
+            [
+                {"name": "Movie A", "state": "downloading", "progress": 0.5, "hash": "secret-hash"},
+                {"name": "Movie B", "state": "uploading", "progress": 1.0, "hash": "another-hash"},
+            ],
+        )
+        self.assertEqual(result["counts"]["downloading"], 1)
+        self.assertEqual(result["counts"]["seeding"], 1)
+        self.assertNotIn("hash", result["recent"][0])
+
+    def test_subsonic_auth_uses_api_key_without_password(self):
+        params = _subsonic_params({"username": "family", "api_key": "private-key"})
+        self.assertEqual(params["apiKey"], "private-key")
+        self.assertNotIn("p", params)
+        self.assertNotIn("password", params)
+
+    def test_subsonic_password_uses_salted_token_not_plaintext(self):
+        params = _subsonic_params({"username": "family", "password": "private-password"})
+        self.assertIn("s", params)
+        self.assertIn("t", params)
+        self.assertNotIn("p", params)
+        self.assertNotIn("password", params)
+
 
 class DetectorSafetyTests(unittest.TestCase):
     def test_url_normalization(self):

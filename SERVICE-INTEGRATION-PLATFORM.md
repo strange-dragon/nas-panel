@@ -306,3 +306,7 @@ HTTP API 使用 HttpOnly、Secure、SameSite Cookie 会话；WebSocket 通过同
 
 ## 账号与凭据隔离（已实现基础存储与 API）
 每个集成可以在 Manifest 中声明 `credential_modes` 与 `default_credential_mode`。默认 `per-user`：每个 NAS Panel 用户的服务账号、Cookie、Token 分开保存，并使用 service_id + user_id 派生加密密钥；`shared` 仅在服务/部署明确需要 NAS 统一账号时启用，只有管理员可维护。任何 API 都不回传已保存的凭据明文。后续适配器必须调用 `load_credentials(service_id, user_id)`，不得再回退到跨用户全局账号。旧原型数据库中已有的全局凭据会迁移为显式 `shared`，不会复制到每个用户。
+
+
+## 第一批运行时采集器
+已接通 Jellyfin（公共服务器信息 + 当前用户 Token 的账户/片库摘要）、qBittorrent（独立登录会话和任务/速度摘要）、OpenSubsonic（用户级 API Key 或 salted token、专辑/正在播放摘要）与 Docker（复用现有只读 Docker Socket 采集器）。这些采集仅返回白名单字段，不返回服务密码、Cookie、Token、哈希或原始响应。ES-DE 继续保持 manifest-only，等待本地文件路径与 ROM 库权限模型设计。

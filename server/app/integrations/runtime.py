@@ -1,0 +1,220 @@
+"""Per-instance read-only collectors; credentials are scoped to the current NAS user."""
+from __future__ import annotations
+
+import asyncio
+import hashlib
+import secrets
+import time
+from urllib.parse import quote
+from typing import Any
+
+import httpx
+
+from ..collectors import docker as docker_collector
+from . import detector
+from . import store
+
+_TIMEOUT = httpx.Timeout(5.0, connect=3.0)
+_CACHE: dict[tuple[str, str], tuple[float, dict[str, Any]]] = {}
+_CACHE_TTL = 8.0
+
+
+def _base(service: dict[str, Any]) -> str:
+    return str(service.get("base_url") or "").rstrip("/")
+
+
+def _cached(service_id: str, user_id: str) -> dict[str, Any] | None:
+    value = _CACHE.get((service_id, user_id))
+    if value and time.monotonic() - value[0] < _CACHE_TTL:
+        return dict(value[1])
+    return None
+
+
+def _save_cache(service_id: str, user_id: str, data: dict[str, Any]) -> dict[str, Any]:
+    _CACHE[(service_id, user_id)] = (time.monotonic(), dict(data))
+    return data
+
+
+def clear_service_cache(service_id: str) -> None:
+    for key in [key for key in _CACHE if key[0] == service_id]:
+        _CACHE.pop(key, None)
+
+
+async def _jellyfin(service: dict[str, Any], user_id: str) -> dict[str, Any]:
+    credentials = store.load_credentials(service["id"], user_id)
+    token = credentials.get("api_key") or credentials.get("token") or ""
+    headers = {"X-Emby-Token": token} if token else {}
+    base = _base(service)
+    async with httpx.AsyncClient(timeout=_TIMEOUT, follow_redirects=False, trust_env=False) as client:
+        try:
+            response = await client.get(base + "/System/Info/Public")
+        except httpx.HTTPError:
+            return {"adapter": "jellyfin", "state": "unreachable"}
+        if response.status_code != 200:
+            return {"adapter": "jellyfin", "state": "unhealthy", "status_code": response.status_code}
+        info = response.json() if response.content else {}
+        result: dict[str, Any] = {
+            "adapter": "jellyfin",
+            "state": "healthy",
+            "server": {
+                "name": str(info.get("ServerName") or "")[:100],
+                "version": str(info.get("Version") or "")[:40],
+                "product": str(info.get("ProductName") or "Jellyfin")[:50],
+            },
+        }
+        if not token:
+            result["account_state"] = "credentials_required"
+            return result
+        try:
+            user_response = await client.get(base + "/Users/Me", headers=headers)
+            if user_response.status_code != 200:
+                result["account_state"] = "invalid_credentials"
+                result["status_code"] = user_response.status_code
+                return result
+            user = user_response.json()
+            user_id_from_service = str(user.get("Id") or "")
+            result["account"] = {"name": str(user.get("Name") or "")[:80]}
+            if user_id_from_service:
+                items_response = await client.get(
+                    base + "/Users/" + quote(user_id_from_service, safe="") + "/Items",
+                    params={
+                        "Recursive": "true",
+                        "IncludeItemTypes": "Movie,Series",
+                        "Limit": 0,
+                    },
+                    headers=headers,
+                )
+                if items_response.status_code == 200:
+                    result["library"] = {"media_items": int((items_response.json() or {}).get("TotalRecordCount") or 0)}
+            result["account_state"] = "ready"
+        except (httpx.HTTPError, ValueError, TypeError):
+            result["account_state"] = "partial"
+        return result
+
+
+def _qbit_summary(state: dict[str, Any], torrents: list[dict[str, Any]]) -> dict[str, Any]:
+    return {
+        "adapter": "qbittorrent",
+        "state": "healthy",
+        "server": {
+            "download_speed": int(state.get("dl_info_speed") or 0),
+            "upload_speed": int(state.get("up_info_speed") or 0),
+            "free_space": int(state.get("free_space_on_disk") or 0),
+        },
+        "counts": {
+            "visible_torrents": len(torrents),
+            "downloading": sum(1 for t in torrents if t.get("state") in ("downloading", "metaDL", "forcedDL", "stalledDL")),
+            "seeding": sum(1 for t in torrents if t.get("state") in ("uploading", "forcedUP", "stalledUP")),
+            "completed": sum(1 for t in torrents if float(t.get("progress") or 0) >= 1),
+        },
+        "recent": [
+            {"name": str(t.get("name") or "")[:120], "progress": round(float(t.get("progress") or 0) * 100)}
+            for t in torrents[:8]
+        ],
+    }
+
+
+async def _qbittorrent(service: dict[str, Any], user_id: str) -> dict[str, Any]:
+    credentials = store.load_credentials(service["id"], user_id)
+    username = credentials.get("username") or ""
+    password = credentials.get("password") or ""
+    if not username or not password:
+        return {"adapter": "qbittorrent", "state": "credentials_required"}
+    base = _base(service)
+    async with httpx.AsyncClient(timeout=_TIMEOUT, follow_redirects=False, trust_env=False) as client:
+        try:
+            login = await client.post(base + "/api/v2/auth/login", data={"username": username, "password": password})
+            if login.status_code != 200 or login.text.strip().lower() != "ok.":
+                return {"adapter": "qbittorrent", "state": "invalid_credentials", "status_code": login.status_code}
+            response = await client.get(base + "/api/v2/sync/maindata")
+            if response.status_code != 200:
+                return {"adapter": "qbittorrent", "state": "unhealthy", "status_code": response.status_code}
+            payload = response.json()
+            torrents = payload.get("torrents") or {}
+            state = payload.get("server_state") or {}
+            records = list(torrents.values()) if isinstance(torrents, dict) else []
+            return _qbit_summary(state, records)
+        except (httpx.HTTPError, ValueError, TypeError):
+            return {"adapter": "qbittorrent", "state": "unreachable"}
+
+
+def _subsonic_params(credentials: dict[str, str]) -> dict[str, str]:
+    username = credentials.get("username") or ""
+    if not username:
+        return {}
+    params = {"u": username, "v": "1.16.1", "c": "nas-panel", "f": "json"}
+    api_key = credentials.get("api_key") or credentials.get("token")
+    if api_key:
+        params["apiKey"] = api_key
+        return params
+    password = credentials.get("password") or ""
+    if password:
+        salt = secrets.token_hex(8)
+        params["s"] = salt
+        params["t"] = hashlib.md5((password + salt).encode("utf-8")).hexdigest()
+    return params
+
+
+async def _opensubsonic(service: dict[str, Any], user_id: str) -> dict[str, Any]:
+    credentials = store.load_credentials(service["id"], user_id)
+    params = _subsonic_params(credentials)
+    if not params:
+        return {"adapter": "opensubsonic", "state": "credentials_required"}
+    base = _base(service) + "/rest"
+    async with httpx.AsyncClient(timeout=_TIMEOUT, follow_redirects=False, trust_env=False) as client:
+        async def call(method: str, extra: dict[str, Any] | None = None) -> dict[str, Any] | None:
+            response = await client.get(base + "/" + method + ".view", params={**params, **(extra or {})})
+            if response.status_code != 200:
+                return None
+            body = response.json().get("subsonic-response") or {}
+            return body if body.get("status") == "ok" else None
+        try:
+            ping = await call("ping")
+            if ping is None:
+                return {"adapter": "opensubsonic", "state": "invalid_credentials"}
+            albums = await call("getAlbumList2", {"type": "recent", "size": 8})
+            now = await call("getNowPlaying")
+            album_rows = ((albums or {}).get("albumList2") or {}).get("album") or []
+            current = ((now or {}).get("nowPlaying") or {}).get("entry") or []
+            return {
+                "adapter": "opensubsonic",
+                "state": "healthy",
+                "counts": {"recent_albums": len(album_rows), "now_playing": len(current)},
+                "now": [
+                    {"title": str(item.get("title") or "")[:120], "artist": str(item.get("artist") or "")[:100]}
+                    for item in current[:5]
+                ],
+                "recent_albums": [
+                    {"title": str(item.get("name") or "")[:120], "artist": str(item.get("artist") or "")[:100]}
+                    for item in album_rows[:8]
+                ],
+            }
+        except (httpx.HTTPError, ValueError, TypeError):
+            return {"adapter": "opensubsonic", "state": "unreachable"}
+
+
+async def collect_service_data(service: dict[str, Any], user: dict[str, Any], refresh: bool = False) -> dict[str, Any]:
+    """Fetch a user-scoped summary. Never return tokens, cookies or provider response bodies."""
+    service_id = str(service["id"])
+    user_id = str(user.get("id") or "")
+    if not refresh:
+        cached = _cached(service_id, user_id)
+        if cached is not None:
+            return cached
+    adapter = service["adapter_id"]
+    if adapter == "jellyfin":
+        result = await _jellyfin(service, user_id)
+    elif adapter == "qbittorrent":
+        result = await _qbittorrent(service, user_id)
+    elif adapter == "opensubsonic":
+        result = await _opensubsonic(service, user_id)
+    elif adapter == "docker":
+        containers = await asyncio.to_thread(docker_collector.read_docker)
+        result = {"adapter": "docker", "state": "healthy" if containers else "unknown", "containers": containers}
+    elif adapter == "generic-http":
+        probe = await detector.probe_service(service["base_url"])
+        result = {"adapter": "generic-http", "state": "healthy" if probe.get("reachable") else "unhealthy",
+                  "status_code": probe.get("status_code"), "title": probe.get("title")}
+    else:
+        result = {"adapter": adapter, "state": "manifest_only"}
+    return _save_cache(service_id, user_id, result)

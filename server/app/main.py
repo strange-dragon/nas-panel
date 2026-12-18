@@ -18,6 +18,7 @@ from .snapshot import snapshot
 from .integrations import detector as service_detector
 from .integrations import registry as integration_registry
 from .integrations import store as service_store
+from .integrations import runtime as integration_runtime
 
 app = FastAPI(title="NAS Panel API", version="1.1.0", docs_url=None, redoc_url=None, openapi_url=None)
 
@@ -401,6 +402,20 @@ async def test_service(service_id: str, request: Request):
         return JSONResponse({"error": "unsafe_or_invalid_service_url", "message": str(exc)}, status_code=400)
     service_store.record_health(service_id, result)
     return JSONResponse({"ok": bool(result.get("reachable")), "result": result})
+
+
+@app.get("/api/services/{service_id}/data")
+async def service_data(service_id: str, request: Request):
+    user = request.state.user
+    service = service_store.get_service(service_id)
+    if not service or not service_store.can_access(service, user):
+        return JSONResponse({"error": "service_not_found"}, status_code=404)
+    refresh = request.query_params.get("refresh") == "1"
+    try:
+        data = await integration_runtime.collect_service_data(service, user, refresh=refresh)
+    except ValueError as exc:
+        return JSONResponse({"error": "service_configuration_error", "message": str(exc)}, status_code=400)
+    return JSONResponse({"data": data})
 
 
 @app.get("/api/services/{service_id}/overview")
