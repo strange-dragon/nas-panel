@@ -383,5 +383,5 @@
 - 凭据校验：Jellyfin Token/API Key 二选一、qBittorrent 用户名/密码、OpenSubsonic Token/API Key 或用户名/密码；上游验证使用本次草稿，不回退旧凭据、不写缓存。仅验证通过才在原 SQLite 加密存储；验证后重复检查会话、服务 ACL 和 revision，失败不覆盖已有凭据。已有普通用户凭据对话框提供同一验证保存选项，明确保留离线不验证保存/清除操作。
 - 新验证 API 必须绑定当前 NAS 用户；测试/代理预览请求携带服务 revision 和用户 ID，拒绝过期前端操作。既有无绑定头的 API 保留兼容，后续统一收紧需评估 API 客户端；不声称完成 R21 自动应用。
 - 本地：Python 90 项测试通过（FastAPI 0.141.1 / httpx 0.28.1 / PyJWT 2.13.0 / psutil 7.2.2），Node v24.24.0 的 4 项前端测试通过，Vite 生产构建通过；TypeScript 历史 70 项错误未全量清理，未新增依赖或常驻服务。实际 NAS 账号、Firefox/移动端交互仍待验证。
-- GitHub Actions：待本批提交执行。
+- GitHub Actions：[运行 50264843404](https://github.com/strange-dragon/nas-panel/actions/runs/50264843404)（提交 a7f7517）：backend、frontend、authelia-config 三项全部通过。
 - 下一阶段 R20：核对用户运行的 Aria2 / webMusic（YesPlayMusic）具体版本及账号/API 能力；优先只读摘要，不引入替代服务，禁止假设 SSO 与播放控制。
