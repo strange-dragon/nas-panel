@@ -48,7 +48,7 @@ NAS Panel 从「静态卡片 + 手工配置入口」升级为「服务集成平�
 - Authelia 地址、OIDC Provider 核心配置、OIDC Client 配置文件管理方式；Authelia 使用静态配置文件管理 Client，本项目不假设存在 Provider 管理 API。首版部署配置默认跟随 Authelia Docker Hub 的 latest 标签（允许通过 AUTHELIA_IMAGE_TAG 临时覆盖），使用文件用户后端、SQLite 和本地 Secret 文件；CI 每周校验 latest 配置，部署更新仍需拉取并重建容器。
 - 基础域名、服务域名规则，例如 `{slug}.apps.example.net`。
 - 内网 DNS / 公网 DNS 与 HTTPS 证书验证方式。
-- Caddy 内部管理 API 地址；只允许 NAS Panel 后端所在的受信任容器网络访问。
+- HAProxy 配置目录与受限管理通道；Panel 只能在完成配置校验后执行原子替换和受控 reload，不允许直接暴露管理 Socket 给浏览器。
 - Docker 只读发现能力（可选）；不得把完整 Docker Socket 暴露给浏览器或普通面板用户。
 - 默认角色及服务访问策略。
 
@@ -164,14 +164,14 @@ Immich、Nextcloud、Home Assistant、Dockge、Portainer 等作为后续适配�
 推荐组件：
 
 - **Authelia**：轻量 OIDC 身份提供商，负责用户认证、用户组和 MFA；用户可由 YAML 文件或 LDAP 后端提供。当前不将它描述为 SAML/LDAP 身份提供商。
-- **Caddy**：HTTPS、反向代理、按服务生成域名路由、Forward Auth。
+- **HAProxy（默认）**：TLS 终止、L7/L4 反向代理、健康检查、ACL 路由与 Authelia ForwardAuth；HAProxy 构建必须启用 Lua，并包含 Authelia 官方要求的 haproxy-lua-http 与 haproxy-auth-request。
 - **NAS Panel**：登录客户端、Authelia 用户映射、本地角色/授权、集成配置编排。
 - **各服务**：继续负责自己的业务数据和细粒度权限。
 
 新增服务时，根据 Adapter Manifest 选择：
 
 1. 应用原生支持 OIDC：生成 Authelia OIDC Client 配置片段；由于 Authelia 通过配置文件管理 Client，应用前必须经管理员授权并校验/重新加载配置。Authelia 当前只实现 OIDC Provider，要求 SAML/LDAP Provider 的应用不能标为原生 SSO 支持。
-2. 应用支持可信代理身份：生成独立服务 Forward Auth 路由，并配置可信用户头；应用必须明确配置只信任来自代理的身份。
+2. 应用支持可信代理身份：生成独立 HAProxy 服务 ForwardAuth ACL/Backend 路由，并配置可信用户头；应用必须明确配置只信任来自代理的身份。
 3. 应用不支持上述方式：由 Forward Auth 保护入口，但在服务卡片明确标记「应用内部仍可能需要登录」。
 4. 应用无认证：仍按服务访问策略决定是否需要统一认证保护。
 
@@ -320,4 +320,4 @@ HTTP API 使用 HttpOnly、Secure、SameSite Cookie 会话；WebSocket 通过同
 
 
 ## 服务中心和运行时采集状态
-已具备服务实例列表/编辑、可见范围设置、服务账号隔离模式、加密凭据管理、健康测试与数据摘要 UI。成员/组开放服务必须指定可由浏览器访问的 public_url，禁止向普通用户泄漏 internal base_url。Jellyfin、qBittorrent、OpenSubsonic、Docker 提供第一批只读数据采集。Caddy 路由与 Authelia OIDC Client 已具备预览片段生成；自动写入/应用与失败回滚仍待实施。ES-DE 文件采集、Docker 标签发现和基础 Manifest Widget Renderer 已完成。
+已具备服务实例列表/编辑、可见范围设置、服务账号隔离模式、加密凭据管理、健康测试与数据摘要 UI。成员/组开放服务必须指定可由浏览器访问的 public_url，禁止向普通用户泄漏 internal base_url。Jellyfin、qBittorrent、OpenSubsonic、Docker 提供第一批只读数据采集。HAProxy 路由与 Authelia OIDC Client 已具备预览片段生成；自动写入/应用与失败回滚仍待实施。ES-DE 文件采集、Docker 标签发现和基础 Manifest Widget Renderer 已完成。
