@@ -271,19 +271,24 @@ HTTP API 使用 HttpOnly、Secure、SameSite Cookie 会话；WebSocket 通过同
 - [x] SQLite 服务实例及用户凭据数据模型、兼容迁移和审计记录。
 - [x] Manifest 注册表、HTTP 指纹探测、健康检查和 Generic Web App 兜底。
 - [x] Jellyfin、qBittorrent、OpenSubsonic、Docker 的第一批实例级只读 Collector。
-- [ ] ES-DE 本地文件采集；Docker Compose 自动发现和更多适配器扩展。
+- [x] ES-DE 本地文件采集与受 ACL 保护的封面代理；Docker Compose 标签式 Web 服务发现（管理员确认后导入）。
+- [ ] 更多适配器扩展与导入现有反向代理路由。
 
 ### Phase 3：自动认证与反向代理
 - [x] Authelia latest 浮动标签 OIDC Client 静态配置、Secret 初始化、Compose/Caddy 部署模板和 CI 配置校验。
-- [ ] 后续服务集成自动化：生成 OIDC Client 配置片段并由管理员确认应用；不假设存在 Provider 管理 API。
-- [ ] Caddy 路由生成、验证、应用、失败回滚。
+- [x] 生成 Authelia OIDC Client 与 access_control 配置预览；静态配置由管理员检查合并，不假设存在 Provider 管理 API。
+- [ ] 自动生成并持久化 OIDC Client Secret Hash，提供配置文件安全写入与回滚。
+- [x] 生成 Caddyfile 服务路由片段与 Forward Auth / trusted proxy 模板。
+- [ ] Caddy 配置自动校验、应用及失败回滚。
 - [ ] 每服务独立访问策略和认证兼容性状态。
 - [ ] 为不能自动完成应用内部 SSO 的服务展示准确提示。
 
 ### Phase 4：动态服务中心与默认 UI
 - [x] 服务中心从数据库动态加载服务列表，不再依赖静态 CONFIG.services。
-- [ ] 完整 Manifest Widget Renderer、首页小组件自动布局与用户覆盖层。
-- [x] 管理员手动关联、HTTP 探测、测试、保存和权限设置；Docker 自动发现/路由导入待实现。
+- [x] Manifest 驱动的服务数据 Widget Renderer，覆盖指标、列表、容器、媒体墙与游戏墙。
+- [ ] 首页小组件自动布局与用户覆盖层。
+- [x] 管理员手动关联、HTTP 探测、测试、保存和权限设置；Docker 标签式自动发现已实现。
+- [ ] 导入已有反向代理路由。
 - [ ] 保留现有拖拽布局和键鼠/手柄导航，并支持按用户保存。
 
 ### Phase 5：多用户隔离与回归
@@ -314,4 +319,4 @@ HTTP API 使用 HttpOnly、Secure、SameSite Cookie 会话；WebSocket 通过同
 
 
 ## 服务中心和运行时采集状态
-已具备服务实例列表/编辑、可见范围设置、服务账号隔离模式、加密凭据管理、健康测试与数据摘要 UI。成员/组开放服务必须指定可由浏览器访问的 public_url，禁止向普通用户泄漏 internal base_url。Jellyfin、qBittorrent、OpenSubsonic、Docker 提供第一批只读数据采集。Caddy 自动路由、Authelia OIDC Client 自动生成/应用、ES-DE 文件采集和完整 Widget Renderer 仍待后续实施。
+已具备服务实例列表/编辑、可见范围设置、服务账号隔离模式、加密凭据管理、健康测试与数据摘要 UI。成员/组开放服务必须指定可由浏览器访问的 public_url，禁止向普通用户泄漏 internal base_url。Jellyfin、qBittorrent、OpenSubsonic、Docker 提供第一批只读数据采集。Caddy 路由与 Authelia OIDC Client 已具备预览片段生成；自动写入/应用与失败回滚仍待实施。ES-DE 文件采集、Docker 标签发现和基础 Manifest Widget Renderer 已完成。
