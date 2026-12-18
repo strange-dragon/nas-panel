@@ -129,7 +129,7 @@ Authelia 当前的 Discovery 文档没有发布 `end_session_endpoint`。NAS Pan
 - 布局和紫微个人资料按用户分开存储；旧版全局 `profile.json` 不会自动分配给某个家庭成员，避免把原有个人资料泄露给其他账号。
 - 旧版共享 LocalStorage 布局不会自动导入新用户空间；原键保留在浏览器中，可在确认归属后手工导出迁移。
 - 图片代理、HTTP API、SSE 和 WebSocket 都要求登录；WebSocket 使用同源 Cookie，校验 Origin。
-- 服务中心的集成凭据默认按 NAS Panel 用户独立保存，并以 SERVICE_ENCRYPTION_KEY 加密；集成 Manifest 允许时，管理员也可明确选择 NAS 共享账号。Jellyfin、qBittorrent、OpenSubsonic 与 Docker 已接入实例级只读摘要；ES-DE 仍待实现。旧版首页采集器的环境变量配置仍保留，不代表已全部迁移为服务实例。
+- 服务中心的集成凭据默认按 NAS Panel 用户独立保存，并以 SERVICE_ENCRYPTION_KEY 加密；集成 Manifest 允许时，管理员也可明确选择 NAS 共享账号。Jellyfin、qBittorrent、OpenSubsonic、Docker 与 ES-DE 已接入实例级只读数据；ES-DE 图片由服务 ACL 保护的同源代理提供。旧版首页采集器的环境变量配置仍保留，不代表已全部迁移为服务实例。
 
 ## 动态服务中心
 
@@ -140,7 +140,7 @@ Authelia 当前的 Discovery 文档没有发布 `end_session_endpoint`。NAS Pan
 - shared：只有管理员显式启用时，授权成员才共用 NAS 统一服务账号；只有管理员可维护共享凭据。
 - Docker Engine 使用 NAS 本地只读 Docker Socket，因此只允许 shared 模式。
 
-已接入只读摘要：Jellyfin 当前用户/片库，qBittorrent 速度/任务，OpenSubsonic 专辑/播放状态，Docker 容器状态。ES-DE 目前只有 Manifest，没有运行时采集。面板不提供任意服务代理，不把密码、Token、Cookie 或任务哈希发送到浏览器。
+已接入只读摘要：Jellyfin 当前用户/片库，qBittorrent 速度/任务，OpenSubsonic 专辑/播放状态，Docker 容器状态。ES-DE 已读取 ESDE_ROOT 下的 gamelists/*/gamelist.xml，服务实例可通过 settings.library_subdir 选择 ESDE_ROOT 内的相对目录；游戏封面不暴露宿主机路径，必须通过登录会话和服务 ACL 访问。面板不提供任意服务代理，不把密码、Token、Cookie 或任务哈希发送到浏览器。
 
 主要 API：GET /api/integrations、POST /api/services/discover、服务 CRUD、POST /api/services/{id}/test、GET /api/services/{id}/data、PUT/DELETE /api/services/{id}/credentials。全都受 OIDC 会话保护，管理操作由后端检查角色和服务授权。
 
