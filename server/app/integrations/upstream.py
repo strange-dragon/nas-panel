@@ -17,47 +17,104 @@ from .detector import normalize_service_url, _resolve_and_check, _blocked_ip
 
 class PinnedTransport(httpx.AsyncBaseTransport):
     def __init__(self, origin: httpx.URL, address: str, *, limit: int,
-                 deadline: float = 12, inner=None):
+                 alternate: str | None = None, deadline: float = 12, inner=None):
         self.origin = origin
         self.address = address
+        self.alternate = alternate
         self.limit = limit
         self.deadline = deadline
         self.inner = inner or httpx.AsyncHTTPTransport(trust_env=False, retries=0)
+        self._selected: str | None = None
+        self._selection = asyncio.Lock()
 
     async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
         def authority(url):
             return url.scheme, url.host, url.port or (443 if url.scheme == "https" else 80)
         if authority(request.url) != authority(self.origin):
             raise httpx.RequestError("upstream origin changed", request=request)
-        headers = httpx.Headers(request.headers)
-        headers["Host"] = self.origin.netloc.decode("ascii")
-        headers["Accept-Encoding"] = "identity"
-        pinned = httpx.Request(request.method, request.url.copy_with(host=self.address),
-                               headers=headers, stream=request.stream,
-                               extensions={**request.extensions, "sni_hostname": self.origin.host})
         try:
-            async with asyncio.timeout(self.deadline), coordinator().upstream():
-                response = await self.inner.handle_async_request(pinned)
-                try:
-                    encoding = response.headers.get("content-encoding", "identity").strip().lower()
-                    if encoding not in ("", "identity"):
-                        raise httpx.RequestError("compressed upstream response refused", request=request)
-                    declared = response.headers.get("content-length", "")
-                    if declared.isdigit() and int(declared) > self.limit:
-                        raise httpx.RequestError("upstream response too large", request=request)
-                    body = bytearray()
-                    async for chunk in response.aiter_raw():
-                        if len(body) + len(chunk) > self.limit:
-                            raise httpx.RequestError("upstream response too large", request=request)
-                        body.extend(chunk)
-                    return httpx.Response(response.status_code, headers=response.headers,
-                                          stream=httpx.ByteStream(bytes(body)), extensions=response.extensions)
-                finally:
-                    await response.aclose()
+            # One deadline covers selection, pacing, both possible dials and the body.
+            async with asyncio.timeout(self.deadline):
+                if self.alternate is None:
+                    return await self._request_at(request, self.address)
+                if self._selected is not None:
+                    return await self._request_at(request, self._selected)
+                async with self._selection:
+                    if self._selected is not None:
+                        return await self._request_at(request, self._selected)
+                    if "trace" in request.extensions:
+                        # Preserve supplied tracing instead of relying on a callback we don't own.
+                        self._selected = self.address
+                        return await self._request_at(request, self.address)
+                    return await self._select(request, self.alternate)
         except Busy:
             raise httpx.RequestError("upstream queue full", request=request) from None
         except TimeoutError:
             raise httpx.RequestError("upstream deadline exceeded", request=request) from None
+
+    async def _select(self, request: httpx.Request, alternate: str) -> httpx.Response:
+        for index, address in enumerate((self.address, alternate)):
+            phase = "unknown"
+
+            async def trace(event: str, _info: dict) -> None:
+                nonlocal phase
+                if event == "connection.connect_tcp.started" and phase == "unknown":
+                    phase = "dial"
+                elif event == "connection.connect_tcp.failed" and phase == "dial":
+                    phase = "failed"
+                elif event == "connection.connect_tcp.complete" and phase == "dial":
+                    # Stay on this peer for the lifetime of this logical client.
+                    # In particular, do not fall back on TLS/certificate errors.
+                    self._selected = address
+                    phase = "connected"
+                else:
+                    phase = "opaque"
+
+            switching = False
+            try:
+                return await self._request_at(request, address, trace)
+            except (httpx.ConnectError, httpx.ConnectTimeout):
+                # HTTPX trace names can change. Missing or unexpected evidence is
+                # not proof that the request wasn't sent, even for a ConnectError.
+                if index == 0 and phase == "failed" and self._selected is None:
+                    switching = True
+                    continue
+                raise
+            finally:
+                if not switching and phase != "failed" and self._selected is None:
+                    self._selected = address
+        raise AssertionError("unreachable: both upstream candidates were exhausted")
+
+    async def _request_at(self, request: httpx.Request, address: str, trace=None) -> httpx.Response:
+        headers = httpx.Headers(request.headers)
+        headers["Host"] = self.origin.netloc.decode("ascii")
+        headers["Accept-Encoding"] = "identity"
+        extensions = {**request.extensions, "sni_hostname": self.origin.host}
+        if trace is not None:
+            extensions["trace"] = trace
+        pinned = httpx.Request(request.method, request.url.copy_with(host=address),
+                               headers=headers, stream=request.stream, extensions=extensions)
+        # Each physical dial consumes the existing admission/pacing budget.
+        async with coordinator().upstream():
+            response = await self.inner.handle_async_request(pinned)
+            try:
+                if self.alternate is not None and self._selected is None:
+                    self._selected = address  # also sticky for a reused connection/unknown trace
+                encoding = response.headers.get("content-encoding", "identity").strip().lower()
+                if encoding not in ("", "identity"):
+                    raise httpx.RequestError("compressed upstream response refused", request=request)
+                declared = response.headers.get("content-length", "")
+                if declared.isdigit() and int(declared) > self.limit:
+                    raise httpx.RequestError("upstream response too large", request=request)
+                body = bytearray()
+                async for chunk in response.aiter_raw():
+                    if len(body) + len(chunk) > self.limit:
+                        raise httpx.RequestError("upstream response too large", request=request)
+                    body.extend(chunk)
+                return httpx.Response(response.status_code, headers=response.headers,
+                                      stream=httpx.ByteStream(bytes(body)), extensions=response.extensions)
+            finally:
+                await response.aclose()
 
     async def aclose(self):
         await self.inner.aclose()
@@ -86,5 +143,7 @@ async def upstream_client(base: str, *, timeout: httpx.Timeout, limit: int = 2 *
         raise ValueError("服务没有可用的上游地址")
     # Prefer IPv4 where both families exist, keep IPv6-only service support.
     validated.sort(key=lambda item: (":" in item, item))
-    transport = PinnedTransport(httpx.URL(normalized), validated[0], limit=limit)
+    primary = validated[0]
+    alternate = next((item for item in validated if (":" in item) != (":" in primary)), None)
+    transport = PinnedTransport(httpx.URL(normalized), primary, alternate=alternate, limit=limit)
     return httpx.AsyncClient(timeout=timeout, follow_redirects=False, trust_env=False, transport=transport)
