@@ -86,8 +86,8 @@ async def _host_snapshot(user: dict[str, Any]) -> dict[str, Any]:
     system = dict(fast_data.get("system") or {})
     if storage.data is not None:
         pools = storage.data.get("pools") or []
-        system["storage"] = {"used": round(sum(p.get("used", 0) for p in pools), 1),
-                             "total": round(sum(p.get("total", 0) for p in pools), 1)}
+        system["storage"] = {"used": sysc.rounded_tb(sum(p.get("used", 0) for p in pools)),
+                             "total": sysc.rounded_tb(sum(p.get("total", 0) for p in pools))}
     return {"system": system, "monitor": fast_data.get("monitor") or {"cpu": [], "net": []},
             "storage": storage.data or {"pools": []}, "updates": updates.data,
             "weather": weather.data, "ziwei": ziwei,

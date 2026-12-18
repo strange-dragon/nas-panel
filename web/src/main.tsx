@@ -3,11 +3,12 @@ import { createRoot } from 'react-dom/client';
 import { App } from './App';
 import './styles.css';
 
-// 原单文件 head 里的全局图片兜底：picsum 加载失败时换备用 seed，避免破图。
+// 演示图片可用备用 seed；认证的本地封面由组件显示本地图标。
 let fb = 0;
 document.addEventListener('error', (e) => {
   const el = e.target as HTMLElement;
-  if (el && el.tagName === 'IMG' && !(el as HTMLImageElement).dataset.fb) {
+  if (el && el.tagName === 'IMG' && !(el as HTMLImageElement).dataset.fb &&
+      !(el as HTMLImageElement).dataset.localCover) {
     (el as HTMLImageElement).dataset.fb = '1';
     (el as HTMLImageElement).src = 'https://picsum.photos/seed/nas' + (++fb) + '/900/600';
   }

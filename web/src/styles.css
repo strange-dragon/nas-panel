@@ -46,6 +46,7 @@
     border: 2px dashed rgba(34,211,238,.30); background: rgba(34,211,238,.04);
     border-radius: 1.5rem;
   }
+  .nas-slot > .nas-card { visibility: hidden; pointer-events: none; }
   .nas-ghost {
     position: fixed; left: 0; top: 0; z-index: 70; pointer-events: none;
     will-change: transform; transition: none;

@@ -8,10 +8,10 @@ const usePanel = () => React.useContext(PanelCtx);
    4.7 · SORT  —  卡片搬运
    --------------------------------------------------------------------------
    两条路径，最终都调 layout.placeGroup(id, zone, index)：
-     鼠标 / 触屏   长按 190ms 抬起卡片 → 指针走到哪，落点线画到哪 → 松手补位
+     鼠标 / 触屏   长按抬起卡片 → 指针走到哪，落点线画到哪 → 松手补位
      手柄 / 遥控器 焦点在卡片上按确认进入搬运 → 方向键一格一格挪 → 确认放下、返回取消
    不用「按下即拖」：卡片里全是链接和按钮，按下就拖会到处误触。
-   抬起的卡片是 cloneNode 出来的浮层，拖拽期间不参与 React 渲染，不重排版。
+   抬起的卡片是 cloneNode 出来的浮层；原节点留在占位内，保住浏览器的触屏事件目标。
    ========================================================================== */
 // 横向邻居：只在左右并排的两列之间切，整行区（状态条）不参与左右
 const H_NEIGHBOR = {
@@ -32,11 +32,12 @@ function zoneUnder(x, y) {
   return best;
 }
 
-// 空位判定：找最近的卡片，再看指针在它前半还是后半
-function dropIndexOf(zoneEl, x, y, skipId) {
-  const cards = [...zoneEl.querySelectorAll('[data-group-id]')]
+// Render the insertion marker from the same source-excluded list used for placement.
+type Insertion = { index: number; markerId: string | null; markerSide: 'before' | 'after' };
+function dropInsertionOf(zoneEl: Element, x: number, y: number, skipId: string): Insertion {
+  const cards = [...zoneEl.querySelectorAll<HTMLElement>('[data-group-id]')]
     .filter((el) => el.dataset.groupId !== skipId);
-  if (!cards.length) return 0;
+  if (!cards.length) return { index: 0, markerId: null, markerSide: 'before' };
   let best = 0, bestD = Infinity, after = false;
   cards.forEach((el, i) => {
     const r = el.getBoundingClientRect();
@@ -44,10 +45,13 @@ function dropIndexOf(zoneEl, x, y, skipId) {
     const d = Math.hypot((x - cx) * 0.6, y - cy);   // 纵向权重更高，宽卡不会因横向偏移抢判定
     if (d < bestD) { bestD = d; best = i; after = y > cy + r.height * 0.1; }
   });
-  return best + (after ? 1 : 0);
+  const index = best + (after ? 1 : 0);
+  return index < cards.length
+    ? { index, markerId: cards[index].dataset.groupId, markerSide: 'before' }
+    : { index, markerId: cards[cards.length - 1].dataset.groupId, markerSide: 'after' };
 }
 
-type DropTarget = { zone: string; index: number };
+type DropTarget = Insertion & { zone: string };
 type DragSortOptions = { blocked?: () => boolean; onDrop?: (id: string | null, target: DropTarget | null) => void };
 
 function useDragSort(layout, opts: DragSortOptions = {}) {
@@ -55,15 +59,13 @@ function useDragSort(layout, opts: DragSortOptions = {}) {
   const [drop, setDrop] = useState(null);    // { zone, index } —— 落点
   const [moved, setMoved] = useState(null);  // 刚落位的卡片，闪一下
   const ghostRef = useRef(null);
-  const dropRef = useRef(null);
   const layRef = useRef(layout);
   const cbRef = useRef<DragSortOptions>({});
   layRef.current = layout;
   cbRef.current = opts || {};
-  dropRef.current = drop;
 
   useEffect(() => {
-    const s = { id: null, el: null, timer: 0, raf: 0, sx: 0, sy: 0, ox: 0, oy: 0, active: false, pending: false,
+    const s = { id: null, el: null, pointerId: null, timer: 0, raf: 0, sx: 0, sy: 0, ox: 0, oy: 0, active: false, pending: false,
       lx: 0, ly: 0, vy: 0, dir: '', loop: 0, scrollEl: null };
 
     // 卡片本身不带滚动，往上找到真正在滚的那一层（面板里是 <main>，外部嵌入时可能是 window）
@@ -104,12 +106,16 @@ function useDragSort(layout, opts: DragSortOptions = {}) {
       ];
     };
 
-    // 只算落点，不挪浮层：自动滚动时指针没动，浮层也不该动
-    const paintDrop = (x, y) => {
+    const targetAt = (x, y): DropTarget | null => {
       const [cx, cy] = clampIntoView(x, y);
       const z = zoneUnder(cx, cy);
-      const t = z ? { zone: z.dataset.dropzone, index: dropIndexOf(z, cx, cy, s.id) } : null;
-      setDrop((prev) => (prev && t && prev.zone === t.zone && prev.index === t.index ? prev : t));
+      return z ? { zone: z.dataset.dropzone, ...dropInsertionOf(z, cx, cy, s.id) } : null;
+    };
+    // 只算落点，不挪浮层：自动滚动时指针没动，浮层也不该动
+    const paintDrop = (x, y) => {
+      const t = targetAt(x, y);
+      setDrop((prev) => (prev && t && prev.zone === t.zone && prev.index === t.index &&
+        prev.markerId === t.markerId && prev.markerSide === t.markerSide ? prev : t));
     };
 
     const paint = (x, y) => {
@@ -177,13 +183,13 @@ function useDragSort(layout, opts: DragSortOptions = {}) {
 
     const finish = () => {
       cancelAnimationFrame(s.raf); cancelAnimationFrame(s.loop);
-      s.loop = 0; s.vy = 0;
+      s.raf = s.loop = 0; s.vy = 0;
       document.body.classList.remove('nas-dragging');
       if (bars.up) bars.up.classList.remove('is-off');
       if (bars.down) bars.down.classList.remove('is-off');
       if (ghostRef.current) { ghostRef.current.remove(); ghostRef.current = null; }
       const was = s.active;
-      s.active = false; s.pending = false; s.id = null; s.el = null;
+      s.active = false; s.pending = false; s.id = null; s.el = null; s.pointerId = null;
       setDrag(null); setDrop(null);
       if (was) stopClick();      // 松手后紧跟的 click 不该再打开链接
       return was;
@@ -201,6 +207,8 @@ function useDragSort(layout, opts: DragSortOptions = {}) {
 
       const g = document.createElement('div');
       g.className = 'nas-ghost';
+      g.inert = true;
+      g.setAttribute('aria-hidden', 'true');
       g.style.width = `${r.width}px`;
       g.style.height = `${r.height}px`;
       const clone = el.cloneNode(true);
@@ -217,12 +225,12 @@ function useDragSort(layout, opts: DragSortOptions = {}) {
     };
 
     const onDown = (e) => {
-      if (e.button > 0) return;
+      if (e.button > 0 || !e.isPrimary || s.pointerId !== null) return;
       if (e.target.closest('input,textarea,select,[contenteditable],[role=dialog]')) return;
       if (cbRef.current.blocked && cbRef.current.blocked()) return;
       const card = e.target.closest('[data-group-id]');
       if (!card) return;
-      s.id = card.dataset.groupId; s.el = card;
+      s.id = card.dataset.groupId; s.el = card; s.pointerId = e.pointerId;
       s.sx = e.clientX; s.sy = e.clientY;
       s.pending = true; s.active = false;
       clearTimeout(s.timer);
@@ -230,21 +238,24 @@ function useDragSort(layout, opts: DragSortOptions = {}) {
     };
 
     const onMove = (e) => {
+      if (e.pointerId !== s.pointerId) return;
       if (s.pending && !s.active) {
         if (Math.hypot(e.clientX - s.sx, e.clientY - s.sy) > 9) { clearTimeout(s.timer); s.pending = false; }
         return;
       }
       if (!s.active) return;
       e.preventDefault();
-      const x = e.clientX, y = e.clientY;
+      s.lx = e.clientX; s.ly = e.clientY;
       if (s.raf) return;
-      s.raf = requestAnimationFrame(() => { s.raf = 0; paint(x, y); });
+      s.raf = requestAnimationFrame(() => { s.raf = 0; paint(s.lx, s.ly); });
     };
 
     const onUp = (e) => {
+      if (e.pointerId !== s.pointerId) return;
       clearTimeout(s.timer); s.pending = false;
-      if (!s.active) { s.id = null; s.el = null; return; }
-      const t = dropRef.current, id = s.id;
+      if (!s.active) { s.id = null; s.el = null; s.pointerId = null; return; }
+      // A final pointer move can arrive just before release, without a paint frame.
+      const t = targetAt(e.clientX, e.clientY), id = s.id;
       finish();
       if (t && id && layRef.current.placeGroup(id, t.zone, t.index)) {
         setMoved(id);
@@ -253,13 +264,18 @@ function useDragSort(layout, opts: DragSortOptions = {}) {
       cbRef.current.onDrop?.(id, t);
     };
 
-    const onCancel = () => { clearTimeout(s.timer); s.pending = false; if (s.active) finish(); else { s.id = null; s.el = null; } };
+    const abortGesture = () => {
+      clearTimeout(s.timer);
+      if (s.active) finish();
+      else { s.pending = false; s.id = null; s.el = null; s.pointerId = null; }
+    };
+    const onCancel = (e) => { if (e.pointerId === s.pointerId) abortGesture(); };
     const onEsc = (e) => {
       if (!s.active || e.key !== 'Escape') return;
       e.preventDefault(); e.stopPropagation();
       finish();
     };
-    const onTouchMove = (e) => { if (s.active) e.preventDefault(); };
+    const onTouchMove = (e) => { if (s.active && e.cancelable) e.preventDefault(); };
     const onCtx = (e) => { if (s.active || s.pending) e.preventDefault(); };
     // 拖拽中也能滚：关掉顶部自动滚之后，鼠标用户靠滚轮回页首，指针不用顶屏幕边
     const onWheel = (e) => {
@@ -277,7 +293,7 @@ function useDragSort(layout, opts: DragSortOptions = {}) {
     window.addEventListener('contextmenu', onCtx);
     window.addEventListener('wheel', onWheel, { passive: false });
     window.addEventListener('keydown', onEsc);
-    window.addEventListener('blur', onCancel);
+    window.addEventListener('blur', abortGesture);
     return () => {
       clearTimeout(s.timer); cancelAnimationFrame(s.raf); cancelAnimationFrame(s.loop);
       window.removeEventListener('pointerdown', onDown, true);
@@ -288,7 +304,7 @@ function useDragSort(layout, opts: DragSortOptions = {}) {
       window.removeEventListener('contextmenu', onCtx);
       window.removeEventListener('wheel', onWheel);
       window.removeEventListener('keydown', onEsc);
-      window.removeEventListener('blur', onCancel);
+      window.removeEventListener('blur', abortGesture);
       document.body.classList.remove('nas-dragging');
       if (ghostRef.current) ghostRef.current.remove();
     };
@@ -314,6 +330,6 @@ const DragBar = ({ dir }) => (
 );
 
 export {
-  PanelCtx, usePanel, H_NEIGHBOR, zoneUnder, dropIndexOf,
+  PanelCtx, usePanel, H_NEIGHBOR, dropInsertionOf,
   useDragSort, SortCtx, useSort, DragBar,
 };

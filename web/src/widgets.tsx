@@ -1018,6 +1018,18 @@ const MusicOutput = ({ group }) => {
   );
 };
 
+const AlbumCover = ({ image, title, instanceId }: { image?: string; title: string; instanceId?: string }) => {
+  const [failed, setFailed] = useState(false);
+  const local = !!instanceId && typeof image === 'string'
+    && /^\/api\/services\/([0-9a-f]{32})\/media\/os-[0-9a-f]{64}$/.exec(image)?.[1] === instanceId;
+  if (image && !failed && (local || CONFIG.live.mode === 'mock')) {
+    return <img src={image} alt={title} loading="lazy" data-local-cover={local ? '1' : undefined}
+      onError={local ? () => setFailed(true) : undefined}
+      className="absolute inset-0 h-full w-full object-cover opacity-85 transition duration-300 group-hover:scale-[1.04] group-hover:opacity-100" />;
+  }
+  return <span className="absolute inset-0 grid place-items-center text-slate-500"><Icon name="music" className="h-8 w-8" /></span>;
+};
+
 const AlbumRow = ({ group }) => {
   const d = useBusinessData(group?.dataKey || 'music');
   const list = (d && d.albums) || [];
@@ -1027,8 +1039,7 @@ const AlbumRow = ({ group }) => {
       {list.map((a) => (
         <a key={a.id} href={d?.url || "#services"} target={d?.url ? "_blank" : undefined} rel="noopener noreferrer" className="focus-ring group flex min-h-0 min-w-0 flex-col">
           <span className="relative block min-h-0 flex-1 overflow-hidden rounded-xl bg-slate-800">
-            {a.img ? <img src={a.img} alt={a.title}
-              className="absolute inset-0 h-full w-full object-cover opacity-85 transition duration-300 group-hover:scale-[1.04] group-hover:opacity-100" /> : <span className="absolute inset-0 grid place-items-center text-slate-500"><Icon name="music" className="h-8 w-8" /></span>}
+            <AlbumCover key={a.img} image={a.img} title={a.title} instanceId={d?.id} />
           </span>
           <span className="mt-1.5 block shrink-0 truncate text-[11px] text-slate-200">{a.title}</span>
           <span className="block shrink-0 truncate text-[10px] text-slate-500">{a.artist}</span>

@@ -320,16 +320,14 @@ const CardWrap = ({ group, index, total, zone }) => {
   // 行跨度：窄栏也能拉高（2×1 播放队列），所以不限 zone
   const rowCls = ROWS_CLS[rowsCapped(group)] || '';
 
-  if (drag && drag.id === group.id) {
-    return <div aria-hidden="true" className={`nas-slot ${spanCls} ${rowCls}`} style={{ height: `${drag.height}px` }} />;
-  }
-  const inZone = drop && drop.zone === zone;
-  const before = inZone && drop.index === index;
-  const after = inZone && drop.index >= total && index === total - 1;
+  const placeholder = drag?.id === group.id;
+  const marked = drop?.zone === zone && drop.markerId === group.id;
+  // Do not remove or hide the initial touch target from layout while it is captured.
   return (
-    <div className={`rise relative flex min-w-0 flex-col ${spanCls} ${rowCls} ${
-      before ? 'nas-drop-before' : ''} ${after ? 'nas-drop-after' : ''} ${
-      moved === group.id ? 'nas-moved' : ''}`}>
+    <div aria-hidden={placeholder || undefined} style={placeholder ? { height: `${drag.height}px` } : undefined}
+      className={`rise relative flex min-w-0 flex-col ${spanCls} ${rowCls} ${
+        placeholder ? 'nas-slot' : ''} ${marked ? 'nas-drop-' + drop.markerSide : ''} ${
+        moved === group.id ? 'nas-moved' : ''}`}>
       <Group group={group} index={index} total={total} />
     </div>
   );

@@ -16,7 +16,7 @@ import httpx
 from ..sampling import Busy, coordinator
 from ..collectors import docker as docker_collector
 from . import detector
-from . import store
+from . import store, subsonic_covers
 from .upstream import upstream_client
 from .owned_services import aria2_data, webmusic_data
 
@@ -54,6 +54,7 @@ def _save_cache(service_id: str, user_id: str, revision: int, data: dict[str, An
 
 
 def clear_service_cache(service_id: str) -> None:
+    subsonic_covers.clear_service(service_id)
     for key in [key for key in _CACHE if key[0] == service_id]:
         _CACHE.pop(key, None)
 
@@ -233,10 +234,13 @@ def _subsonic_params(credentials: dict[str, str]) -> dict[str, str]:
 
 
 async def _opensubsonic(service: dict[str, Any], user_id: str, credentials: dict[str, str] | None = None) -> dict[str, Any]:
+    use_saved_credentials = credentials is None
     if credentials is None:
         credentials = store.load_credentials(service["id"], user_id, expected_revision=service["revision"])
     params = _subsonic_params(credentials)
     if not params:
+        if use_saved_credentials:
+            subsonic_covers.clear_scope(service, user_id)
         return {"adapter": "opensubsonic", "state": "credentials_required"}
     base = _base(service) + "/rest"
     async with await upstream_client(base, timeout=_TIMEOUT, credentials=bool(credentials)) as client:
@@ -249,6 +253,8 @@ async def _opensubsonic(service: dict[str, Any], user_id: str, credentials: dict
         try:
             ping = await call("ping")
             if ping is None:
+                if use_saved_credentials:
+                    subsonic_covers.clear_scope(service, user_id)
                 return {"adapter": "opensubsonic", "state": "invalid_credentials"}
             albums = await call("getAlbumList2", {"type": "recent", "size": 8})
             # getNowPlaying can return other users' sessions. Only select the authenticated
@@ -256,6 +262,11 @@ async def _opensubsonic(service: dict[str, Any], user_id: str, credentials: dict
             username = params.get("u")
             now = await call("getNowPlaying") if username else None
             album_rows = ((albums or {}).get("albumList2") or {}).get("album") or []
+            if not isinstance(album_rows, list):
+                album_rows = []
+            issue_covers = use_saved_credentials and ("apiKey" in params or "t" in params)
+            if use_saved_credentials and not issue_covers:
+                subsonic_covers.clear_scope(service, user_id)
             current = ((now or {}).get("nowPlaying") or {}).get("entry") or []
             current = [item for item in current if isinstance(item, dict) and username
                        and item.get("username") == username]
@@ -270,12 +281,13 @@ async def _opensubsonic(service: dict[str, Any], user_id: str, credentials: dict
                     {"title": str(item.get("title") or "")[:120], "artist": str(item.get("artist") or "")[:100]}
                     for item in current[:5]
                 ],
-                "recent_albums": [
-                    {"title": str(item.get("name") or "")[:120], "artist": str(item.get("artist") or "")[:100]}
-                    for item in album_rows[:8]
-                ],
+                "recent_albums": subsonic_covers.project_albums(
+                    service, user_id, album_rows, issue_covers=issue_covers,
+                ),
             }
-        except (httpx.HTTPError, ValueError, TypeError):
+        except (httpx.HTTPError, ValueError, TypeError, AttributeError):
+            if use_saved_credentials:
+                subsonic_covers.clear_scope(service, user_id)
             return {"adapter": "opensubsonic", "state": "unreachable"}
 
 
@@ -311,6 +323,36 @@ async def jellyfin_artwork(service: dict[str, Any], user: dict[str, Any], item_i
             if valid and len(raw) <= 4 * 1024 * 1024:
                 return raw, kind
     except (httpx.HTTPError, ValueError, TypeError, AttributeError):
+        pass
+    return None
+
+
+async def opensubsonic_artwork(service: dict[str, Any], user: dict[str, Any], media_id: str) -> tuple[bytes, str] | None:
+    if not store.can_access(service, user):
+        return None
+    cover = subsonic_covers.resolve_cover(service, user["id"], media_id)
+    if not cover:
+        return None
+    credentials = store.load_credentials(service["id"], user["id"], expected_revision=service["revision"])
+    params = _subsonic_params(credentials)
+    if "apiKey" not in params and "t" not in params:
+        return None
+    base = _base(service) + "/rest"
+    byte_limit = 2 * 1024 * 1024
+    try:
+        async with asyncio.timeout(8):
+            async with await upstream_client(base, timeout=_TIMEOUT, limit=byte_limit, credentials=True) as client:
+                response = await client.post(base + "/getCoverArt.view", data={**params, "id": cover, "size": 480})
+                if response.status_code != 200:
+                    return None
+                raw = response.content
+                kind = response.headers.get("content-type", "").split(";")[0].strip().lower()
+                valid = ((kind == "image/jpeg" and raw.startswith(b"\xff\xd8\xff")) or
+                         (kind == "image/png" and raw.startswith(b"\x89PNG\r\n\x1a\n")) or
+                         (kind == "image/webp" and raw[:4] == b"RIFF" and raw[8:12] == b"WEBP"))
+                if valid and len(raw) <= byte_limit and subsonic_covers.resolve_cover(service, user["id"], media_id) == cover:
+                    return raw, kind
+    except (httpx.HTTPError, TimeoutError, ValueError):
         pass
     return None
 

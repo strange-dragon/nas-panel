@@ -4,11 +4,12 @@
 - read_cpu() -> int | None   百分比
 - read_mem() -> {used, total} GB 或 None
 - read_net() -> {down, up} MB/s
-- read_storage() -> {raid, pools:[{id,name,used,total,unit,warn}]}
+- read_storage() -> {raid, pools:[{id,name,used,total,unit,warn}]} 或 None
 """
 from __future__ import annotations
 
 import os
+import re
 import time
 from typing import Any
 
@@ -92,56 +93,104 @@ def read_net() -> dict[str, float] | None:
     return {"down": round(down, 1), "up": round(up, 1)}
 
 _SKIP_MNTS = ("/snap", "/var/lib/docker", "/proc", "/sys", "/dev")
+_LOCAL_FS = {"ext4", "btrfs", "xfs", "zfs", "f2fs", "apfs", "ntfs", "fuseblk"}
+_MOUNT_INFO_LIMIT = 4 * 1024 * 1024
 
 
-def read_storage() -> dict[str, Any]:
-    """数据盘容量。过滤系统伪文件系统与 snap/docker 内部挂载。"""
-    pools: list[dict[str, Any]] = []
-    seen: set[str] = set()
+def _parse_mountinfo(raw: str) -> dict[str, tuple[str, str]]:
+    """Use the kernel's filesystem identity, not similar names, sizes, or labels."""
+    candidates: dict[str, set[tuple[str, str]]] = {}
+    for ln in raw.splitlines():
+        left, sep, right = ln.partition(" - ")
+        fields, fs = left.split(), right.split()
+        if not sep or len(fields) < 6 or len(fs) < 3 or not re.fullmatch(r"\d+:\d+", fields[2]):
+            continue
+        mount = re.sub(r"\\([0-7]{3})", lambda m: chr(int(m[1], 8)), fields[4])
+        candidates.setdefault(mount, set()).add((fields[2], fs[0].lower()))
+    # Stacked mounts with different identities are ambiguous; do not merge them.
+    return {mount: next(iter(identities)) for mount, identities in candidates.items() if len(identities) == 1}
+
+
+def _mountinfo() -> dict[str, tuple[str, str]]:
+    try:
+        # Kernel mount metadata only. No blkid/SMART calls or opening block devices.
+        with open("/proc/self/mountinfo", encoding="utf-8", errors="surrogateescape") as file:
+            data = file.read(_MOUNT_INFO_LIMIT + 1)
+        return _parse_mountinfo(data) if len(data) <= _MOUNT_INFO_LIMIT else {}
+    except OSError:
+        return {}
+
+
+def rounded_tb(value: float) -> float:
+    """Keep the existing precision while never rounding detected capacity to fake zero."""
+    one = round(value, 1)
+    return one if one or not value else round(value, 4) or round(value, 12)
+
+
+def read_storage() -> dict[str, Any] | None:
+    """Measure only eligible local mounts, and each verified filesystem at most once."""
+    selected = config.STORAGE_MOUNTS
     try:
         parts = psutil.disk_partitions(all=False)
     except Exception:
         parts = []
-    for p in parts:
-        fstype = (p.fstype or "").lower()
-        if fstype and fstype not in ("ext4", "btrfs", "xfs", "zfs", "f2fs", "apfs", "ntfs", "fuseblk"):
+    eligible: dict[str, str] = {}
+    for part in parts:
+        path, fstype = part.mountpoint, (part.fstype or "").lower()
+        if (fstype and fstype not in _LOCAL_FS) or any(path == stem or path.startswith(stem + "/") for stem in _SKIP_MNTS):
             continue
-        if p.mountpoint.startswith(_SKIP_MNTS):
-            continue
-        key = p.mountpoint
-        if key in seen:
-            continue
-        seen.add(key)
-        try:
-            u = psutil.disk_usage(p.mountpoint)
-            total = u.total / 1e12
-            if total < 0.05:  # 小于 50GB 的分区忽略，避免碎片化
-                continue
-            used = u.used / 1e12
-            pct = round(used / total * 100)
-            pools.append({
-                "id": key.replace("/", "_") or "root",
-                "name": "系统盘" if key == "/" else (os.path.basename(key) or key),
-                "used": round(used, 1),
-                "total": round(total, 1),
-                "unit": "TB",
-                "warn": pct >= 80,
-            })
-        except Exception:
-            continue
-    if not pools:
-        try:
-            u = psutil.disk_usage("/")
-            total, used = u.total / 1e12, u.used / 1e12
-            pools = [{
-                "id": "root", "name": "系统盘",
-                "used": round(used, 1), "total": round(total, 1),
-                "unit": "TB", "warn": round(used / total * 100) >= 80,
-            }]
-        except Exception:
-            pools = []
-    return {"raid": config.RAID_LABEL, "pools": pools}
+        eligible.setdefault(path, fstype)
 
+    if selected and any(path not in eligible for path in selected):
+        # An explicit selection never falls back to another disk or an autofs path.
+        return None
+    paths = selected or tuple(sorted(eligible, key=lambda path: path != "/"))
+    identities = _mountinfo() if len(paths) > 1 else {}
+    measured: set[tuple] = set()
+    failed: set[tuple] = set()
+    by_path: dict[str, Any] = {}
+    pools: list[dict[str, Any]] = []
+
+    def usage(path: str):
+        if path not in by_path:
+            try:
+                value = psutil.disk_usage(path)
+                by_path[path] = value if 0 <= value.used <= value.total and value.total > 0 else None
+            except Exception:
+                by_path[path] = None
+        return by_path[path]
+
+    def add_pool(path: str, value, *, fallback: bool = False):
+        total, used = value.total / 1e12, value.used / 1e12
+        pools.append({
+            "id": "root" if fallback else (path.replace("/", "_") or "root"),
+            "name": "系统盘" if path == "/" else (os.path.basename(path) or path),
+            "used": rounded_tb(used), "total": rounded_tb(total), "unit": "TB",
+            "warn": round(used / total * 100) >= 80,
+        })
+
+    for path in paths:
+        identity = identities.get(path)
+        key = ("fs", *identity) if identity and identity[1] == eligible[path] else ("mount", path)
+        if key in measured:
+            continue
+        value = usage(path)
+        if value is None:
+            failed.add(key)
+            continue
+        measured.add(key)
+        failed.discard(key)
+        if selected or value.total >= 50_000_000_000:
+            add_pool(path, value)
+
+    if selected and failed:
+        # A subset is not the total capacity the administrator asked to measure.
+        return None
+    if not selected and not pools:
+        root = usage("/")  # Preserve the existing default fallback; reuse a successful measurement.
+        if root is not None:
+            add_pool("/", root, fallback=True)
+    return {"raid": config.RAID_LABEL, "pools": pools} if pools else None
 
 def read_temp() -> float | None:
     if not config.SOC_TEMP_FILE:

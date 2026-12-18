@@ -76,6 +76,9 @@ JELLYFIN_KEY = os.getenv("JELLYFIN_KEY", "").strip()
 
 NET_CAP = _float("NET_CAP", 125.0)
 NET_INTERFACES = tuple(dict.fromkeys(name.strip() for name in os.getenv("NET_INTERFACES", "").split(",") if name.strip()))
+STORAGE_MOUNTS = tuple(dict.fromkeys(
+    os.path.normpath(path.strip()) for path in os.getenv("STORAGE_MOUNTS", "").split(",") if path.strip()
+))
 SOC_TEMP_FILE = os.getenv("SOC_TEMP_FILE", "").strip()
 RAID_LABEL = os.getenv("RAID_LABEL", "").strip()
 CACHE_MS = _int("CACHE_MS", 1200)

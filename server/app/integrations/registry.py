@@ -100,7 +100,7 @@ _MANIFESTS: tuple[dict[str, Any], ...] = (
         "implementation": "ready",
         "detection": ["GET /rest/ping.view"],
         "health_check": {"method": "GET", "path": "/rest/ping.view", "expected_status": [200]},
-        "capabilities": ["health", "open", "music-summary"],
+        "capabilities": ["health", "open", "music-summary", "artwork-proxy"],
         "auth": {"modes": ["local", "oidc"], "sso_guaranteed": False},
         "default_widgets": ["status", "album-grid", "open-link"],
         "default_access_policy": {"visibility": "members", "allowed_groups": []},
