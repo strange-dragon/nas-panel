@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useRef, useMemo, memo } from 'react';
 import { CONFIG } from './config';
+import { useLive } from './store';
 import { WIDGET_META, ICON_PICKER, ZONES } from './meta';
 import { spanCapped, rowsCapped, SPAN_CLS, ROWS_CLS } from './layout';
 import { Icon, Panel, Tile, GroupHead, Empty } from './primitives';
@@ -119,17 +120,18 @@ const CommandPalette = ({ open, onClose, onView }) => {
   const [q, setQ] = useState('');
   const [idx, setIdx] = useState(0);
   const inputRef = useRef(null);
+  const liveServices = useLive('services');
 
   const results = useMemo(() => {
     const kw = q.trim().toLowerCase();
-    const svc = (panel ? panel.services : CONFIG.services)
-      .filter((s) => !kw || s.name.toLowerCase().includes(kw))
+    const svc = (liveServices || (CONFIG.live.mode === 'mock' ? CONFIG.services : []))
+      .filter((s) => s.url && (!kw || s.name.toLowerCase().includes(kw)))
       .map((s) => ({ kind: 'service', id: s.id, label: s.name, sub: s.url, icon: s.icon, url: s.url }));
     const nav = CONFIG.nav
       .filter((n) => !kw || n.name.includes(q.trim()))
       .map((n) => ({ kind: 'view', id: n.id, label: n.name, sub: '切换页面', icon: n.icon }));
     return [...nav, ...svc].slice(0, 12);
-  }, [q, panel && panel.services]);
+  }, [q, liveServices]);
 
   useEffect(() => { if (open) { setQ(''); setIdx(0); setTimeout(() => inputRef.current && inputRef.current.focus(), 20); } }, [open]);
   useEffect(() => { setIdx(0); }, [q]);

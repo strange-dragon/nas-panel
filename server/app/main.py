@@ -4,16 +4,12 @@ from __future__ import annotations
 import asyncio
 import json
 import os
-import re
 from pathlib import Path
-from urllib.parse import quote
-import httpx
 from fastapi import FastAPI, Request, Response, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse, JSONResponse, RedirectResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 
 from . import auth, config, profile
-from .collectors import music as music_collector
 from .collectors.docker import discover_web_services as dockc_discover_web_services
 from .snapshot import snapshot
 from .integrations import detector as service_detector
@@ -134,18 +130,24 @@ async def auth_logout(request: Request):
 @app.get("/api/panel")
 async def get_panel(request: Request):
     fresh = request.query_params.get("fresh") is not None
-    return JSONResponse(await snapshot(fresh, request.state.user["id"]))
+    data = await snapshot(fresh, user=request.state.user)
+    if auth.session_user(request.cookies.get(auth.SESSION_COOKIE)) != request.state.user:
+        return JSONResponse({"error": "unauthorized"}, status_code=401)
+    return JSONResponse(data)
 
 
 @app.get("/api/stream")
 async def stream(request: Request):
     async def gen():
         while True:
-            if await request.is_disconnected():
+            if (await request.is_disconnected() or
+                    auth.session_user(request.cookies.get(auth.SESSION_COOKIE)) != request.state.user):
                 break
-            snap = await snapshot(force=True, user_id=request.state.user["id"])
-            for key in ("system", "monitor", "docker", "transfers"):
-                yield f"event: {key}\ndata: {json.dumps(snap.get(key), ensure_ascii=False)}\n\n"
+            snap = await snapshot(user=request.state.user)
+            if auth.session_user(request.cookies.get(auth.SESSION_COOKIE)) != request.state.user:
+                break
+            for key, value in snap.items():
+                yield f"event: {key}\ndata: {json.dumps(value, ensure_ascii=False)}\n\n"
             await asyncio.sleep(config.SNAPSHOT_INTERVAL)
 
     return StreamingResponse(
@@ -172,7 +174,13 @@ async def websocket_panel(ws: WebSocket):
     last: dict[str, str] = {}
     try:
         while True:
-            snap = await snapshot(force=True, user_id=user["id"])
+            if auth.session_user(ws.cookies.get(auth.SESSION_COOKIE)) != user:
+                await ws.close(code=4401, reason="Session revoked or expired")
+                return
+            snap = await snapshot(user=user)
+            if auth.session_user(ws.cookies.get(auth.SESSION_COOKIE)) != user:
+                await ws.close(code=4401, reason="Session revoked or expired")
+                return
             if not last:
                 for key, value in snap.items():
                     if key == "generatedAt":
@@ -258,10 +266,6 @@ async def put_birth(request: Request):
         saved = profile.save(data, request.state.user["id"])
     except ValueError as exc:
         return JSONResponse({"error": str(exc)}, status_code=400)
-    try:
-        await snapshot(force=True, user_id=request.state.user["id"])
-    except Exception:
-        pass
     return JSONResponse({"ok": True, **saved})
 
 
@@ -388,6 +392,7 @@ async def patch_service(service_id: str, request: Request):
         return JSONResponse({"error": "invalid_service", "message": str(exc)}, status_code=400)
     if not service:
         return JSONResponse({"error": "service_not_found"}, status_code=404)
+    integration_runtime.clear_service_cache(service_id)
     return JSONResponse({"ok": True, "service": service})
 
 
@@ -398,6 +403,7 @@ async def remove_service(service_id: str, request: Request):
         return JSONResponse({"error": "admin_required"}, status_code=403)
     if not service_store.delete_service(service_id, user["id"]):
         return JSONResponse({"error": "service_not_found"}, status_code=404)
+    integration_runtime.clear_service_cache(service_id)
     return JSONResponse({"ok": True})
 
 
@@ -433,6 +439,11 @@ async def service_data(service_id: str, request: Request):
         data = await integration_runtime.collect_service_data(service, user, refresh=refresh)
     except ValueError as exc:
         return JSONResponse({"error": "service_configuration_error", "message": str(exc)}, status_code=400)
+    if auth.session_user(request.cookies.get(auth.SESSION_COOKIE)) != user:
+        return JSONResponse({"error": "unauthorized"}, status_code=401)
+    current = service_store.get_service(service_id)
+    if not current or current != service or not service_store.can_access(current, user):
+        return JSONResponse({"error": "service_not_found"}, status_code=404)
     return JSONResponse({"data": data})
 
 
@@ -500,49 +511,10 @@ async def service_media(service_id: str, media_id: str, request: Request):
 
 
 @app.get("/api/media/jellyfin/{item_id}")
-async def jellyfin_image(item_id: str, height: int = 600):
-    """Proxy Jellyfin artwork without returning its API key to the browser."""
-    if not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", item_id):
-        return JSONResponse({"error": "invalid_media_id"}, status_code=404)
-    if not config.JELLYFIN_URL or not config.JELLYFIN_KEY:
-        return JSONResponse({"error": "jellyfin_not_configured"}, status_code=404)
-    try:
-        async with httpx.AsyncClient(timeout=8, follow_redirects=False) as client:
-            upstream = await client.get(
-                f"{config.JELLYFIN_URL}/Items/{quote(item_id, safe='')}/Images/Primary",
-                params={"maxHeight": max(100, min(int(height), 1200)), "quality": 80},
-                headers={"X-Emby-Token": config.JELLYFIN_KEY},
-            )
-    except (httpx.HTTPError, ValueError):
-        return JSONResponse({"error": "image_upstream_unavailable"}, status_code=502)
-    media_type = upstream.headers.get("content-type", "").split(";", 1)[0].lower()
-    if upstream.status_code == 404:
-        return Response(status_code=404)
-    if not upstream.is_success or not media_type.startswith("image/"):
-        return JSONResponse({"error": "invalid_image_response"}, status_code=502)
-    return Response(upstream.content, media_type=media_type, headers={"cache-control": "private, no-store"})
-
-
-@app.get("/api/media/music/{album_id}")
-async def music_image(album_id: str):
-    """Proxy OpenSubsonic cover art; API keys/passwords stay on the server."""
-    if not re.fullmatch(r"[A-Za-z0-9_-]{1,160}", album_id):
-        return JSONResponse({"error": "invalid_album_id"}, status_code=404)
-    if not config.MUSIC_API or not config.MUSIC_USER or not config.MUSIC_KEY:
-        return JSONResponse({"error": "music_not_configured"}, status_code=404)
-    params = music_collector._auth_params()
-    params.update({"id": album_id, "size": "500"})
-    try:
-        async with httpx.AsyncClient(timeout=8, follow_redirects=False) as client:
-            upstream = await client.get(f"{config.MUSIC_API}/rest/getCoverArt", params=params)
-    except httpx.HTTPError:
-        return JSONResponse({"error": "image_upstream_unavailable"}, status_code=502)
-    media_type = upstream.headers.get("content-type", "").split(";", 1)[0].lower()
-    if upstream.status_code == 404:
-        return Response(status_code=404)
-    if not upstream.is_success or not media_type.startswith("image/"):
-        return JSONResponse({"error": "invalid_image_response"}, status_code=502)
-    return Response(upstream.content, media_type=media_type, headers={"cache-control": "private, no-store"})
+@app.get("/api/media/music/{item_id}")
+async def retired_global_media(item_id: str):
+    """Legacy shared-key proxies were not instance-authorized; never use them."""
+    return Response(status_code=404)
 
 
 @app.get("/api/health")

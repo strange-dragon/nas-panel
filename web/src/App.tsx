@@ -166,8 +166,9 @@ const PanelApp = ({ user, onLogout }: { user: PanelUser; onLogout: () => Promise
     view,
     carryId: carry && carry.id,
     openAdd: (zone) => setDialog({ mode: 'widget', zone }),
-    openAddService: (groupId) => setDialog({ mode: 'service', groupId }),
-  }), [layout, edit, view, carry]);
+    canManageServices: user.role === 'admin',
+    openAddService: () => { setEdit(false); setView('services'); },
+  }), [layout, edit, view, carry, user.role, setView]);
 
   const exportConfig = () => {
     const blob = new Blob([layout.exportJSON()], { type: 'application/json' });

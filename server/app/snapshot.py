@@ -2,36 +2,17 @@
 from __future__ import annotations
 
 import asyncio
-import json
 import time
 from typing import Any
 
 from . import config
 from .collectors import system as sysc
-from .collectors import docker as dockc
-from .collectors import transfers as transf
-from .collectors import jellyfin as jf
 from .collectors import ziwei as zwc
 from .collectors import weather as wxc
 from .collectors import updates as updc
-from .collectors import games as gmc
-from .collectors import music as muc
+from .integrations import store, runtime
 
-_cache: dict[str, dict[str, Any]] = {}
-_cache_at: dict[str, float] = {}
-
-
-def read_content() -> dict[str, Any]:
-    """天气/紫微/活动/服务/静态告警等由 data/content.json 提供，前端可自行维护。"""
-    path = config.DATA_DIR / "content.json"
-    try:
-        with open(path, "r", encoding="utf-8") as f:
-            return json.load(f)
-    except Exception:
-        return {}
-
-
-def _build_alerts(pools: list[dict], docker: list[dict], content: dict, updates: dict | None = None) -> list[dict]:
+def _build_alerts(pools: list[dict], docker: list[dict], updates: dict | None = None) -> list[dict]:
     """告警只写「要人做什么」，由数据派生，不手写。"""
     out: list[dict] = []
     for p in pools:
@@ -56,78 +37,102 @@ def _build_alerts(pools: list[dict], docker: list[dict], content: dict, updates:
             title += f"（{sec} 个安全更新）"
         out.append({"id": "sys-updates", "tone": "warn" if sec else "info",
                     "key": "系统", "title": title, "act": "升级"})
-    for a in (content.get("alerts") or []):
-        out.append(a)
     return out
 
 
-def build_snapshot(user_id: str | None = None) -> dict[str, Any]:
-    """同步构建一份快照；有用户上下文的内容按用户隔离。"""
+def _host_snapshot(user: dict[str, Any]) -> dict[str, Any]:
+    """Host diagnostics are admin-only by default; personal data is scoped by user."""
+    weather = wxc.read_weather()
+    ziwei = zwc.read_ziwei(user["id"])
+    if user.get("role") != "admin":
+        return {"system": {"restricted": True}, "monitor": {"cpu": [], "net": []},
+                "storage": {"pools": []}, "updates": None, "weather": weather, "ziwei": ziwei}
     cpu = sysc.read_cpu()
     mem = sysc.read_mem()
     net = sysc.read_net()
     storage = sysc.read_storage()
-    docker = dockc.read_docker()
-    transfers = transf.read_transfers()
-    media = jf.read_media()
-    updates = updc.read_updates()
-    weather = wxc.read_weather()
-    ziwei = zwc.read_ziwei(user_id)
-    games = gmc.read_games()
-    music = muc.read_music()
     sysc.push_history(cpu, net)
-    content = read_content()
-
-    # 真采集优先，失败/未配置回退到 content.json 静态示例（面板不空）
-    weather = weather or content.get("weather")
-    ziwei = ziwei or content.get("ziwei")
-    games = games or content.get("games")
-    music = music or content.get("music")
-
     pools = storage.get("pools") or []
-    total_tb = sum(p.get("total", 0) for p in pools)
-    used_tb = sum(p.get("used", 0) for p in pools)
-    net_last = net or {"down": (sysc.net_history() or [0])[-1], "up": 0}
-
     return {
         "system": {
-            "host": sysc.host_name(),
-            "uptime": sysc.uptime_str(),
-            "online": True,
+            "host": sysc.host_name(), "uptime": sysc.uptime_str(), "online": True,
             "cpu": cpu if cpu is not None else ((sysc.cpu_history() or [0])[-1]),
             "cores": __import__("psutil").cpu_count() or 1,
-            "temp": sysc.read_temp(),
-            "ram": mem,
-            "storage": {"used": round(used_tb, 1), "total": round(total_tb, 1)},
-            "net": net_last,
+            "temp": sysc.read_temp(), "ram": mem,
+            "storage": {"used": round(sum(p.get("used", 0) for p in pools), 1),
+                        "total": round(sum(p.get("total", 0) for p in pools), 1)},
+            "net": net or {"down": (sysc.net_history() or [0])[-1], "up": 0},
             "netCap": config.NET_CAP,
         },
         "monitor": {"cpu": sysc.cpu_history(), "net": sysc.net_history()},
-        "storage": storage,
-        "docker": docker,
-        "transfers": transfers,
-        "activity": content.get("activity") or [],
-        "alerts": _build_alerts(pools, docker, content, updates),
-        "weather": weather,
-        "ziwei": ziwei,
-        "updates": updates,
-        "media": media or content.get("media"),
-        "games": games,
-        "music": music,
-        "services": content.get("services"),
-        "generatedAt": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+        "storage": storage, "updates": updc.read_updates(), "weather": weather, "ziwei": ziwei,
     }
 
 
-async def snapshot(force: bool = False, user_id: str | None = None) -> dict[str, Any]:
-    """按用户隔离缓存；采集放到线程池，避免阻塞事件循环。"""
-    scope = user_id or "anonymous"
-    now = time.time()
-    cached = _cache.get(scope)
-    cached_at = _cache_at.get(scope, 0.0)
-    if not force and cached is not None and (now - cached_at) * 1000 < config.CACHE_MS:
-        return cached
-    data = await asyncio.to_thread(build_snapshot, user_id)
-    _cache[scope] = data
-    _cache_at[scope] = now
-    return data
+async def snapshot(force: bool = False, *, user: dict[str, Any]) -> dict[str, Any]:
+    """Build the dashboard from the same service ACL used by the service center.
+
+    Never fall back to deployment-wide credentials or sample business data.
+    Do not cache an assembled snapshot across permission changes.
+    Adapter-level caching remains in runtime; explicit refresh bypasses that cache.
+    """
+    if not user.get("id"):
+        raise ValueError("authenticated user required")
+    result = await asyncio.to_thread(_host_snapshot, user)
+    # Only use permission-filtered registry records. Keep internal configuration server-side.
+    entries = store.list_services(user)
+    collected = []
+    for entry in entries:
+        sid = entry["id"]
+        service = store.get_service(sid)
+        if not service or not store.can_access(service, user):
+            continue
+        adapter = service["adapter_id"]
+        data = {}
+        if adapter in {"docker", "qbittorrent", "es-de"}:
+            try:
+                data = await runtime.collect_service_data(service, user, refresh=force)
+            except Exception:
+                # A failed service must not break the dashboard or expose upstream error details.
+                data = {"state": "unavailable"}
+        collected.append((sid, service, data))
+
+    # Check every instance after all awaited collection, not just immediately after its own I/O.
+    services, docker, clients, games = [], [], [], []
+    for sid, service, data in collected:
+        adapter = service["adapter_id"]
+        current = store.get_service(sid)
+        if not current or current != service or not store.can_access(current, user):
+            continue
+        entry = store.for_user(current, user)
+        state = data.get("state") or (entry.get("health") or {}).get("state")
+        services.append({
+            "id": sid, "name": entry["name"], "icon": entry["icon"],
+            "url": entry.get("url") or "", "adapter_id": adapter,
+            "group": "media" if adapter == "jellyfin" else "apps",
+            "status": {"healthy": "up", "unhealthy": "down", "unreachable": "down"}.get(state, "unknown"),
+        })
+        if data.get("state") != "healthy":
+            continue
+        if adapter == "docker":
+            docker.extend({**row, "id": sid + ":" + str(row["id"])} for row in data.get("containers", []))
+        elif adapter == "qbittorrent":
+            clients.append({"id": sid, "name": entry["name"], "tone": "info",
+                            "items": [{**row, "id": sid + ":" + str(i)}
+                                      for i, row in enumerate(data.get("recent", []))
+                                      if row.get("active")]})
+        elif adapter == "es-de":
+            games.extend({"id": sid + ":" + row["id"], "title": row["title"],
+                          "img": row.get("image_url"), "platform": row["system"]}
+                         for row in data.get("games", []))
+
+    pools = result["storage"].get("pools") or []
+    result.update({
+        "docker": docker, "transfers": {"clients": clients},
+        "activity": [], "alerts": _build_alerts(pools, docker, result["updates"]),
+        # Remaining media/playback data requires an instance-aware contract (R19).
+        "media": None, "games": {"library": games[:100]}, "music": None,
+        "services": services,
+        "generatedAt": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+    })
+    return result

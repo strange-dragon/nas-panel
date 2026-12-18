@@ -123,7 +123,7 @@ const compactGroups = (all) => {
 const DEFAULT_LAYOUT = {
   rev: CONFIG_REV,
   groups: CONFIG.groups.map((g, i) => ({ ...g, span: spanOf(g), rows: rowsOf(g), order: g.order ?? i * 100 })),
-  services: CONFIG.services.map((s) => ({ ...s })),
+  services: CONFIG.live.mode === 'mock' ? CONFIG.services.map((s) => ({ ...s })) : [],
 };
 
 const newId = (prefix) => `${prefix}-${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;

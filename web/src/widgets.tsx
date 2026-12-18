@@ -14,6 +14,7 @@ const StatusBar = () => {
   const ram = sys.ram || {}, st = sys.storage || {}, net = sys.net || {};
   const t = useLive('transfers');
   const activeTasks = t ? t.clients.reduce((n, c) => n + c.items.length, 0) : 0;
+  if (sys.restricted) return <div className="p-5"><Empty title="系统详细指标仅管理员可见" desc="你仍可以查看已授权的服务。" hint={null} /></div>;
 
   const cells = [
     { icon: 'cpu',       label: 'CPU',  value: sys.cpu ?? '--', unit: '%', sub: `${sys.cores || '--'} 核 ${sys.temp ?? '--'}°C`, pct: sys.cpu || 0 },
@@ -38,7 +39,7 @@ const StatusBar = () => {
               <Chip tone={sys.online === false ? 'danger' : 'ok'}>{sys.online === false ? 'Offline' : 'Online'}</Chip>
             </div>
             <div className="mt-0.5 truncate font-mono text-[11px] text-slate-500">
-              {sys.host || CONFIG.meta.host} · uptime {sys.uptime || '--'}
+              {sys.host || '—'} · uptime {sys.uptime || '--'}
             </div>
           </div>
         </div>
@@ -76,6 +77,7 @@ const ResourcePanel = ({ group }) => {
   // 卡宽到 3 轨以上时补一栏「内存 / 存储」，否则两条曲线会被拉成很长很平的线
   const sys = useLive('system') || {};
   const ram = sys.ram || {}, st = sys.storage || {};
+  if (sys.restricted) return <div className="p-5"><Empty title="仅管理员可查看资源指标" desc={null} hint={null} /></div>;
   const ramPct = ram.total ? Math.round((ram.used / ram.total) * 100) : 0;
   const stPct = st.total ? Math.round((st.used / st.total) * 100) : 0;
 
@@ -491,8 +493,7 @@ const DockerPanel = ({ group }) => {
   if (!rows.length) {
     return (
       <div className="p-5">
-        <Empty title="没有容器数据" desc="BFF 未连上 docker socket，或这台机器没装 Docker。"
-          hint="DOCKER_SOCK=/var/run/docker.sock" />
+        <Empty title="没有容器数据" desc="没有已授权且可用的 Docker 实例，请在服务中心检查。" hint={null} />
       </div>
     );
   }
@@ -589,16 +590,19 @@ const TransferPanel = ({ group }) => {
 
 const ServiceGrid = ({ group }) => {
   const panel = usePanel();
-  const items = (panel ? panel.services : CONFIG.services).filter((s) => s.group === group.id);
+  const live = useLive('services');
+  const services = live || (CONFIG.live.mode === 'mock' ? CONFIG.services : []);
+  const items = services.filter((s) => group.id === 'apps' || s.group === group.id);
   const editing = !!(panel && panel.edit);
 
   return (
     <div className="px-5 pb-5">
       {/* auto-fill：窄容器自然退化为单列列表，宽容器自动多列，不用为每个分组单独调列数 */}
+      {!items.length && <Empty title="没有已授权的服务" desc="在服务中心关联已有服务后自动显示。" hint={null} />}
       <div className="nas-svc-grid grid grid-cols-[repeat(auto-fill,minmax(9rem,1fr))] gap-2.5">
         {items.map((s) => (
           <div key={s.id} className="relative min-w-0">
-            <Tile href={s.url} label={s.name} inert={editing}>
+            <Tile href={s.url || "#services"} label={s.name} inert={editing}>
               <span className={`grid h-8 w-8 shrink-0 place-items-center rounded-xl ${
                 s.status === 'down' ? 'bg-rose-500/10 text-rose-300' : 'bg-slate-800/80 text-slate-300'}`}>
                 <Icon name={s.icon} className="h-4 w-4" strokeWidth={1.8} />
@@ -606,24 +610,18 @@ const ServiceGrid = ({ group }) => {
               <span className="min-w-0 flex-1">
                 <span className="block truncate text-[12px] leading-tight text-slate-200">{s.name}</span>
                 <span className={`mt-0.5 block truncate text-[10px] leading-tight ${s.status === 'down' ? 'text-rose-400' : 'text-slate-500'}`}>
-                  {s.status === 'down' ? '离线' : '正常'}
+                  {s.status === 'down' ? '离线' : s.status === 'up' ? '正常' : '状态待确认'}
                 </span>
               </span>
             </Tile>
-            {editing && (
-              <button type="button" aria-label={`移除 ${s.name}`} onClick={() => panel.removeService(s.id)}
-                className="focus-ring absolute -right-1.5 -top-1.5 z-10 grid h-6 w-6 place-items-center rounded-full border border-slate-700 bg-slate-900 text-slate-400 shadow-md transition-colors hover:border-rose-500/60 hover:text-rose-400">
-                <Icon name="x" className="h-3 w-3" strokeWidth={2.6} />
-              </button>
-            )}
           </div>
         ))}
 
-        {editing && (
+        {editing && panel.canManageServices && (
           <button type="button" onClick={() => panel.openAddService(group.id)}
             className="focus-ring flex items-center justify-center gap-1.5 rounded-2xl border border-dashed border-slate-700/80 px-3 py-3 text-[12px] text-slate-500 transition-colors hover:border-accent/50 hover:text-slate-300">
             <Icon name="plus" className="h-3.5 w-3.5" />
-            添加服务
+            前往服务中心
           </button>
         )}
       </div>
@@ -813,8 +811,8 @@ const GameLibrary = ({ group }) => {
         <a key={g.id} href={`#game-${g.id}`}
           className="focus-ring group flex min-h-0 flex-col rounded-2xl border border-slate-800/80 bg-slate-900/50 p-2 transition duration-300 hover:-translate-y-1 hover:border-slate-700 hover:shadow-lg hover:shadow-purple-950/30">
           <span className="relative block min-h-0 flex-1 overflow-hidden rounded-xl bg-slate-800">
-            <img src={g.img} alt={g.title}
-              className="absolute inset-0 h-full w-full object-cover opacity-80 transition-opacity group-hover:opacity-100" />
+            {g.img ? <img src={g.img} alt={g.title}
+              className="absolute inset-0 h-full w-full object-cover opacity-80 transition-opacity group-hover:opacity-100" /> : <span className="absolute inset-0 grid place-items-center text-xs text-slate-500">无封面</span>}
           </span>
           <span className="mt-2 block shrink-0 truncate px-1 text-[12px] text-slate-200">{g.title}</span>
         </a>
