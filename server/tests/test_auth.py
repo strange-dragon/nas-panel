@@ -9,7 +9,7 @@ from unittest.mock import patch
 from app import auth, profile
 
 
-class AuthStoreTests(unittest.TestCase):
+class AuthStoreTests(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
         self.database = Path(self.temp.name) / "auth.sqlite3"
@@ -56,7 +56,7 @@ class AuthStoreTests(unittest.TestCase):
              patch.object(auth.config, "OIDC_POST_LOGOUT_REDIRECT_URI", "https://evil.example/"):
             self.assertIn("必须与面板使用相同协议和主机", auth.configuration_error())
 
-    def test_authentik_group_maps_to_admin_role(self):
+    def test_authelia_groups_claim_maps_to_admin_role(self):
         user = auth.build_user({
             "iss": "https://auth.example.com/application/o/nas-panel/",
             "sub": "subject-1",
@@ -66,6 +66,17 @@ class AuthStoreTests(unittest.TestCase):
         self.assertEqual(user["role"], "admin")
         self.assertEqual(user["username"], "administrator")
         self.assertEqual(len(user["id"]), 64)
+
+    async def test_provider_without_end_session_endpoint_uses_local_logout(self):
+        token = auth.create_session(
+            {"id": "b" * 64, "username": "member", "role": "member"},
+            "provider-id-token",
+        )
+        with patch("app.auth.metadata", return_value={}):
+            self.assertIsNone(await auth.end_session_url(token))
+        # Local session revocation succeeds independently of IdP logout support.
+        auth.revoke_session(token)
+        self.assertIsNone(auth.session_user(token))
 
     def test_untrusted_email_is_not_returned_as_verified(self):
         user = auth.build_user({

@@ -249,7 +249,7 @@ const AuthScreen = ({ children }) => (
         </span>
         <div>
           <div className="text-lg font-semibold">NAS Panel</div>
-          <div className="text-xs text-slate-500">统一身份认证</div>
+          <div className="text-xs text-slate-500">安全登录</div>
         </div>
       </div>
       {children}
@@ -270,7 +270,7 @@ const App = () => {
     return <AuthScreen>
       <h1 className="text-xl font-semibold">登录 NAS Panel</h1>
       <p className="mt-2 text-sm leading-6 text-slate-400">
-        使用统一身份中心的账号登录。密码和身份验证由 Authentik 管理，NAS Panel 不会接收或保存你的登录密码。
+        使用你的面板账号登录。登录凭据由安全认证服务验证，NAS Panel 不会接收或保存你的密码。
       </p>
       {auth.error && (
         <div className="mt-4 rounded-xl border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-sm text-rose-200">
@@ -294,7 +294,7 @@ const App = () => {
       <div className="mt-6 flex gap-2">
         <button type="button" onClick={auth.login} disabled={!auth.configured}
           className="focus-ring flex-1 rounded-xl bg-accent px-4 py-3 text-sm font-semibold text-slate-950 transition-opacity hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-30">
-          使用统一账号登录
+          登录 NAS Panel
         </button>
         <button type="button" onClick={auth.refresh}
           className="focus-ring rounded-xl border border-slate-700 px-4 py-3 text-sm text-slate-300 hover:bg-slate-800">

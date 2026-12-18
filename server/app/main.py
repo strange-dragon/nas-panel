@@ -1,4 +1,4 @@
-"""NAS Panel FastAPI backend with Authentik OIDC session authentication."""
+"""NAS Panel FastAPI backend with OIDC session authentication."""
 from __future__ import annotations
 
 import asyncio

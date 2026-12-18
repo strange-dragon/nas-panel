@@ -1,4 +1,4 @@
-"""Authentik OIDC client and opaque server-side browser sessions."""
+"""OIDC relying-party client and opaque server-side browser sessions."""
 from __future__ import annotations
 
 import base64

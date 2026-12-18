@@ -13,7 +13,7 @@ NAS Panel 从「静态卡片 + 手工配置入口」升级为「服务集成平�
 3. 系统匹配已安装的 Integration Adapter，并自动填充可安全推断的配置。
 4. 系统测试连接；若需要 API Token 或其他凭据，只提示管理员补充，不猜测、不读取明文密码。
 5. 系统根据适配器声明生成默认服务详情页、首页卡片、状态指标和快捷操作。
-6. 系统为服务分配默认域名、反向代理路由、Authentik 应用/Provider 和访问策略。
+6. 系统为服务分配默认域名、反向代理路由、Authelia OIDC Client 配置和访问策略。
 7. 管理员确认后一次保存；配置生效失败时回滚，不留下半完成状态。
 
 普通用户登录一次 NAS Panel 后，通过统一身份会话访问具备 SSO 能力的服务。服务本身的业务权限仍由该服务负责。
@@ -34,7 +34,7 @@ NAS Panel 从「静态卡片 + 手工配置入口」升级为「服务集成平�
 | saml | 应用原生 SAML | 能，完成应用侧配置后 |
 | ldap | 应用使用统一 LDAP 身份源 | 取决于应用及用户同步配置 |
 | trusted_proxy | 应用明确支持可信代理身份头 | 能，必须正确配置可信代理和用户映射 |
-| forward_auth | 反向代理先向 Authentik 检查访问权限 | **不保证**；应用自身仍可能要求登录 |
+| forward_auth | 反向代理先向 Authelia 检查访问权限 | **不保证**；应用自身仍可能要求登录 |
 | local | 应用只支持自身账号 | 不能保证；保留应用原生登录 |
 | none | 不需要应用登录 | 仍需按访问策略决定是否由代理保护 |
 
@@ -45,14 +45,14 @@ NAS Panel 从「静态卡片 + 手工配置入口」升级为「服务集成平�
 首次部署进入 Setup Wizard，完成一次基础设施配置：
 
 - NAS Panel 管理员与初始化安全设置。
-- Authentik 地址、管理员/API 管理凭据、Proxy Outpost。
+- Authelia 地址、OIDC Provider 核心配置、OIDC Client 配置文件管理方式；Authelia 使用静态配置文件管理 Client，本项目不假设存在 Provider 管理 API。
 - 基础域名、服务域名规则，例如 `{slug}.apps.example.net`。
 - 内网 DNS / 公网 DNS 与 HTTPS 证书验证方式。
 - Caddy 内部管理 API 地址；只允许 NAS Panel 后端所在的受信任容器网络访问。
 - Docker 只读发现能力（可选）；不得把完整 Docker Socket 暴露给浏览器或普通面板用户。
 - 默认角色及服务访问策略。
 
-初始化完成后，新增服务应自动复用这套配置。每个服务不再要求重新填写 Authentik、TLS、代理和域名基础参数。
+初始化完成后，新增服务应自动复用这套配置。每个服务不再要求重新填写 Authelia、TLS、代理和域名基础参数。
 
 Wildcard DNS、DNS API 凭据或公网证书验证可能需要管理员一次性配置。若 DNS 服务不提供 API 或当前环境无法自动验证，向导必须明确提示，不得宣称已自动完成。
 
@@ -159,27 +159,29 @@ Immich、Nextcloud、Home Assistant、Dockge、Portainer 等作为后续适配�
 
 ## 7. 统一认证与反向代理
 
+> **Authelia 实施边界：** OIDC Provider 当前仍为 Open Beta，且 Client 通过静态配置文件管理。本项目第一阶段只消费 OIDC 协议，不依赖 Authelia 内部 API；后续自动化先生成 Client 配置片段，经管理员授权后再应用。Authelia 当前未发布 RP-Initiated Logout Discovery 端点，注销默认只撤销 NAS Panel 本地会话。
+
 推荐组件：
 
-- **Authentik**：唯一身份源，负责用户、组、登录流、MFA、OIDC/SAML/LDAP Provider 和代理认证策略。
+- **Authelia**：唯一身份源，负责用户、组、登录流、MFA、OIDC/SAML/LDAP Provider 和代理认证策略。
 - **Caddy**：HTTPS、反向代理、按服务生成域名路由、Forward Auth。
-- **NAS Panel**：登录客户端、Authentik 用户映射、本地角色/授权、集成配置编排。
+- **NAS Panel**：登录客户端、Authelia 用户映射、本地角色/授权、集成配置编排。
 - **各服务**：继续负责自己的业务数据和细粒度权限。
 
 新增服务时，根据 Adapter Manifest 选择：
 
-1. 应用支持 OIDC/SAML/LDAP：自动创建 Authentik Provider/Application；若适配器有经过验证的外部配置方式，再自动写入应用设置，否则展示需管理员完成的最少步骤。
+1. 应用支持 OIDC/SAML/LDAP：生成 Authelia OIDC Client 配置片段；由于 Authelia 通过配置文件管理 Client，应用前必须经管理员授权并校验/重新加载配置。若适配器有经过验证的外部配置方式，再自动写入应用设置，否则展示需管理员完成的最少步骤。
 2. 应用支持可信代理身份：生成独立服务 Forward Auth 路由，并配置可信用户头；应用必须明确配置只信任来自代理的身份。
 3. 应用不支持上述方式：由 Forward Auth 保护入口，但在服务卡片明确标记「应用内部仍可能需要登录」。
 4. 应用无认证：仍按服务访问策略决定是否需要统一认证保护。
 
-由于不同服务可能需要不同用户组策略，默认使用每个服务独立的 Authentik Provider / Policy。不要把无法区分应用授权的域级 Forward Auth 当作所有服务的默认权限模型。
+由于不同服务可能需要不同用户组策略，默认使用每个服务独立的 Authelia Provider / Policy。不要把无法区分应用授权的域级 Forward Auth 当作所有服务的默认权限模型。
 
 Caddy 配置由 NAS Panel 根据服务注册表生成，更新前进行验证；生效失败回滚到上一次可用配置。Caddy Admin API 只在内网/专用容器网络可访问，不允许公网暴露。
 
 ## 8. 用户、权限与数据隔离
 
-Authentik 是身份权威来源；本地用 `issuer + subject` 关联用户，不能只依赖邮箱或可变用户名。
+Authelia 是 OIDC 身份来源；本地用 `issuer + subject` 关联用户，不能只依赖邮箱或可变用户名。
 
 初始角色：
 
@@ -209,7 +211,7 @@ Authentik 是身份权威来源；本地用 `issuer + subject` 关联用户，�
 
 核心实体：
 
-- `users`：Authentik issuer/subject、用户名缓存、角色映射。
+- `users`：Authelia issuer/subject、用户名缓存、角色映射。
 - `groups`：本地授权组映射。
 - `services`：服务名、内部 URL、公开域名、适配器 ID/版本、分类、状态。
 - `service_secrets`：加密后的 API 凭据。
@@ -217,7 +219,7 @@ Authentik 是身份权威来源；本地用 `issuer + subject` 关联用户，�
 - `service_capabilities`：适配器检测出的能力和版本。
 - `user_layouts`：按 user_id 保存布局。
 - `user_preferences`：按 user_id 保存主题、个性化配置。
-- `auth_provisioning`：Authentik Provider/Application 与服务实例的关联及同步状态。
+- `auth_provisioning`：OIDC Client 配置片段与服务实例的关联、配置版本及同步状态。
 - `proxy_routes`：期望路由、已应用配置版本和错误状态。
 - `audit_events`：登录、服务配置、权限变更及危险操作记录。
 
@@ -244,22 +246,22 @@ HTTP API 使用 HttpOnly、Secure、SameSite Cookie 会话；WebSocket 通过同
 
 - Docker 发现使用只读 Socket Proxy 白名单；前端绝不访问 Docker Socket。
 - Service URL 检测必须防 SSRF：阻止云元数据地址、非授权网段和危险协议；只访问已由管理员添加或明确允许的目标。
-- Caddy Admin API 和 Authentik 管理 API 不暴露公网。
+- Caddy Admin API 和 身份服务管理界面与配置文件不暴露给普通用户；Authelia 没有本项目可依赖的 Provider 管理 API。
 - 用户请求中不接受任意上游 URL 来做代理，防止开放代理。
 - 所有 API、WebSocket、图片代理、操作接口都要做身份及权限校验。
 - API Token 不出后端；错误日志必须脱敏。
 - 危险操作（容器启停、下载器删除、系统操作）需要单独权限、确认和审计。
-- 代理配置、Authentik Provider 和数据库记录之间要有可重试的 provisioning 状态机；失败可回滚，不得留下权限不一致的半配置状态。
+- 代理配置、Authelia Provider 和数据库记录之间要有可重试的 provisioning 状态机；失败可回滚，不得留下权限不一致的半配置状态。
 
 ## 12. 实施阶段与验收标准
 
 ### Phase 0：设计与部署基线
 - [x] 明确自动识别、适配器、动态 UI、SSO 和权限的边界。
-- [ ] 确认域名/DNS/TLS 前置配置模型及 Authentik、Caddy、Panel 网络关系。
+- [ ] 确认域名/DNS/TLS 前置配置模型及 Authelia、Caddy、Panel 网络关系。
 
 ### Phase 1：安全与身份底座
 - [ ] 去除单一 PANEL_TOKEN 作为用户认证方案。
-- [ ] 建立 Authentik OIDC 登录、回调、HttpOnly 会话、当前用户和登出。
+- [ ] 建立 Authelia OIDC 登录、回调、HttpOnly 会话、当前用户和登出。
 - [ ] 修复图片 URL/API Token 泄漏，增加服务端图片代理。
 - [ ] HTTP、WebSocket、SSE、布局和个人资料接口统一鉴权。
 
@@ -270,7 +272,7 @@ HTTP API 使用 HttpOnly、Secure、SameSite Cookie 会话；WebSocket 通过同
 - [ ] 未知应用的 Generic Web App 兜底。
 
 ### Phase 3：自动认证与反向代理
-- [ ] Authentik 应用/Provider/Policy 自动创建与状态同步。
+- [ ] Authelia OIDC Client 配置片段生成、管理员确认、配置校验与状态同步（不假设存在管理 API）。
 - [ ] Caddy 路由生成、验证、应用、失败回滚。
 - [ ] 每服务独立访问策略和认证兼容性状态。
 - [ ] 为不能自动完成应用内部 SSO 的服务展示准确提示。

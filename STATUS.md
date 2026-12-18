@@ -8,7 +8,7 @@
 ## 自动化服务集成平台 — 设计基线已建立（2026-12-18）
 - [x] 明确目标：页面关联已有服务后自动识别、测试、匹配 Adapter、生成默认 UI 和认证配置
 - [x] 明确认证边界：OIDC/SAML/LDAP、可信代理、Forward Auth、应用原生登录分别标记；不承诺所有服务都能免二次登录
-- [x] 明确基础设施：Authentik 作为身份中心，Caddy 负责 HTTPS/反向代理，Panel 负责服务编排与用户授权
+- [x] 明确基础设施：Authelia 作为 OIDC 身份提供商，Caddy 负责 HTTPS/反向代理，Panel 负责服务编排与用户授权
 - [x] 明确服务集成 Manifest、通用 Widget Renderer、SQLite 用户/服务数据模型、安全与验收要求
 - [ ] 后续实施：身份与安全底座 → 服务注册/Adapter → 认证与代理自动配置 → 动态服务中心 → 多用户隔离测试
 - 设计文档：`SERVICE-INTEGRATION-PLATFORM.md`
@@ -16,7 +16,7 @@
 - 开发分支：`feat/service-integration-platform`
 
 ## Phase 1 · OIDC 身份底座（开发中，2026-12-18）
-- [x] 添加 Authentik OIDC 授权码 + PKCE（S256）登录、state/nonce 校验和 JWKS ID Token 验签
+- [x] 添加 Authelia OIDC 授权码 + PKCE（S256）登录、state/nonce 校验和 JWKS ID Token 验签
 - [x] 建立 SQLite 服务端会话；浏览器只持有 HttpOnly Cookie，会话摘要使用 SESSION_SECRET 做 HMAC
 - [x] 增加 /api/auth/me、login、callback、logout；加入当前用户资料及登录/未配置界面
 - [x] HTTP API、SSE、WebSocket、布局、个人资料和媒体图片代理统一要求同源会话
@@ -24,10 +24,10 @@
 - [x] Jellyfin / OpenSubsonic 封面 URL 不再暴露 API Key，改为服务端受保护图片代理
 - [x] 固定 PyJWT 版本并加入身份/会话/个人资料隔离单元测试
 - [x] GitHub Actions 验证：Python compileall、后端 unittest、前端 npm ci + npm run build 全部通过（run 50236565225）
-- [ ] 使用实际 Authentik Provider 验证授权码登录、组映射、RP-Initiated Logout
-- [x] OIDC RP-Initiated Logout：服务端加密保存 ID Token，支持 end_session_endpoint，回跳 URL 限制为面板同源
+- [ ] 使用实际 Authelia Provider 验证授权码登录与组映射；Authelia 当前未发布 end_session_endpoint，RP-Initiated Logout 不适用
+- [x] 通用 OIDC RP-Initiated Logout：Provider 发布 end_session_endpoint 时才启用；Authelia 当前不支持该端点
 - [ ] 部署配置向导和正式生产部署文档
-- 注意：若身份提供商未公开 end_session_endpoint，则退出会安全降级为仅撤销 NAS Panel 本地会话。现有采集服务凭据仍为服务端全局配置。
+- 注意：Authelia OIDC Provider 官方仍标记为 Open Beta；本项目需以真实 Authelia 实例验证。Authelia 未发布 end_session_endpoint 时只撤销 NAS Panel 本地会话，不会结束 Authelia SSO 会话；未实现 Back-Channel Logout。\n- 注意：若身份提供商未公开 end_session_endpoint，则退出会安全降级为仅撤销 NAS Panel 本地会话。现有采集服务凭据仍为服务端全局配置。
 - 本阶段部署前需要配置 `OIDC_*`、`PANEL_PUBLIC_ORIGIN` 与 `SESSION_SECRET`；未配置时面板保持登录页，不允许匿名访问。
 
 ## 真数据接入 — 已完成（2026-11-18 11:50）

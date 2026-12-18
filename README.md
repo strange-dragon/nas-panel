@@ -2,7 +2,7 @@
 
 > Vite + React 18 + TypeScript 前端 + FastAPI 后端。前端由 3668 行单文件按模块拆分而来，版式/CSS/逻辑逐字保留；后端由已验证的 BFF 移植，数据契约不变。
 >
-> **目标架构**：本项目正演进为自动化服务集成平台，支持服务识别、适配器驱动 UI、统一身份认证和多用户隔离。设计基线见 [SERVICE-INTEGRATION-PLATFORM.md](SERVICE-INTEGRATION-PLATFORM.md)。第一阶段 OIDC 身份底座正在实现；需配置 Authentik 后才可登录。
+> **目标架构**：本项目正演进为自动化服务集成平台，支持服务识别、适配器驱动 UI、统一身份认证和多用户隔离。设计基线见 [SERVICE-INTEGRATION-PLATFORM.md](SERVICE-INTEGRATION-PLATFORM.md)。第一阶段 OIDC 身份底座已实现；默认身份提供商为 Authelia。
 
 ## 目录
 
@@ -72,21 +72,26 @@ WS 地址留空时按页面协议自动推导同源地址（https→wss）；也
 | `GET/PUT /api/layout` | 布局读写，换设备不丢 |
 | `GET /api/health` | 健康检查 |
 
-所有业务 API、SSE、WebSocket 和用户数据接口均要求同源 OIDC 会话 Cookie。浏览器不持有 Bearer Token。身份认证由 Authentik 提供，NAS Panel 后端负责授权码 + PKCE 回调、ID Token 验签和会话管理。静态 `PANEL_TOKEN` 已弃用，不再提供安全保护。
+所有业务 API、SSE、WebSocket 和用户数据接口均要求同源 OIDC 会话 Cookie。浏览器不持有 Bearer Token。身份认证默认由 Authelia 通过 OIDC 提供，NAS Panel 后端负责授权码 + PKCE 回调、ID Token 验签和本地会话管理。静态 `PANEL_TOKEN` 已弃用，不再提供安全保护。
 
-## Authentik OIDC 配置
+## Authelia OIDC 配置
 
-1. 在 Authentik 创建 OAuth2/OpenID Provider，并附加 Application。
-2. Redirect URI 使用面板公开地址的 `/api/auth/callback`，例如 `https://panel.example.com/api/auth/callback`；Post Logout Redirect URI 加入 `https://panel.example.com/`。
-3. 把 Provider 的精确 Issuer、Client ID、Client Secret 填入 `server/.env`。
-4. 将 `https://panel.example.com/` 加入该 Provider 的 Post Logout Redirect URI 列表。
-5. 执行 `openssl rand -hex 32` 生成 `SESSION_SECRET`，并设置 `PANEL_PUBLIC_ORIGIN`。
-6. 在 Authentik 创建 `nas-admins` Group，并将管理员加入；`OIDC_ADMIN_GROUPS=nas-admins` 会将该组映射为面板管理员，其余已认证用户为 member。
-7. 如需点击 NAS Panel「退出」时同时结束 Authentik 主会话，将 Provider 的 Invalidation Flow 设为 `default-invalidation-flow`。Authentik 默认的 `default-provider-invalidation-flow` 只结束当前应用 Provider 会话，不会结束 Authentik 主会话。
-8. 重启后端并访问面板。登录密码只在 Authentik 页面输入。
+NAS Panel 只把 Authelia 当作后台身份提供商（OIDC Provider），不会向普通用户展示 Authelia 管理界面或应用目录。用户始终访问 NAS Panel；未登录时浏览器会跳转到 Authelia 完成密码 / MFA 验证，再回到面板。若没有已有 Authelia 登录会话，认证页面本身不能省略，但可以在 Authelia 侧使用 NAS Panel 品牌与自定义主题。
 
-首次配置示例见 `server/.env.example`。生产环境要求 HTTPS；HTTP 仅允许明确启用后用于 localhost 开发。退出时优先使用 OIDC Discovery 提供的 `end_session_endpoint` 执行 Authentik 单点登出；若身份提供商未暴露该端点，则退化为仅撤销 NAS Panel 本地会话。ID Token 仅在服务端使用 SESSION_SECRET 派生密钥加密后保存。
+> **版本注意：** Authelia 的 OIDC Provider 官方仍标注为 Open Beta。它支持 Authorization Code、PKCE 和 `groups` Claim；正式部署前必须在实际 Authelia 实例完成登录回归。官方文档：[OIDC Provider](https://www.authelia.com/configuration/identity-providers/openid-connect/provider/)、[OIDC Clients](https://www.authelia.com/configuration/identity-providers/openid-connect/clients/)。
 
+1. 配置 Authelia 用户后端（YAML 文件或 LDAP）及 OIDC Provider 的核心配置。OIDC Provider 需要单独生成 `hmac_secret` 与签名 `jwks`，不要复制文档中的示例密钥。
+2. 将 [deploy/authelia/client.example.yml](deploy/authelia/client.example.yml) 中的 `nas-panel` Client 配置合并到现有 `identity_providers.oidc.clients` 列表，不要覆盖已有 Client。
+3. 为 NAS Panel 生成高熵随机 Client Secret。Authelia 配置文件保存该 Secret 的 PBKDF2 哈希，`server/.env` 保存同一 Secret 的原始值。可使用 Authelia CLI：`authelia crypto hash generate pbkdf2 --variant sha512`。
+4. 精确注册 Redirect URI：`https://panel.example.com/api/auth/callback`。Issuer 使用 Authelia 根地址，例如 `https://auth.example.com`；Discovery 默认地址为 `https://auth.example.com/.well-known/openid-configuration`。
+5. 在 `server/.env` 设置 `OIDC_ISSUER_URL`、`OIDC_CLIENT_ID`、`OIDC_CLIENT_SECRET`、`OIDC_REDIRECT_URI`、`PANEL_PUBLIC_ORIGIN` 和 `SESSION_SECRET`。执行 `openssl rand -hex 32` 生成 SESSION_SECRET。
+6. 在 Authelia 用户后端为管理员加入 `nas-admins` 组，并设置 `OIDC_ADMIN_GROUPS=nas-admins`。请求的 `groups` Scope 会把用户组作为 OIDC Claim 返回；没有该组的已认证用户映射为 member。
+7. 保留客户端 `authorization_policy: two_factor` 可要求通过 MFA；`consent_mode: pre-configured` 可记住授权一段时间，减少重复授权确认。用户组仍由 NAS Panel 根据已验证的 `groups` Claim 映射为本地角色。
+8. 重载 Authelia 配置并启动 NAS Panel 后端，测试登录、管理员组映射和普通成员数据隔离。
+
+Authelia 当前的 Discovery 文档没有发布 `end_session_endpoint`，因此 NAS Panel 的「退出」会立即撤销本地 HttpOnly Session Cookie，但不会主动注销 Authelia 自身的 SSO 会话。下次访问面板时，如果 Authelia 会话仍有效，用户可能直接完成 SSO。通用 OIDC 客户端仍保留对其他 Provider 标准 RP-Initiated Logout 的支持；不能把它描述成 Authelia 已支持的全局登出。本项目也没有实现 Authelia Back-Channel Logout。
+
+生产环境要求 HTTPS；HTTP 仅允许明确启用后用于 localhost 开发。OIDC Client Secret 不会下发到浏览器。会话 Token 只以 HMAC 摘要形式存入 SQLite；ID Token 若 Provider 支持 RP-Initiated Logout，则仅在服务端加密保存。
 ## 服务接入
 
 所有采集器均「真采集优先、失败/未配置回退 `content.json` 静态示例」，面板不会空。配置见 `server/.env.example`。
