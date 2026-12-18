@@ -7,6 +7,7 @@ type Integration = {
   implementation: 'ready' | 'manifest-only' | string;
   credential_modes: ('per-user' | 'shared')[];
   default_credential_mode: 'per-user' | 'shared';
+  default_widgets: string[];
 };
 type ServiceRecord = {
   id: string; name: string; icon: string; adapter_id: string; url: string; base_url: string;
@@ -45,6 +46,71 @@ const healthTone = (value: string) => ({
   unknown: 'border-slate-700 bg-slate-800/70 text-slate-400',
 }[value] || 'border-slate-700 bg-slate-800/70 text-slate-400');
 
+
+type ManifestWidgetRendererProps = { widgets: string[]; data: any; };
+const ManifestWidgetRenderer = ({ widgets, data }: ManifestWidgetRendererProps) => {
+  const has = (name: string) => widgets.includes(name);
+  const metricValues = { ...(data.server || {}), ...(data.counts || {}) };
+  const metrics = Object.entries(metricValues).filter(([, value]) => ['string', 'number'].includes(typeof value));
+  const rows = data.games || data.media || data.recent_albums || data.recent || data.now || [];
+  const renderCollection = (items: any[], title: string, showImages: boolean) => items.length ? (
+    <section className="space-y-2">
+      <h3 className="text-[11px] font-medium text-slate-400">{title}</h3>
+      <div className={showImages ? "grid grid-cols-2 gap-2 sm:grid-cols-3" : "space-y-2"}>
+        {items.slice(0, 24).map((item: any, index: number) => (
+          <article key={item.id || item.title || item.name || index}
+            className={showImages ? "overflow-hidden rounded-xl border border-slate-800 bg-slate-950/50" : "flex items-center justify-between gap-3 rounded-lg border border-slate-800 px-3 py-2"}>
+            {showImages && item.image_url && <img src={item.image_url} alt="" loading="lazy" className="aspect-[4/3] w-full object-cover bg-slate-900" />}
+            <div className={showImages ? "p-2" : "min-w-0"}>
+              <div className="truncate text-[12px] text-slate-200">{item.title || item.name || '—'}</div>
+              <div className="mt-1 truncate text-[10px] text-slate-500">
+                {[item.system, item.artist, item.playcount !== undefined ? item.playcount + ' 次游玩' : ''].filter(Boolean).join(' · ')}
+              </div>
+            </div>
+            {!showImages && item.progress !== undefined && <span className="shrink-0 text-[11px] tabular-nums text-accent">{item.progress}%</span>}
+          </article>
+        ))}
+      </div>
+    </section>
+  ) : null;
+  return (
+    <div className="space-y-4">
+      {metrics.length > 0 && (
+        <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+          {metrics.map(([key, value]) => (
+            <div key={key} className="rounded-xl border border-slate-800 bg-slate-950/50 p-3">
+              <div className="text-[10px] text-slate-500">{({
+                download_speed: '下载速度 (B/s)', upload_speed: '上传速度 (B/s)',
+                free_space: '剩余空间 (B)', visible_torrents: '可见任务',
+                downloading: '下载中', seeding: '做种中', completed: '已完成',
+                recent_albums: '最近专辑', now_playing: '正在播放',
+                games: '游戏数量', played: '累计游玩次数', media_items: '片库媒体数量',
+              } as Record<string, string>)[key] || key}</div>
+              <div className="mt-1 break-all text-xl font-semibold tabular-nums text-slate-100">{String(value)}</div>
+            </div>
+          ))}
+        </div>
+      )}
+      {has('game-library') && Array.isArray(data.games) && renderCollection(data.games, '游戏库', true)}
+      {has('media-grid') && Array.isArray(data.media) && renderCollection(data.media, '媒体库', true)}
+      {has('album-grid') && Array.isArray(data.recent_albums) && renderCollection(data.recent_albums, '最近专辑', false)}
+      {has('continue-watching') && Array.isArray(data.continue_watching) && renderCollection(data.continue_watching, '继续观看', true)}
+      {has('transfer-list') && Array.isArray(data.recent) && renderCollection(data.recent, '传输任务', false)}
+      {has('container-list') && Array.isArray(data.containers) && renderCollection(data.containers, '容器', false)}
+      {!['game-library', 'media-grid', 'album-grid', 'continue-watching', 'transfer-list', 'container-list'].some(has)
+        && rows.length > 0 && renderCollection(rows, '最近内容', false)}
+      {data.server?.name && <div className="text-[11px] text-slate-500">{data.server.name} {data.server.version || ''}</div>}
+      {data.library && (
+        <div className="rounded-xl border border-slate-800 bg-slate-950/50 p-3">
+          <div className="text-[11px] text-slate-500">片库媒体数量</div>
+          <div className="mt-1 text-2xl font-semibold text-slate-100">{data.library.media_items}</div>
+          {data.account?.name && <div className="mt-1 text-[10px] text-slate-500">当前服务账号：{data.account.name}</div>}
+        </div>
+      )}
+    </div>
+  );
+};
+
 export const ServiceCenter = ({ user }: { user: PanelUser }) => {
   const isAdmin = user.role === 'admin';
   const [services, setServices] = useState<ServiceRecord[]>([]);
@@ -59,6 +125,8 @@ export const ServiceCenter = ({ user }: { user: PanelUser }) => {
   const [form, setForm] = useState<ServiceForm>(emptyForm);
   const [discovery, setDiscovery] = useState<any>(null);
   const [discovering, setDiscovering] = useState(false);
+  const [dockerCandidates, setDockerCandidates] = useState<any[]>([]);
+  const [discoveringDocker, setDiscoveringDocker] = useState(false);
   const [credentialService, setCredentialService] = useState<ServiceRecord | null>(null);
   const [credentialJson, setCredentialJson] = useState('{}');
   const [detailsService, setDetailsService] = useState<ServiceRecord | null>(null);
@@ -121,6 +189,16 @@ export const ServiceCenter = ({ user }: { user: PanelUser }) => {
     } finally {
       setDiscovering(false);
     }
+  };
+  const discoverDocker = async () => {
+    setDiscoveringDocker(true); setDockerCandidates([]); setError('');
+    try {
+      const result = await api<{ available: boolean; services: any[]; message?: string }>('/api/services/discover/docker');
+      setDockerCandidates(result.services || []);
+      if (!result.available) setError(result.message || 'Docker 自动发现不可用');
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'Docker 自动发现失败');
+    } finally { setDiscoveringDocker(false); }
   };
   const save = async () => {
     setSaving(true); setError('');
@@ -348,64 +426,7 @@ export const ServiceCenter = ({ user }: { user: PanelUser }) => {
                     </span>
                     <span className="text-[10px] text-slate-600">{integrationMap.get(detailsService.adapter_id)?.name || detailsService.adapter_id}</span>
                   </div>
-                  {serviceData.server && (
-                    <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
-                      {Object.entries(serviceData.server).map(([key, value]) => (
-                        <div key={key} className="rounded-xl border border-slate-800 bg-slate-950/50 p-3">
-                          <div className="text-[10px] text-slate-500">{({
-                            name: '服务器名称', version: '版本', product: '产品',
-                            download_speed: '下载速度 (B/s)', upload_speed: '上传速度 (B/s)', free_space: '剩余空间 (B)',
-                          } as Record<string, string>)[key] || key}</div>
-                          <div className="mt-1 break-all text-[13px] font-medium text-slate-200">{String(value)}</div>
-                        </div>
-                      ))}
-                    </div>
-                  )}
-                  {serviceData.library && (
-                    <div className="rounded-xl border border-slate-800 bg-slate-950/50 p-3">
-                      <div className="text-[11px] text-slate-500">片库媒体数量</div>
-                      <div className="mt-1 text-2xl font-semibold text-slate-100">{serviceData.library.media_items}</div>
-                      {serviceData.account?.name && <div className="mt-1 text-[10px] text-slate-500">当前服务账号：{serviceData.account.name}</div>}
-                    </div>
-                  )}
-                  {serviceData.counts && (
-                    <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
-                      {Object.entries(serviceData.counts).map(([key, value]) => (
-                        <div key={key} className="rounded-xl border border-slate-800 bg-slate-950/50 p-3">
-                          <div className="text-[10px] text-slate-500">{({
-                            visible_torrents: '可见任务', downloading: '下载中', seeding: '做种中',
-                            completed: '已完成', recent_albums: '最近专辑', now_playing: '正在播放',
-                          } as Record<string, string>)[key] || key}</div>
-                          <div className="mt-1 text-xl font-semibold tabular-nums text-slate-100">{String(value)}</div>
-                        </div>
-                      ))}
-                    </div>
-                  )}
-                  {(serviceData.now || serviceData.recent || serviceData.recent_albums) && (
-                    <div className="space-y-2">
-                      <h3 className="text-[11px] font-medium text-slate-400">最近内容</h3>
-                      {(serviceData.now || serviceData.recent || serviceData.recent_albums || []).map((item: any, index: number) => (
-                        <div key={index} className="flex items-center justify-between gap-3 rounded-lg border border-slate-800 px-3 py-2">
-                          <div className="min-w-0">
-                            <div className="truncate text-[12px] text-slate-200">{item.name || item.title || '—'}</div>
-                            {item.artist && <div className="truncate text-[10px] text-slate-500">{item.artist}</div>}
-                          </div>
-                          {item.progress !== undefined && <span className="shrink-0 text-[11px] tabular-nums text-accent">{item.progress}%</span>}
-                        </div>
-                      ))}
-                    </div>
-                  )}
-                  {serviceData.containers && (
-                    <div className="space-y-2">
-                      <h3 className="text-[11px] font-medium text-slate-400">容器</h3>
-                      {serviceData.containers.map((item: any) => (
-                        <div key={item.id} className="flex items-center justify-between gap-3 rounded-lg border border-slate-800 px-3 py-2">
-                          <span className="truncate text-[12px] text-slate-200">{item.name}</span>
-                          <span className="shrink-0 text-[10px] text-slate-500">{item.state}</span>
-                        </div>
-                      ))}
-                    </div>
-                  )}
+                  <ManifestWidgetRenderer widgets={integrationMap.get(detailsService.adapter_id)?.default_widgets || []} data={serviceData} />
                 </>
               )}
             </div>
@@ -485,6 +506,32 @@ export const ServiceCenter = ({ user }: { user: PanelUser }) => {
                   placeholder="留空则使用服务端地址" className="h-10 w-full rounded-xl border border-slate-700 bg-slate-950/60 px-3 font-mono text-[12px] text-slate-100 outline-none focus:border-accent/60" />
                 <span className="mt-1 block text-[10px] leading-5 text-slate-600">向成员或用户组开放时必须提供浏览器可访问地址；留空则仅管理员可见。服务端不会向普通成员返回内部地址。</span>
               </label>
+              <div className="space-y-2 rounded-xl border border-slate-800 bg-slate-950/40 p-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="text-[11px] text-slate-400">Docker 自动发现</div>
+                  <button type="button" onClick={() => void discoverDocker()} disabled={discoveringDocker}
+                    className="focus-ring rounded-lg border border-slate-700 px-3 py-1.5 text-[10px] text-slate-300 hover:bg-slate-800 disabled:opacity-40">
+                    {discoveringDocker ? '扫描中…' : '发现已标记容器'}
+                  </button>
+                </div>
+                <p className="text-[10px] leading-5 text-slate-600">只列出带有 nas-panel.enable=true 和 nas-panel.port 标签的运行中容器；不会自动创建服务。</p>
+                {dockerCandidates.map((candidate) => (
+                  <button key={candidate.container_id} type="button"
+                    onClick={() => {
+                      const adapter = integrationMap.has(candidate.adapter_id) ? candidate.adapter_id : 'generic-http';
+                      setForm((current) => ({
+                        ...current, name: candidate.name, base_url: candidate.base_url,
+                        adapter_id: adapter,
+                        credential_mode: integrationMap.get(adapter)?.default_credential_mode || 'per-user',
+                      }));
+                      setDiscovery(null);
+                    }}
+                    className="flex w-full items-center justify-between gap-3 rounded-lg border border-slate-800 px-3 py-2 text-left hover:border-accent/40 hover:bg-slate-900">
+                    <span className="min-w-0"><span className="block truncate text-[11px] text-slate-200">{candidate.name}</span><span className="block truncate font-mono text-[9px] text-slate-500">{candidate.base_url}</span></span>
+                    <span className="shrink-0 text-[10px] text-accent">填入表单</span>
+                  </button>
+                ))}
+              </div>
               <div className="flex flex-wrap items-center gap-2">
                 <button type="button" onClick={() => void discover()} disabled={discovering || !form.base_url.trim() || form.adapter_id === 'docker'}
                   className="focus-ring flex h-9 items-center gap-2 rounded-lg border border-accent/30 bg-accent/10 px-3 text-[11px] text-accent hover:bg-accent/15 disabled:opacity-40">
