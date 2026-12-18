@@ -257,6 +257,8 @@ async def metadata(force: bool = False) -> dict[str, Any]:
             raise AuthError("oidc_metadata_invalid", f"OIDC Discovery 缺少有效的 {key}", 502)
     if data.get("end_session_endpoint") and not _https_url(data["end_session_endpoint"]):
         raise AuthError("oidc_metadata_invalid", "OIDC end_session_endpoint 不是安全的 HTTPS 地址", 502)
+    if data.get("userinfo_endpoint") and not _https_url(data["userinfo_endpoint"]):
+        raise AuthError("oidc_metadata_invalid", "OIDC userinfo_endpoint 不是安全的 HTTPS 地址", 502)
     _METADATA, _METADATA_AT = data, time.monotonic()
     return data
 
@@ -335,6 +337,37 @@ async def validate_id_token(token: str, nonce: str, meta: dict[str, Any]) -> dic
     return claims
 
 
+async def fetch_userinfo(meta: dict[str, Any], access_token: str) -> dict[str, Any]:
+    endpoint = meta.get("userinfo_endpoint")
+    if not _https_url(endpoint):
+        raise AuthError("oidc_userinfo_endpoint_missing", "OIDC Discovery 没有提供安全的 UserInfo 端点", 502)
+    if not isinstance(access_token, str) or not access_token or len(access_token) > 16384 or any(char.isspace() for char in access_token):
+        raise AuthError("oidc_access_token_invalid", "身份提供商没有返回有效的 Access Token", 401)
+    try:
+        async with httpx.AsyncClient(timeout=8, follow_redirects=False) as client:
+            response = await client.get(
+                endpoint,
+                headers={"Authorization": f"Bearer {access_token}", "Accept": "application/json"},
+            )
+            response.raise_for_status()
+            data = response.json()
+    except (httpx.HTTPError, ValueError):
+        raise AuthError("oidc_userinfo_unavailable", "无法从身份提供商读取用户资料与用户组", 502)
+    if not isinstance(data, dict) or not isinstance(data.get("sub"), str):
+        raise AuthError("oidc_userinfo_invalid", "身份提供商返回的 UserInfo 格式无效", 502)
+    return data
+
+
+def merge_userinfo_claims(id_claims: dict[str, Any], userinfo: dict[str, Any]) -> dict[str, Any]:
+    # OIDC requires UserInfo.sub to match the validated ID Token sub. Keep issuer,
+    # subject, audience, and other protocol claims anchored to the verified ID Token.
+    if not hmac.compare_digest(str(id_claims.get("sub") or ""), str(userinfo.get("sub") or "")):
+        raise AuthError("oidc_userinfo_subject_mismatch", "UserInfo 与 ID Token 的用户标识不一致", 401)
+    merged = dict(id_claims)
+    merged.update({key: value for key, value in userinfo.items() if key != "sub"})
+    return merged
+
+
 async def begin_login(next_path: str = "/") -> tuple[str, str]:
     error = configuration_error()
     if error:
@@ -380,6 +413,10 @@ async def finish_login(code: str, state: str, state_cookie: str | None) -> tuple
     if not isinstance(id_token, str) or not id_token:
         raise AuthError("oidc_id_token_missing", "身份提供商没有返回 ID Token", 401)
     claims = await validate_id_token(id_token, flow["nonce"], meta)
+    if meta.get("userinfo_endpoint"):
+        access_token = tokens.get("access_token") if isinstance(tokens, dict) else None
+        userinfo = await fetch_userinfo(meta, access_token)
+        claims = merge_userinfo_claims(claims, userinfo)
     return build_user(claims), flow["next_path"], id_token
 
 

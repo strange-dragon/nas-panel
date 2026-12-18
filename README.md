@@ -85,13 +85,14 @@ NAS Panel 只把 Authelia 当作后台身份提供商（OIDC Provider），不�
 3. 为 NAS Panel 生成高熵随机 Client Secret。Authelia 配置文件保存该 Secret 的 PBKDF2 哈希，`server/.env` 保存同一 Secret 的原始值。可使用 Authelia CLI：`authelia crypto hash generate pbkdf2 --variant sha512`。
 4. 精确注册 Redirect URI：`https://panel.example.com/api/auth/callback`。Issuer 使用 Authelia 根地址，例如 `https://auth.example.com`；Discovery 默认地址为 `https://auth.example.com/.well-known/openid-configuration`。
 5. 在 `server/.env` 设置 `OIDC_ISSUER_URL`、`OIDC_CLIENT_ID`、`OIDC_CLIENT_SECRET`、`OIDC_REDIRECT_URI`、`PANEL_PUBLIC_ORIGIN` 和 `SESSION_SECRET`。执行 `openssl rand -hex 32` 生成 SESSION_SECRET。
-6. 在 Authelia 用户后端为管理员加入 `nas-admins` 组，并设置 `OIDC_ADMIN_GROUPS=nas-admins`。请求的 `groups` Scope 会把用户组作为 OIDC Claim 返回；没有该组的已认证用户映射为 member。
+6. 在 Authelia 用户后端为管理员加入 `nas-admins` 组，并设置 `OIDC_ADMIN_GROUPS=nas-admins`。请求的 `groups` Scope 会通过 OIDC UserInfo 端点返回用户组；后端会核对 UserInfo 的 `sub` 与已验签 ID Token 一致后，才采用用户组及个人资料。没有该组的已认证用户映射为 member。
 7. 保留客户端 `authorization_policy: two_factor` 可要求通过 MFA；`consent_mode: pre-configured` 可记住授权一段时间，减少重复授权确认。用户组仍由 NAS Panel 根据已验证的 `groups` Claim 映射为本地角色。
 8. 重载 Authelia 配置并启动 NAS Panel 后端，测试登录、管理员组映射和普通成员数据隔离。
 
 Authelia 当前的 Discovery 文档没有发布 `end_session_endpoint`，因此 NAS Panel 的「退出」会立即撤销本地 HttpOnly Session Cookie，但不会主动注销 Authelia 自身的 SSO 会话。下次访问面板时，如果 Authelia 会话仍有效，用户可能直接完成 SSO。通用 OIDC 客户端仍保留对其他 Provider 标准 RP-Initiated Logout 的支持；不能把它描述成 Authelia 已支持的全局登出。本项目也没有实现 Authelia Back-Channel Logout。
 
 生产环境要求 HTTPS；HTTP 仅允许明确启用后用于 localhost 开发。OIDC Client Secret 不会下发到浏览器。会话 Token 只以 HMAC 摘要形式存入 SQLite；ID Token 若 Provider 支持 RP-Initiated Logout，则仅在服务端加密保存。
+
 ## 服务接入
 
 所有采集器均「真采集优先、失败/未配置回退 `content.json` 静态示例」，面板不会空。配置见 `server/.env.example`。

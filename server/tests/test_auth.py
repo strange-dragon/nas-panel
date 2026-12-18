@@ -4,7 +4,7 @@ from __future__ import annotations
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 
 from app import auth, profile
 
@@ -57,22 +57,32 @@ class AuthStoreTests(unittest.IsolatedAsyncioTestCase):
             self.assertIn("必须与面板使用相同协议和主机", auth.configuration_error())
 
     def test_authelia_groups_claim_maps_to_admin_role(self):
-        user = auth.build_user({
-            "iss": "https://auth.example.com/application/o/nas-panel/",
+        id_claims = {"iss": "https://auth.example.com", "sub": "subject-1"}
+        userinfo = {
             "sub": "subject-1",
             "preferred_username": "administrator",
             "groups": ["nas-admins", "family"],
-        })
+        }
+        claims = auth.merge_userinfo_claims(id_claims, userinfo)
+        user = auth.build_user(claims)
         self.assertEqual(user["role"], "admin")
         self.assertEqual(user["username"], "administrator")
         self.assertEqual(len(user["id"]), 64)
+
+    def test_userinfo_subject_must_match_validated_id_token(self):
+        with self.assertRaises(auth.AuthError) as raised:
+            auth.merge_userinfo_claims(
+                {"iss": "https://auth.example.com", "sub": "user-a"},
+                {"sub": "user-b", "groups": ["nas-admins"]},
+            )
+        self.assertEqual(raised.exception.code, "oidc_userinfo_subject_mismatch")
 
     async def test_provider_without_end_session_endpoint_uses_local_logout(self):
         token = auth.create_session(
             {"id": "b" * 64, "username": "member", "role": "member"},
             "provider-id-token",
         )
-        with patch("app.auth.metadata", return_value={}):
+        with patch("app.auth.metadata", new=AsyncMock(return_value={})):
             self.assertIsNone(await auth.end_session_url(token))
         # Local session revocation succeeds independently of IdP logout support.
         auth.revoke_session(token)

@@ -163,14 +163,14 @@ Immich、Nextcloud、Home Assistant、Dockge、Portainer 等作为后续适配�
 
 推荐组件：
 
-- **Authelia**：唯一身份源，负责用户、组、登录流、MFA、OIDC/SAML/LDAP Provider 和代理认证策略。
+- **Authelia**：轻量 OIDC 身份提供商，负责用户认证、用户组和 MFA；用户可由 YAML 文件或 LDAP 后端提供。当前不将它描述为 SAML/LDAP 身份提供商。
 - **Caddy**：HTTPS、反向代理、按服务生成域名路由、Forward Auth。
 - **NAS Panel**：登录客户端、Authelia 用户映射、本地角色/授权、集成配置编排。
 - **各服务**：继续负责自己的业务数据和细粒度权限。
 
 新增服务时，根据 Adapter Manifest 选择：
 
-1. 应用支持 OIDC/SAML/LDAP：生成 Authelia OIDC Client 配置片段；由于 Authelia 通过配置文件管理 Client，应用前必须经管理员授权并校验/重新加载配置。若适配器有经过验证的外部配置方式，再自动写入应用设置，否则展示需管理员完成的最少步骤。
+1. 应用原生支持 OIDC：生成 Authelia OIDC Client 配置片段；由于 Authelia 通过配置文件管理 Client，应用前必须经管理员授权并校验/重新加载配置。Authelia 当前只实现 OIDC Provider，要求 SAML/LDAP Provider 的应用不能标为原生 SSO 支持。
 2. 应用支持可信代理身份：生成独立服务 Forward Auth 路由，并配置可信用户头；应用必须明确配置只信任来自代理的身份。
 3. 应用不支持上述方式：由 Forward Auth 保护入口，但在服务卡片明确标记「应用内部仍可能需要登录」。
 4. 应用无认证：仍按服务访问策略决定是否需要统一认证保护。
