@@ -186,6 +186,8 @@ Authelia 当前的 Discovery 文档没有发布 `end_session_endpoint`。NAS Pan
 
 **管理审计**：管理员可使用 [只读分页审计 API](docs/service-audit.md) 查看脱敏的服务变更摘要。不会返回账号凭据、上游地址或原始审计详情。
 
+**运行维护**：已有 Compose/Dockge 与宿主机部署可参照[运行日志限额与审计保留](docs/local-log-retention.md)。容器日志轮转不影响 SQLite 审计记录。
+
 **布局同步版本**：`GET /api/layout` 回传 ETag；`PUT` 用 `If-Match` 传同一账号读取的版本，并带 `X-NAS-User-ID`。无版本返回 428，版本冲突返回 412。空卡片列表可以保存；冲突时页面保留草稿，不静默覆盖服务器布局。
 
 **账户数据 API**：`PUT /api/layout` 限 256 KiB，`groups` / `services` 分别最多 256 / 512 个对象；允许空数组，保留原有布局扩展字段。`GET /api/profile/birth` 返回当前账号的 `X-NAS-User-ID` 响应头，`PUT` 必须带回该账号标识（换账号的旧表单应重新打开），并限制 4 KiB；`hour` 必须是 0–12 的 JSON 整数。两者格式错误返回 400，体积超限返回 413，账号不匹配返回 409。

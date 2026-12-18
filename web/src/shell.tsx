@@ -7,7 +7,10 @@ import { Icon, Panel, Tile, GroupHead, Empty } from './primitives';
 import { usePanel, useSort } from './sort';
 import { INPUT_MODE_LABEL, INPUT_MODE_ICON, setInputMode, useInputMode } from './input';
 import { WIDGETS } from './widgets';
-import { BusinessScope, canPinPosterService, posterServicePin, usePosterServiceOptions } from './business-data';
+import {
+  BusinessScope, MEDIA_PIN_UNAVAILABLE, mediaServicePin, mediaWidgetCapability, useMediaServiceOptions,
+  type MediaWidgetCapability,
+} from './business-data';
 import type { Group } from './types';
 
 const Sidebar = ({ view, onView, onSearch, mode, onEdit, editing, inputMode, onHelp, user, onLogout }) => (
@@ -230,10 +233,10 @@ const SizePicker = ({ span = 1, rows = 1, spanMax = 4, rowsMax = 4, onChange }) 
   </div>
 );
 
-const PosterSourceEditor = ({ group }: { group: Group }) => {
+const MediaSourceEditor = ({ group, capability }: { group: Group; capability: MediaWidgetCapability }) => {
   const panel = usePanel();
-  const options = usePosterServiceOptions();
-  const pin = posterServicePin(group);
+  const options = useMediaServiceOptions(capability);
+  const pin = mediaServicePin(group);
   const missing = Boolean(pin && !options.some(item => item.id === pin));
   return (
     <label className="flex min-w-0 basis-full flex-wrap items-center gap-1.5 text-[11px] text-slate-400">
@@ -251,7 +254,7 @@ const PosterSourceEditor = ({ group }: { group: Group }) => {
         }}
         className="focus-ring min-w-0 max-w-full truncate rounded-lg border border-slate-700 bg-slate-950 px-2 py-1 text-slate-200">
         <option value="">自动（跟随页面或默认实例）</option>
-        {missing && <option value="__missing__" disabled>所选服务不可用或无权访问</option>}
+        {missing && <option value="__missing__" disabled>{MEDIA_PIN_UNAVAILABLE}</option>}
         {options.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}
       </select>
     </label>
@@ -266,6 +269,7 @@ const GroupEditBar = ({ group, index, total }) => {
   const wantC = spanOf(group), wantR = rowsOf(group);
   const shownC = Math.min(wantC, capC), shownR = Math.min(wantR, capR);
   const clipped = wantC > capC || wantR > capR;
+  const mediaCapability = mediaWidgetCapability(group);
   return (
     <div className="flex flex-wrap items-center gap-x-2 gap-y-1.5 border-b border-dashed border-slate-700/50 px-3 py-1.5">
       <span className="flex min-w-0 flex-1 items-center gap-1.5 truncate font-mono text-[10px] text-slate-500">
@@ -286,7 +290,7 @@ const GroupEditBar = ({ group, index, total }) => {
         <EditIconBtn icon="arrowDown" label="下移" disabled={index === total - 1} onClick={() => panel.moveGroup(group.id, 1)} />
         <EditIconBtn icon="trash" label="删除卡片" danger onClick={() => panel.removeGroup(group.id)} />
       </div>
-      {CONFIG.live.mode !== 'mock' && canPinPosterService(group) && <PosterSourceEditor group={group} />}
+      {CONFIG.live.mode !== 'mock' && mediaCapability && <MediaSourceEditor group={group} capability={mediaCapability} />}
     </div>
   );
 };

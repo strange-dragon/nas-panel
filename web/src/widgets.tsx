@@ -6,7 +6,7 @@ import { formatWeatherMetric, readWeatherCard } from './weather-data';
 import { activeTransferCount, summarizeTransfers } from './transfer-data';
 import { isBirthGender, isBirthSchool, loadBirthProfile, saveBirthProfile } from './profile-api';
 import type { BirthFields } from './profile-api';
-import { useBusinessData, businessEmpty, posterServicePin, resolvePosterService, usePosterServiceOptions } from './business-data';
+import { businessEmpty, MEDIA_PIN_UNAVAILABLE, useBusinessData, useMediaWidgetData } from './business-data';
 import { CONFIG } from './config';
 import { WIDGET_META } from './meta';
 import { usePanel } from './sort';
@@ -760,9 +760,12 @@ const FeaturedCarousel = ({ group }) => {
 };
 
 const ContinueWatching = ({ group }) => {
-  const d = useBusinessData(group?.dataKey || 'media');
-  const c = d && d.continue;
-  if (!c) return <div className="p-5"><Empty title={businessEmpty(d, "没有播放记录", d?.continue_state)} desc="显示此服务账号的继续观看记录。" /></div>;
+  const { data: d, pinned } = useMediaWidgetData(group?.dataKey || 'media', group);
+  const c = d?.continue;
+  if (!c) {
+    const title = pinned && !d ? MEDIA_PIN_UNAVAILABLE : businessEmpty(d, '没有播放记录', d?.continue_state);
+    return <div className="p-5"><Empty title={title} desc="显示此服务账号的继续观看记录。" /></div>;
+  }
   return (
     <a href={d?.url || "#services"} target={d?.url ? "_blank" : undefined} rel="noopener noreferrer" className="group relative block min-h-[210px] overflow-hidden bg-slate-800">
       {c.img && <img src={c.img} alt={c.title}
@@ -786,13 +789,10 @@ const ContinueWatching = ({ group }) => {
 };
 
 const RecentPosters = ({ group }) => {
-  const followed = useBusinessData(group?.dataKey || 'media');
-  const options = usePosterServiceOptions();
-  const pin = group ? posterServicePin(group) : '';
-  const d = resolvePosterService(followed, options, pin);
+  const { data: d, pinned } = useMediaWidgetData(group?.dataKey || 'media', group);
   const items = (d && d.recent) || [];
   if (!items.length) {
-    const title = pin && !d ? '所选服务不可用或无权访问' : businessEmpty(d, '没有最近入库内容', d?.recent_state);
+    const title = pinned && !d ? MEDIA_PIN_UNAVAILABLE : businessEmpty(d, '没有最近入库内容', d?.recent_state);
     return <div className="p-5"><Empty title={title} desc="仅显示当前实例授权片库。" hint={null} /></div>;
   }
   return (

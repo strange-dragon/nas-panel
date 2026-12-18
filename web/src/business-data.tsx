@@ -40,36 +40,49 @@ export function useBusinessData(key: string) {
   return resolveInstance(root.instances, selection.view === key ? selection.id : null);
 }
 
-export function canPinPosterService(group: Group) {
-  return group.kind === 'widget' && group.widget === 'posters' && (group.dataKey || 'media') === 'media';
+export type MediaWidgetCapability = 'media-grid' | 'continue-watching';
+export const MEDIA_PIN_UNAVAILABLE = '所选服务不可用或无权访问';
+
+export function mediaWidgetCapability(group?: Group): MediaWidgetCapability | null {
+  if (group?.kind !== 'widget' || (group.dataKey || 'media') !== 'media') return null;
+  if (group.widget === 'posters') return 'media-grid';
+  if (group.widget === 'continue') return 'continue-watching';
+  return null;
 }
 
-export function posterServicePin(group: Group): string {
-  return canPinPosterService(group) && typeof group.serviceInstanceId === 'string' ? group.serviceInstanceId : '';
+export function mediaServicePin(group?: Group): string {
+  return mediaWidgetCapability(group) && typeof group?.serviceInstanceId === 'string' ? group.serviceInstanceId : '';
 }
 
-export function posterServiceOptions(instances: Instance[] | undefined, services: unknown): Instance[] {
-  if (!Array.isArray(instances) || !Array.isArray(services)) return [];
+export function mediaServiceOptions(instances: Instance[] | undefined, services: unknown, capability: MediaWidgetCapability | null): Instance[] {
+  if (!capability || !Array.isArray(instances) || !Array.isArray(services)) return [];
   // Only the current account's snapshot can supply a binding. The layout stores
   // an opaque ID, not a display name, upstream URL or grant.
   const available = new Set<string>();
   for (const service of services) {
-    if (typeof service?.id === 'string' && Array.isArray(service.widgets) && service.widgets.includes('media-grid')) {
+    if (typeof service?.id === 'string' && Array.isArray(service.widgets) && service.widgets.includes(capability)) {
       available.add(service.id);
     }
   }
   return instances.filter(item => typeof item?.name === 'string' && available.has(item.id));
 }
 
-export function usePosterServiceOptions(): Instance[] {
+export function useMediaServiceOptions(capability: MediaWidgetCapability | null): Instance[] {
   const media = useLive('media');
   const services = useLive('services');
-  return CONFIG.live.mode === 'mock' ? [] : posterServiceOptions(media?.instances, services);
+  return CONFIG.live.mode === 'mock' ? [] : mediaServiceOptions(media?.instances, services, capability);
 }
 
-export function resolvePosterService(followed: Instance | null, options: Instance[], pin: string): Instance | null {
+export function resolveMediaService(followed: Instance | null, options: Instance[], pin: string): Instance | null {
   // Losing access must not silently change the meaning of an explicit binding.
   return pin ? options.find(item => item.id === pin) ?? null : followed;
+}
+
+export function useMediaWidgetData(key: string, group?: Group) {
+  const followed = useBusinessData(key);
+  const options = useMediaServiceOptions(mediaWidgetCapability(group));
+  const pin = mediaServicePin(group);
+  return { data: resolveMediaService(followed, options, pin), pinned: Boolean(pin) };
 }
 
 const stateLabels: Record<string, string> = {
