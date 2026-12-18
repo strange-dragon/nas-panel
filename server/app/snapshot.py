@@ -5,6 +5,8 @@ import asyncio
 import time
 from typing import Any
 
+import psutil
+
 from . import config
 from .sampling import coordinator
 from .collectors import system as sysc
@@ -50,10 +52,10 @@ def _fast_host() -> dict[str, Any]:
     return {
         "system": {
             "host": sysc.host_name(), "uptime": sysc.uptime_str(), "online": True,
-            "cpu": cpu if cpu is not None else ((sysc.cpu_history() or [0])[-1]),
-            "cores": __import__("psutil").cpu_count() or 1,
+            "cpu": cpu,
+            "cores": psutil.cpu_count(),
             "temp": sysc.read_temp(), "ram": mem,
-            "net": net or {"down": (sysc.net_history() or [0])[-1], "up": 0},
+            "net": net,
             "netCap": config.NET_CAP,
         },
         "monitor": {"cpu": sysc.cpu_history(), "net": sysc.net_history()},

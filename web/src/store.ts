@@ -1,21 +1,55 @@
-import { useCallback, useEffect, useState, useSyncExternalStore } from 'react';
+import { createContext, useCallback, useContext, useEffect, useState, useSyncExternalStore } from 'react';
 import { CONFIG, MOCK } from './config';
 import type { LiveConfig } from './types';
 
-function createLiveStore(cfg) {
-  const state = new Map();
-  const snap = new Map();
-  const subs = new Map();
-  const pending = new Map();
-  let flushTimer = null, ws = null, pollTimer = null, mockTimer = null, retry = 0;
-  let visible = true, started = false, generation = 0;
+type LiveOptions = Pick<LiveConfig, 'mode'> &
+  Partial<Pick<LiveConfig, 'ws' | 'poll' | 'pollInterval' | 'coalesce' | 'mockInterval'>>;
+type Timer = ReturnType<typeof setTimeout>;
+export type LiveStatus = Readonly<{
+  mode: LiveConfig['mode'];
+  phase: 'idle' | 'connecting' | 'live' | 'retrying' | 'paused' | 'offline';
+  lastUpdated: number | null;
+}>;
+
+const MAX_RETRY = 30_000;
+const WS_RETRY_BASE = 750;
+const WS_STABLE_MS = 15_000;
+const WS_CONNECT_TIMEOUT = 8_000;
+const WS_FIRST_SNAPSHOT_TIMEOUT = 12_000;
+const POLL_TIMEOUT = 10_000;
+
+function createLiveStore(cfg: LiveOptions, random = Math.random) {
+  const state = new Map<string, any>();
+  const snap = new Map<string, any>();
+  const subs = new Map<string, Set<() => void>>();
+  const pending = new Map<string, any>();
+  let flushTimer: Timer | null = null;
+  let mockTimer: Timer | null = null;
+  let pollTimer: Timer | null = null;
+  let pollDeadline: Timer | null = null;
+  let wsDeadline: Timer | null = null;
+  let reconnectTimer: Timer | null = null;
+  let ws: WebSocket | null = null;
+  let wsLive = false;
   let pollController: AbortController | null = null;
+  let visible = true, pageActive = true, online = true, started = false, generation = 0;
+  let owner: string | null = null;
+  let wsFailures = 0, pollFailures = 0;
   const listeners = new Set<() => void>();
-  let currentMode = cfg.mode;
+  let status: LiveStatus = { mode: cfg.mode, phase: 'idle', lastUpdated: null };
 
-  const notifyMode = () => listeners.forEach((fn) => fn());
+  function setStatus(patch: Partial<LiveStatus>) {
+    const next = { ...status, ...patch };
+    if (next.mode === status.mode && next.phase === status.phase && next.lastUpdated === status.lastUpdated) return;
+    status = next;
+    listeners.forEach((fn) => fn());
+  }
 
-  function emit(key) {
+  const active = (epoch: number) => started && visible && online && generation === epoch;
+  const retryDelay = (base: number, failures: number) =>
+    Math.round(Math.min(base * 2 ** failures, MAX_RETRY) * (0.8 + random() * 0.2));
+
+  function emit(key: string) {
     const set = subs.get(key);
     if (set) set.forEach((fn) => fn());
   }
@@ -30,36 +64,44 @@ function createLiveStore(cfg) {
     });
     pending.clear();
     keys.forEach(emit);
+    setStatus({ lastUpdated: Date.now() });
   }
 
   // coalesce 内的多次推送合并成一次提交
-  function push(key, data, merge = false) {
-    const prev = state.get(key);
+  function push(key: string, data: any, merge = false) {
+    const prev = pending.has(key) ? pending.get(key) : state.get(key);
     const next = merge && prev && typeof prev === 'object' && !Array.isArray(prev)
       ? { ...prev, ...data }
       : data;
     pending.set(key, next);
-    if (!flushTimer) flushTimer = setTimeout(flush, cfg.coalesce || 180);
+    if (visible && flushTimer === null) flushTimer = setTimeout(flush, cfg.coalesce || 180);
   }
 
-  function get(key) {
+  function get(key: string) {
     if (!snap.has(key)) snap.set(key, state.get(key));
     return snap.get(key);
   }
 
-  function subscribe(key, fn) {
+  function subscribe(key: string, fn: () => void) {
     if (!subs.has(key)) subs.set(key, new Set());
-    subs.get(key).add(fn);
-    return () => { subs.get(key).delete(fn); };
+    const subscribers = subs.get(key)!;
+    subscribers.add(fn);
+    return () => {
+      subscribers.delete(fn);
+      if (!subscribers.size && subs.get(key) === subscribers) subs.delete(key);
+    };
   }
 
   /* ---- mock ---- */
-  function startMock() {
-    Object.entries(MOCK).forEach(([k, v]) => {
-      state.set(k, Array.isArray(v) ? [...v] : { ...v });
-    });
-    notifyMode();
+  function startMock(epoch: number) {
+    if (!state.size) {
+      Object.entries(MOCK).forEach(([k, v]) => push(k, Array.isArray(v) ? [...v] : { ...v }));
+      if (flushTimer !== null) clearTimeout(flushTimer);
+      flush();
+    }
+    setStatus({ mode: 'mock', phase: 'live' });
     mockTimer = setInterval(() => {
+      if (!active(epoch)) return;
       const s = state.get('system');
       const cpu = Math.max(12, Math.min(86, Math.round(s.cpu + (Math.random() * 8 - 4))));
       const down = Math.max(0.4, Number((s.net.down + (Math.random() * 5 - 2.5)).toFixed(1)));
@@ -82,133 +124,282 @@ function createLiveStore(cfg) {
     }, cfg.mockInterval || 1200);
   }
 
-  /* ---- ws ---- */
-  function startWs() {
-    // ws 留空时按当前页面协议推导同源地址（https→wss），部署免配置；file:// 下推导失败则降级
-    let url = cfg.ws;
-    if (!url && typeof location !== 'undefined' && location.host) {
-      const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
-      url = `${proto}//${location.host}/api/ws`;
-    }
-    if (!url) { startPoll(); return; }
-    const epoch = generation;
-    let socket: WebSocket;
-    try { socket = new WebSocket(url); ws = socket; } catch (e) { startPoll(); return; }
-    const active = () => started && generation === epoch && ws === socket;
-    notifyMode();
-    socket.onmessage = (ev) => {
-      if (!active()) return;
-      try {
-        const msg = JSON.parse(ev.data);
-        const keys = Array.isArray(msg.keys) ? msg.keys : [msg.key];
-        keys.forEach((k) => push(k, msg.patch ? msg.data : msg.data, !!msg.patch));
-      } catch (e) { /* 忽略脏包，不断流 */ }
-    };
-    socket.onopen = () => { if (active()) retry = 0; };
-    socket.onclose = (event) => {
-      if (!active()) return;
-      ws = null;
-      if (event.code === 4401 || event.code === 4403) {
-        window.dispatchEvent(new Event('nas:auth-expired'));
-        return;
-      }
-      startPoll();
-      notifyMode();
-    };
-    socket.onerror = () => { if (active()) try { socket.close(); } catch (e) {} };
+  function websocketUrl() {
+    if (cfg.ws) return cfg.ws;
+    if (typeof location === 'undefined' || !location.host) return null;
+    if (!['http:', 'https:'].includes(location.protocol)) return null;
+    return `${location.protocol === 'https:' ? 'wss:' : 'ws:'}//${location.host}/api/ws`;
   }
 
-  /* ---- poll（homepage 式兜底）---- */
-  function startPoll() {
-    if (!started || pollTimer) return;
-    if (!cfg.poll) return;
-    currentMode = 'poll';
-    const epoch = generation;
-    const tick = async () => {
-      if (!visible || !started || generation !== epoch || pollController) return;
+  function cancelPoll() {
+    if (pollTimer !== null) clearTimeout(pollTimer);
+    if (pollDeadline !== null) clearTimeout(pollDeadline);
+    pollTimer = pollDeadline = null;
+    const controller = pollController;
+    pollController = null;
+    controller?.abort();
+  }
+
+  function disconnectSocket() {
+    if (wsDeadline !== null) clearTimeout(wsDeadline);
+    wsDeadline = null;
+    const socket = ws;
+    ws = null;
+    wsLive = false;
+    if (!socket) return;
+    socket.onopen = socket.onmessage = socket.onclose = socket.onerror = null;
+    try { socket.close(); } catch { /* Already closed or failed to connect. */ }
+  }
+
+  function expireSession() {
+    stop(); // Stop now, not after React unmounts the authenticated panel.
+    window.dispatchEvent(new Event('nas:auth-expired'));
+  }
+
+  function startSocket(epoch: number, url: string) {
+    if (!active(epoch) || ws) return;
+    let socket: WebSocket;
+    let readySince: number | null = null;
+    let opened = false;
+
+    const failed = () => {
+      if (!active(epoch)) return;
+      if (readySince !== null && Date.now() - readySince >= WS_STABLE_MS) wsFailures = 0;
+      if (cfg.poll) startPoll(epoch);
+      else setStatus({ mode: 'ws', phase: 'retrying' });
+      const delay = retryDelay(WS_RETRY_BASE, wsFailures);
+      wsFailures = Math.min(wsFailures + 1, 8);
+      reconnectTimer = setTimeout(() => {
+        reconnectTimer = null;
+        startSocket(epoch, url);
+      }, delay);
+    };
+
+    try {
+      socket = new WebSocket(url);
+      ws = socket;
+    } catch {
+      failed();
+      return;
+    }
+
+    const current = () => active(epoch) && ws === socket;
+    const timedOut = () => {
+      if (!current() || wsLive) return;
+      disconnectSocket();
+      failed();
+    };
+    wsDeadline = setTimeout(timedOut, WS_CONNECT_TIMEOUT);
+
+    socket.onopen = () => {
+      if (!current()) return;
+      opened = true;
+      if (wsDeadline !== null) clearTimeout(wsDeadline);
+      wsDeadline = setTimeout(timedOut, WS_FIRST_SNAPSHOT_TIMEOUT);
+    };
+    socket.onmessage = (event) => {
+      if (!current() || !opened) return;
+      try {
+        const message = JSON.parse(event.data);
+        if (!message || !Object.prototype.hasOwnProperty.call(message, 'data')) return;
+        const keys = (Array.isArray(message.keys) ? message.keys : [message.key])
+          .filter((key): key is string => typeof key === 'string' && key.length > 0);
+        if (!keys.length) return;
+        if (!wsLive) {
+          wsLive = true;
+          readySince = Date.now();
+          if (wsDeadline !== null) clearTimeout(wsDeadline);
+          wsDeadline = null;
+          cancelPoll();
+          pollFailures = 0;
+          setStatus({ mode: 'ws', phase: 'live' });
+        }
+        for (const key of keys) push(key, message.data, message.patch === true);
+      } catch { /* A malformed message must not stop the stream. */ }
+    };
+    socket.onclose = (event) => {
+      if (!current()) return;
+      if (event.code === 4401 || event.code === 4403) {
+        expireSession();
+        return;
+      }
+      disconnectSocket();
+      failed();
+    };
+    // Browsers dispatch close after a WebSocket error. Let close carry the
+    // original status instead of overwriting it with a client-initiated close.
+
+  }
+
+  function startPoll(epoch: number) {
+    const url = cfg.poll;
+    if (!url || !active(epoch) || wsLive || pollController || pollTimer !== null) return;
+    setStatus({ mode: 'poll', phase: status.phase === 'live' && status.mode === 'poll' ? 'live' : 'connecting' });
+    void tick();
+
+    async function tick() {
+      if (!active(epoch) || wsLive || pollController) return;
       const controller = new AbortController();
       pollController = controller;
-      const active = () => started && generation === epoch && !controller.signal.aborted;
+      let timedOut = false;
+      const current = () => active(epoch) && !wsLive && pollController === controller;
+      pollDeadline = setTimeout(() => {
+        if (!current()) return;
+        timedOut = true;
+        pollFailures = Math.min(pollFailures + 1, 8);
+        setStatus({ mode: 'poll', phase: 'retrying' });
+        controller.abort();
+      }, POLL_TIMEOUT);
       try {
-        const res = await fetch(cfg.poll, { headers: { Accept: 'application/json' }, credentials: 'same-origin', signal: controller.signal });
-        if (!active()) return;
-        if (res.status === 401) {
-          window.dispatchEvent(new Event('nas:auth-expired'));
+        const response = await fetch(url!, {
+          headers: { Accept: 'application/json' },
+          credentials: 'same-origin',
+          cache: 'no-store',
+          signal: controller.signal,
+        });
+        if (!current() || controller.signal.aborted) return;
+        if (response.status === 401) {
+          expireSession();
           return;
         }
-        if (!res.ok) throw new Error('Panel API request failed: ' + res.status);
-        const json = await res.json();
-        if (!active()) return;
-        retry = 0;
-        Object.entries(json).forEach(([k, v]) => push(k, v));
-      } catch (e) {
-        // 连续失败则退避，避免请求风暴
-        if (active()) retry = Math.min(retry + 1, 5);
+        if (!response.ok) throw new Error('Panel API request failed: ' + response.status);
+        const payload = await response.json();
+        if (!current() || controller.signal.aborted) return;
+        if (!payload || typeof payload !== 'object' || Array.isArray(payload)) throw new Error('Invalid panel snapshot');
+        pollFailures = 0;
+        setStatus({ mode: 'poll', phase: 'live' });
+        for (const [key, value] of Object.entries(payload)) push(key, value);
+      } catch {
+        if (current() && !timedOut && !controller.signal.aborted) {
+          pollFailures = Math.min(pollFailures + 1, 8);
+          setStatus({ mode: 'poll', phase: 'retrying' });
+        }
       } finally {
-        if (pollController === controller) pollController = null;
+        if (current()) {
+          if (pollDeadline !== null) clearTimeout(pollDeadline);
+          pollDeadline = null;
+          pollController = null;
+          const base = Math.min(MAX_RETRY, Math.max(250, cfg.pollInterval ?? 3000));
+          const delay = pollFailures ? retryDelay(base, pollFailures) : base;
+          pollTimer = setTimeout(() => {
+            pollTimer = null;
+            void tick();
+          }, delay);
+        }
       }
-    };
-    tick();
-    pollTimer = setInterval(tick, Math.min(cfg.pollInterval * Math.pow(1.4, retry), 30000));
+    }
+  }
+
+  function suspendTransport() {
+    generation++; // Reject already-dispatched callbacks and late HTTP bodies.
+    disconnectSocket();
+    cancelPoll();
+    if (reconnectTimer !== null) clearTimeout(reconnectTimer);
+    if (mockTimer !== null) clearInterval(mockTimer);
+    if (flushTimer !== null) clearTimeout(flushTimer);
+    reconnectTimer = mockTimer = flushTimer = null;
+    pending.clear();
+  }
+
+  function resumeTransport() {
+    if (!started) return;
+    if (!visible || !online) {
+      setStatus({ phase: !visible ? 'paused' : 'offline' });
+      return;
+    }
+    wsFailures = pollFailures = 0;
+    const epoch = generation;
+    if (cfg.mode === 'mock') startMock(epoch);
+    else if (cfg.mode === 'poll') startPoll(epoch);
+    else {
+      const url = websocketUrl();
+      if (url) {
+        setStatus({ mode: 'ws', phase: 'connecting' });
+        startSocket(epoch, url);
+      } else if (cfg.poll) startPoll(epoch);
+      else setStatus({ phase: 'retrying' });
+    }
   }
 
   function onVisibility() {
-    if (!started) return;
-    visible = document.visibilityState === 'visible';
-    if (!visible) return;
-    // 回到前台立刻补一次，避免看到过期数字
-    if (currentMode === 'poll') { clearInterval(pollTimer); pollTimer = null; startPoll(); }
+    const next = pageActive && document.visibilityState === 'visible';
+    if (!started || next === visible) return;
+    visible = next;
+    suspendTransport();
+    resumeTransport();
   }
 
-  function start() {
-    if (started) return;
+  function onPageHide() {
+    pageActive = false;
+    onVisibility();
+  }
+
+  function onPageShow() {
+    pageActive = true;
+    onVisibility();
+  }
+
+  function onNetwork(event: Event) {
+    const next = event.type === 'online';
+    if (!started || next === online || cfg.mode === 'mock') return;
+    online = next;
+    suspendTransport();
+    resumeTransport();
+  }
+
+  function start(account: string | null = null) {
+    if (started) {
+      if (owner === account) return;
+      stop();
+    }
+    owner = account;
     started = true;
     generation++;
+    pageActive = true;
     visible = document.visibilityState === 'visible';
+    online = cfg.mode === 'mock' || typeof navigator === 'undefined' || navigator.onLine !== false;
     document.addEventListener('visibilitychange', onVisibility);
-    if (cfg.mode === 'ws') startWs();
-    else if (cfg.mode === 'poll') startPoll();
-    else startMock();
+    window.addEventListener('online', onNetwork);
+    window.addEventListener('offline', onNetwork);
+    window.addEventListener('pagehide', onPageHide);
+    window.addEventListener('pageshow', onPageShow);
+    resumeTransport();
   }
 
   function stop() {
     if (!started) return;
     started = false;
-    generation++;
-    pollController?.abort();
-    pollController = null;
+    owner = null;
+    suspendTransport();
     document.removeEventListener('visibilitychange', onVisibility);
-    if (ws) {
-      ws.onmessage = null;
-      ws.onopen = null;
-      ws.onclose = null;
-      ws.onerror = null;
-      try { ws.close(); } catch (e) {}
-    }
-    ws = null;
-    if (pollTimer) clearInterval(pollTimer);
-    if (mockTimer) clearInterval(mockTimer);
-    if (flushTimer) clearTimeout(flushTimer);
-    pollTimer = mockTimer = flushTimer = null;
-    pending.clear();
+    window.removeEventListener('online', onNetwork);
+    window.removeEventListener('offline', onNetwork);
+    window.removeEventListener('pagehide', onPageHide);
+    window.removeEventListener('pageshow', onPageShow);
     state.clear();
     snap.clear();
     subs.forEach((_set, key) => emit(key));
-    retry = 0;
-    currentMode = cfg.mode;
-    notifyMode();
+    setStatus({ mode: cfg.mode, phase: 'idle', lastUpdated: null });
   }
 
-  return { start, stop, push, get, subscribe, onMode: (fn: () => void) => { listeners.add(fn); return () => { listeners.delete(fn); }; },
-           get mode() { return currentMode; } };
+  return {
+    start, stop, push, get, subscribe,
+    onMode: (fn: () => void) => { listeners.add(fn); return () => { listeners.delete(fn); }; },
+    getStatus: () => status,
+    get owner() { return owner; },
+    get mode() { return status.mode; },
+  };
 }
 
 const store = createLiveStore(CONFIG.live);
+const LiveOwnerContext = createContext<string | null>(null);
+const signedOutStatus: LiveStatus = { mode: CONFIG.live.mode, phase: 'idle', lastUpdated: null };
 
 function useLive(key) {
+  const owner = useContext(LiveOwnerContext);
   return useSyncExternalStore(
     useCallback((fn) => store.subscribe(key, fn), [key]),
-    useCallback(() => store.get(key), [key]),
+    useCallback(() => store.owner === owner ? store.get(key) : undefined, [key, owner]),
     useCallback(() => null, [key])
   );
 }
@@ -224,10 +415,22 @@ function useBreakpoint() {
   return w >= 1280 ? 'xl' : w >= 768 ? 'md' : 'sm';
 }
 
-const useMode = () => {
-  const [mode, setMode] = useState(store.mode);
-  useEffect(() => store.onMode(() => setMode(store.mode)), []);
-  return mode;
-};
+function useLiveStatus() {
+  const owner = useContext(LiveOwnerContext);
+  return useSyncExternalStore(
+    store.onMode,
+    useCallback(() => store.owner === owner ? store.getStatus() : signedOutStatus, [owner]),
+    () => signedOutStatus,
+  );
+}
 
-export { createLiveStore, store, useLive, useBreakpoint, useMode };
+function useMode() {
+  const owner = useContext(LiveOwnerContext);
+  return useSyncExternalStore(
+    store.onMode,
+    useCallback(() => store.owner === owner ? store.mode : CONFIG.live.mode, [owner]),
+    () => CONFIG.live.mode,
+  );
+}
+
+export { createLiveStore, LiveOwnerContext, store, useLive, useBreakpoint, useLiveStatus, useMode };

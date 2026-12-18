@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useRef, useCallback, useMemo } from 'react';
 import { CONFIG } from './config';
-import { store, useMode } from './store';
+import { LiveOwnerContext, store, useMode } from './store';
 import { useAuth, type PanelUser } from './auth';
 import { useLayout } from './layout';
 import { useDragSort, PanelCtx, SortCtx, DragBar, H_NEIGHBOR } from './sort';
@@ -41,9 +41,9 @@ const PanelApp = ({ user, onLogout }: { user: PanelUser; onLogout: () => Promise
   const layout = useLayout(user.id);
 
   useEffect(() => {
-    store.start();
+    store.start(user.id);
     return () => store.stop();
-  }, []);
+  }, [user.id]);
 
   // 搬运中不让鼠标再起拖拽，否则两套逻辑会互相踩
   const dragSort = useDragSort(layout, { blocked: () => !!carryRef.current });
@@ -227,7 +227,7 @@ const PanelApp = ({ user, onLogout }: { user: PanelUser; onLogout: () => Promise
                 )}
 
                 {view === 'services' ? <ServiceCenter user={user} /> : view === 'settings' ?
-                  <SettingsPage user={user} mode={mode} onServices={() => setView('services')}
+                  <SettingsPage user={user} onServices={() => setView('services')}
                     onLogout={onLogout} onExport={exportConfig} onReset={resetConfig} isDefault={layout.isDefault} />
                   : <Workspace view={view} />}
               </div>
@@ -336,7 +336,9 @@ const App = () => {
     </AuthScreen>;
   }
 
-  return <PanelApp key={auth.user.id} user={auth.user} onLogout={auth.logout} />;
+  return <LiveOwnerContext.Provider value={auth.user.id}>
+    <PanelApp key={auth.user.id} user={auth.user} onLogout={auth.logout} />
+  </LiveOwnerContext.Provider>;
 };
 
 export { App };

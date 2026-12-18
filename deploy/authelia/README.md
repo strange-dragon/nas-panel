@@ -193,7 +193,7 @@ Compose 使用 Authelia 内置 healthcheck，不覆盖它。文件通知会写�
 
 ## 6. 备份与维护
 
-一起备份整个 `deploy/authelia/config/`、NAS Panel 的 `server/.env` 和 `server/data/auth.sqlite3`。不要丢失 Authelia storage encryption key 与 Panel `SESSION_SECRET`。
+Authelia 的整个 `deploy/authelia/config/`（含 storage encryption key、签名及用户配置）需单独保存在私有加密存储。需要复制该目录内的 SQLite 数据时，先暂停 Authelia 写入，不要只复制运行中的数据库主文件。NAS Panel 的 SQLite、布局、资料、环境和密钥见 [Panel 备份与校验](../../README.md#nas-panel-备份与校验)；两套服务的密钥不能混用。
 
 Authelia 使用单实例 SQLite 和内存 Session。重启容器会清除 Authelia 浏览器登录会话（用户需重新认证），但 OIDC consent 和 TOTP 注册保存在 SQLite。需要高可用/多实例时再评估 Redis 与 PostgreSQL。
 

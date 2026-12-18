@@ -30,6 +30,7 @@ work/.cache/
 server/data/auth.sqlite3
 server/data/auth.sqlite3-*
 server/data/users/
+server/data/profiles/
 deploy/authelia/config/
 deploy/authelia/panel-oidc.env
 deploy/authelia/.bootstrap.*

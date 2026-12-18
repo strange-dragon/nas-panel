@@ -179,6 +179,24 @@ Authelia 当前的 Discovery 文档没有发布 `end_session_endpoint`。NAS Pan
 
 本地实时通道回归：在 `web/` 完成 `npm ci` 后执行 `node --test tests/live-store.test.mjs`（使用已有 Vite 与 Node 测试模块，不增加依赖）。
 
+## NAS Panel 备份与校验
+
+在仓库根目录运行（Python 3.11+，不需要安装 Python 依赖）。三个输入必须指向**实际部署**的 Panel SQLite、数据目录与生效的环境文件；例子采用源码部署默认路径。如果使用自定义 `AUTH_DB_PATH`、Dockge 挂载或从其他位置注入密钥，请使用实际路径，并另外保留运行时注入的配置与密钥。
+
+```bash
+# 目录请换成现有的私有、最好已加密的备份盘；每次使用新的目标名称。
+backup="/path/to/private-backups/nas-panel-$(date +%Y%m%d-%H%M%S)"
+python3 server/tools/panel_backup.py create \
+  --db server/data/auth.sqlite3 --data-dir server/data \
+  --env-file server/.env --output "$backup"
+python3 server/tools/panel_backup.py verify "$backup"
+```
+
+- SQLite 使用在线快照，包含 WAL 中已提交的数据；不直接复制正在写入的数据库。用户布局、个人资料、内容文件和环境文件分别读取，**不是跨文件的同一时间点**。一致性要求高时，先暂停 Panel 与相关配置写入再备份。不会包含媒体、下载、代理配置、Authelia 数据、旧版全局布局/个人资料或尚未提交的临时文件。
+- 备份目录权限为 `0700`、文件为 `0600`。显式传入的环境文件会原样写入 `panel.env`，可能包含两个解密密钥、OIDC Client Secret 或其他上游密码。备份**不加密**，不要提交 Git、对外分享或放进 Web 根目录；用受限的加密存储保管。建议将备份放在独立设备，不要仅保留与生产数据同盘的一份。
+- 校验检查文件清单、SHA-256 和 SQLite 完整性，不验证备份的来源或密钥是否正确。恢复演练先验包，再将副本放到隔离环境，在相同应用版本下按原部署对应的 SQLite/数据路径落位，并还原同一 `SESSION_SECRET`、`SERVICE_ENCRYPTION_KEY` 等运行配置。检查登入与两名用户各自的服务、布局和资料，再考虑生产恢复；已过期会话需重新登录。服务凭据解密失败时先核对原密钥，**不要重新生成密钥或覆盖凭据**。脚本没有生产恢复或覆盖功能。
+- Authelia 的配置、密钥与已有 MFA 数据要按 [Authelia 备份说明](deploy/authelia/README.md#6-备份与维护)单独保存；目录串用会影响登录。实际 NAS 与 OIDC 端到端恢复仍需一次隔离演练。
+
 ## 后端测试
 
 在 `server/` 目录执行：

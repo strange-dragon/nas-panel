@@ -1,14 +1,16 @@
 import React, { useState } from 'react';
 import type { PanelUser } from './auth';
 import { Icon } from './primitives';
+import { useLiveStatus } from './store';
 
 type Props = {
-  user: PanelUser; mode: string; onServices: () => void; onLogout: () => Promise<void>;
+  user: PanelUser; onServices: () => void; onLogout: () => Promise<void>;
   onExport: () => void; onReset: () => void; isDefault: boolean;
 };
 const card = 'rounded-2xl border border-slate-800 bg-slate-900/55 p-5';
 const action = 'focus-ring rounded-xl border border-slate-700 px-3 py-2 text-xs text-slate-300 hover:bg-slate-800 disabled:opacity-40';
-export function SettingsPage({ user, mode, onServices, onLogout, onExport, onReset, isDefault }: Props) {
+export function SettingsPage({ user, onServices, onLogout, onExport, onReset, isDefault }: Props) {
+  const { mode, phase, lastUpdated } = useLiveStatus();
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
   const logout = async () => {
@@ -52,6 +54,12 @@ export function SettingsPage({ user, mode, onServices, onLogout, onExport, onRes
         <dl className="mt-4 grid grid-cols-[auto_minmax(0,1fr)] gap-x-4 gap-y-3 text-xs">
           <dt className="text-slate-500">登录状态</dt><dd className="text-slate-200">已登录</dd>
           <dt className="text-slate-500">数据通道</dt><dd className="text-slate-200">{{ ws: 'WebSocket', poll: '轮询', mock: '演示数据' }[mode] || mode}</dd>
+          <dt className="text-slate-500">连接状态</dt><dd className="text-slate-200">
+            {{ idle: '待连接', connecting: '连接中', live: '已连接', retrying: '重试中', paused: '后台暂停', offline: '网络离线' }[phase]}
+          </dd>
+          <dt className="text-slate-500">最近更新</dt><dd className="text-slate-200">
+            {lastUpdated === null ? '尚未收到数据' : new Date(lastUpdated).toLocaleTimeString()}
+          </dd>
         </dl>
         {user.role === 'admin' && <p className="mt-4 text-xs leading-5 text-slate-500">认证与代理配置须在部署端修改；此页面不会自动改写配置。</p>}
       </article>

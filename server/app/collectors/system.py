@@ -2,7 +2,7 @@
 
 对齐原 nas-panel-bff.mjs 的数据契约：
 - read_cpu() -> int | None   百分比
-- read_mem() -> {used, total} GB
+- read_mem() -> {used, total} GB 或 None
 - read_net() -> {down, up} MB/s
 - read_storage() -> {raid, pools:[{id,name,used,total,unit,warn}]}
 """
@@ -25,7 +25,6 @@ _cpu_hist: list[int] = []
 _net_hist: list[float] = []
 _prev_cpu: tuple[int, int] | None = None  # (idle, total) 累计节拍
 _prev_net: tuple[float, float, float] | None = None  # (rx, tx, ts)
-BOOT_TS = int(time.time())
 
 
 def read_cpu() -> int | None:
@@ -49,12 +48,12 @@ def read_cpu() -> int | None:
     return max(0, min(100, round((1 - d_idle / d_total) * 100)))
 
 
-def read_mem() -> dict[str, float]:
+def read_mem() -> dict[str, float] | None:
     try:
         vm = psutil.virtual_memory()
         return {"used": round(vm.used / GB, 1), "total": round(vm.total / GB, 1)}
     except Exception:
-        return {"used": 0.0, "total": 0.0}
+        return None
 
 
 def read_net() -> dict[str, float] | None:
@@ -162,11 +161,11 @@ def net_history() -> list[float]:
     return _net_hist.copy()
 
 
-def uptime_str() -> str:
+def uptime_str() -> str | None:
     try:
         sec = int(time.time() - psutil.boot_time())
     except Exception:
-        sec = int(time.time() - BOOT_TS)
+        return None
     return f"{sec // 86400}d {(sec % 86400) // 3600}h"
 
 
