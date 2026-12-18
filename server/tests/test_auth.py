@@ -69,6 +69,26 @@ class AuthStoreTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(user["username"], "administrator")
         self.assertEqual(len(user["id"]), 64)
 
+    def test_userinfo_cannot_overwrite_signed_protocol_claims(self):
+        signed = {"sub": "user", "iss": "https://auth.example.com", "aud": "panel",
+                  "nonce": "nonce", "exp": 123, "email": "old@example.com", "email_verified": True}
+        merged = auth.merge_userinfo_claims(signed, {
+            "sub": "user", "iss": "evil", "aud": "other", "nonce": "wrong", "exp": 999,
+            "email": "new@example.com", "groups": ["family"], "arbitrary": "ignored"})
+        for key in ("iss", "aud", "nonce", "exp"):
+            self.assertEqual(merged[key], signed[key])
+        self.assertFalse(merged["email_verified"])
+        self.assertEqual(merged["groups"], ["family"])
+        self.assertNotIn("arbitrary", merged)
+        self.assertFalse(auth.merge_userinfo_claims({**signed, "email_verified": False},
+                         {"sub": "user", "email_verified": True})["email_verified"])
+
+    async def test_concurrent_oidc_state_consumed_only_once(self):
+        import asyncio
+        auth._save_flow("one-state", "nonce", "verifier", "/")
+        results = await asyncio.gather(*(asyncio.to_thread(auth._consume_flow, "one-state") for _ in range(8)))
+        self.assertEqual(sum(result is not None for result in results), 1)
+
     def test_userinfo_subject_must_match_validated_id_token(self):
         with self.assertRaises(auth.AuthError) as raised:
             auth.merge_userinfo_claims(

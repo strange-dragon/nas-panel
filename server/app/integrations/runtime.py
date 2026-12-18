@@ -15,7 +15,7 @@ from . import detector
 from . import store
 
 _TIMEOUT = httpx.Timeout(5.0, connect=3.0)
-_CACHE: dict[tuple[str, str], tuple[float, dict[str, Any]]] = {}
+_CACHE: dict[tuple[str, str], tuple[float, int, dict[str, Any]]] = {}
 _CACHE_TTL = 8.0
 
 
@@ -23,15 +23,15 @@ def _base(service: dict[str, Any]) -> str:
     return str(service.get("base_url") or "").rstrip("/")
 
 
-def _cached(service_id: str, user_id: str) -> dict[str, Any] | None:
+def _cached(service_id: str, user_id: str, revision: int) -> dict[str, Any] | None:
     value = _CACHE.get((service_id, user_id))
-    if value and time.monotonic() - value[0] < _CACHE_TTL:
-        return dict(value[1])
+    if value and value[1] == revision and time.monotonic() - value[0] < _CACHE_TTL:
+        return dict(value[2])
     return None
 
 
-def _save_cache(service_id: str, user_id: str, data: dict[str, Any]) -> dict[str, Any]:
-    _CACHE[(service_id, user_id)] = (time.monotonic(), dict(data))
+def _save_cache(service_id: str, user_id: str, revision: int, data: dict[str, Any]) -> dict[str, Any]:
+    _CACHE[(service_id, user_id)] = (time.monotonic(), revision, dict(data))
     return data
 
 
@@ -41,7 +41,7 @@ def clear_service_cache(service_id: str) -> None:
 
 
 async def _jellyfin(service: dict[str, Any], user_id: str) -> dict[str, Any]:
-    credentials = store.load_credentials(service["id"], user_id)
+    credentials = store.load_credentials(service["id"], user_id, expected_revision=service["revision"])
     token = credentials.get("api_key") or credentials.get("token") or ""
     headers = {"X-Emby-Token": token} if token else {}
     base = _base(service)
@@ -128,7 +128,7 @@ def _qbit_summary(state: dict[str, Any], torrents: list[dict[str, Any]]) -> dict
 
 
 async def _qbittorrent(service: dict[str, Any], user_id: str) -> dict[str, Any]:
-    credentials = store.load_credentials(service["id"], user_id)
+    credentials = store.load_credentials(service["id"], user_id, expected_revision=service["revision"])
     username = credentials.get("username") or ""
     password = credentials.get("password") or ""
     if not username or not password:
@@ -176,7 +176,7 @@ def _subsonic_params(credentials: dict[str, str]) -> dict[str, str]:
 
 
 async def _opensubsonic(service: dict[str, Any], user_id: str) -> dict[str, Any]:
-    credentials = store.load_credentials(service["id"], user_id)
+    credentials = store.load_credentials(service["id"], user_id, expected_revision=service["revision"])
     params = _subsonic_params(credentials)
     if not params:
         return {"adapter": "opensubsonic", "state": "credentials_required"}
@@ -217,8 +217,14 @@ async def collect_service_data(service: dict[str, Any], user: dict[str, Any], re
     """Fetch a user-scoped summary. Never return tokens, cookies or provider response bodies."""
     service_id = str(service["id"])
     user_id = str(user.get("id") or "")
+    revision = service["revision"]
+    def check_current():
+        current = store.get_service(service_id)
+        if not current or current["revision"] != revision or not store.can_access(current, user):
+            raise store.ServiceChanged("服务已变更，请重新采集")
+    check_current()
     if not refresh:
-        cached = _cached(service_id, user_id)
+        cached = _cached(service_id, user_id, revision)
         if cached is not None:
             return cached
     adapter = service["adapter_id"]
@@ -240,4 +246,5 @@ async def collect_service_data(service: dict[str, Any], user: dict[str, Any], re
                   "status_code": probe.get("status_code"), "title": probe.get("title")}
     else:
         result = {"adapter": adapter, "state": "manifest_only"}
-    return _save_cache(service_id, user_id, result)
+    check_current()
+    return _save_cache(service_id, user_id, revision, result)

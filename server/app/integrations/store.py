@@ -11,6 +11,12 @@ from .registry import get_manifest
 _VISIBILITIES = {"admin", "members", "groups"}
 _CREDENTIAL_MODES = {"per-user", "shared"}
 
+class ServiceChanged(ValueError):
+    """The service configuration/credentials changed since the caller read it."""
+
+class CredentialResetRequired(ValueError):
+    """Changing the target or account mode requires explicit consent."""
+
 def _connect() -> sqlite3.Connection:
     db = sqlite3.connect(str(config.AUTH_DB_PATH), timeout=10)
     db.row_factory = sqlite3.Row
@@ -39,6 +45,8 @@ def initialize_store() -> None:
             db.execute("ALTER TABLE services ADD COLUMN credential_mode TEXT NOT NULL DEFAULT 'per-user'")
         if "shared_credentials_ciphertext" not in columns:
             db.execute("ALTER TABLE services ADD COLUMN shared_credentials_ciphertext TEXT")
+        if "revision" not in columns:
+            db.execute("ALTER TABLE services ADD COLUMN revision INTEGER NOT NULL DEFAULT 1")
         # Migrate old prototype-wide credentials explicitly as shared; never copy them to every user.
         db.execute("""
             UPDATE services SET credential_mode='shared',
@@ -137,6 +145,7 @@ def _row(row: sqlite3.Row) -> dict[str, Any]:
         "health": {"state": row["health_state"], "status_code": row["health_status_code"],
                    "checked_at": row["health_checked_at"], "error": row["health_error"]},
         "created_by": row["created_by"], "created_at": row["created_at"], "updated_at": row["updated_at"],
+        "revision": row["revision"],
     }
 
 def can_access(service: dict[str, Any], user: dict[str, Any]) -> bool:
@@ -231,6 +240,8 @@ def update_service(service_id: str, data: dict[str, Any], actor_id: str) -> dict
     if "credentials" in data: raise ValueError("服务账号凭据必须通过独立的 credentials API 保存")
     current = get_service(service_id)
     if not current: return None
+    if "revision" in data and data["revision"] != current["revision"]:
+        raise ServiceChanged("服务已变更，请刷新后重试")
     merged = {**current}
     for key in ("name", "icon", "adapter_id", "base_url", "public_url", "visibility",
                 "allowed_groups", "settings", "credential_mode"):
@@ -256,35 +267,47 @@ def update_service(service_id: str, data: dict[str, Any], actor_id: str) -> dict
     groups = sorted(set(x.strip() for x in groups))
     if visibility == "groups" and not groups: raise ValueError("visibility=groups 时必须配置 allowed_groups")
     settings = _safe_settings(merged["settings"]); now = int(time.time())
+    reset = (base_url != current["base_url"] or merged["adapter_id"] != current["adapter_id"]
+             or credential_mode != current["credential_mode"])
+    if reset and data.get("confirm_credentials_reset") is not True:
+        raise CredentialResetRequired("更换上游地址、适配器或账号模式将清除全部旧凭据，请确认")
     with _connect() as db:
-        if credential_mode != current["credential_mode"]:
-            if credential_mode == "shared":
-                db.execute("DELETE FROM service_user_credentials WHERE service_id=?", (service_id,))
-            else:
-                db.execute("UPDATE services SET shared_credentials_ciphertext=NULL WHERE id=?", (service_id,))
+        db.execute("BEGIN IMMEDIATE")
+        row = db.execute("SELECT * FROM services WHERE id=?", (service_id,)).fetchone()
+        if not row or row["revision"] != current["revision"]:
+            raise ServiceChanged("服务已变更，请刷新后重试")
+        if reset:
+            db.execute("DELETE FROM service_user_credentials WHERE service_id=?", (service_id,))
+            db.execute("""UPDATE services SET shared_credentials_ciphertext=NULL, credentials_ciphertext=NULL,
+                          health_state='unknown', health_status_code=NULL, health_checked_at=NULL, health_error=NULL
+                          WHERE id=?""", (service_id,))
         db.execute("""
             UPDATE services SET name=?, icon=?, adapter_id=?, base_url=?, public_url=?, visibility=?,
-                allowed_groups_json=?, settings_json=?, credential_mode=?, updated_at=? WHERE id=?
+                allowed_groups_json=?, settings_json=?, credential_mode=?, updated_at=?, revision=revision+1 WHERE id=?
         """, (name, icon, merged["adapter_id"], base_url, public_url, visibility,
               json.dumps(groups), json.dumps(settings, ensure_ascii=False), credential_mode, now, service_id))
-        _audit(db, actor_id, "service.update", service_id, {"visibility": visibility, "credential_mode": credential_mode})
+        _audit(db, actor_id, "service.update", service_id, {"visibility": visibility,
+               "credential_mode": credential_mode, "credentials_reset": reset})
         row = db.execute("SELECT * FROM services WHERE id=?", (service_id,)).fetchone()
     return _row(row)
 
-def save_credentials(service_id: str, user_id: str, credentials: Any, actor_id: str) -> bool:
-    service = get_service(service_id)
-    if not service: return False
-    clean = _clean_credentials(credentials); mode = service["credential_mode"]; now = int(time.time())
-    if mode == "shared":
-        encrypted = _encrypt_credentials(clean, service_id, "shared")
-        with _connect() as db:
-            db.execute("UPDATE services SET shared_credentials_ciphertext=?, updated_at=? WHERE id=?",
-                       (encrypted if clean else None, now, service_id))
+
+def save_credentials(service_id: str, user_id: str, credentials: Any, actor_id: str,
+                     *, expected_revision: int | None = None) -> bool:
+    clean = _clean_credentials(credentials); now = int(time.time())
+    with _connect() as db:
+        db.execute("BEGIN IMMEDIATE")
+        service = db.execute("SELECT * FROM services WHERE id=?", (service_id,)).fetchone()
+        if not service: return False
+        if expected_revision is not None and service["revision"] != expected_revision:
+            raise ServiceChanged("服务已变更，请刷新后重新填写凭据")
+        if service["credential_mode"] == "shared":
+            encrypted = _encrypt_credentials(clean, service_id, "shared") if clean else None
+            db.execute("UPDATE services SET shared_credentials_ciphertext=? WHERE id=?", (encrypted, service_id))
             _audit(db, actor_id, "service.credentials.shared", service_id)
-    else:
-        encrypted = _encrypt_credentials(clean, service_id, "user:" + user_id)
-        with _connect() as db:
+        else:
             if clean:
+                encrypted = _encrypt_credentials(clean, service_id, "user:" + user_id)
                 db.execute("""
                     INSERT INTO service_user_credentials(service_id,user_id,credentials_ciphertext,created_at,updated_at)
                     VALUES (?,?,?,?,?) ON CONFLICT(service_id,user_id) DO UPDATE SET
@@ -293,35 +316,31 @@ def save_credentials(service_id: str, user_id: str, credentials: Any, actor_id: 
             else:
                 db.execute("DELETE FROM service_user_credentials WHERE service_id=? AND user_id=?", (service_id, user_id))
             _audit(db, actor_id, "service.credentials.user", service_id, {"user_id": user_id})
+        db.execute("UPDATE services SET revision=revision+1, updated_at=? WHERE id=?", (now, service_id))
     return True
 
-def delete_credentials(service_id: str, user_id: str, actor_id: str) -> bool:
-    service = get_service(service_id)
-    if not service: return False
+
+def delete_credentials(service_id: str, user_id: str, actor_id: str,
+                       *, expected_revision: int | None = None) -> bool:
+    return save_credentials(service_id, user_id, {}, actor_id, expected_revision=expected_revision)
+
+
+def load_credentials(service_id: str, user_id: str | None = None,
+                     *, expected_revision: int | None = None) -> dict[str, str]:
+    # Same transaction snapshot for revision, mode and ciphertext.
     with _connect() as db:
+        db.execute("BEGIN")
+        service = db.execute("SELECT * FROM services WHERE id=?", (service_id,)).fetchone()
+        if not service: return {}
+        if expected_revision is not None and service["revision"] != expected_revision:
+            raise ServiceChanged("服务已变更，请重新采集")
         if service["credential_mode"] == "shared":
-            db.execute("UPDATE services SET shared_credentials_ciphertext=NULL, updated_at=? WHERE id=?",
-                       (int(time.time()), service_id))
-            _audit(db, actor_id, "service.credentials.shared.delete", service_id)
+            ciphertext = service["shared_credentials_ciphertext"]; scope = "shared"
         else:
-            db.execute("DELETE FROM service_user_credentials WHERE service_id=? AND user_id=?", (service_id, user_id))
-            _audit(db, actor_id, "service.credentials.user.delete", service_id, {"user_id": user_id})
-    return True
-
-def load_credentials(service_id: str, user_id: str | None = None) -> dict[str, str]:
-    service = get_service(service_id)
-    if not service: return {}
-    mode = service["credential_mode"]
-    if mode == "shared":
-        with _connect() as db:
-            row = db.execute("SELECT shared_credentials_ciphertext FROM services WHERE id=?", (service_id,)).fetchone()
-        ciphertext = row["shared_credentials_ciphertext"] if row else None; scope = "shared"
-    else:
-        if not user_id: return {}
-        with _connect() as db:
+            if not user_id: return {}
             row = db.execute("SELECT credentials_ciphertext FROM service_user_credentials WHERE service_id=? AND user_id=?",
                              (service_id, user_id)).fetchone()
-        ciphertext = row["credentials_ciphertext"] if row else None; scope = "user:" + user_id
+            ciphertext = row["credentials_ciphertext"] if row else None; scope = "user:" + user_id
     if not ciphertext: return {}
     try:
         raw = _box("service:" + service_id + ":" + scope).decrypt(ciphertext.encode("ascii"))
@@ -332,16 +351,19 @@ def load_credentials(service_id: str, user_id: str | None = None) -> dict[str, s
 
 def delete_service(service_id: str, actor_id: str) -> bool:
     with _connect() as db:
+        db.execute("BEGIN IMMEDIATE")
         if not db.execute("SELECT 1 FROM services WHERE id=?", (service_id,)).fetchone(): return False
         db.execute("DELETE FROM services WHERE id=?", (service_id,))
         db.execute("DELETE FROM service_user_credentials WHERE service_id=?", (service_id,))
         _audit(db, actor_id, "service.delete", service_id)
     return True
 
-def record_health(service_id: str, result: dict[str, Any]) -> None:
+def record_health(service_id: str, result: dict[str, Any], *, expected_revision: int | None = None) -> bool:
     now = int(time.time()); state = "healthy" if result.get("reachable") else "unhealthy"
     status = result.get("status_code")
     error = None if result.get("reachable") else str(result.get("error") or "service_unreachable")[:240]
     with _connect() as db:
-        db.execute("""UPDATE services SET health_state=?, health_status_code=?, health_checked_at=?,
-            health_error=?, updated_at=? WHERE id=?""", (state, status, now, error, now, service_id))
+        cursor = db.execute("""UPDATE services SET health_state=?, health_status_code=?, health_checked_at=?,
+            health_error=?, updated_at=? WHERE id=? AND (? IS NULL OR revision=?)""",
+            (state, status, now, error, now, service_id, expected_revision, expected_revision))
+        return cursor.rowcount == 1

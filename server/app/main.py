@@ -238,12 +238,16 @@ async def get_layout(request: Request):
 
 @app.put("/api/layout")
 async def put_layout(request: Request):
+    if request.headers.get("X-NAS-User-ID") != request.state.user["id"]:
+        return JSONResponse({"error": "layout_user_mismatch"}, status_code=409)
     try:
         data = await request.json()
     except Exception:
         return JSONResponse({"error": "invalid json"}, status_code=400)
     if not isinstance(data, dict) or not isinstance(data.get("groups"), list) or not isinstance(data.get("services"), list):
         return JSONResponse({"error": "groups/services required"}, status_code=400)
+    if auth.session_user(request.cookies.get(auth.SESSION_COOKIE)) != request.state.user:
+        return JSONResponse({"error": "unauthorized"}, status_code=401)
     try:
         _atomic_json_write(_user_data_dir(request.state.user) / "layout.json", data)
     except (OSError, ValueError):
@@ -352,9 +356,17 @@ async def put_service_credentials(service_id: str, request: Request):
         return JSONResponse({"error": "invalid_json"}, status_code=400)
     if not isinstance(data, dict) or not isinstance(data.get("credentials"), dict):
         return JSONResponse({"error": "credentials_object_required"}, status_code=400)
+    if type(data.get("revision")) is not int or data["revision"] != service["revision"]:
+        return JSONResponse({"error": "service_changed", "message": "服务已变更，请刷新后重新填写凭据"}, status_code=409)
+    if auth.session_user(request.cookies.get(auth.SESSION_COOKIE)) != user:
+        return JSONResponse({"error": "unauthorized"}, status_code=401)
     try:
-        service_store.save_credentials(service_id, user["id"], data["credentials"], user["id"])
+        if not service_store.save_credentials(service_id, user["id"], data["credentials"], user["id"],
+                                              expected_revision=service["revision"]):
+            return JSONResponse({"error": "service_not_found"}, status_code=404)
         integration_runtime.clear_service_cache(service_id)
+    except service_store.ServiceChanged as exc:
+        return JSONResponse({"error": "service_changed", "message": str(exc)}, status_code=409)
     except ValueError as exc:
         return JSONResponse({"error": "invalid_credentials", "message": str(exc)}, status_code=400)
     return JSONResponse({"ok": True, "credentials_configured": bool(data["credentials"])})
@@ -368,7 +380,13 @@ async def remove_service_credentials(service_id: str, request: Request):
         return JSONResponse({"error": "service_not_found"}, status_code=404)
     if service["credential_mode"] == "shared" and user.get("role") != "admin":
         return JSONResponse({"error": "admin_required_for_shared_credentials"}, status_code=403)
-    service_store.delete_credentials(service_id, user["id"], user["id"])
+    if request.query_params.get("revision") != str(service["revision"]):
+        return JSONResponse({"error": "service_changed", "message": "服务已变更，请刷新后重试"}, status_code=409)
+    try:
+        if not service_store.delete_credentials(service_id, user["id"], user["id"], expected_revision=service["revision"]):
+            return JSONResponse({"error": "service_not_found"}, status_code=404)
+    except service_store.ServiceChanged as exc:
+        return JSONResponse({"error": "service_changed", "message": str(exc)}, status_code=409)
     integration_runtime.clear_service_cache(service_id)
     return JSONResponse({"ok": True})
 
@@ -388,6 +406,10 @@ async def patch_service(service_id: str, request: Request):
         return JSONResponse({"error": "unknown_adapter"}, status_code=400)
     try:
         service = service_store.update_service(service_id, data, user["id"])
+    except service_store.CredentialResetRequired as exc:
+        return JSONResponse({"error": "credential_reset_required", "message": str(exc)}, status_code=409)
+    except service_store.ServiceChanged as exc:
+        return JSONResponse({"error": "service_changed", "message": str(exc)}, status_code=409)
     except ValueError as exc:
         return JSONResponse({"error": "invalid_service", "message": str(exc)}, status_code=400)
     if not service:
@@ -416,15 +438,20 @@ async def test_service(service_id: str, request: Request):
     if not service:
         return JSONResponse({"error": "service_not_found"}, status_code=404)
     if service["adapter_id"] == "docker":
-        data = await integration_runtime.collect_service_data(service, user, refresh=True)
+        try:
+            data = await integration_runtime.collect_service_data(service, user, refresh=True)
+        except service_store.ServiceChanged:
+            return JSONResponse({"error": "service_changed"}, status_code=409)
         result = {"reachable": data.get("state") == "healthy", "status_code": 200 if data.get("state") == "healthy" else None}
-        service_store.record_health(service_id, result)
+        if not service_store.record_health(service_id, result, expected_revision=service["revision"]):
+            return JSONResponse({"error": "service_changed"}, status_code=409)
         return JSONResponse({"ok": bool(result["reachable"]), "result": data})
     try:
         result = await service_detector.probe_service(service["base_url"], service["adapter_id"])
     except ValueError as exc:
         return JSONResponse({"error": "unsafe_or_invalid_service_url", "message": str(exc)}, status_code=400)
-    service_store.record_health(service_id, result)
+    if not service_store.record_health(service_id, result, expected_revision=service["revision"]):
+        return JSONResponse({"error": "service_changed"}, status_code=409)
     return JSONResponse({"ok": bool(result.get("reachable")), "result": result})
 
 
@@ -437,6 +464,8 @@ async def service_data(service_id: str, request: Request):
     refresh = request.query_params.get("refresh") == "1"
     try:
         data = await integration_runtime.collect_service_data(service, user, refresh=refresh)
+    except service_store.ServiceChanged:
+        return JSONResponse({"error": "service_changed"}, status_code=409)
     except ValueError as exc:
         return JSONResponse({"error": "service_configuration_error", "message": str(exc)}, status_code=400)
     if auth.session_user(request.cookies.get(auth.SESSION_COOKIE)) != user:

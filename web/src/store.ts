@@ -8,7 +8,8 @@ function createLiveStore(cfg) {
   const subs = new Map();
   const pending = new Map();
   let flushTimer = null, ws = null, pollTimer = null, mockTimer = null, retry = 0;
-  let visible = true, started = false;
+  let visible = true, started = false, generation = 0;
+  let pollController: AbortController | null = null;
   const listeners = new Set();
   let currentMode = cfg.mode;
 
@@ -90,19 +91,23 @@ function createLiveStore(cfg) {
       url = `${proto}//${location.host}/api/ws`;
     }
     if (!url) { startPoll(); return; }
-    try { ws = new WebSocket(url); } catch (e) { startPoll(); return; }
+    const epoch = generation;
+    let socket: WebSocket;
+    try { socket = new WebSocket(url); ws = socket; } catch (e) { startPoll(); return; }
+    const active = () => started && generation === epoch && ws === socket;
     notifyMode();
-    ws.onmessage = (ev) => {
+    socket.onmessage = (ev) => {
+      if (!active()) return;
       try {
         const msg = JSON.parse(ev.data);
         const keys = Array.isArray(msg.keys) ? msg.keys : [msg.key];
         keys.forEach((k) => push(k, msg.patch ? msg.data : msg.data, !!msg.patch));
       } catch (e) { /* 忽略脏包，不断流 */ }
     };
-    ws.onopen = () => { retry = 0; };
-    ws.onclose = (event) => {
+    socket.onopen = () => { if (active()) retry = 0; };
+    socket.onclose = (event) => {
+      if (!active()) return;
       ws = null;
-      if (!started) return;
       if (event.code === 4401 || event.code === 4403) {
         window.dispatchEvent(new Event('nas:auth-expired'));
         return;
@@ -110,7 +115,7 @@ function createLiveStore(cfg) {
       startPoll();
       notifyMode();
     };
-    ws.onerror = () => { try { ws.close(); } catch (e) {} };
+    socket.onerror = () => { if (active()) try { socket.close(); } catch (e) {} };
   }
 
   /* ---- poll（homepage 式兜底）---- */
@@ -118,20 +123,29 @@ function createLiveStore(cfg) {
     if (!started || pollTimer) return;
     if (!cfg.poll) return;
     currentMode = 'poll';
+    const epoch = generation;
     const tick = async () => {
-      if (!visible) return;
+      if (!visible || !started || generation !== epoch || pollController) return;
+      const controller = new AbortController();
+      pollController = controller;
+      const active = () => started && generation === epoch && !controller.signal.aborted;
       try {
-        const res = await fetch(cfg.poll, { headers: { Accept: 'application/json' }, credentials: 'same-origin' });
+        const res = await fetch(cfg.poll, { headers: { Accept: 'application/json' }, credentials: 'same-origin', signal: controller.signal });
+        if (!active()) return;
         if (res.status === 401) {
           window.dispatchEvent(new Event('nas:auth-expired'));
           return;
         }
         if (!res.ok) throw new Error('Panel API request failed: ' + res.status);
         const json = await res.json();
+        if (!active()) return;
+        retry = 0;
         Object.entries(json).forEach(([k, v]) => push(k, v));
       } catch (e) {
         // 连续失败则退避，避免请求风暴
-        retry = Math.min(retry + 1, 5);
+        if (active()) retry = Math.min(retry + 1, 5);
+      } finally {
+        if (pollController === controller) pollController = null;
       }
     };
     tick();
@@ -149,6 +163,7 @@ function createLiveStore(cfg) {
   function start() {
     if (started) return;
     started = true;
+    generation++;
     visible = document.visibilityState === 'visible';
     document.addEventListener('visibilitychange', onVisibility);
     if (cfg.mode === 'ws') startWs();
@@ -159,8 +174,13 @@ function createLiveStore(cfg) {
   function stop() {
     if (!started) return;
     started = false;
+    generation++;
+    pollController?.abort();
+    pollController = null;
     document.removeEventListener('visibilitychange', onVisibility);
     if (ws) {
+      ws.onmessage = null;
+      ws.onopen = null;
       ws.onclose = null;
       ws.onerror = null;
       try { ws.close(); } catch (e) {}
@@ -173,6 +193,7 @@ function createLiveStore(cfg) {
     pending.clear();
     state.clear();
     snap.clear();
+    subs.forEach((_set, key) => emit(key));
     retry = 0;
     currentMode = cfg.mode;
     notifyMode();

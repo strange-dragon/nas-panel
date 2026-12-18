@@ -25,6 +25,38 @@ class ServiceStoreTests(unittest.TestCase):
         for item in reversed(self.patches): item.stop()
         self.temp.cleanup()
 
+    def test_target_change_requires_confirmation_and_clears_all_accounts(self):
+        service = store.create_service({"name": "Media", "base_url": "http://old.internal",
+                                        "adapter_id": "jellyfin"}, self.admin["id"])
+        sid = service["id"]
+        for user in (self.admin, self.member):
+            store.save_credentials(sid, user["id"], {"token": user["id"]}, user["id"])
+        current = store.get_service(sid)
+        with self.assertRaises(store.CredentialResetRequired):
+            store.update_service(sid, {"base_url": "http://new.internal"}, self.admin["id"])
+        self.assertEqual(store.get_service(sid), current)
+        store.update_service(sid, {"name": "Renamed"}, self.admin["id"])
+        self.assertEqual(store.load_credentials(sid, self.member["id"]), {"token": self.member["id"]})
+        changed = store.update_service(sid, {"base_url": "http://new.internal",
+                        "confirm_credentials_reset": True}, self.admin["id"])
+        self.assertGreater(changed["revision"], current["revision"])
+        for user in (self.admin, self.member):
+            self.assertEqual(store.load_credentials(sid, user["id"]), {})
+        with self.assertRaises(store.ServiceChanged):
+            store.save_credentials(sid, self.admin["id"], {"token": "stale"}, self.admin["id"],
+                                   expected_revision=current["revision"])
+        with self.assertRaises(store.ServiceChanged):
+            store.load_credentials(sid, self.admin["id"], expected_revision=current["revision"])
+        self.assertFalse(store.record_health(sid, {"reachable": True}, expected_revision=current["revision"]))
+
+    def test_adapter_change_clears_shared_credentials(self):
+        service = store.create_service({"name": "Media", "base_url": "https://old.internal",
+                    "adapter_id": "jellyfin", "credential_mode": "shared"}, self.admin["id"])
+        sid = service["id"]
+        store.save_credentials(sid, self.admin["id"], {"token": "shared"}, self.admin["id"])
+        store.update_service(sid, {"adapter_id": "qbittorrent", "confirm_credentials_reset": True}, self.admin["id"])
+        self.assertEqual(store.load_credentials(sid, self.admin["id"]), {})
+
     def test_default_is_per_user_and_inline_credentials_are_rejected(self):
         service=store.create_service({"name":"Private Media","base_url":"https://media.example.com"},"admin-1")
         self.assertEqual(service["credential_mode"],"per-user")
@@ -106,14 +138,14 @@ class ServiceStoreTests(unittest.TestCase):
             "base_url": "https://mode-switch.example.com",
         }, "admin-1")
         store.save_credentials(service["id"], "member-1", {"password": "private-user-password"}, "member-1")
-        store.update_service(service["id"], {"credential_mode": "shared"}, "admin-1")
+        store.update_service(service["id"], {"credential_mode": "shared", "confirm_credentials_reset": True}, "admin-1")
         self.assertEqual(store.load_credentials(service["id"], "member-1"), {})
         self.assertFalse(store.for_user(service, self.member)["credentials_configured"])
 
     def test_switching_from_shared_to_per_user_clears_shared_credentials(self):
         service=store.create_service({"name":"Shared","base_url":"https://switch.example.com","credential_mode":"shared"},"admin-1")
         store.save_credentials(service["id"],"admin-1",{"token":"shared"},"admin-1")
-        store.update_service(service["id"],{"credential_mode":"per-user"},"admin-1")
+        store.update_service(service["id"],{"credential_mode":"per-user", "confirm_credentials_reset": True},"admin-1")
         self.assertEqual(store.load_credentials(service["id"],"member-1"),{})
 
 

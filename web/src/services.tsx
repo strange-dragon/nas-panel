@@ -10,7 +10,7 @@ type Integration = {
   default_widgets: string[];
 };
 type ServiceRecord = {
-  id: string; name: string; icon: string; adapter_id: string; url: string; base_url: string;
+  id: string; revision: number; name: string; icon: string; adapter_id: string; url: string; base_url: string;
   public_url: string | null; visibility: 'admin' | 'members' | 'groups';
   allowed_groups: string[]; credential_mode: 'per-user' | 'shared'; credentials_configured: boolean;
   health: { state: 'healthy' | 'unhealthy' | 'unknown'; status_code: number | null; checked_at: number | null; error: string | null };
@@ -123,6 +123,7 @@ export const ServiceCenter = ({ user }: { user: PanelUser }) => {
   const [testing, setTesting] = useState<string | null>(null);
   const [deleting, setDeleting] = useState<string | null>(null);
   const [formOpen, setFormOpen] = useState(false);
+  const [editingRecord, setEditingRecord] = useState<ServiceRecord | null>(null);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [form, setForm] = useState<ServiceForm>(emptyForm);
   const [discovery, setDiscovery] = useState<any>(null);
@@ -167,10 +168,10 @@ export const ServiceCenter = ({ user }: { user: PanelUser }) => {
   };
 
   const openCreate = () => {
-    setEditingId(null); setForm({ ...emptyForm }); setDiscovery(null); setFormOpen(true);
+    setEditingRecord(null); setEditingId(null); setForm({ ...emptyForm }); setDiscovery(null); setFormOpen(true);
   };
   const openEdit = (service: ServiceRecord) => {
-    setEditingId(service.id);
+    setEditingRecord(service); setEditingId(service.id);
     setForm({
       name: service.name, base_url: service.base_url, public_url: service.public_url || '',
       adapter_id: service.adapter_id, visibility: service.visibility,
@@ -208,6 +209,9 @@ export const ServiceCenter = ({ user }: { user: PanelUser }) => {
     } finally { setDiscoveringDocker(false); }
   };
   const save = async () => {
+    const reset = !!editingRecord && (form.base_url.trim() !== editingRecord.base_url
+      || form.adapter_id !== editingRecord.adapter_id || form.credential_mode !== editingRecord.credential_mode);
+    if (reset && !window.confirm('修改上游地址、适配器或账号模式将清除该服务所有用户的旧账号凭据，需要重新填写。确定继续？')) return;
     setSaving(true); setError('');
     try {
       const payload = {
@@ -221,6 +225,7 @@ export const ServiceCenter = ({ user }: { user: PanelUser }) => {
           ...(form.adapter_id === 'es-de' ? { library_subdir: form.library_subdir.trim() || '.' } : {}),
         },
         icon: 'box', credential_mode: form.credential_mode,
+        ...(editingRecord ? { revision: editingRecord.revision, confirm_credentials_reset: reset } : {}),
       };
       await api(editingId ? '/api/services/' + encodeURIComponent(editingId) : '/api/services', {
         method: editingId ? 'PATCH' : 'POST', body: JSON.stringify(payload),
@@ -288,7 +293,7 @@ export const ServiceCenter = ({ user }: { user: PanelUser }) => {
     setSaving(true);
     try {
       await api('/api/services/' + encodeURIComponent(credentialService.id) + '/credentials', {
-        method: 'PUT', body: JSON.stringify({ credentials }),
+        method: 'PUT', body: JSON.stringify({ credentials, revision: credentialService.revision }),
       });
       setCredentialService(null);
       await load();

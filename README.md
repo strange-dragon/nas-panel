@@ -144,6 +144,10 @@ Authelia 当前的 Discovery 文档没有发布 `end_session_endpoint`。NAS Pan
 
 主要 API：GET /api/integrations、POST /api/services/discover、GET /api/services/discover/docker、服务 CRUD、POST /api/services/{id}/test、GET /api/services/{id}/data、PUT/DELETE /api/services/{id}/credentials、POST /api/services/{id}/provision/preview。配置预览只输出 HAProxy global/frontend/backend 片段、Authelia access_control 和 OIDC Client 片段，不会直接修改外部服务；Client Secret Hash 与应用回调地址必须由管理员按应用文档补齐。全都受 OIDC 会话保护，管理操作由后端检查角色和服务授权。
 
+**配置并发与账号保护**：GET 服务返回 `revision`。修改服务时建议传入当前 revision；改变上游地址、Adapter 或账号模式必须显式传入 `confirm_credentials_reset: true`，会事务性清除该实例全部共享及独立用户凭据，普通重命名不清除。PUT credentials 需在 JSON 中同时提供 `revision` 与 `credentials`；DELETE credentials 需提供 `?revision=...`。409 表示配置已变化或需要确认，刷新后重新填写，不自动重试旧凭据。旧缓存数据按配置版本失效。PUT layout 需附 `X-NAS-User-ID`，与当前会话账号不匹配则拒绝写入。
+
+本地实时通道回归：在 `web/` 完成 `npm ci` 后执行 `node --test tests/live-store.test.mjs`（使用已有 Vite 与 Node 测试模块，不增加依赖）。
+
 ## 后端测试
 
 在 `server/` 目录执行：

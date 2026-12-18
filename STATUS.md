@@ -48,14 +48,16 @@
   改动：长连接定期校验会话及权限版本并立即断开失效连接；定义并实现角色撤销传播上限，原子消费 state，仅合并允许的用户资料声明；限制登录流量、无效 session 清理、回调失败保留合理的原会话行为。会话过期与 Authelia 退出的区别必须明确。  
   验收：过期/注销/禁用用户/改组后在设定上限内停止推送、阻止管理请求；state 重放/并发回调、nonce、issuer、aud、azp、JWKS 轮换、UserInfo 组字段及真实登录/MFA 回归。
   - [x] R02.a：HTTP 快照/服务数据及 WS/SSE 采集前后重查会话；WS 已验证撤销后 4401。
-  - [ ] R02.b：实时 IdP 角色/组撤销、原子 state、声明合并、SSE 与实际 MFA 验收。
+  - [x] R02.b1：SQLite 原子消费 OIDC state，8 路并发只成功一次；UserInfo 仅合并资料/组白名单，受保护的已签名声明不可覆盖。
+  - [ ] R02.b2：实时 IdP 角色/组撤销、限流、SSE 与实际 MFA 验收，仍是上线阻断。
 
-- [ ] **R03｜凭据绑定上游与服务缓存失效（进行中；已复现）**  
+- [ ] **R03｜凭据绑定上游与服务缓存失效（代码已验证，待环境验收；已复现）**  
   证据：`integrations/store.py:230-272` 更改 base_url 或 adapter_id 仍保留凭据；`main.py:372-401` PATCH/DELETE 不调用清缓存；`runtime.py:18-40,213-240` 仅 service_id + user_id 缓存。隔离测试确认改目标后旧凭据还可读取，已有数据缓存仍返回旧结果。  
   改动：上游来源/适配器变更需确认且清除/重新绑定旧凭据；权限、settings、账号模式、删除和凭据变化同步失效缓存，避免并发旧采集回写；模式变更破坏性明确提示。  
   验收：服务改址/换 Adapter 后不得把旧 token 发送给新目标；单独改名不误删；修改 ACL、删除和换账号后在途数据不复活，审计不记明文。
   - [x] R03.a：服务 PATCH/DELETE 清理 runtime 缓存，快照及服务数据在采集后复查服务记录。
-  - [ ] R03.b：凭据强绑定、并发采集失效/回写保护及专门测试，仍是上线阻断。
+  - [x] R03.b：配置 revision 迁移、事务化凭据重置/写入、上游和适配器/模式变化明确确认、旧 revision 读写拒绝、缓存版本隔离、在途采集/旧健康检查回写拒绝。测试覆盖 per-user/shared、改名保留、跨目标重置及 stale form。API 变更见 README。
+  - [ ] R03.c：真实上游凭据变更及并发端到端验收；上游 HTTP 安全/在途请求已发出无法撤回的问题仍依 R05。以本地代码验收通过、整项待环境验收计，不宣称真实服务已通过。
 
 - [ ] **R04｜代理 ACL 默认拒绝及会话域（代码确认 + 部分已复现）**  
   证据：`deploy/authelia/configuration.example.yml:22-37` 默认 two_factor，未命中组规则时仍要求 MFA 而非拒绝；Cookie domain 指向 auth.example.com，无法覆盖同级业务域的 ForwardAuth。`provisioning.py:77-98` admin 组硬编码 nas-admins，测试使用 custom-admin 时生成仍为 nas-admins；members 无映射只警告仍生成路由；Panel admin 一律可访问，与代理组未必一致。  
@@ -72,10 +74,12 @@
   改动：只提供 dist 内允许文件，拒绝路径/符号链接逸出；替换旧媒体代理为 R01 的 ACL 代理，白名单安全格式、限长/限时、错误处理。  
   验收：临时目录边界测试；不返回 dist 之外文件、敏感配置、非图片或超大响应；未知 API 返回正确 JSON 404 而非 SPA。
 
-- [ ] **R07｜同一浏览器切换账号，取消旧异步任务（代码确认/待前端复现）**  
+- [ ] **R07｜同一浏览器切换账号，取消旧异步任务（进行中）**  
   证据：`web/src/store.ts:118-178` stop 清 interval/Map 但未取消在途 fetch，旧轮询可能在新账号启动后 push；`layout.tsx:163-193` 未清理 600ms 保存定时器/在途请求，注销或切账号时可能用新会话上传 A 的布局；`services.tsx:29-36` 不统一派发 401 过期事件。  
   改动：以 user/session generation 绑定 store 与所有异步任务，AbortController 取消旧请求，注销先停止/清理；布局保存只允许相同会话并处理冲突；所有 API 统一 401/403 与错误状态。  
   验收：延迟响应下 A 退出 B 登录、页面卸载、双 Tab 布局修改，新账号不收到旧账号数据/写入，失效会话不继续显示旧数据。
+  - [x] R07.a：LiveStore 代次校验、AbortController 和单飞轮询；WS 绑定当前连接对象；停止时注销旧回调并清空状态；布局卸载取消读写/延迟保存，后端校验写入用户与会话一致。Node 模拟延迟响应和旧 WS 回调、后端账号切换写入测试通过。
+  - [ ] R07.b：真实 Firefox 多 Tab、布局保存冲突/状态、其他服务请求与认证刷新代次、统一 401/403，真实浏览器切账号端到端验收。
 
 - [ ] **R08｜Docker 权限隔离（待确认具体部署方式）**  
   证据：`config.py:66-67` 默认原生 Docker socket；`collectors/docker.py:12-19` 直接访问 daemon。当前代码只 GET 不等于进程只读权限，socket 即便 bind mount :ro 也不限制 Docker API 动作。  
@@ -188,6 +192,9 @@
 | 2026-12-18 | REVIEW / R00 | 全量文件树复审，45 项后端单测、Python 编译和 shell 语法通过；隔离补充复现 R01/R02/R03/R04/R12；删除已确认不使用的旧代理示例并更新注释；前端缺离线依赖、真实 HAProxy/Authelia 与 NAS 未验收。其余事项待后续逐个实施。 |
 | 2026-12-18 | R24–R29 | 历史会话中检索到的 UI、设置、自动集成需求拆为六项，未标实现；完整分享正文暂不可读取。 |
 | 2026-12-18 | R01.a / R02.a / R03.a | `server/app/snapshot.py`、`main.py`、`integrations/runtime.py` 改为当前用户授权实例采集、旧全局媒体路由返回 404、会话复核、PATCH/DELETE 缓存清理；`web/src/{App,layout,shell,widgets}.tsx` 使用授权动态快捷入口及搜索，禁止旧静态服务回退。新增 `server/tests/test_dashboard_acl.py` 五项回归（含两实例采集中 ACL 改变）。后端在新 venv 安装 requirements 后 50/50 测试通过，compileall 通过；前端 npm ci + npm run build 通过；tsc --noEmit 仍有 146 条诊断（原基线 147，无新增诊断，R17 待修）。真实 NAS/代理/IdP、浏览器切账号、媒体图片与凭据变更未验收；母项继续进行中。未新增服务或关键依赖。 |
+| 2026-12-18 | R03.b | `integrations/store.py`、`runtime.py`、`main.py`、`services.tsx`、README API 说明：实例 revision + SQLite 事务；更换上游/Adapter/模式前确认并清除旧凭据，拒绝过期凭据表单；缓存与采集绑定 revision、旧探测不回写。新增独立/共享账号重置、旧采集和 API 冲突回归。本地通过，实际 NAS 仍未验收。 |
+| 2026-12-18 | R02.b1 | `auth.py`、`test_auth.py`：原子 state 消费、UserInfo 白名单与 email 验证保护；并发和覆盖测试通过，真实 IdP 撤销/MFA 待验。 |
+| 2026-12-18 | R07.a | `store.ts`、`layout.tsx`、`main.py`、`web/tests/live-store.test.mjs`：停止时取消旧请求、WS/轮询代次、布局用户写入防护。后端锁定依赖 57/57，Python 编译通过；Vite 构建通过；Node 实时通道回归 1/1，tsc 仍为原有 146 条（无新增）。真实浏览器、IdP、NAS 未验收；未引入新服务/依赖。 |
 
 
 ---

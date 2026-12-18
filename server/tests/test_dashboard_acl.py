@@ -93,6 +93,67 @@ class DashboardACLTests(unittest.TestCase):
             self.assertEqual([row["id"] for row in data["services"]], [later["id"]])
             self.assertEqual([row["id"] for row in data["transfers"]["clients"]], [later["id"]])
 
+    def test_runtime_stale_cache_and_inflight_data_are_rejected(self):
+        import asyncio
+        self.login(self.member)
+        sid = self.shared["id"]
+        service = store.get_service(sid)
+        async def run():
+            runtime.clear_service_cache(sid)
+            with patch.object(runtime, "_qbittorrent", new_callable=AsyncMock) as collect:
+                collect.return_value = {"state": "healthy", "recent": [{"name": "old"}]}
+                await runtime.collect_service_data(service, self.member)
+                store.save_credentials(sid, self.member["id"], {"password": "new"}, self.member["id"])
+                with self.assertRaises(store.ServiceChanged):
+                    await runtime.collect_service_data(service, self.member)
+                fresh = store.get_service(sid)
+                async def change(*args):
+                    store.save_credentials(sid, self.member["id"], {}, self.member["id"])
+                    return {"state": "healthy", "recent": [{"name": "stale"}]}
+                collect.side_effect = change
+                with self.assertRaises(store.ServiceChanged):
+                    await runtime.collect_service_data(fresh, self.member, refresh=True)
+                collect.side_effect = None
+                collect.return_value = {"state": "credentials_required"}
+                data = await runtime.collect_service_data(store.get_service(sid), self.member)
+                self.assertEqual(data["state"], "credentials_required")
+            runtime.clear_service_cache(sid)
+        asyncio.run(run())
+
+    def test_credentials_reject_stale_form_and_require_reset_confirmation(self):
+        self.login(self.admin)
+        sid = self.shared["id"]
+        before = store.get_service(sid)
+        headers = {"origin": config.PANEL_PUBLIC_ORIGIN}
+        response = self.client.patch(f"/api/services/{sid}", headers=headers,
+                                     json={"base_url": "http://changed.internal:8080"})
+        self.assertEqual(response.status_code, 409)
+        response = self.client.patch(f"/api/services/{sid}", headers=headers,
+                     json={"base_url": "http://changed.internal:8080", "confirm_credentials_reset": True})
+        self.assertEqual(response.status_code, 200)
+        self.login(self.member)
+        response = self.client.put(f"/api/services/{sid}/credentials", headers=headers,
+                    json={"credentials": {"password": "old"}, "revision": before["revision"]})
+        self.assertEqual(response.status_code, 409)
+        response = self.client.put(f"/api/services/{sid}/credentials", headers=headers,
+                    json={"credentials": {"password": "new"}, "revision": store.get_service(sid)["revision"]})
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(store.load_credentials(sid, self.member["id"]), {"password": "new"})
+
+    def test_layout_write_cannot_cross_accounts_after_cookie_switch(self):
+        self.login(self.other)
+        with patch("app.main._atomic_json_write") as write, patch("app.main._user_data_dir") as directory:
+            payload = {"groups": [], "services": []}
+            headers = {"origin": config.PANEL_PUBLIC_ORIGIN, "X-NAS-User-ID": self.member["id"]}
+            response = self.client.put("/api/layout", json=payload, headers=headers)
+            self.assertEqual(response.status_code, 409)
+            write.assert_not_called()
+            headers["X-NAS-User-ID"] = self.other["id"]
+            response = self.client.put("/api/layout", json=payload, headers=headers)
+            self.assertEqual(response.status_code, 200)
+            directory.assert_called_once_with(self.other)
+            write.assert_called_once()
+
     def test_anonymous_dashboard_and_media_denied(self):
         self.assertEqual(self.client.get("/api/panel").status_code, 401)
         self.assertEqual(self.client.get("/api/media/jellyfin/legacy").status_code, 401)

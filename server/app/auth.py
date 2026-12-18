@@ -224,6 +224,7 @@ def _save_flow(state: str, nonce: str, verifier: str, next_path: str) -> None:
 
 def _consume_flow(state: str) -> dict[str, Any] | None:
     with _db() as db:
+        db.execute("BEGIN IMMEDIATE")
         row = db.execute("SELECT nonce, verifier, next_path, created_at FROM oidc_flows WHERE state_hash=?", (_hash(state),)).fetchone()
         if row:
             db.execute("DELETE FROM oidc_flows WHERE state_hash=?", (_hash(state),))
@@ -376,7 +377,18 @@ def merge_userinfo_claims(id_claims: dict[str, Any], userinfo: dict[str, Any]) -
     if not hmac.compare_digest(str(id_claims.get("sub") or ""), str(userinfo.get("sub") or "")):
         raise AuthError("oidc_userinfo_subject_mismatch", "UserInfo 与 ID Token 的用户标识不一致", 401)
     merged = dict(id_claims)
-    merged.update({key: value for key, value in userinfo.items() if key != "sub"})
+    protected = {"iss", "sub", "aud", "azp", "nonce", "exp", "iat", "nbf", "auth_time",
+                 "at_hash", "c_hash", "sid", "acr", "amr", "jti"}
+    allowed = {"name", "preferred_username", "email", "email_verified", "picture", config.OIDC_GROUPS_CLAIM}
+    merged.update({key: value for key, value in userinfo.items() if key in allowed - protected})
+    # Never combine a changed email with verification of a different address.
+    if "email" in userinfo and "email_verified" not in userinfo:
+        merged["email_verified"] = False
+    elif "email" not in userinfo:
+        if "email_verified" in id_claims:
+            merged["email_verified"] = id_claims["email_verified"]
+        else:
+            merged.pop("email_verified", None)
     return merged
 
 

@@ -162,19 +162,21 @@ function useLayout(userId: string) {
   const [layout, setLayout] = useState(() => loadLayout(userId));
   const remote = CONFIG.live.layoutEndpoint || '';
   const pushTimer = useRef(0);
+  const pendingWrite = useRef<AbortController | null>(null);
 
   // 配了 layoutEndpoint 就以服务端为准：本机只做离线缓存
   useEffect(() => {
     if (!remote) return;
     let alive = true;
-    fetch(remote, { headers: { Accept: 'application/json' }, credentials: 'same-origin', cache: 'no-store' })
-      .then((r) => r.json())
+    const controller = new AbortController();
+    fetch(remote, { headers: { Accept: 'application/json' }, credentials: 'same-origin', cache: 'no-store', signal: controller.signal })
+      .then((r) => { if (!r.ok) throw new Error('layout read failed'); return r.json(); })
       .then((j) => {
         if (!alive || !j || !Array.isArray(j.groups) || !j.groups.length) return;
         setLayout({ ...j, rev: CONFIG_REV });
       })
       .catch(() => {});
-    return () => { alive = false; };
+    return () => { alive = false; controller.abort(); clearTimeout(pushTimer.current); pendingWrite.current?.abort(); };
   }, [remote, userId]);
 
   const persist = useCallback((next) => {
@@ -185,10 +187,13 @@ function useLayout(userId: string) {
     // 编辑是连续动作（改名、上调顺序），合并 600ms 再写盘
     clearTimeout(pushTimer.current);
     pushTimer.current = setTimeout(() => {
-      fetch(remote, { method: 'PUT', credentials: 'same-origin', headers: { 'content-type': 'application/json' }, body: JSON.stringify(withRev) })
+      pendingWrite.current?.abort();
+      const controller = new AbortController();
+      pendingWrite.current = controller;
+      fetch(remote, { signal: controller.signal, method: 'PUT', credentials: 'same-origin', headers: { 'content-type': 'application/json', 'X-NAS-User-ID': userId }, body: JSON.stringify(withRev) })
         .catch(() => {});
     }, 600);
-  }, [remote, storageKey]);
+  }, [remote, storageKey, userId]);
 
   const api = useMemo(() => {
     const sorted = [...layout.groups].sort((a, b) => (a.order ?? 0) - (b.order ?? 0));
