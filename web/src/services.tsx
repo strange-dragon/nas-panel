@@ -14,14 +14,16 @@ type ServiceRecord = {
   public_url: string | null; visibility: 'admin' | 'members' | 'groups';
   allowed_groups: string[]; credential_mode: 'per-user' | 'shared'; credentials_configured: boolean;
   health: { state: 'healthy' | 'unhealthy' | 'unknown'; status_code: number | null; checked_at: number | null; error: string | null };
+  settings?: Record<string, any>;
 };
 type ServiceForm = {
   name: string; base_url: string; public_url: string; adapter_id: string;
-  visibility: 'admin' | 'members' | 'groups'; allowed_groups: string; credential_mode: 'per-user' | 'shared';
+  visibility: 'admin' | 'members' | 'groups'; allowed_groups: string; authelia_groups: string;
+  credential_mode: 'per-user' | 'shared'; settings: Record<string, any>;
 };
 const emptyForm: ServiceForm = {
   name: '', base_url: '', public_url: '', adapter_id: 'generic-http',
-  visibility: 'admin', allowed_groups: '', credential_mode: 'per-user',
+  visibility: 'admin', allowed_groups: '', authelia_groups: '', credential_mode: 'per-user', settings: {},
 };
 
 async function api<T>(path: string, options: RequestInit = {}): Promise<T> {
@@ -173,7 +175,8 @@ export const ServiceCenter = ({ user }: { user: PanelUser }) => {
       name: service.name, base_url: service.base_url, public_url: service.public_url || '',
       adapter_id: service.adapter_id, visibility: service.visibility,
       allowed_groups: (service.allowed_groups || []).join(', '),
-      credential_mode: service.credential_mode || 'per-user',
+      authelia_groups: (service.settings?.authelia_groups || []).join(', '),
+      credential_mode: service.credential_mode || 'per-user', settings: service.settings || {},
     });
     setDiscovery(null); setFormOpen(true);
   };
@@ -212,6 +215,7 @@ export const ServiceCenter = ({ user }: { user: PanelUser }) => {
         visibility: form.visibility,
         allowed_groups: form.visibility === 'groups'
           ? form.allowed_groups.split(',').map((item) => item.trim()).filter(Boolean) : [],
+        settings: { ...form.settings, ...(form.visibility === 'members' ? { authelia_groups: form.authelia_groups.split(',').map((item) => item.trim()).filter(Boolean) } : {}) },
         icon: 'box', credential_mode: form.credential_mode,
       };
       await api(editingId ? '/api/services/' + encodeURIComponent(editingId) : '/api/services', {
@@ -635,6 +639,14 @@ export const ServiceCenter = ({ user }: { user: PanelUser }) => {
                   <span className="mb-1.5 block text-[11px] text-slate-400">允许的 OIDC 用户组</span>
                   <input value={form.allowed_groups} onChange={(e) => updateForm('allowed_groups', e.target.value)}
                     placeholder="nas-admins, family" className="h-10 w-full rounded-xl border border-slate-700 bg-slate-950/60 px-3 text-[12px] text-slate-100 outline-none focus:border-accent/60" />
+                </label>
+              )}
+              {form.visibility === 'members' && (
+                <label className="block">
+                  <span className="mb-1.5 block text-[11px] text-slate-400">Authelia 家庭成员组（代理访问控制）</span>
+                  <input value={form.authelia_groups} onChange={(e) => updateForm('authelia_groups', e.target.value)}
+                    placeholder="family" className="h-10 w-full rounded-xl border border-slate-700 bg-slate-950/60 px-3 text-[12px] text-slate-100 outline-none focus:border-accent/60" />
+                  <span className="mt-1 block text-[10px] leading-5 text-slate-600">用于生成 Caddy Forward Auth 对应的 Authelia 组策略；请填写与 users_database.yml 一致的组名。</span>
                 </label>
               )}
               <div className="rounded-xl border border-slate-800 bg-slate-950/40 px-3 py-2.5 text-[10px] leading-5 text-slate-500">
