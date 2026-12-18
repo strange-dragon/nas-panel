@@ -1,0 +1,60 @@
+"""ES-DE adapter filesystem boundary and payload tests."""
+from __future__ import annotations
+
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+from app.integrations import esde
+
+
+class EsdeAdapterTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.root = Path(self.temp.name)
+        self.gamelist = self.root / "gamelists" / "snes" / "gamelist.xml"
+        self.gamelist.parent.mkdir(parents=True)
+        self.cover = self.root / "downloaded_media" / "snes" / "covers" / "game.png"
+        self.cover.parent.mkdir(parents=True)
+        self.cover.write_bytes(b"fake-png")
+        self.gamelist.write_text(
+            "<gameList><game><name>Example Game</name>"
+            "<image>../../downloaded_media/snes/covers/game.png</image>"
+            "<playcount>7</playcount><rating>0.8</rating>"
+            "</game></gameList>", encoding="utf-8"
+        )
+        self.patch = patch.object(esde.config, "ESDE_ROOT", str(self.root))
+        self.patch.start()
+
+    def tearDown(self):
+        self.patch.stop()
+        self.temp.cleanup()
+
+    def test_library_returns_opaque_ids_and_protected_image_urls(self):
+        data = esde.read_library({}, "service-123")
+        self.assertEqual(data["state"], "healthy")
+        self.assertEqual(data["counts"]["games"], 1)
+        game = data["games"][0]
+        self.assertEqual(game["title"], "Example Game")
+        self.assertEqual(game["playcount"], 7)
+        self.assertTrue(game["image_url"].startswith("/api/services/service-123/media/"))
+        self.assertNotIn(str(self.cover), str(data))
+
+    def test_image_lookup_is_confined_to_esde_root(self):
+        game = esde.read_library({}, "service-123")["games"][0]
+        self.assertEqual(esde.find_game_image(game["id"]), self.cover.resolve())
+
+    def test_rejects_absolute_or_parent_library_subdirectories(self):
+        for subdir in ("../outside", str(self.root.parent)):
+            with self.subTest(subdir=subdir), self.assertRaises(ValueError):
+                esde.read_library({"library_subdir": subdir}, "service-123")
+
+    def test_missing_root_is_reported_as_configuration_error(self):
+        with patch.object(esde.config, "ESDE_ROOT", ""):
+            with self.assertRaisesRegex(ValueError, "ESDE_ROOT"):
+                esde.read_library({}, "service-123")
+
+
+if __name__ == "__main__":
+    unittest.main()
