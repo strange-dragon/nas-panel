@@ -658,7 +658,7 @@ export const ServiceCenter = ({ user }: { user: PanelUser }) => {
                   <span className="mb-1.5 block text-[11px] text-slate-400">Authelia 家庭成员组（代理访问控制）</span>
                   <input value={form.authelia_groups} onChange={(e) => updateForm('authelia_groups', e.target.value)}
                     placeholder="family" className="h-10 w-full rounded-xl border border-slate-700 bg-slate-950/60 px-3 text-[12px] text-slate-100 outline-none focus:border-accent/60" />
-                  <span className="mt-1 block text-[10px] leading-5 text-slate-600">用于生成 Caddy Forward Auth 对应的 Authelia 组策略；请填写与 users_database.yml 一致的组名。</span>
+                  <span className="mt-1 block text-[10px] leading-5 text-slate-600">用于生成 HAProxy ForwardAuth 对应的 Authelia 组策略；请填写与 users_database.yml 一致的组名。</span>
                 </label>
               )}
               <div className="rounded-xl border border-slate-800 bg-slate-950/40 px-3 py-2.5 text-[10px] leading-5 text-slate-500">
