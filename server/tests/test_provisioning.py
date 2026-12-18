@@ -37,9 +37,10 @@ class ProvisioningPreviewTests(unittest.TestCase):
         service = self._service(name='Media\n      public: true', settings={
             "authelia_groups": ['family",\n        - group:intruder']
         })
-        result = build_preview(service, "oidc")
-        self.assertIn('client_name: "Media\\n      public: true"', result["authelia_oidc_client"])
-        self.assertIn('group:family\\",\\n        - group:intruder', result["authelia_access_control"] or "")
+        oidc_result = build_preview(service, "oidc")
+        self.assertIn('client_name: "Media\\n      public: true"', oidc_result["authelia_oidc_client"])
+        proxy_result = build_preview(service, "forward_auth")
+        self.assertIn('group:family\\",\\n        - group:intruder', proxy_result["authelia_access_control"])
 
     def test_admin_visibility_maps_to_admin_group(self):
         result = build_preview(self._service(visibility="admin"), "forward_auth")
