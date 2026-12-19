@@ -138,3 +138,17 @@ class RunnerTests(unittest.TestCase):
             "node", "tools/browser_smoke.mjs", "firefox", str(executable), str(browser.module),
             str(self.target / "web" / "dist"),
         ], self.target, {"HOME": "isolated"}, timeout=60)
+
+    def test_performance_uses_only_bounded_isolated_worker_cases(self):
+        runner.prepare(self.root, self.target)
+        env = runner.fixture_env(self.target)
+        with patch.object(runner, "run_step", side_effect=lambda label, *_args, **_kwargs:
+                          runner.Step(label, "PASSED")) as tool, redirect_stdout(StringIO()):
+            steps = runner.performance_check(self.target, env)
+        cases = [("idle", "0"), *(("ws", str(n)) for n in (1, 2, 5)),
+                 *(("poll", str(n)) for n in (1, 2, 5))]
+        self.assertEqual(len(steps), len(cases) + 1)
+        for call, (mode, n) in zip(tool.call_args_list[1:], cases):
+            self.assertEqual(call.args[1], [runner.sys.executable, "-m", "tools.measure_panel_fixture", mode, n, "12"])
+            self.assertEqual(call.args[2:], (self.target / "server", env))
+            self.assertEqual(call.kwargs, {"timeout": 25})

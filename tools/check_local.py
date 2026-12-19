@@ -196,6 +196,21 @@ def run_checks(target: Path, env: dict[str, str], *, dependencies: bool, compose
     return steps
 
 
+def performance_check(target: Path, env: dict[str, str]) -> list[Step]:
+    """Run each timed case in its own process, without the browser, CI or a listener."""
+    cases = (("idle", 0), *(("ws", n) for n in (1, 2, 5)), *(("poll", n) for n in (1, 2, 5)))
+    print("Offline ASGI fixture: process CPU/endpoint RSS and application payload; not on-wire or N150", flush=True)
+    steps = [run_step("Python version", [sys.executable, "--version"], target, env)]
+    for transport, clients in cases:
+        step = run_step(f"ASGI fixture {transport} ({clients} clients)", [
+            sys.executable, "-m", "tools.measure_panel_fixture", transport, str(clients), "12",
+        ], target / "server", env, timeout=25)
+        steps.append(step)
+        if step.status != "PASSED":
+            break
+    return steps
+
+
 def summarize(steps: list[Step]) -> int:
     print("\n== Local checks ==", flush=True)
     for step in steps:
@@ -210,6 +225,8 @@ def summarize(steps: list[Step]) -> int:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--performance", action="store_true",
+                        help="Only run the offline sustained ASGI baseline (~90s)")
     parser.add_argument("--compose", action="store_true", help="Also validate Compose syntax using already installed local Docker Compose")
     parser.add_argument("--browser", choices=("chromium", "firefox"), help="Run the offline browser fixture with an installed engine")
     parser.add_argument("--browser-executable", type=Path, help="Path to an existing browser executable")
@@ -217,6 +234,8 @@ def main() -> int:
     args = parser.parse_args()
     if not args.browser and (args.browser_executable or args.playwright_module):
         parser.error("--browser-executable and --playwright-module require --browser")
+    if args.performance and (args.compose or args.browser):
+        parser.error("--performance is a standalone fixture; omit --compose and --browser")
     browser = BrowserCheck(args.browser, args.browser_executable, args.playwright_module) if args.browser else None
     with TemporaryDirectory(prefix="nas-panel-check-") as temporary:
         target = Path(temporary).resolve()
@@ -225,6 +244,8 @@ def main() -> int:
             env = fixture_env(target)
         except (OSError, ValueError) as error:
             return summarize([Step("Isolated test workspace", "FAILED", str(error))])
+        if args.performance:
+            return summarize(performance_check(target, env))
         return summarize(run_checks(target, env, dependencies=dependencies, compose=args.compose, browser=browser))
 
 
