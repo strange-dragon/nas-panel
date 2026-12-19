@@ -3,9 +3,14 @@
 set -Eeuo pipefail
 umask 077
 repo="$(git -C "$(dirname -- "${BASH_SOURCE[0]}")" rev-parse --show-toplevel)"
-for tool in git docker openssl curl python3 tar; do
+for tool in git docker openssl curl python3 tar id timeout; do
   command -v "$tool" >/dev/null || { echo "Missing smoke prerequisite: $tool" >&2; exit 1; }
 done
+export R09_TEST_UID="$(id -u)" R09_TEST_GID="$(id -g)"
+if ! [[ "$R09_TEST_UID" =~ ^[1-9][0-9]*$ && "$R09_TEST_GID" =~ ^[1-9][0-9]*$ ]]; then
+  echo 'Run the disposable smoke as an unprivileged user and group.' >&2
+  exit 1
+fi
 # Never run against a remote daemon. Docker <28 does not give the required loopback isolation.
 [[ -z ${DOCKER_HOST:-} ]] || { echo 'Unset DOCKER_HOST on the disposable test host.' >&2; exit 1; }
 docker context inspect --format '{{.Endpoints.docker.Host}}' "$(docker context show)" |
@@ -25,7 +30,10 @@ cleanup() {
     echo "Cleanup failed for isolated project $project; fixtures retained at $tmp." >&2
     exit 1
   fi
-  rm -rf -- "$tmp"
+  if ! rm -rf -- "$tmp" 2>/dev/null; then
+    echo "Local fixture cleanup failed for isolated project $project." >&2
+    exit 1
+  fi
   exit "$result"
 }
 trap cleanup EXIT
@@ -58,8 +66,11 @@ chmod 644 local/tls/{ca,hosts}.pem
 # Assert the effective mapping before creating containers. Never emit the rendered
 # config: it also contains the temporary Panel environment.
 "${compose[@]}" config --format json | python3 -c '
-import json, sys
+import json, os, sys
 services = json.load(sys.stdin)["services"]
+uid, gid = os.environ["R09_TEST_UID"], os.environ["R09_TEST_GID"]
+if services["authelia"].get("user") != f"{uid}:{gid}":
+    sys.exit("Expected the disposable Authelia container to keep the smoke runner identity")
 ports = [(name, port) for name, service in services.items() for port in service.get("ports", [])]
 if len(ports) != 1:
     sys.exit("Expected one isolated smoke port")
@@ -67,32 +78,85 @@ name, port = ports[0]
 if (name, port.get("host_ip"), port.get("target"), port.get("protocol")) != ("proxy", "127.0.0.1", 443, "tcp") or port.get("published") not in (None, "", 0, "0"):
     sys.exit("Expected a dynamically assigned loopback HTTPS port")
 '
+report_services() {
+  # Compose versions may emit a JSON array or JSONL. Allowlist the few fields to
+  # display and never print the raw payload (it includes commands and labels).
+  if ! "${compose[@]}" ps --all --format json 2>/dev/null | python3 -c '
+import json, sys
+payload = sys.stdin.read().strip()
+rows = json.loads(payload) if payload.startswith("[") else map(json.loads, payload.splitlines())
+by_service = {row.get("Service"): row for row in rows}
+for service in ("panel", "authelia", "proxy"):
+    row = by_service.get(service, {})
+    state, health, code = row.get("State"), row.get("Health"), row.get("ExitCode")
+    if state not in ("created", "running", "paused", "restarting", "removing", "exited", "dead"):
+        state = "unknown" if row else "missing"
+    if health not in ("healthy", "unhealthy", "starting"):
+        health = "unknown" if health else "none"
+    if type(code) is not int or not 0 <= code <= 255:
+        code = "unknown"
+    print(f"R09 container {service}: state={state} health={health} exit={code}")
+' 2>/dev/null; then
+    echo 'R09 container status unavailable.'
+  fi
+}
 started=1
-"${compose[@]}" up -d --build
+if ! "${compose[@]}" up -d --build; then
+  report_services
+  exit 1
+fi
 proxy_addr="$("${compose[@]}" port proxy 443)"
 if ! [[ "$proxy_addr" =~ ^127\.0\.0\.1:([1-9][0-9]{3,4})$ ]] ||
     ! (( BASH_REMATCH[1] >= 1024 && BASH_REMATCH[1] <= 65535 )); then
   echo 'Expected one assigned unprivileged loopback HTTPS endpoint.' >&2
+  report_services
   exit 1
 fi
 echo "R09 smoke endpoint: $proxy_addr (test hosts still use HTTPS on 443)"
 # Redirect only the TCP connection; the URL, SNI and Host keep their normal port.
 tls=(curl --silent --show-error --fail --noproxy '*' --cacert local/tls/ca.pem --max-time 5
   --connect-to "panel.r09.test:443:$proxy_addr" --connect-to "auth.r09.test:443:$proxy_addr")
+probe_https() {
+  local response
+  curl_exit=0
+  response="$("${tls[@]}" --write-out '%{http_code}' "$@" 2>/dev/null)" || curl_exit=$?
+  http_status=000
+  if [[ "$response" =~ ^[0-9]{3}$ ]]; then
+    http_status="$response"
+  fi
+}
 ready=0
 for (( i=0; i<60; i++ )); do
-  if "${tls[@]}" https://panel.r09.test/api/ready -o "$tmp/panel-ready.json" 2>/dev/null &&
-     "${tls[@]}" https://auth.r09.test/.well-known/openid-configuration -o "$tmp/discovery.json" 2>/dev/null; then
+  # Probe each layer and host independently. Never publish response bodies,
+  # curl errors, local diagnostics, cookies or authorization headers.
+  panel_local=0 authelia_local=0
+  timeout 6 "${compose[@]}" exec -T panel python -c 'import json,urllib.request; req=urllib.request.build_opener(urllib.request.ProxyHandler({})); assert json.load(req.open("http://127.0.0.1:8788/api/ready",timeout=4))["ok"] is True' >/dev/null 2>&1 || panel_local=$?
+  timeout 6 "${compose[@]}" exec -T authelia /app/healthcheck.sh >/dev/null 2>&1 || authelia_local=$?
+  probe_https https://panel.r09.test/api/ready -o "$tmp/panel-ready.json"
+  panel_curl=$curl_exit panel_http=$http_status
+  probe_https https://auth.r09.test/.well-known/openid-configuration -o "$tmp/discovery.json"
+  authelia_curl=$curl_exit authelia_http=$http_status
+  if (( panel_local == 0 && authelia_local == 0 && panel_curl == 0 && authelia_curl == 0 )) &&
+     [[ "$panel_http" == 200 && "$authelia_http" == 200 ]]; then
     ready=1
     break
   fi
   sleep 2
 done
-(( ready )) || { echo 'Timed out reaching isolated Panel or Authelia over trusted TLS.' >&2; exit 1; }
-"${compose[@]}" exec -T panel python -c 'import json,urllib.request; assert json.load(urllib.request.urlopen("http://127.0.0.1:8788/api/ready",timeout=5))["ok"] is True'
-"${tls[@]}" -D "$tmp/login.headers" \
-  https://panel.r09.test/api/auth/login -o /dev/null
-python3 - "$tmp" <<'PY'
+if (( ! ready )); then
+  echo 'Timed out reaching the isolated R09 services.' >&2
+  echo "R09 Panel readiness: local_exit=$panel_local curl_exit=$panel_curl https_status=$panel_http"
+  echo "R09 Authelia discovery: local_exit=$authelia_local curl_exit=$authelia_curl https_status=$authelia_http"
+  report_services
+  exit 1
+fi
+probe_https -D "$tmp/login.headers" https://panel.r09.test/api/auth/login -o /dev/null
+if (( curl_exit != 0 )) || [[ "$http_status" != 302 ]]; then
+  echo "R09 Panel login redirect: curl_exit=$curl_exit https_status=$http_status" >&2
+  report_services
+  exit 1
+fi
+if ! python3 - "$tmp" 2>/dev/null <<'PY'
 import json, pathlib, sys, urllib.parse
 root = pathlib.Path(sys.argv[1])
 ready = json.loads((root / "panel-ready.json").read_text())
@@ -111,5 +175,10 @@ assert query.get("client_id") == ["nas-panel"]
 assert query.get("response_type") == ["code"]
 assert query.get("redirect_uri") == ["https://panel.r09.test/api/auth/callback"]
 PY
+then
+  echo 'R09 response validation failed (readiness JSON, OIDC discovery or redirect contract).' >&2
+  report_services
+  exit 1
+fi
 echo 'R09 smoke passed: Panel readiness, trusted TLS routing, OIDC discovery and login redirect.'
 echo 'Browser login, MFA, token exchange and real NAS acceptance were not tested.'

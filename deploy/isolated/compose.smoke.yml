@@ -1,6 +1,9 @@
 # Only the disposable smoke overrides the documented Compose stack.
 # Let Docker assign a single high loopback host port; container TLS stays on 443.
 services:
+  authelia:
+    # Keep generated config runner-owned so its 0700 permissions need not change.
+    user: "${R09_TEST_UID:?}:${R09_TEST_GID:?}"
   proxy:
     ports: !override
       - '127.0.0.1::443'
