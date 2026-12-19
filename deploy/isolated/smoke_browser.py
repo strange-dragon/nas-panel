@@ -268,6 +268,113 @@ return location.origin === arguments[1] && location.pathname === '/api/auth/me' 
 """
 
 
+START_MEMBER_SSE = r"""
+if (location.origin !== arguments[0] || location.pathname !== '/api/auth/me'
+    || globalThis._r09SseProbe) return false;
+const state = globalThis._r09SseProbe = {stage: 'opening', logoutRequested: false};
+const controller = new AbortController();
+(async () => {
+    const res = await fetch('/api/stream', {
+        headers: {Accept: 'text/event-stream'}, credentials: 'same-origin',
+        redirect: 'error', cache: 'no-store', signal: controller.signal,
+    });
+    if (res.status !== 200 || !res.body
+        || !/^text\/event-stream(?:;|$)/i.test(res.headers.get('content-type') ?? '')) {
+        state.stage = 'bad-response';
+        controller.abort();
+        return;
+    }
+    const reader = res.body.getReader();
+    const decoder = new TextDecoder();
+    let pending = '';
+    // The existing app emits generatedAt last in each complete snapshot.
+    // Inspect that one public field; do not collect or return any stream body.
+    while (true) {
+        const {done, value} = await reader.read();
+        if (done) {
+            state.stage = state.stage === 'first' && state.logoutRequested ? 'eof' : 'early-eof';
+            return;
+        }
+        if (state.stage === 'first') continue;
+        pending = (pending + decoder.decode(value, {stream: true})).replace(/\r\n/g, '\n');
+        let end;
+        while ((end = pending.indexOf('\n\n')) !== -1) {
+            const frame = pending.slice(0, end);
+            pending = pending.slice(end + 2);
+            if (!frame.startsWith('event: generatedAt\n')) continue;
+            const prefix = 'event: generatedAt\ndata: ';
+            const stamp = frame.startsWith(prefix) ? JSON.parse(frame.slice(prefix.length)) : null;
+            if (typeof stamp !== 'string' || !/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$/.test(stamp)) {
+                state.stage = 'bad-frame';
+                controller.abort();
+                return;
+            }
+            state.stage = 'first';
+            pending = '';
+            break;
+        }
+        if (pending.length > 65536) {
+            state.stage = 'bad-frame';
+            controller.abort();
+            return;
+        }
+    }
+})().catch(() => {
+    state.stage = 'stream-error';
+    controller.abort();
+});
+return true;
+"""
+MEMBER_SSE_STATE = """
+return location.origin === arguments[0] && location.pathname === '/api/auth/me'
+    ? globalThis._r09SseProbe?.stage : null;
+"""
+SSE_AFTER_LOGOUT = """
+const [origin, done] = arguments;
+if (location.origin !== origin || location.pathname !== '/api/auth/me') {
+    done(false); return;
+}
+(async () => {
+    const r = await fetch('/api/stream', {
+        headers: {Accept: 'text/event-stream'}, credentials: 'same-origin',
+        redirect: 'error', cache: 'no-store',
+    });
+    if (r.status !== 401) {
+        if (r.body) void r.body.cancel().catch(() => {});
+        return false;
+    }
+    return (await r.json()).error === 'unauthorized';
+})().then(done, () => done(false));
+"""
+
+
+def wait_for_member_sse(driver, expected, seconds):
+    deadline = time.monotonic() + seconds
+    while time.monotonic() < deadline:
+        state = driver.script(MEMBER_SSE_STATE, [PANEL])
+        if state == expected:
+            return
+        if state == "early-eof":
+            raise SmokeError("member SSE ended before Panel logout")
+        if state not in ("opening", "first"):
+            raise SmokeError("member SSE response or stream failed")
+        time.sleep(0.1)
+    raise SmokeError("member SSE first frame not received" if expected == "first" else
+                     "member SSE did not finish after Panel logout")
+
+
+def start_member_sse(driver):
+    if driver.script(START_MEMBER_SSE, [PANEL]) is not True:
+        raise SmokeError("member SSE did not start on Panel origin")
+    wait_for_member_sse(driver, "first", 6)
+
+
+def finish_member_sse(driver):
+    wait_for_member_sse(driver, "eof", 8)
+    if driver.script(SSE_AFTER_LOGOUT, [PANEL], asynchronous=True) is not True:
+        raise SmokeError("new member SSE request was not unauthorized after logout")
+
+
 PANEL_LOGOUT = """
 const [origin, role, done] = arguments;
 if (location.origin !== origin || location.pathname !== '/api/auth/me') {
@@ -284,6 +391,13 @@ const request = (path, method = 'GET') => fetch(path, {
     } else if (before.status !== 403 || (await before.json()).error !== 'admin_required') {
         return 'member';
     }
+    if (role === 'member') {
+        const stream = globalThis._r09SseProbe;
+        // Mark the ordinary logout request immediately before sending it.
+        // An EOF observed before this point is never a successful logout.
+        if (stream?.stage !== 'first') return 'stream_not_open';
+        stream.logoutRequested = true;
+    }
     const logout = await request('/api/auth/logout', 'POST');
     if (logout.status !== 200 || (await logout.json()).ok !== true) return 'logout';
     const me = await request('/api/auth/me');
@@ -297,6 +411,7 @@ LOGOUT_FAILURES = {
     "origin": "Panel logout origin",
     "admin": "administrator audit access",
     "member": "member audit restriction",
+    "stream_not_open": "member SSE was not open when Panel logout started",
     "logout": "Panel logout response",
     "session": "logged-out Panel identity",
     "protected": "logged-out protected endpoint",
@@ -352,7 +467,12 @@ def main(root, proxy, ca):
             profile_root.mkdir(mode=0o700)
             with browser(profile_root, proxy, ca) as driver:
                 verify_login(driver, password, key, role)
+                if role == "member":
+                    start_member_sse(driver)
                 verify_logout(driver, role)
+                if role == "member":
+                    finish_member_sse(driver)
+                    print("R09 member SSE passed: authenticated frame, server EOF and new GET 401.")
         except (SmokeError, OSError, ValueError, TypeError, KeyError, subprocess.TimeoutExpired) as exc:
             if isinstance(exc, SmokeError):
                 phase = str(exc)

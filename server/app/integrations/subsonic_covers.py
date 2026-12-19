@@ -1,4 +1,4 @@
-"""Bounded, process-local cover IDs issued by an authorized album collection."""
+"""Bounded, process-local cover IDs issued by an authorized music collection."""
 from __future__ import annotations
 
 from collections import OrderedDict
@@ -30,11 +30,12 @@ def clear_service(service_id: str) -> None:
         _SCOPES.pop(key, None)
 
 
-def project_albums(service: dict, user_id: str, rows: list, *, issue_covers: bool) -> list[dict[str, str]]:
-    """Publish safe display fields and at most eight same-origin album covers.
+def project_media(service: dict, user_id: str, rows: list, *, issue_covers: bool,
+                  now_playing: dict | None = None) -> tuple[list[dict[str, str]], str | None]:
+    """Issue at most eight album covers and one cover from the caller's current track.
 
-    The local ID is a lookup key, not authorization. The permit holds neither a
-    credential nor image bytes, and is valid only in the issuing account scope.
+    now_playing must come from the already account-filtered getNowPlaying result.
+    Media IDs are lookup keys, not authorization. No image, secret or URL is stored.
     """
     projected = []
     allowed = {}
@@ -45,17 +46,32 @@ def project_albums(service: dict, user_id: str, rows: list, *, issue_covers: boo
         if existing is not None and existing[0] > revision:
             issue_covers = False  # A delayed collection must not replace a newer revision's list.
 
+    def cover_path(cover: object) -> str | None:
+        if not (issue_covers and isinstance(cover, str) and _RESOURCE_ID.fullmatch(cover)):
+            return None
+        digest = sha256(f"{service['id']}\x00{user_id}\x00{revision}\x00{cover}".encode()).hexdigest()
+        media_id = "os-" + digest
+        allowed[media_id] = cover
+        return f"/api/services/{service['id']}/media/{media_id}"
+
     for album in rows[:_ALBUM_LIMIT]:
         if not isinstance(album, dict):
             continue
         row = {"title": str(album.get("name") or "")[:120], "artist": str(album.get("artist") or "")[:100]}
-        cover = album.get("coverArt")
-        if issue_covers and isinstance(cover, str) and _RESOURCE_ID.fullmatch(cover):
-            digest = sha256(f"{service['id']}\x00{user_id}\x00{revision}\x00{cover}".encode()).hexdigest()
-            media_id = "os-" + digest
-            allowed[media_id] = cover
-            row["img"] = f"/api/services/{service['id']}/media/{media_id}"
+        image = cover_path(album.get("coverArt"))
+        if image:
+            row["img"] = image
         projected.append(row)
+
+    playing_image = None
+    if now_playing:
+        track_id, title = now_playing.get("id"), now_playing.get("title")
+        if (isinstance(track_id, str) and _RESOURCE_ID.fullmatch(track_id)
+                and isinstance(title, str) and title.strip()
+                and now_playing.get("type") in (None, "music")
+                and all(now_playing.get(flag) is None or now_playing[flag] is False for flag in ("isDir", "isVideo"))):
+            # Existing fixed getCoverArt proxy consumes only IDs; no raw URL/path is accepted.
+            playing_image = cover_path(now_playing.get("coverArt"))
 
     if issue_covers:
         clear_scope(service, user_id)
@@ -63,7 +79,7 @@ def project_albums(service: dict, user_id: str, rows: list, *, issue_covers: boo
             _SCOPES[key] = (revision, monotonic() + _TTL, allowed)
             while len(_SCOPES) > _SCOPE_LIMIT:
                 _SCOPES.popitem(last=False)
-    return projected
+    return projected, playing_image
 
 
 def indexed_album_cover(album_id: object, albums: list, projected: list) -> str | None:

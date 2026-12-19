@@ -15,6 +15,7 @@ from app.integrations import runtime, store, subsonic_covers
 
 COVER = b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGMQlHT6DwACFwFsRQllCQAAAABJRU5ErkJggg==")
 ART = "al-local-mock-1"
+TRACK_ART = "track-local-mock-1"
 PRIVATE_BASE = "https://music.internal.test/library"
 PUBLIC = "https://music.example.test"
 
@@ -40,6 +41,13 @@ class SubsonicCoverRoutes(IsolatedAsyncioTestCase):
         self.calls = []
         self.get_cover = httpx.Response(200, headers={"content-type": "image/png"}, content=COVER)
         self.on_cover = lambda: None
+        self.accepted_art = {ART}
+        self.playing = [
+            {"username": "synthetic-user", "title": "Indexed", "albumId": "ordinary-album-id"},
+            {"username": "synthetic-user", "title": "Not indexed", "albumId": "unknown-album", "coverArt": ART},
+            {"username": "synthetic-user", "title": "Only a name", "album": "Album", "coverArt": ART},
+            {"username": "another-user", "title": "Other session", "albumId": "ordinary-album-id"},
+        ]
 
         async def handler(req):
             self.assertEqual(req.url.host, "music.internal.test")
@@ -57,14 +65,9 @@ class SubsonicCoverRoutes(IsolatedAsyncioTestCase):
                     {"name": "Other provider format", "coverArt": "https://image.example.test/cover"},
                 ]}
             if method == "getNowPlaying.view":
-                reply["nowPlaying"] = {"entry": [
-                    {"username": "synthetic-user", "title": "Indexed", "albumId": "ordinary-album-id"},
-                    {"username": "synthetic-user", "title": "Not indexed", "albumId": "unknown-album", "coverArt": ART},
-                    {"username": "synthetic-user", "title": "Only a name", "album": "Album", "coverArt": ART},
-                    {"username": "another-user", "title": "Other session", "albumId": "ordinary-album-id"},
-                ]}
+                reply["nowPlaying"] = {"entry": self.playing}
             if method == "getCoverArt.view":
-                self.assertEqual(form["id"], ART)
+                self.assertIn(form["id"], self.accepted_art)
                 self.assertEqual(form["size"], "480")
                 self.on_cover()
                 # Return a new response because the same fixture can be read again.
@@ -138,6 +141,67 @@ class SubsonicCoverRoutes(IsolatedAsyncioTestCase):
         draft = await runtime._opensubsonic(self.service, self.first["id"],
                                             {"username": "synthetic-user", "password": "draft"})
         self.assertTrue(all("img" not in row for row in draft["now"]))
+
+    async def test_exact_current_track_cover_wins_and_uses_fixed_account_proxy(self):
+        self.accepted_art.add(TRACK_ART)
+        self.playing = [
+            {"username": "another-user", "id": "foreign-item", "title": "First song", "coverArt": "foreign-cover"},
+            {"username": "synthetic-user", "id": "current-item", "title": "First song",
+             "type": "music", "coverArt": TRACK_ART, "albumId": "ordinary-album-id"},
+            {"username": "synthetic-user", "id": "second-item", "title": "Second song", "coverArt": "second-cover"},
+        ]
+        store.save_credentials(self.service["id"], self.first["id"],
+                               {"username": "synthetic-user", "password": "synthetic-password"}, self.first["id"])
+        response = await self.album_images()
+        data = response.json()["data"]
+        self.assertEqual([item["title"] for item in data["now"]], ["First song", "Second song"])
+        local = data["now"][0]["img"]
+        self.assertNotEqual(local, data["recent_albums"][0]["img"])
+        self.assertNotIn("img", data["now"][1])
+        self.assertTrue(all(quoted not in response.text for quoted in (TRACK_ART, "foreign-cover", "second-cover", "current-item")))
+        self.assertEqual([method for method, _ in self.calls],
+                         ["ping.view", "getAlbumList2.view", "getNowPlaying.view"])
+        self.assertEqual((await self.get("/api/panel", self.first)).json()["music"]["instances"][0]["now"]["img"], local)
+        self.assertEqual((await self.get(local)).status_code, 401)
+        self.assertEqual((await self.get(local, self.second)).status_code, 404)
+        self.assertEqual(len(self.calls), 3)
+        self.assertEqual((await self.get(local, self.first)).content, COVER)
+        self.assertEqual([method for method, _ in self.calls[3:]], ["getCoverArt.view"])
+        self.assertEqual(self.calls[-1][1]["id"], TRACK_ART)
+        self.assertEqual(self.calls[-1][1]["u"], "synthetic-user")
+        # On the next valid collection, a missing song cover drops that grant even at the same revision.
+        del self.playing[1]["coverArt"]
+        current_service = store.get_service(self.service["id"])
+        refreshed = await runtime._opensubsonic(current_service, self.first["id"])
+        self.assertEqual(refreshed["now"][0]["img"], data["recent_albums"][0]["img"])
+        before = len(self.calls)
+        self.assertEqual((await self.get(local, self.first)).status_code, 404)
+        self.assertEqual(len(self.calls), before)
+        # A collection for another named upstream account never borrows its prior account's current song.
+        store.save_credentials(self.service["id"], self.first["id"],
+                               {"username": "no-current-session", "password": "next-password"}, self.first["id"])
+        before = len(self.calls)
+        self.assertEqual((await self.get(local, self.first)).status_code, 404)
+        self.assertEqual(len(self.calls), before)
+        self.assertEqual((await self.album_images()).json()["data"]["now"], [])
+
+    async def test_unconfirmed_track_cover_never_grants_a_foreign_or_name_match(self):
+        store.save_credentials(self.service["id"], self.first["id"],
+                               {"username": "synthetic-user", "password": "synthetic-password"}, self.first["id"])
+        service = store.get_service(self.service["id"])
+        base = {"username": "synthetic-user", "id": "recorded-song", "title": "Local song", "album": "Album"}
+        for override in ({"id": None, "coverArt": TRACK_ART}, {"coverArt": None},
+                         {"coverArt": "https://image.example.test/song"}, {"isVideo": True, "coverArt": TRACK_ART},
+                         {"isDir": True, "coverArt": TRACK_ART}):
+            with self.subTest(fields=list(override)):
+                self.playing = [{**base, **override}]
+                data = await runtime._opensubsonic(service, self.first["id"])
+                self.assertNotIn("img", data["now"][0])
+        self.playing = [{**base, "coverArt": TRACK_ART}]
+        draft = await runtime._opensubsonic(service, self.first["id"],
+                                           {"username": "synthetic-user", "password": "draft-fixture"})
+        self.assertNotIn("img", draft["now"][0])
+        self.assertNotIn("getCoverArt.view", [method for method, _ in self.calls])
 
     def test_ambiguous_album_identity_does_not_select_an_arbitrary_cover(self):
         lookup = subsonic_covers.indexed_album_cover
@@ -227,9 +291,9 @@ class SubsonicCoverRoutes(IsolatedAsyncioTestCase):
         with patch.object(subsonic_covers, "_SCOPE_LIMIT", 2):
             album = [{"name": "Fixture", "coverArt": ART}]
             version1, version2 = {"id": "example", "revision": 1}, {"id": "example", "revision": 2}
-            project = subsonic_covers.project_albums
-            newest = project(version2, self.admin["id"], album, issue_covers=True)[0]["img"].rsplit("/", 1)[-1]
-            self.assertNotIn("img", project(version1, self.admin["id"], album, issue_covers=True)[0])
+            project = subsonic_covers.project_media
+            newest = project(version2, self.admin["id"], album, issue_covers=True)[0][0]["img"].rsplit("/", 1)[-1]
+            self.assertNotIn("img", project(version1, self.admin["id"], album, issue_covers=True)[0][0])
             self.assertEqual(subsonic_covers.resolve_cover(version2, self.admin["id"], newest), ART)
             self.assertIsNone(subsonic_covers.resolve_cover(version1, self.admin["id"], newest))
             for user in (self.first, self.second):

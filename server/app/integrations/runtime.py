@@ -347,13 +347,16 @@ async def _opensubsonic(service: dict[str, Any], user_id: str, credentials: dict
             issue_covers = use_saved_credentials and ("apiKey" in params or "t" in params)
             if use_saved_credentials and not issue_covers:
                 subsonic_covers.clear_scope(service, user_id)
-            # On a malformed/failed album read the empty projection removes only this account's old grants.
-            albums_view = subsonic_covers.project_albums(service, user_id, album_rows, issue_covers=issue_covers)
+            # Update this account's scope as one collection. Only the primary visible track can add a grant.
+            albums_view, playing_image = subsonic_covers.project_media(
+                service, user_id, album_rows, issue_covers=issue_covers, now_playing=current[0] if current else None,
+            )
             tracks = []
-            for item in current[:5]:
+            for index, item in enumerate(current[:5]):
                 track = {"title": str(item.get("title") or "")[:120], "artist": str(item.get("artist") or "")[:100]}
-                # A playing entry is not an artwork grant. Never follow its own coverArt or infer an album by name.
-                image = subsonic_covers.indexed_album_cover(item.get("albumId"), album_rows, albums_view)
+                image = (playing_image if index == 0 else None) or subsonic_covers.indexed_album_cover(
+                    item.get("albumId"), album_rows, albums_view,
+                )
                 if image:
                     track["img"] = image
                 tracks.append(track)

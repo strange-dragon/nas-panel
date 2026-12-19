@@ -17,6 +17,18 @@ export function serviceBrowserTarget(form: {
   }
 }
 
+// A Docker TCP mapping is not proof of a WebUI. Offer the exact operator-entered
+// address as a draft shortcut, never for an RPC/host-only adapter.
+export function dockerBrowserReuse(form: {
+  dockerWebUiUrl?: string; base_url: string; public_url: string;
+  adapter_id: string; visibility: string;
+}): string | null {
+  const url = form.dockerWebUiUrl;
+  if (!url || form.base_url.trim() !== url || form.public_url.trim()
+      || ['aria2', 'metax', 'docker', 'es-de'].includes(form.adapter_id)) return null;
+  return serviceBrowserTarget({ ...form, public_url: url }) ? url : null;
+}
+
 export function firstUseAuthStatus(auth: {
   autoLoginSuppressed: boolean; configured: boolean;
   configurationError: string | null; error: string | null;

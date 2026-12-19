@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Icon } from './primitives';
-import { serviceBrowserTarget } from './first-use';
+import { dockerBrowserReuse, serviceBrowserTarget } from './first-use';
 import { categoryLabels, filterServices, serviceCardAuth } from './service-view';
 import { serviceDiagnosticHint } from './service-diagnostics';
 import { routeModes, verificationLabel, type CredentialField, type SetupVerification } from './service-setup-state';
@@ -27,6 +27,7 @@ type Integration = {
 };
 type ServiceForm = {
   name: string; base_url: string; public_url: string; adapter_id: string;
+  dockerWebUiUrl?: string; // Local registration draft, not part of the persisted service.
   visibility: 'admin' | 'members' | 'groups'; allowed_groups: string; authelia_groups: string;
   library_subdir: string; credential_mode: 'per-user' | 'shared'; settings: Record<string, unknown>;
 };
@@ -309,6 +310,22 @@ export function registrationCancelAllowed(saving: boolean, composing: boolean) {
   return !saving && !composing;
 }
 
+export function DockerBrowserAddressReuse({ form, onUse }: {
+  form: Parameters<typeof dockerBrowserReuse>[0]; onUse: (url: string) => void;
+}) {
+  const address = dockerBrowserReuse(form);
+  if (!address) return null;
+  return <div className="space-y-1">
+    <button type="button" onClick={() => onUse(address)}
+      className="focus-ring rounded-lg border border-slate-700 px-3 py-2 text-xs text-slate-200">
+      将 Docker 关联地址填为 WebUI 地址
+    </button>
+    <p className="break-all text-[10px] leading-5 text-slate-400">
+      {address} · 仅填入草稿；请先确认浏览器能访问，反代地址不同时请手动填写。
+    </p>
+  </div>;
+}
+
 export function ServiceRegistrationDialog({ label, saving, onClose, fallbackFocus, children }: {
   label: string; saving: boolean; onClose: () => void;
   fallbackFocus: React.RefObject<HTMLButtonElement>; children: React.ReactNode;
@@ -489,7 +506,7 @@ const ServiceCenterAccount = ({ user, registrationRequested, onRegistrationOpene
   }, [isAdmin, onRegistrationOpened, openCreate, registrationRequested]);
   const openDockerLink = (name: string, base_url: string) => {
     openCreate();
-    setForm({ ...emptyForm, name, base_url });
+    setForm({ ...emptyForm, name, base_url, dockerWebUiUrl: base_url });
   };
   const openEdit = (service: ServiceRecord) => {
     resetRegistrationProbes();
@@ -1038,6 +1055,7 @@ const ServiceCenterAccount = ({ user, registrationRequested, onRegistrationOpene
                   placeholder="留空则使用服务端地址" className="h-10 w-full rounded-xl border border-slate-700 bg-slate-950/60 px-3 font-mono text-[12px] text-slate-100 outline-none focus:border-accent/60" />
                 <span className="mt-1 block text-[10px] leading-5 text-slate-400">填写你在当前浏览器通常用来打开这个 WebUI 的地址。向成员或用户组开放时必填；仅管理员可见且留空时，可尝试服务端地址。</span>
               </label>}
+              <DockerBrowserAddressReuse form={form} onUse={address => updateForm('public_url', address)} />
               {browserTarget && <a href={browserTarget.url} target="_blank" rel="noopener noreferrer" className="focus-ring inline-block rounded-lg border border-slate-700 px-3 py-2 text-xs text-slate-200">
                 {browserTarget.source === 'explicit' ? '在浏览器试开 WebUI（新标签页）' : '在浏览器试开服务端地址（新标签页）'}
               </a>}

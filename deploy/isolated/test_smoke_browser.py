@@ -138,11 +138,56 @@ class BrowserHarnessTest(unittest.TestCase):
                     patch.object(smoke, "totp_config", return_value=TEST_KEY), \
                     patch.object(smoke, "browser", side_effect=fake_browser), \
                     patch.object(smoke, "verify_login") as login, \
-                    patch.object(smoke, "verify_logout") as logout, redirect_stdout(io.StringIO()):
+                    patch.object(smoke, "verify_logout") as logout, \
+                    patch.object(smoke, "start_member_sse") as start, \
+                    patch.object(smoke, "finish_member_sse") as finish, redirect_stdout(io.StringIO()):
                 self.assertEqual(smoke.main(root, "127.0.0.1:32768", root / "ca.pem"), 0)
             self.assertEqual([path.name for path in agents], ["browser-home-member", "browser-home-admin"])
             self.assertEqual([call.args[-1] for call in login.call_args_list], ["member", "admin"])
             self.assertEqual([call.args[-1] for call in logout.call_args_list], ["member", "admin"])
+            start.assert_called_once_with(login.call_args_list[0].args[0])
+            finish.assert_called_once_with(logout.call_args_list[0].args[0])
+
+    def test_member_sse_requires_first_frame_clean_eof_and_fresh_401(self):
+        fake = Mock()
+        fake.script.side_effect = [True, "opening", "first", "first", "eof", True]
+        with patch.object(smoke.time, "sleep"):
+            smoke.start_member_sse(fake)
+            smoke.finish_member_sse(fake)
+        fake.script.assert_called_with(smoke.SSE_AFTER_LOGOUT, [smoke.PANEL], asynchronous=True)
+
+        fake.script.side_effect = ["eof", False]
+        with self.assertRaisesRegex(smoke.SmokeError, "new member SSE request was not unauthorized"):
+            smoke.finish_member_sse(fake)
+
+    def test_member_sse_early_eof_and_bad_states_fail_without_waiting(self):
+        for state, message in (
+            ("early-eof", "ended before Panel logout"),
+            ("bad-response", "response or stream failed"),
+            ("bad-frame", "response or stream failed"),
+            ("stream-error", "response or stream failed"),
+        ):
+            with self.subTest(state=state):
+                fake = Mock()
+                fake.script.return_value = state
+                with patch.object(smoke.time, "sleep") as sleep, \
+                        self.assertRaisesRegex(smoke.SmokeError, message):
+                    smoke.wait_for_member_sse(fake, "eof", 8)
+                sleep.assert_not_called()
+
+    def test_member_sse_bounds_first_frame_and_eof_differently(self):
+        for stage, expected, bound, message in (
+            ("opening", "first", 6, "first frame not received"),
+            ("first", "eof", 8, "did not finish after Panel logout"),
+        ):
+            with self.subTest(expected=expected):
+                fake = Mock()
+                fake.script.return_value = stage
+                with patch.object(smoke.time, "monotonic", side_effect=[0, 1, bound]), \
+                        patch.object(smoke.time, "sleep"), \
+                        self.assertRaisesRegex(smoke.SmokeError, message):
+                    smoke.wait_for_member_sse(fake, expected, bound)
+                fake.script.assert_called_once()
 
     def test_otp_slots_are_real_visible_widget_inputs(self):
         driver = smoke.Driver(12345)

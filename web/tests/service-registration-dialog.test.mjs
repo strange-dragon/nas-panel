@@ -37,3 +37,34 @@ test('late discovery cannot update a closed or reopened registration dialog', as
   scope.invalidate(); // Successful save or account change.
   assert.equal(newDocker(), false);
 });
+
+test('Docker inventory can reuse only this draft’s explicitly entered address by clicking', async (t) => {
+  const server = await createServer({server: {middlewareMode: true, hmr: false},
+    optimizeDeps: {noDiscovery: true, include: []}, appType: 'custom'});
+  t.after(() => server.close());
+  const {DockerBrowserAddressReuse} = await server.ssrLoadModule('/src/services.tsx');
+  const {dockerWebUrl} = await server.ssrLoadModule('/src/docker-inventory.tsx');
+  const address = dockerWebUrl('[fd00::9]', 'https', 8443);
+  const form = {dockerWebUiUrl: address, base_url: address, public_url: '',
+    adapter_id: 'generic-http', visibility: 'members'};
+  const calls = [];
+  const onUse = value => calls.push(value);
+  const node = DockerBrowserAddressReuse({form, onUse});
+  const html = renderToStaticMarkup(node);
+  assert.match(html, /<button type="button"/);
+  assert.match(html, /将 Docker 关联地址填为 WebUI 地址/);
+  assert.match(html, /https:\/\/\[fd00::9\]:8443/);
+  assert.doesNotMatch(html, /href=|type="submit"/);
+  assert.deepEqual(calls, [], 'rendering a draft must not fill it or fire any action');
+  node.props.children[0].props.onClick();
+  assert.deepEqual(calls, [address]);
+  for (const change of [
+    {dockerWebUiUrl: undefined}, // Manually added or editing an existing service.
+    {base_url: 'http://172.16.0.2:8443'}, {public_url: 'https://gateway.test/music/'},
+    {adapter_id: 'aria2'}, {adapter_id: 'metax'}, {adapter_id: 'docker'}, {adapter_id: 'es-de'},
+    {dockerWebUiUrl: 'https://user:pass@nas.test:8443', base_url: 'https://user:pass@nas.test:8443'},
+  ]) {
+    assert.equal(DockerBrowserAddressReuse({form: {...form, ...change}, onUse}), null, JSON.stringify(change));
+  }
+  assert.deepEqual(calls, [address]);
+});
