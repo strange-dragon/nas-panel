@@ -179,11 +179,15 @@ async def snapshot(force: bool = False, *, user: dict[str, Any]) -> dict[str, An
                         "played": row.get("playcount", 0), "lastplayed": row.get("lastplayed", "")}
             game_instances.append({**summary, "library": [game_row(row) for row in data.get("games") or []],
                                    "hero": game_row(data.get("last_played")), "pick": game_row(data.get("daily_pick"))})
+        if adapter == "docker":
+            # A fresh, truncated snapshot still has verified rows, never a complete count.
+            # Do not project container data from stale or failed observations.
+            if data.get("state") in {"healthy", "partial"}:
+                docker.extend({**row, "id": sid + ":" + str(row["id"])} for row in data.get("containers", []))
+            continue
         if data.get("state") != "healthy":
             continue
-        if adapter == "docker":
-            docker.extend({**row, "id": sid + ":" + str(row["id"])} for row in data.get("containers", []))
-        elif adapter in {"qbittorrent", "aria2"}:
+        if adapter in {"qbittorrent", "aria2"}:
             if adapter == "aria2":
                 transfer = {"active_count": (data.get("counts") or {}).get("downloading"),
                             "download_speed": (data.get("server") or {}).get("download_speed")}

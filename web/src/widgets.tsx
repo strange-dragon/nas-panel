@@ -568,27 +568,50 @@ export const ActivityCard = ({ list }) => {
   );
 };
 
+type DockerRow = { id: string; name: string; state: string; cpu?: number | null; mem?: number | null; port?: number | null };
+type DockerSource = { id: string; adapter_id: string; data_state?: string; url?: string };
+
 const DockerPanel = ({ group }) => {
-  const rows = useLive(group?.dataKey || 'docker') || [];
-  const services = useLive('services') || [];
-  const sources = services.filter(s => s.adapter_id === 'docker');
+  const rows = useLive(group?.dataKey || 'docker');
+  const services = useLive('services');
   const panel = usePanel();
-  const manager = panel?.edit ? null : dockcgEntry(services);
+  return <DockerCard sample={rows} services={services} editing={!!panel?.edit} mock={CONFIG.live.mode === 'mock'} />;
+};
+
+export function DockerCard({ sample, services, editing = false, mock = false }: {
+  sample?: DockerRow[] | null; services?: DockerSource[] | null; editing?: boolean; mock?: boolean;
+}) {
+  const sources = (services ?? []).filter(s => s.adapter_id === 'docker');
+  const complete = (s: DockerSource) => s.data_state === 'healthy' || s.data_state === 'empty';
+  const measured = new Set(sources.filter(s => complete(s) || s.data_state === 'partial').map(s => s.id));
+  const returned = Array.isArray(sample) ? sample : [];
+  const rows = mock ? returned : returned.filter(row => {
+    const colon = typeof row?.id === 'string' ? row.id.indexOf(':') : -1;
+    return colon > 0 && measured.has(row.id.slice(0, colon));
+  });
+  const partial = !mock && measured.size > 0 && !sources.every(complete);
+  const manager = editing ? null : dockcgEntry(services ?? []);
   const manageLink = manager && <a href={manager.href} target={manager.external ? '_blank' : undefined}
     rel={manager.external ? 'noopener noreferrer' : undefined}
     className="focus-ring shrink-0 text-[11px] text-accent hover:underline">{manager.label}</a>;
   const running = rows.filter((r) => r.state === 'running').length;
   if (!rows.length) {
+    const title = !sample || (!mock && !services) ? '等待 Docker 数据'
+      : partial ? '容器清单不完整'
+      : !sources.length && !mock ? '没有已授权的 Docker 实例'
+      : sources.length && sources.every(s => s.data_state === 'stale') ? 'Docker 清单已过期'
+      : sources.length && sources.every(s => s.data_state === 'disabled') ? 'Docker 状态采集未启用'
+      : mock || sources.every(complete) ? '当前没有容器' : 'Docker 数据暂不可用';
     return (
       <div className="p-5">
-        <Empty title={sources.some(s => s.data_state === 'healthy' || s.data_state === 'empty') ? "当前没有容器" : sources.length && sources.every(s => s.data_state === "disabled") ? "Docker 状态采集未启用" : sources.length ? "Docker 数据暂不可用" : "没有已授权的 Docker 实例"} desc={manageLink || "可在服务中心检查连接或关联已有实例。"} hint={null} />
+        <Empty title={title} desc={manageLink || "可在服务中心检查连接或关联已有实例。"} hint={null} />
       </div>
     );
   }
   return (
     <div className="p-5 pt-4">
       <div className="mb-1 flex items-baseline justify-between gap-2 text-[11px] text-slate-500">
-        <span>运行中 {running} / {rows.length}</span>
+        <span>{partial ? '部分容器数据 · ' : ''}已返回 {rows.length} 个，其中 {running} 个运行</span>
         {manageLink || (rows.length > DOCKER_ROWS && <span className="font-mono text-[10px] text-slate-600">显示前 {DOCKER_ROWS}</span>)}
       </div>
       <div className="nas-row-head hidden grid-cols-[minmax(0,1fr)_5rem_4rem_5rem_3rem] items-center gap-4 border-b border-slate-800/80 py-2 text-[11px] font-medium text-slate-500 sm:grid">
@@ -621,7 +644,7 @@ const DockerPanel = ({ group }) => {
       </div>
     </div>
   );
-};
+}
 
 const TransferPanel = ({ group }) => {
   const { clients, state, active, download, credentialsMissing } = summarizeTransfers(

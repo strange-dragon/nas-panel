@@ -1,5 +1,7 @@
 """Dashboard and realtime authorization regressions using isolated SQLite."""
 from contextlib import ExitStack
+from datetime import datetime, timezone
+import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
@@ -9,6 +11,7 @@ from fastapi.testclient import TestClient
 from starlette.websockets import WebSocketDisconnect
 
 from app import auth, config, main
+from app.collectors import docker_snapshot
 from app.integrations import store, runtime
 
 HOST = {"system": {}, "monitor": {"cpu": [], "net": []}, "storage": {"pools": []},
@@ -42,6 +45,40 @@ class DashboardACLTests(unittest.TestCase):
         token = auth.create_session(user, "id-token")
         self.client.cookies.set(auth.SESSION_COOKIE, token)
         return token
+
+    def test_docker_card_preserves_visible_partial_sample_but_not_stale_rows(self):
+        directory = Path(self.stack.enter_context(TemporaryDirectory()))
+        path = directory / "inventory.json"
+        path.write_text(json.dumps({"schema_version": 1, "sampled_at": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
+                                    "truncated": True, "containers": [
+                                        {"name": "known-container", "project": None, "service": None,
+                                         "state": "running", "ports": []}]}))
+        sample = docker_snapshot.summary(str(path))
+        self.assertEqual(sample["state"], "partial")
+        self.assertNotIn("counts", sample)
+        dock = store.create_service({"name": "Shared engine", "base_url": "docker://local", "public_url": "https://docker.example.test",
+                                     "adapter_id": "docker", "visibility": "groups", "allowed_groups": ["family"]},
+                                    self.admin["id"])
+        async def collect(service, user, **kwargs):
+            return sample if service["id"] == dock["id"] else {"state": "unavailable"}
+
+        self.login(self.member)
+        with patch.object(runtime, "collect_service_data", side_effect=collect):
+            panel = self.client.get("/api/panel")
+            self.assertEqual(panel.status_code, 200)
+            body = panel.json()
+            self.assertEqual([row["id"] for row in body["docker"]], [dock["id"] + ":known-container"])
+            self.assertEqual(next(s["data_state"] for s in body["services"] if s["id"] == dock["id"]), "partial")
+            sample = {**sample, "state": "stale"}
+            stale = self.client.get("/api/panel").json()
+            self.assertEqual(stale["docker"], [])
+            self.assertEqual(next(s["data_state"] for s in stale["services"] if s["id"] == dock["id"]), "stale")
+            sample = {**sample, "state": "partial"}
+            self.login(self.other)
+            denied = self.client.get("/api/panel")
+            self.assertEqual(denied.status_code, 200)
+            self.assertNotIn("known-container", denied.text)
+            self.assertNotIn(dock["id"], denied.text)
 
     def test_esde_failed_index_is_not_an_empty_game_library(self):
         root = Path(self.stack.enter_context(TemporaryDirectory()))
