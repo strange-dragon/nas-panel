@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Icon } from './primitives';
 import { dockerBrowserReuse, serviceBrowserTarget } from './first-use';
-import { categoryLabels, filterServices, serviceCardAuth, serviceManualHealth } from './service-view';
+import { categoryLabels, filterServices, hiddenCreatedService, serviceCardAuth, serviceManualHealth } from './service-view';
 import { serviceDiagnosticHint } from './service-diagnostics';
 import { routeModes, verificationLabel, type CredentialField, type SetupVerification } from './service-setup-state';
 import { CredentialDraftFields, useCredentialDraft } from './service-credential-fields';
@@ -405,6 +405,7 @@ const ServiceCenterAccount = ({ user, registrationRequested, onRegistrationOpene
   const [query, setQuery] = useState('');
   const [category, setCategory] = useState('');
   const [favoritesOnly, setFavoritesOnly] = useState(false);
+  const [createdServiceId, setCreatedServiceId] = useState<string | null>(null);
   const [favoritePending, setFavoritePending] = useState<string | null>(null);
   const [step, setStep] = useState(0);
   const [formError, setFormError] = useState('');
@@ -477,6 +478,7 @@ const ServiceCenterAccount = ({ user, registrationRequested, onRegistrationOpene
     credentialService ? integrationMap.get(credentialService.adapter_id) : undefined);
   const categories = [...new Set(services.map(service => integrationMap.get(service.adapter_id)?.category || 'general'))].sort();
   const filteredServices = filterServices(services, integrationMap, query, category, favoritesOnly);
+  const hiddenCreated = isAdmin && !loading ? hiddenCreatedService(createdServiceId, services, filteredServices) : undefined;
   const toggleFavorite = async (service: ServiceRecord) => {
     setFavoritePending(service.id); setError('');
     try {
@@ -597,6 +599,7 @@ const ServiceCenterAccount = ({ user, registrationRequested, onRegistrationOpene
       };
       const service = await saveRegisteredService(user.id, editingId, payload);
       if (!editingId) {
+        setCreatedServiceId(service.id);
         setupTrigger.current = null; // The registration form will be removed.
         setSetupService(service);
       }
@@ -749,6 +752,14 @@ const ServiceCenterAccount = ({ user, registrationRequested, onRegistrationOpene
         </button>
         <span className="text-xs text-slate-500" aria-live="polite">{filteredServices.length} / {services.length} 项</span>
       </div>
+      {hiddenCreated && <div className="flex flex-wrap items-center gap-2 rounded-xl border border-slate-700 p-3 text-xs text-slate-200">
+        <p role="status">已添加「{hiddenCreated.name}」，但当前筛选不显示它。</p>
+        <button type="button" className="focus-ring rounded-lg px-2 py-1 text-accent" onClick={() => {
+          setQuery(''); setCategory(''); setFavoritesOnly(false); setCreatedServiceId(null);
+          document.getElementById('registered-service-list')?.focus();
+        }}>查看新服务（清除筛选）</button>
+      </div>}
+      <h2 id="registered-service-list" tabIndex={-1} className="sr-only">已关联服务</h2>
       {loading ? (
         <div className="rounded-2xl border border-slate-800 bg-slate-900/50 px-5 py-12 text-center text-[12px] text-slate-500">正在读取服务…</div>
       ) : filteredServices.length ? (

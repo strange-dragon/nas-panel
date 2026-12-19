@@ -19,6 +19,12 @@ export function filterServices<T extends Entry>(services: T[], manifests: Map<st
   }).sort((a, b) => Number(!!b.favorite) - Number(!!a.favorite) || a.name.localeCompare(b.name));
 }
 
+// A successful mutation does not replace the newly fetched, authorized list.
+export function hiddenCreatedService<T extends { id: string }>(createdId: string | null, services: T[], visible: T[]): T | undefined {
+  if (createdId === null || visible.some(service => service.id === createdId)) return undefined;
+  return services.find(service => service.id === createdId);
+}
+
 type CardAuthRecord = Pick<ServiceRecord, 'url' | 'credential_mode' | 'credentials_configured'>;
 type AuthManifest = {
   credential_fields?: readonly unknown[];
