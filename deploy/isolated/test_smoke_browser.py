@@ -1,11 +1,12 @@
 """Offline smoke-harness regression tests; never launch a daemon or use network."""
 from pathlib import Path
 import tempfile
-from contextlib import contextmanager, redirect_stdout
+from contextlib import contextmanager, redirect_stderr, redirect_stdout
 import io
 import json
 import unittest
 from unittest.mock import Mock, patch
+from urllib.error import HTTPError, URLError
 
 import smoke_browser as smoke
 import smoke_user
@@ -145,8 +146,8 @@ class BrowserHarnessTest(unittest.TestCase):
             self.assertEqual([path.name for path in agents], ["browser-home-member", "browser-home-admin"])
             self.assertEqual([call.args[-1] for call in login.call_args_list], ["member", "admin"])
             self.assertEqual([call.args[-1] for call in logout.call_args_list], ["member", "admin"])
-            start.assert_called_once_with(login.call_args_list[0].args[0])
-            finish.assert_called_once_with(logout.call_args_list[0].args[0])
+            self.assertEqual(start.call_args.args, (login.call_args_list[0].args[0],))
+            self.assertEqual(finish.call_args.args, (logout.call_args_list[0].args[0],))
 
     def test_member_sse_requires_first_frame_clean_eof_and_fresh_401(self):
         fake = Mock()
@@ -188,6 +189,78 @@ class BrowserHarnessTest(unittest.TestCase):
                         self.assertRaisesRegex(smoke.SmokeError, message):
                     smoke.wait_for_member_sse(fake, expected, bound)
                 fake.script.assert_called_once()
+
+    def test_webdriver_http_errors_are_classified_without_response_text(self):
+        driver = smoke.Driver(12345)
+        driver.session = "private-session-fixture"
+        data = {"value": {"error": "script timeout", "message": "private-url-fixture",
+                          "stacktrace": "private-stack-fixture"}}
+        error = HTTPError("private-url-fixture", 500, "private-message-fixture", {},
+                          io.BytesIO(json.dumps(data).encode()))
+        with patch.object(driver.opener, "open", side_effect=error):
+            with self.assertRaises(smoke.SmokeError) as result:
+                driver.script("return true;", asynchronous=True)
+        self.assertEqual(str(result.exception), "ChromeDriver asynchronous script: script deadline")
+        self.assertTrue(error.closed)
+
+        data["value"]["error"] = "private-unknown-error-fixture"
+        error = HTTPError("private-url-fixture", 500, "private-message-fixture", {},
+                          io.BytesIO(json.dumps(data).encode()))
+        with patch.object(driver.opener, "open", side_effect=error):
+            with self.assertRaises(smoke.SmokeError) as result:
+                driver.go("https://panel.r09.test/api/auth/me")
+        self.assertEqual(str(result.exception), "ChromeDriver navigation: command rejected")
+
+    def test_transport_timeouts_unavailable_and_malformed_response(self):
+        driver = smoke.Driver(12345)
+        for exc, message in (
+            (TimeoutError("private socket information"), "transport timeout"),
+            (URLError(TimeoutError("private socket information")), "transport timeout"),
+            (URLError("private socket information"), "transport unavailable"),
+            (ConnectionResetError("private socket information"), "transport unavailable"),
+        ):
+            with self.subTest(message=message), patch.object(driver.opener, "open", side_effect=exc):
+                with self.assertRaises(smoke.SmokeError) as result:
+                    driver.script("return true;")
+                self.assertEqual(str(result.exception), f"ChromeDriver synchronous script: {message}")
+        with patch.object(driver.opener, "open", return_value=io.BytesIO(b"private non-JSON data")):
+            with self.assertRaises(smoke.SmokeError) as result:
+                driver.go("https://panel.r09.test/api/ready")
+        self.assertEqual(str(result.exception), "ChromeDriver navigation: unexpected transport response")
+
+    def test_failure_reports_last_good_stage_without_exception_details(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            failing = Mock()
+            failing.script.side_effect = smoke.SmokeError("ChromeDriver synchronous script: transport timeout")
+
+            @contextmanager
+            def fake_browser(*args):
+                yield failing
+
+            def successful_login(*args, progress, **kwargs):
+                progress.start("OIDC callback identity")
+                progress.passed()
+
+            with patch.object(smoke, "private_read", return_value="disposable-password"), \
+                    patch.object(smoke, "totp_config", return_value=TEST_KEY), \
+                    patch.object(smoke, "browser", side_effect=fake_browser), \
+                    patch.object(smoke, "verify_login", side_effect=successful_login), \
+                    redirect_stderr(io.StringIO()) as stderr:
+                self.assertEqual(smoke.main(root, "127.0.0.1:32768", root / "ca.pem"), 1)
+            self.assertEqual(stderr.getvalue(), "R09 browser smoke failed (member): stage=member SSE request; "
+                             "last completed=OIDC callback identity; cause=ChromeDriver synchronous script: "
+                             "transport timeout.\n")
+
+    def test_unknown_smoke_exception_cannot_log_its_message(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            with patch.object(smoke, "private_read", side_effect=smoke.SmokeError(
+                "private URL with raw session data"
+            )), redirect_stderr(io.StringIO()) as stderr:
+                self.assertEqual(smoke.main(root, "127.0.0.1:32768", root / "ca.pem"), 1)
+            self.assertEqual(stderr.getvalue(), "R09 browser smoke failed (member): stage=synthetic credentials; "
+                             "last completed=none; cause=unexpected smoke failure.\n")
 
     def test_otp_slots_are_real_visible_widget_inputs(self):
         driver = smoke.Driver(12345)

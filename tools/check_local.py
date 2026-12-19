@@ -29,6 +29,7 @@ STATIC_FILES = (
     "deploy/authelia/configuration.example.yml", "deploy/authelia/compose.yml",
     "deploy/authelia/users_database.example.yml", "deploy/isolated/smoke_user.py",
     "deploy/isolated/smoke_browser.py", "deploy/isolated/test_smoke_browser.py",
+    "deploy/isolated/haproxy.cfg",
 )
 
 
@@ -189,7 +190,7 @@ def run_checks(target: Path, env: dict[str, str], *, dependencies: bool, compose
         steps.append(Step("Authelia Compose static config", "SKIPPED", "Not requested; use --compose", required=False))
     steps.extend((
         Step("Authelia native config validation", "SKIPPED", "No isolated rendered config check in this runner", required=False),
-        Step("HAProxy native config validation", "SKIPPED", "No complete static config fixture in the project", required=False),
+        Step("HAProxy native config validation", "SKIPPED", "R09 fixture checked structurally; native syntax not run", required=False),
         Step("Real OIDC, browser integration and NAS deployment", "SKIPPED", "Require separate environment acceptance", required=False),
     ))
     return steps

@@ -1,5 +1,6 @@
 """Credential and review-only preview contracts through the authenticated ASGI API."""
 from pathlib import Path
+import re
 from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import AsyncMock, patch
@@ -8,6 +9,35 @@ import httpx
 
 from app import auth, config, main, service_actions
 from app.integrations import store
+
+
+def _r09_fixture_routes(config_text):
+    """Read only the exact route forms in the repository-owned R09 fixture.
+
+    This is not a general HAProxy parser or a deployment validator.
+    """
+    allowed_names = re.findall(r"^    http-request deny unless (.+)$", config_text, re.M)
+    host_acls = re.findall(r"^    acl (\w+) hdr\(host\) -i (.+)$", config_text, re.M | re.I)
+    routes = re.findall(r"^    use_backend (\w+) if (\w+)$", config_text, re.M)
+    backends = re.findall(r"^backend (\w+)$", config_text, re.M)
+    if len(allowed_names) != 1 or re.search(r"^\s*default_backend\b", config_text, re.M):
+        raise ValueError("r09-default-deny")
+    guard = set(allowed_names[0].split(" or "))
+    acl_names = {name for name, _ in host_acls}
+    targets = {name: backend for backend, name in routes}
+    if guard != acl_names or len(host_acls) != len(acl_names):
+        raise ValueError("r09-host-allowlist")
+    if set(targets) != acl_names or len(routes) != len(targets):
+        raise ValueError("r09-route-mapping")
+    if not set(targets.values()) <= set(backends) or len(backends) != len(set(backends)):
+        raise ValueError("r09-backend-definition")
+    out = {}
+    for name, aliases in host_acls:
+        for host in aliases.lower().split():
+            if host in out:
+                raise ValueError("r09-duplicate-host")
+            out[host] = targets[name]
+    return out
 
 
 class ServiceActionContracts(unittest.IsolatedAsyncioTestCase):
@@ -210,6 +240,79 @@ class ServiceActionContracts(unittest.IsolatedAsyncioTestCase):
                          sorted(item["service_id"] for item in items))
         self.assertEqual({item["service_id"]: item["auth_mode"] for item in payload["previews"]},
                          {item["service_id"]: item["auth_mode"] for item in items})
+
+    async def test_batch_oidc_preview_matches_r09_fixture_only_with_host_and_route_blocks(self):
+        # In-memory candidate only: synthetic services, ASGI transport and the
+        # tracked source template; no deployed config, certificate or DNS access.
+        template_path = Path(__file__).resolve().parents[2] / "deploy/isolated/haproxy.cfg"
+        template = template_path.read_text(encoding="utf-8")
+        baseline_routes = _r09_fixture_routes(template)
+        services = [store.create_service({
+            "adapter_id": "jellyfin", "name": f"Fixture {name}",
+            "base_url": f"http://10.0.0.1:{port}",
+            "public_url": f"https://{name}.r09.test", "visibility": "admin",
+        }, self.users[0]["id"]) for name, port in (("media", 18096), ("archive", 18097))]
+        items = [{"service_id": row["id"], "revision": row["revision"], "auth_mode": "oidc"}
+                 for row in services]
+        url = "/api/services/provision/batch-preview"
+        first = await self.client.post(url, headers=self.headers[0], json={"services": items})
+        reversed_input = await self.client.post(url, headers=self.headers[0], json={"services": items[::-1]})
+        self.assertEqual((first.status_code, reversed_input.status_code), (200, 200))
+        self.assertTrue(first.content == reversed_input.content, "batch order must be stable")
+        payload = first.json()
+        self.assertIs(payload["applied"], False)
+        self.assertIs(payload["requires_manual_merge"], True)
+        self.assertEqual(len(payload["previews"]), 2)
+
+        acls, labels, mappings, backends = [], [], [], []
+        for preview in payload["previews"]:
+            self.assertEqual(preview["auth_mode"], "oidc")
+            self.assertIs(preview["applied"], False)
+            self.assertIs(preview["requires_manual_merge"], True)
+            self.assertTrue("REPLACE_WITH_APPLICATION_CALLBACK_URI" in preview["authelia_oidc_client"])
+            self.assertTrue("REPLACE_WITH_AUTHELIA_CLI_HASH" in preview["authelia_oidc_client"])
+            frontend = preview["haproxy_frontend"].splitlines()
+            self.assertEqual(len(frontend), 2)
+            acl, mapping = frontend
+            label = re.fullmatch(r"    acl (\w+) hdr\(Host\) -i ([.a-z0-9-]+) \2:443", acl)
+            self.assertIsNotNone(label, "expected a single Host ACL with an exact :443 alias")
+            self.assertTrue(mapping.endswith(" if " + label[1]))
+            acls.append(acl)
+            labels.append(label[1])
+            mappings.append(mapping)
+            backends.append(preview["haproxy_backend"])
+
+        guard = "    http-request deny unless host_auth or host_panel"
+        route_anchor = "    use_backend r09_authelia if host_auth"
+        self.assertEqual(template.count(guard), 1)
+        self.assertEqual(template.count(route_anchor), 1)
+        acl_block = "\n".join(acls) + "\n"
+        route_block = "\n".join(mappings) + "\n"
+        updated_guard = guard + " or " + " or ".join(labels)
+        with_hosts = template.replace(guard, acl_block + updated_guard)
+        with_routes = template.replace(route_anchor, route_block + route_anchor) + "\n" + "\n".join(backends)
+        candidate = with_routes.replace(guard, acl_block + updated_guard)
+        candidates = _r09_fixture_routes(candidate)
+
+        for existing, backend in baseline_routes.items():
+            self.assertEqual(candidates.get(existing), backend, "existing route changed")
+        for host, backend in (("media.r09.test", "be_fixture_media"), ("archive.r09.test", "be_fixture_archive")):
+            self.assertTrue(host not in baseline_routes and candidates.get(host) == backend)
+            self.assertTrue(candidates.get(host + ":443") == backend)
+        self.assertEqual(len(candidates), len(baseline_routes) + 4)
+        self.assertIsNone(candidates.get("unmatched.r09.test"))
+        self.assertTrue("    http-request del-header Remote-User" in candidate)
+        self.assertNotIn("lua.auth-intercept", candidate)
+
+        missing_allowlist_update = with_routes.replace(guard, acl_block + guard)
+        duplicate_host = candidate.replace("archive.r09.test", "media.r09.test")
+        missing_backend = candidate.replace(backends[-1], "", 1)
+        for incomplete, reason in ((missing_allowlist_update, "r09-host-allowlist"),
+                                   (with_hosts, "r09-route-mapping"),
+                                   (duplicate_host, "r09-duplicate-host"),
+                                   (missing_backend, "r09-backend-definition")):
+            with self.assertRaisesRegex(ValueError, reason):
+                _r09_fixture_routes(incomplete)
 
     async def test_batch_preview_refuses_implicit_mode_stale_duplicates_and_nonadmin(self):
         url = "/api/services/provision/batch-preview"

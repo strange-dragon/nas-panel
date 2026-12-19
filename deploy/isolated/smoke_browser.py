@@ -3,6 +3,7 @@ import base64
 from contextlib import contextmanager
 import hashlib
 import hmac
+from http.client import HTTPException
 import json
 import os
 from pathlib import Path
@@ -12,7 +13,7 @@ import signal
 import subprocess
 import sys
 import time
-from urllib.error import HTTPError
+from urllib.error import HTTPError, URLError
 from urllib.parse import parse_qs, urlsplit
 from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
 
@@ -30,6 +31,18 @@ KEY = "element-6066-11e4-a52e-4f735466cecf"
 
 class SmokeError(Exception):
     """A synthetic smoke stage failed; never use external error text as the message."""
+
+
+class SmokeProgress:
+    def __init__(self):
+        self.stage = "synthetic credentials"
+        self.last = "none"
+
+    def start(self, stage):
+        self.stage = stage
+
+    def passed(self):
+        self.last = self.stage
 
 
 def private_read(path):
@@ -114,6 +127,51 @@ class NoRedirects(HTTPRedirectHandler):
         return None
 
 
+
+def driver_operation(method, path):
+    if path == "/session":
+        return "session startup"
+    if method == "DELETE":
+        return "session cleanup"
+    for suffix, name in (
+        ("/execute/async", "asynchronous script"),
+        ("/execute/sync", "synchronous script"),
+        ("/url", "navigation"),
+        ("/click", "button click"),
+        ("/value", "text entry"),
+        ("/element", "element selection"),
+        ("/elements", "element selection"),
+    ):
+        if path.endswith(suffix):
+            return name
+    return "command"
+
+
+_DRIVER_REJECTIONS = {
+    "script timeout": "script deadline",
+    "timeout": "command deadline",
+    "javascript error": "script rejected",
+    "no such window": "browser window unavailable",
+    "invalid session id": "browser session unavailable",
+    "session not created": "browser session not created",
+    "no such element": "expected element unavailable",
+}
+
+
+def driver_rejection(response):
+    # Some W3C errors include the current URL, stack and entered values. Read
+    # only a bounded reply and map its standardized code to a fixed label.
+    try:
+        data = response.read(8193)
+        if len(data) <= 8192:
+            code = json.loads(data)["value"]["error"]
+            if isinstance(code, str):
+                return _DRIVER_REJECTIONS.get(code, "command rejected")
+    except (OSError, HTTPException, ValueError, TypeError, KeyError):
+        pass
+    return "command rejected"
+
+
 class Driver:
     def __init__(self, port):
         self.base = f"http://127.0.0.1:{port}"
@@ -121,15 +179,24 @@ class Driver:
         self.session = None
 
     def request(self, method, path, data=None):
+        operation = driver_operation(method, path)
         body = None if data is None else json.dumps(data).encode()
         try:
             with self.opener.open(Request(self.base + path, body, {"Content-Type": "application/json"},
                                           method=method), timeout=10) as response:
                 return json.load(response)["value"]
         except HTTPError as exc:
-            # The payload can include URLs, cookies and command data.
-            exc.close()
-            raise SmokeError("ChromeDriver rejected a smoke command") from None
+            with exc:
+                cause = driver_rejection(exc)
+        except TimeoutError:
+            cause = "transport timeout"
+        except URLError as exc:
+            cause = "transport timeout" if isinstance(exc.reason, TimeoutError) else "transport unavailable"
+        except OSError:
+            cause = "transport unavailable"
+        except (HTTPException, ValueError, TypeError, KeyError):
+            cause = "unexpected transport response"
+        raise SmokeError(f"ChromeDriver {operation}: {cause}") from None
 
     def command(self, method, path, data=None):
         return self.request(method, f"/session/{self.session}{path}", data)
@@ -363,16 +430,26 @@ def wait_for_member_sse(driver, expected, seconds):
                      "member SSE did not finish after Panel logout")
 
 
-def start_member_sse(driver):
+def start_member_sse(driver, *, progress=None):
+    progress = progress or SmokeProgress()
+    progress.start("member SSE request")
     if driver.script(START_MEMBER_SSE, [PANEL]) is not True:
         raise SmokeError("member SSE did not start on Panel origin")
+    progress.passed()
+    progress.start("member SSE first frame")
     wait_for_member_sse(driver, "first", 6)
+    progress.passed()
 
 
-def finish_member_sse(driver):
+def finish_member_sse(driver, *, progress=None):
+    progress = progress or SmokeProgress()
+    progress.start("member SSE EOF")
     wait_for_member_sse(driver, "eof", 8)
+    progress.passed()
+    progress.start("new member SSE request after logout")
     if driver.script(SSE_AFTER_LOGOUT, [PANEL], asynchronous=True) is not True:
         raise SmokeError("new member SSE request was not unauthorized after logout")
+    progress.passed()
 
 
 PANEL_LOGOUT = """
@@ -426,15 +503,23 @@ def verify_logout(driver, role):
         raise SmokeError(LOGOUT_FAILURES.get(step, "Panel logout request"))
 
 
-def verify_login(driver, password, key, role):
+def verify_login(driver, password, key, role, *, progress=None):
+    progress = progress or SmokeProgress()
     username, group = FIXTURES[role]
     # Test both exact origins with full browser TLS verification before secrets.
+    progress.start("Panel TLS preflight")
     driver.go(READY)
     wait_for(driver, JSON_IS, [PANEL, "/api/ready", "ok", True], "browser Panel TLS")
+    progress.passed()
+    progress.start("Authelia TLS preflight")
     driver.go(DISCOVERY)
     wait_for(driver, JSON_IS, [AUTH, "/.well-known/openid-configuration", "issuer", AUTH], "browser Auth TLS")
+    progress.passed()
+    progress.start("fresh Panel browser")
     driver.go(ME)
     wait_for(driver, JSON_IS, [PANEL, "/api/auth/me", "authenticated", False], "expected fresh browser")
+    progress.passed()
+    progress.start("Authelia password")
     driver.go(FLOW)
     wait_for(driver, ELEMENT_IS, [AUTH, ["#username-textfield", "#password-textfield", "#sign-in-button"]],
              "Authelia password prompt")
@@ -442,6 +527,8 @@ def verify_login(driver, password, key, role):
     driver.send("#password-textfield", password)
     driver.send("#sign-in-button")
     wait_for(driver, ELEMENT_IS, [AUTH, ["#otp-input input:not([aria-hidden='true'])"]], "Authelia TOTP prompt")
+    progress.passed()
+    progress.start("Authelia TOTP and consent")
     # The common input component takes one character in each field. WebDriver
     # sends keys to the focused input and the widget advances focus itself.
     now = time.time()
@@ -451,32 +538,82 @@ def verify_login(driver, password, key, role):
     step = wait_for(driver, CONSENT_OR_COMPLETED, [AUTH, PANEL], "Authelia consent or callback", 15)
     if step == "consent":
         driver.send("#openid-consent-accept")
+    progress.passed()
+    progress.start("OIDC callback identity")
     wait_for(driver, PANEL_IDENTITY, [PANEL, username, role, group], "OIDC callback and Panel identity", 15)
+    progress.passed()
+
+
+# The runner may log only these fixed labels, even if a future call mistakenly
+# wraps raw browser, server, or fixture data in SmokeError.
+_SAFE_SMOKE_CAUSES = frozenset({
+    "fixture permissions", "fixture length", "TOTP provisioning output",
+    "unexpected temporary TOTP configuration", "invalid disposable loopback endpoint",
+    "temporary Chromium trust store", "unexpected ChromeDriver element reference",
+    "expected the Authelia TOTP slots", "local ChromeDriver startup",
+    "unexpected ChromeDriver session reference", "expected browser certificate verification",
+    "member SSE ended before Panel logout", "member SSE response or stream failed",
+    "member SSE first frame not received", "member SSE did not finish after Panel logout",
+    "member SSE did not start on Panel origin", "new member SSE request was not unauthorized after logout",
+    "invalid disposable password", "browser Panel TLS", "browser Auth TLS",
+    "expected fresh browser", "Authelia password prompt", "Authelia TOTP prompt",
+    "Authelia consent or callback", "OIDC callback and Panel identity", "Panel logout request",
+    *LOGOUT_FAILURES.values(),
+}) | frozenset(
+    f"ChromeDriver {operation}: {cause}"
+    for operation in (
+        "session startup", "session cleanup", "asynchronous script", "synchronous script",
+        "navigation", "button click", "text entry", "element selection", "command",
+    )
+    for cause in (
+        *_DRIVER_REJECTIONS.values(), "command rejected", "transport timeout",
+        "transport unavailable", "unexpected transport response",
+    )
+)
+
+
+def public_smoke_cause(error):
+    if len(error.args) == 1 and type(error.args[0]) is str and error.args[0] in _SAFE_SMOKE_CAUSES:
+        return error.args[0]
+    return "unexpected smoke failure"
 
 
 def main(root, proxy, ca):
     for role in FIXTURES:
-        phase = "synthetic credentials"
+        progress = SmokeProgress()
         try:
             password = private_read(root / f"browser-password-{role}")
             if not re.fullmatch(r"[!-~]{16,256}", password):
                 raise SmokeError("invalid disposable password")
             key = totp_config(private_read(root / f"browser-totp-{role}"))
-            phase = "local browser startup or navigation"
+            progress.passed()
+            progress.start("local browser startup")
             profile_root = root / f"browser-home-{role}"
             profile_root.mkdir(mode=0o700)
             with browser(profile_root, proxy, ca) as driver:
-                verify_login(driver, password, key, role)
+                progress.passed()
+                verify_login(driver, password, key, role, progress=progress)
                 if role == "member":
-                    start_member_sse(driver)
+                    start_member_sse(driver, progress=progress)
+                progress.start("Panel audit and logout")
                 verify_logout(driver, role)
+                progress.passed()
                 if role == "member":
-                    finish_member_sse(driver)
+                    finish_member_sse(driver, progress=progress)
                     print("R09 member SSE passed: authenticated frame, server EOF and new GET 401.")
+                progress.start("local browser cleanup")
+            progress.passed()
         except (SmokeError, OSError, ValueError, TypeError, KeyError, subprocess.TimeoutExpired) as exc:
             if isinstance(exc, SmokeError):
-                phase = str(exc)
-            print(f"R09 browser smoke failed ({role}): {phase}.", file=sys.stderr)
+                cause = public_smoke_cause(exc)
+            elif isinstance(exc, subprocess.TimeoutExpired):
+                cause = "local helper deadline"
+            elif isinstance(exc, OSError):
+                cause = "local I/O or process failure"
+            else:
+                cause = "unexpected local result"
+            print(f"R09 browser smoke failed ({role}): stage={progress.stage}; "
+                  f"last completed={progress.last}; cause={cause}.", file=sys.stderr)
             return 1
         print(f"R09 browser smoke passed ({role}): TLS, MFA, OIDC, audit role and local logout.")
     return 0

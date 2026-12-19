@@ -177,6 +177,10 @@ Authelia 的宿主机端口仍只绑定 `127.0.0.1:9091`；容器间通过 `auth
 
 服务中心生成的 HAProxy 配置是**单服务片段**：`global` Lua 加载项、公共转发头处理和 `be_authelia` 后端只需配置一次；每个服务分别合并自己的 frontend ACL/use_backend 与 backend。应用片段前必须检查域名唯一性、上游网络可达性和访问策略。生成的 access_control 规则需按顺序合并（明确允许组、该域拒绝，其后才可放其他规则），不要保留更早的通配放行。成员 ACL 必须填写实际 Authelia 组，管理员组取自 OIDC_ADMIN_GROUPS；原生 OIDC 场景的权限由应用自身实施。公共 frontend 要拒绝未匹配任何已注册 Host 的请求，不能设置默认可访问的业务后端。真实 HAProxy/Lua、Cookie 续期、失败闭环及实际 OIDC 应用仍需部署验收。
 
+**原生 OIDC 与共享入口的两个合并点**：在使用默认拒绝的固定 HAProxy HTTPS frontend 时，不仅要添加服务的 Host ACL 并把它纳入现有 Host 放行条件，还要添加对应的 `use_backend` 映射及其独立 `backend` 定义。只复制路由片段不会改变原有 Host 放行条件；只允许 Host 也不会创建后端映射。保留现有 Panel/Authelia 路由与转发头清理，不要加默认业务后端。
+
+本地门禁使用仓库自带的 R09 模板和两条合成原生 OIDC 路由，在内存里检查上述两个合并点及重复 Host、缺少后端的情况。这是固定样例的结构契约，不是 HAProxy 原生语法或登录验收。不会读取真实配置、解析实际部署的代理或回调、填充 Secret，也不会写出候选配置。**面板未实现自动合并或真实应用，仍须人工合并与另行验收。**
+
 官方集成说明：[Authelia + HAProxy](https://www.authelia.com/integration/proxies/haproxy/)。HAProxy 的 ForwardAuth 依赖 Lua 插件；不能把它当成 HAProxy 内置原生指令。
 
 ## 5. 启动前预检与运行校验
