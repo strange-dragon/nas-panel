@@ -1,0 +1,327 @@
+"""Opt-in browser smoke for the disposable R09 stack; no real user input."""
+import base64
+from contextlib import contextmanager
+import hashlib
+import hmac
+import json
+import os
+from pathlib import Path
+import re
+import selectors
+import signal
+import subprocess
+import sys
+import time
+from urllib.error import HTTPError
+from urllib.parse import parse_qs, urlsplit
+from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
+
+from smoke_user import GROUP, USERNAME
+
+
+AUTH = "https://auth.r09.test"
+PANEL = "https://panel.r09.test"
+ME = PANEL + "/api/auth/me"
+READY = PANEL + "/api/ready"
+DISCOVERY = AUTH + "/.well-known/openid-configuration"
+FLOW = PANEL + "/api/auth/login?next=/api/auth/me"
+KEY = "element-6066-11e4-a52e-4f735466cecf"
+
+
+class SmokeError(Exception):
+    """A synthetic smoke stage failed; never use external error text as the message."""
+
+
+def private_read(path):
+    if path.is_symlink() or path.stat().st_mode & 0o777 != 0o600:
+        raise SmokeError("fixture permissions")
+    with path.open(encoding="utf-8") as stream:
+        data = stream.read(8193)
+    path.unlink()
+    if len(data) > 8192:
+        raise SmokeError("fixture length")
+    return data
+
+
+def totp_config(result):
+    # The official command returns the new TOTP URI; do not print it.
+    uris = re.findall(r"'(otpauth://[^'\n]+)'", result)
+    if len(uris) != 1:
+        raise SmokeError("TOTP provisioning output")
+    uri = urlsplit(uris[0])
+    params = parse_qs(uri.query, strict_parsing=True)
+    secret, = params.get("secret", [])
+    algorithm, = params.get("algorithm", ["SHA1"])
+    digits, = params.get("digits", ["6"])
+    period, = params.get("period", ["30"])
+    if (uri.scheme, uri.netloc, uri.fragment, algorithm, digits, period) != (
+        "otpauth", "totp", "", "SHA1", "6", "30"
+    ) or not re.fullmatch(r"[A-Z2-7]{20,128}", secret):
+        raise SmokeError("unexpected temporary TOTP configuration")
+    return base64.b32decode(secret + "=" * (-len(secret) % 8))
+
+
+def totp_code(key, seconds):
+    # Standard RFC 6238 evaluation for a generated fixture enrolled above.
+    mac = hmac.digest(key, (seconds // 30).to_bytes(8, "big"), hashlib.sha1)
+    offset = mac[-1] & 15
+    return f"{(int.from_bytes(mac[offset:offset + 4], 'big') & 0x7fffffff) % 1000000:06}"
+
+
+def webdriver_args(root, proxy):
+    if not re.fullmatch(r"127\.0\.0\.1:[1-9][0-9]{3,4}", proxy) or not (
+        1024 <= int(proxy.rsplit(":", 1)[1]) <= 65535
+    ):
+        raise SmokeError("invalid disposable loopback endpoint")
+    # URL, Host, SNI and cookie scope remain on the two fixed HTTPS origins.
+    return {
+        "acceptInsecureCerts": False,
+        "browserName": "chrome",
+        "pageLoadStrategy": "eager",
+        "timeouts": {"pageLoad": 8000, "script": 4000, "implicit": 0},
+        "goog:chromeOptions": {"args": [
+            "--headless",
+            "--remote-debugging-pipe",
+            "--disable-background-networking",
+            "--no-proxy-server",
+            "--no-first-run",
+            "--no-default-browser-check",
+            f"--user-data-dir={root / 'profile'}",
+            f"--host-resolver-rules=MAP auth.r09.test {proxy},MAP panel.r09.test {proxy},MAP * ^NOTFOUND",
+        ]},
+    }
+
+
+def setup_trust(root, ca):
+    env = {**os.environ, "HOME": str(root), "XDG_CONFIG_HOME": str(root / "config"),
+           "XDG_CACHE_HOME": str(root / "cache"), "XDG_DATA_HOME": str(root / ".local/share")}
+    for name in ("CHROME_LOG_FILE", "SSLKEYLOGFILE"):
+        env.pop(name, None)
+    nss = root / ".local/share/pki/nssdb"
+    nss.mkdir(parents=True, mode=0o700)
+    for args in (["-N", "--empty-password"], ["-A", "-n", "R09 temporary CA", "-t", "C,,", "-i", str(ca)]):
+        result = subprocess.run(
+            ["certutil", "-d", f"sql:{nss}", *args], env=env, timeout=5,
+            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        )
+        if result.returncode:
+            raise SmokeError("temporary Chromium trust store")
+    return env
+
+
+class NoRedirects(HTTPRedirectHandler):
+    def redirect_request(self, *args, **kwargs):
+        return None
+
+
+class Driver:
+    def __init__(self, port):
+        self.base = f"http://127.0.0.1:{port}"
+        self.opener = build_opener(ProxyHandler({}), NoRedirects())
+        self.session = None
+
+    def request(self, method, path, data=None):
+        body = None if data is None else json.dumps(data).encode()
+        try:
+            with self.opener.open(Request(self.base + path, body, {"Content-Type": "application/json"},
+                                          method=method), timeout=10) as response:
+                return json.load(response)["value"]
+        except HTTPError as exc:
+            # The payload can include URLs, cookies and command data.
+            exc.close()
+            raise SmokeError("ChromeDriver rejected a smoke command") from None
+
+    def command(self, method, path, data=None):
+        return self.request(method, f"/session/{self.session}{path}", data)
+
+    def go(self, url):
+        self.command("POST", "/url", {"url": url})
+
+    def script(self, js, args=()):
+        return self.command("POST", "/execute/sync", {"script": js, "args": list(args)})
+
+    def send(self, selector, value=None):
+        element = self.command("POST", "/element", {"using": "css selector", "value": selector})
+        self.send_element(element, value)
+
+    def send_element(self, reference, value):
+        element = reference[KEY]
+        if not isinstance(element, str) or not re.fullmatch(r"[A-Za-z0-9_.-]+", element):
+            raise SmokeError("unexpected ChromeDriver element reference")
+        if value is None:
+            self.command("POST", f"/element/{element}/click", {})
+        else:
+            self.command("POST", f"/element/{element}/value", {"text": value})
+
+    def enter_otp(self, code):
+        selector = "#otp-input input:not([aria-hidden='true'])"
+        slots = self.command("POST", "/elements", {"using": "css selector", "value": selector})
+        if len(slots) != len(code):
+            raise SmokeError("expected the Authelia TOTP slots")
+        for slot, char in zip(slots, code, strict=True):
+            self.send_element(slot, char)
+
+
+def driver_port(process):
+    # Read only the local driver's startup banner; never print any driver output.
+    with selectors.DefaultSelector() as selector:
+        selector.register(process.stdout, selectors.EVENT_READ)
+        deadline = time.monotonic() + 8
+        buffer = b""
+        while (remaining := deadline - time.monotonic()) > 0:
+            if not selector.select(remaining):
+                break
+            chunk = os.read(process.stdout.fileno(), 1024)
+            if not chunk:
+                break
+            buffer += chunk
+            match = re.search(rb"ChromeDriver was started successfully on port ([1-9]\d{3,4})\.", buffer)
+            if match and 1024 <= int(match[1]) <= 65535:
+                return int(match[1])
+            if len(buffer) > 8192:
+                break
+    raise SmokeError("local ChromeDriver startup")
+
+
+@contextmanager
+def browser(root, proxy, ca):
+    options = webdriver_args(root, proxy)
+    env = setup_trust(root, ca)
+    driver = None
+    with subprocess.Popen(
+        # ChromeDriver binds loopback by default. Passing --allowed-ips would
+        # enable its remote-listener mode even with a loopback-only allowlist.
+        ["chromedriver", "--port=0"], env=env, start_new_session=True,
+        stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+    ) as process:
+        try:
+            driver = Driver(driver_port(process))
+            new = driver.request("POST", "/session", {"capabilities": {"alwaysMatch": options}})
+            session = new["sessionId"]
+            if not isinstance(session, str) or not re.fullmatch(r"[A-Za-z0-9_-]+", session):
+                raise SmokeError("unexpected ChromeDriver session reference")
+            driver.session = session
+            if new["capabilities"].get("acceptInsecureCerts") is not False:
+                raise SmokeError("expected browser certificate verification")
+            yield driver
+        finally:
+            if driver and driver.session:
+                try:
+                    driver.command("DELETE", "")
+                except Exception:
+                    pass  # Stop the isolated driver's process group even if the session failed.
+            try:
+                os.killpg(process.pid, signal.SIGTERM)
+            except ProcessLookupError:
+                pass
+            try:
+                process.wait(timeout=3)
+            except subprocess.TimeoutExpired:
+                try:
+                    os.killpg(process.pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+                process.wait()
+
+
+def wait_for(driver, js, args, phase, seconds=10):
+    deadline = time.monotonic() + seconds
+    while time.monotonic() < deadline:
+        result = driver.script(js, args)
+        if result:
+            return result
+        time.sleep(0.2)
+    raise SmokeError(phase)
+
+
+# No raw current URL, DOM, cookies or network logs leave the temporary runner.
+JSON_IS = """
+if (location.origin !== arguments[0] || location.pathname !== arguments[1]) return false;
+try {
+    return JSON.parse(document.querySelector("pre")?.textContent ?? document.body.innerText)[arguments[2]] === arguments[3];
+} catch (_) { return false; }
+"""
+ELEMENT_IS = """
+if (location.origin !== arguments[0]) return false;
+return arguments[1].every(s => {
+    const e = document.querySelector(s);
+    return e && !e.disabled && e.getClientRects().length > 0;
+});
+"""
+PANEL_MEMBER = """
+if (location.origin !== arguments[0] || location.pathname !== '/api/auth/me') return false;
+try {
+    const a = JSON.parse(document.querySelector("pre")?.textContent ?? document.body.innerText);
+    return a.configured === true && a.authenticated === true && a.provider === 'oidc'
+        && a.user?.username === arguments[1] && a.user?.role === 'member'
+        && Array.isArray(a.user?.groups) && a.user.groups.includes(arguments[2])
+        && !a.user.groups.includes('nas-admins');
+} catch (_) { return false; }
+"""
+CONSENT_OR_COMPLETED = """
+if (location.origin === arguments[0]) {
+    const b = document.querySelector('#openid-consent-accept');
+    if (b && !b.disabled && b.getClientRects().length) return 'consent';
+}
+return location.origin === arguments[1] && location.pathname === '/api/auth/me' ? 'complete' : false;
+"""
+
+
+def verify_login(driver, password, key):
+    # Test both exact origins with full browser TLS verification before secrets.
+    driver.go(READY)
+    wait_for(driver, JSON_IS, [PANEL, "/api/ready", "ok", True], "browser Panel TLS")
+    driver.go(DISCOVERY)
+    wait_for(driver, JSON_IS, [AUTH, "/.well-known/openid-configuration", "issuer", AUTH], "browser Auth TLS")
+    driver.go(ME)
+    wait_for(driver, JSON_IS, [PANEL, "/api/auth/me", "authenticated", False], "expected fresh browser")
+    driver.go(FLOW)
+    wait_for(driver, ELEMENT_IS, [AUTH, ["#username-textfield", "#password-textfield", "#sign-in-button"]],
+             "Authelia password prompt")
+    driver.send("#username-textfield", USERNAME)
+    driver.send("#password-textfield", password)
+    driver.send("#sign-in-button")
+    wait_for(driver, ELEMENT_IS, [AUTH, ["#otp-input input:not([aria-hidden='true'])"]], "Authelia TOTP prompt")
+    # The common input component takes one character in each field. WebDriver
+    # sends keys to the focused input and the widget advances focus itself.
+    now = time.time()
+    if now % 30 > 27:
+        time.sleep(30 - now % 30 + 0.25)
+    driver.enter_otp(totp_code(key, int(time.time())))
+    step = wait_for(driver, CONSENT_OR_COMPLETED, [AUTH, PANEL], "Authelia consent or callback", 15)
+    if step == "consent":
+        driver.send("#openid-consent-accept")
+    wait_for(driver, PANEL_MEMBER, [PANEL, USERNAME, GROUP], "OIDC callback and Panel member session", 15)
+
+
+def main(root, proxy, ca):
+    phase = "synthetic credentials"
+    try:
+        password = private_read(root / "browser-password")
+        if not re.fullmatch(r"[!-~]{16,256}", password):
+            raise SmokeError("invalid disposable password")
+        key = totp_config(private_read(root / "browser-totp"))
+        phase = "local browser startup or navigation"
+        profile_root = root / "browser-home"
+        profile_root.mkdir(mode=0o700)
+        with browser(profile_root, proxy, ca) as driver:
+            verify_login(driver, password, key)
+    except (SmokeError, OSError, ValueError, TypeError, KeyError, subprocess.TimeoutExpired) as exc:
+        if isinstance(exc, SmokeError):
+            phase = str(exc)
+        print(f"R09 browser smoke failed: {phase}.", file=sys.stderr)
+        return 1
+    print("R09 browser smoke passed: verified TLS, password + TOTP, OIDC callback and member session.")
+    return 0
+
+
+if __name__ == "__main__":
+    os.umask(0o077)
+    if len(sys.argv) != 4:
+        sys.exit("Expected the disposable fixture directory, loopback endpoint and fixture CA.")
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit("R09 browser smoke timed out."))
+    # Avoid uncaught tracebacks carrying configuration, URIs or commands.
+    try:
+        sys.exit(main(Path(sys.argv[1]), sys.argv[2], Path(sys.argv[3]).resolve()))
+    except Exception:
+        sys.exit("R09 browser smoke failed.")

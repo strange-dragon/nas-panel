@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 
+import { bindSessionTabs, markPanelLogin } from './session-tabs';
+
 export type PanelUser = {
   id: string;
   username: string;
@@ -11,6 +13,7 @@ export type PanelUser = {
 
 type AuthState = {
   loading: boolean;
+  peerRevalidating: boolean;
   configured: boolean;
   authenticated: boolean;
   autoLoginSuppressed: boolean;
@@ -21,6 +24,7 @@ type AuthState = {
 
 const initialState: AuthState = {
   loading: true,
+  peerRevalidating: false,
   configured: false,
   authenticated: false,
   autoLoginSuppressed: false,
@@ -36,13 +40,16 @@ type AuthIO = {
   request: typeof fetch;
   navigate: (url: string) => void;
   update: (apply: (current: AuthState) => AuthState) => void;
+  announce?: () => void;
   checkTimeoutMs?: number;
 };
 
-export function createAuthLifecycle({ request, navigate, update, checkTimeoutMs = AUTH_CHECK_TIMEOUT_MS }: AuthIO) {
+export function createAuthLifecycle({ request, navigate, update, announce, checkTimeoutMs = AUTH_CHECK_TIMEOUT_MS }: AuthIO) {
   let active = true;
-  let check: { controller: AbortController; deadline: ReturnType<typeof setTimeout> } | null = null;
+  let check: { controller: AbortController; deadline: ReturnType<typeof setTimeout>; peer: boolean } | null = null;
   let signingOut: Promise<void> | null = null;
+
+  let pendingPeerCheck = false;
 
   function cancelCheck() {
     const previous = check;
@@ -60,6 +67,7 @@ export function createAuthLifecycle({ request, navigate, update, checkTimeoutMs 
     update((current) => ({
       ...current,
       loading,
+      peerRevalidating: false,
       authenticated: false,
       user: null,
       error: current.autoLoginSuppressed ? current.error : EXPIRED,
@@ -71,8 +79,9 @@ export function createAuthLifecycle({ request, navigate, update, checkTimeoutMs 
       autoLoginSuppressed: current.autoLoginSuppressed, error: message }));
   }
 
-  async function refresh() {
+  async function read(peer: boolean) {
     if (!active || signingOut) return;
+    peer ||= check?.peer === true;
     cancelCheck();
     const controller = new AbortController();
     const current = () => active && check?.controller === controller;
@@ -81,8 +90,9 @@ export function createAuthLifecycle({ request, navigate, update, checkTimeoutMs 
       cancelCheck();
       checkFailure('验证登录状态超时，请重试。');
     }, checkTimeoutMs);
-    check = { controller, deadline };
-    update((state) => ({ ...state, loading: true, error: null }));
+    check = { controller, deadline, peer };
+    update((state) => ({ ...state, loading: true,
+      peerRevalidating: state.peerRevalidating || peer, error: null }));
 
     try {
       const response = await request('/api/auth/me', {
@@ -95,17 +105,21 @@ export function createAuthLifecycle({ request, navigate, update, checkTimeoutMs 
       if (response.status === 401) {
         // An expired session is different from missing permission or a failed connection.
         expired();
+        if (peer) update((state) => ({ ...state, autoLoginSuppressed: true }));
         return;
       }
       if (!response.ok) throw new Error('无法读取登录状态（HTTP ' + response.status + '）');
       const result = await response.json();
       if (!current()) return;
+      const user = result.configured === true && result.authenticated === true && typeof result.user?.id === 'string' && result.user.id.trim()
+        ? result.user : null;
       update((state) => ({
         loading: false,
+        peerRevalidating: false,
         configured: Boolean(result.configured),
-        authenticated: Boolean(result.authenticated),
-        autoLoginSuppressed: !result.authenticated && state.autoLoginSuppressed,
-        user: result.user || null,
+        authenticated: user !== null,
+        autoLoginSuppressed: !user && (state.autoLoginSuppressed || ((peer || state.peerRevalidating) && Boolean(result.configured))),
+        user,
         configurationError: result.configuration_error || null,
         error: null,
       }));
@@ -119,6 +133,13 @@ export function createAuthLifecycle({ request, navigate, update, checkTimeoutMs 
     }
   }
 
+  function refresh() { return read(false); }
+
+  function peerChanged() {
+    if (signingOut) { pendingPeerCheck = true; return; }
+    return read(true);
+  }
+
   function login() {
     if (!active || signingOut) return;
     cancelCheck();
@@ -128,7 +149,9 @@ export function createAuthLifecycle({ request, navigate, update, checkTimeoutMs 
   function logout(): Promise<void> {
     if (!active) return Promise.resolve();
     if (signingOut) return signingOut;
-    // Give the explicit logout priority over an older probe and any refresh while it is pending.
+    // Give logout priority, but if it fails, revalidate any suspended workspace
+    // before revealing it. An already-sent write still has server-side guards.
+    if (check?.peer) pendingPeerCheck = true;
     cancelCheck();
     signingOut = Promise.resolve().then(async () => {
       try {
@@ -139,11 +162,13 @@ export function createAuthLifecycle({ request, navigate, update, checkTimeoutMs 
         });
         if (!active) return;
         if (!response.ok) throw new Error('退出登录失败（HTTP ' + response.status + '）');
+        announce?.(); // The successful POST has revoked the local session.
         const result = await response.json();
         if (!active) return;
         update((state) => ({
           ...state,
           loading: false,
+          peerRevalidating: false,
           authenticated: false,
           autoLoginSuppressed: true,
           user: null,
@@ -152,17 +177,18 @@ export function createAuthLifecycle({ request, navigate, update, checkTimeoutMs 
         if (result.logout_url) navigate(result.logout_url);
       } catch (error) {
         if (!active) return;
-        update((state) => ({ ...state, loading: false }));
+        if (!pendingPeerCheck) update((state) => ({ ...state, loading: false, peerRevalidating: false }));
         throw error;
       } finally {
         signingOut = null;
+        if (pendingPeerCheck) { pendingPeerCheck = false; void peerChanged(); }
       }
     });
     return signingOut;
   }
 
   return {
-    refresh, login, logout, expired,
+    refresh, login, logout, expired, peerChanged,
     dispose() {
       active = false;
       cancelCheck();
@@ -175,10 +201,15 @@ export function useAuth() {
   const lifecycle = useRef<ReturnType<typeof createAuthLifecycle> | null>(null);
 
   useEffect(() => {
+    const tabs = bindSessionTabs(window, () => { void lifecycle.current?.peerChanged(); });
     const auth = createAuthLifecycle({
+      announce: tabs.announce,
       update: setState,
       request: (url, init) => fetch(url, init),
-      navigate: (url) => window.location.assign(url),
+      navigate: (url) => {
+        if (url === '/api/auth/login') markPanelLogin(window);
+        window.location.assign(url);
+      },
     });
     lifecycle.current = auth;
     window.addEventListener('nas:auth-expired', auth.expired);
@@ -186,6 +217,7 @@ export function useAuth() {
     return () => {
       lifecycle.current = null;
       window.removeEventListener('nas:auth-expired', auth.expired);
+      tabs.dispose();
       auth.dispose();
     };
   }, []);

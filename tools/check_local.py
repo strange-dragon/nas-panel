@@ -28,6 +28,7 @@ STATIC_FILES = (
     "deploy/authelia/init.sh", "deploy/authelia/create-oidc-client.sh",
     "deploy/authelia/configuration.example.yml", "deploy/authelia/compose.yml",
     "deploy/authelia/users_database.example.yml", "deploy/isolated/smoke_user.py",
+    "deploy/isolated/smoke_browser.py", "deploy/isolated/test_smoke_browser.py",
 )
 
 
@@ -169,6 +170,9 @@ def run_checks(target: Path, env: dict[str, str], *, dependencies: bool, compose
 
     steps.append(browser_check(target, env, browser, build_passed))
 
+    steps.append(run_step("Isolated OIDC browser fixture unit tests", [
+        sys.executable, "-m", "unittest", "discover", "-s", "deploy/isolated", "-p", "test_smoke_browser.py", "-v",
+    ], target, env))
     deploy = target / "deploy" / "authelia"
     for script in ("init.sh", "create-oidc-client.sh"):
         steps.append(run_step(f"Authelia {script} shell syntax", ["bash", "-n", script], deploy, env))

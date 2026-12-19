@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef, useCallback, useMemo } from 'react';
+import React, { useState, useLayoutEffect, useRef, useCallback, useMemo } from 'react';
 import { Icon } from './primitives';
 
 const PanelCtx = React.createContext(null);
@@ -52,7 +52,7 @@ function dropInsertionOf(zoneEl: Element, x: number, y: number, skipId: string):
 }
 
 type DropTarget = Insertion & { zone: string };
-type DragSortOptions = { blocked?: () => boolean; onDrop?: (id: string | null, target: DropTarget | null) => void };
+type DragSortOptions = { enabled?: boolean; blocked?: () => boolean; onDrop?: (id: string | null, target: DropTarget | null) => void };
 
 function useDragSort(layout, opts: DragSortOptions = {}) {
   const [drag, setDrag] = useState(null);    // { id, height } —— 原位置改画虚线框
@@ -64,7 +64,12 @@ function useDragSort(layout, opts: DragSortOptions = {}) {
   layRef.current = layout;
   cbRef.current = opts || {};
 
-  useEffect(() => {
+  const enabled = opts.enabled !== false;
+  useLayoutEffect(() => {
+    if (!enabled) {
+      setDrag(null); setDrop(null); setMoved(null);
+      return;
+    }
     const s = { id: null, el: null, pointerId: null, timer: 0, raf: 0, sx: 0, sy: 0, ox: 0, oy: 0, active: false, pending: false,
       lx: 0, ly: 0, vy: 0, dir: '', loop: 0, scrollEl: null };
 
@@ -306,9 +311,9 @@ function useDragSort(layout, opts: DragSortOptions = {}) {
       window.removeEventListener('keydown', onEsc);
       window.removeEventListener('blur', abortGesture);
       document.body.classList.remove('nas-dragging');
-      if (ghostRef.current) ghostRef.current.remove();
+      if (ghostRef.current) { ghostRef.current.remove(); ghostRef.current = null; }
     };
-  }, []);
+  }, [enabled]);
 
   return { drag, drop, moved };
 }

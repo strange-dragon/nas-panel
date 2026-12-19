@@ -1,6 +1,7 @@
-import React, { useState, useEffect, useRef, useCallback, useMemo } from 'react';
+import React, { useState, useEffect, useLayoutEffect, useRef, useCallback, useMemo } from 'react';
 import { CONFIG } from './config';
 import { LiveOwnerContext, store, useMode } from './store';
+import { markPanelLogin } from './session-tabs';
 import { useAuth, type PanelUser } from './auth';
 import { firstUseAuthStatus } from './first-use';
 import { useLayout } from './layout';
@@ -33,7 +34,7 @@ const MoveHint = ({ name, onDone, onCancel }) => (
 
 type CarryState = { id: string; view: string; name: string; target: { zone: Group['zone']; index: number } | null };
 
-const PanelApp = ({ user, onLogout }: { user: PanelUser; onLogout: () => Promise<void> }) => {
+const PanelApp = ({ user, onLogout, suspended }: { user: PanelUser; onLogout: () => Promise<void>; suspended: boolean }) => {
   const validView = (v) => (CONFIG.nav.some((n) => n.id === v) ? v : 'home');
   const [view, setViewState] = useState(() => validView((location.hash || '').slice(1)));
   const [registrationRequested, setRegistrationRequested] = useState(false);
@@ -50,15 +51,16 @@ const PanelApp = ({ user, onLogout }: { user: PanelUser; onLogout: () => Promise
     setCarry(next);
   }, []);
   const mode = useMode();
-  const layout = useLayout(user.id);
+  const layout = useLayout(user.id, !suspended);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
+    if (suspended) return;
     store.start(user.id);
     return () => store.stop();
-  }, [user.id]);
+  }, [user.id, suspended]);
 
   // 搬运中不让鼠标再起拖拽，否则两套逻辑会互相踩
-  const dragSort = useDragSort(layout, { blocked: () => !!carryRef.current });
+  const dragSort = useDragSort(layout, { enabled: !suspended, blocked: () => !!carryRef.current });
 
   const focusCard = useCallback((id: string, reveal = false) => {
     requestAnimationFrame(() => requestAnimationFrame(() => {
@@ -188,15 +190,16 @@ const PanelApp = ({ user, onLogout }: { user: PanelUser; onLogout: () => Promise
       const next = CONFIG.nav[(i + d + CONFIG.nav.length) % CONFIG.nav.length];
       if (next) setView(next.id);
     },
-  });
+  }, !suspended);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
+    if (suspended) return;
     const onKey = (e) => {
       if (!layoutDialogOpen && (e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') { e.preventDefault(); setSearch((v) => !v); }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [layoutDialogOpen]);
+  }, [layoutDialogOpen, suspended]);
 
   const ctx = useMemo(() => ({
     ...layout,
@@ -322,11 +325,13 @@ const App = () => {
   useEffect(() => {
     if (!auth.loading && auth.configured && !auth.authenticated && !auth.autoLoginSuppressed && !authError) {
       const next = window.location.pathname + window.location.hash;
+      markPanelLogin(window);
       window.location.replace('/api/auth/login?next=' + encodeURIComponent(next));
     }
   }, [auth.loading, auth.configured, auth.authenticated, auth.autoLoginSuppressed, authError]);
 
-  if (auth.loading || (auth.configured && !auth.authenticated && !auth.autoLoginSuppressed && !authError)) {
+  const suspended = auth.loading && auth.peerRevalidating && auth.authenticated && !!auth.user;
+  if (!suspended && (auth.loading || (auth.configured && !auth.authenticated && !auth.autoLoginSuppressed && !authError))) {
     return <AuthScreen>
       <div className="py-8 text-center text-sm text-slate-400">正在验证登录状态…</div>
     </AuthScreen>;
@@ -388,9 +393,18 @@ const App = () => {
     </AuthScreen>;
   }
 
-  return <LiveOwnerContext.Provider value={auth.user.id}>
-    <PanelApp key={auth.user.id} user={auth.user} onLogout={auth.logout} />
-  </LiveOwnerContext.Provider>;
+  // Keep same-account edits mounted but invisible and inaccessible until the
+  // server verifies the session. A different user mounts a fresh workspace.
+  return <>
+    <div hidden={suspended} aria-hidden={suspended || undefined} style={suspended ? { display: 'none' } : undefined}>
+      <LiveOwnerContext.Provider value={suspended ? null : auth.user.id}>
+        <PanelApp key={auth.user.id} user={auth.user} onLogout={auth.logout} suspended={suspended} />
+      </LiveOwnerContext.Provider>
+    </div>
+    {suspended && <AuthScreen>
+      <div role="status" className="py-8 text-center text-sm text-slate-400">正在重新验证登录状态…</div>
+    </AuthScreen>}
+  </>;
 };
 
 export { App };

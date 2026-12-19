@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 
 const NAV_SEL = 'a[href],button:not([disabled]),input:not([disabled]),select:not([disabled]),textarea:not([disabled]),[tabindex]:not([tabindex="-1"])';
 
@@ -102,11 +102,12 @@ function useInputMode() {
   return m;
 }
 
-function useInput(handlers: InputHandlers = {}) {
+function useInput(handlers: InputHandlers = {}, enabled = true) {
   const cb = useRef<InputHandlers>({});
   cb.current = handlers || {};
 
-  useEffect(() => {
+  useLayoutEffect(() => {
+    if (!enabled) return;
     const KEY = {
       ArrowUp: 'up', ArrowDown: 'down', ArrowLeft: 'left', ArrowRight: 'right',
       Enter: 'enter', ' ': 'enter',
@@ -219,7 +220,7 @@ function useInput(handlers: InputHandlers = {}) {
       window.removeEventListener('gamepadconnected', onPadConnect);
       cancelAnimationFrame(raf);
     };
-  }, []);
+  }, [enabled]);
 }
 
 export { NAV_SEL, navRoot, navList, navNearest, navFocus, navMove, navEnter,

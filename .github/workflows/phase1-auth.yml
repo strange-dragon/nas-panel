@@ -88,10 +88,13 @@ jobs:
             deploy/isolated/Dockerfile deploy/isolated/Dockerfile.dockerignore \
             deploy/isolated/compose.yml deploy/isolated/compose.smoke.yml \
             deploy/isolated/haproxy.cfg deploy/isolated/smoke.sh deploy/isolated/smoke_user.py \
+            deploy/isolated/smoke_browser.py deploy/isolated/test_smoke_browser.py \
             deploy/authelia/init.sh deploy/authelia/configuration.example.yml \
             deploy/authelia/users_database.example.yml || { rc=$?; [[ $rc == 1 ]] || exit "$rc"; changed=true; }
           echo "changed=$changed" >> "$GITHUB_OUTPUT"
       - name: Smoke test the disposable R09 stack
         if: steps.r09.outputs.changed == 'true'
         timeout-minutes: 20
-        run: bash deploy/isolated/smoke.sh
+        run: |
+          python3 -m unittest discover -s deploy/isolated -p test_smoke_browser.py -v
+          bash deploy/isolated/smoke.sh --browser-login

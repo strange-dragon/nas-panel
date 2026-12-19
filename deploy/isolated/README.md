@@ -44,3 +44,17 @@ docker compose -p nas-panel-r09 up -d --build
 仅在有 Docker Engine 28+ 和 Compose v2.24.4+ 的专用测试机上，以非 root 用户和组运行 `bash deploy/isolated/smoke.sh`。脚本只打包当前 checkout 的 **HEAD** 版本，从空目录生成临时项目与测试证书，不读取你部署目录中的 `local/`。烟测仅给临时 Authelia 文件库添加一个不可登录的禁用用户；不会改动正式的空用户模板、创建可用账号或输出密码。会构建镜像并启动三个测试容器。Docker 为烟测分配一个只监听回环的高位端口，不占用或要求宿主机能绑定 443；容器、TLS 主机名、浏览器手动验收及 OIDC 公开 URL 仍使用标准 HTTPS 443。脚本核对 Panel 就绪、Authelia 发现文档和登录跳转后自动清理本次项目。烟测的 Authelia 以测试用户和组运行，保留临时配置的私有权限与可清理性，不改默认部署身份。失败时仅报告诊断状态和退出码，不打印配置、响应正文或敏感数据。首次构建需要下载既有镜像和锁定的依赖，请勿在生产 NAS 上执行。
 
 流水线仅在推送 `main` 且实际改动隔离部署输入时，在现有 Authelia 校验任务内运行烟测；文档改动、PR 和每周校验不会额外启动容器组。通过不等于已经验证真实账号、MFA、换票、退出或实体 NAS。
+
+### 可选的真实浏览器烟测
+
+在同样的专用测试机上，以非 root 身份运行：
+
+```bash
+bash deploy/isolated/smoke.sh --browser-login
+```
+
+额外需要 Linux 上配套的 Chrome 146+、ChromeDriver、NSS 的 `certutil` 和 Python 3.10+。现有 CI 使用的 [Ubuntu 26.04 runner 镜像](https://github.com/actions/runner-images/blob/ubuntu26/20261214.36/images/ubuntu/Ubuntu2604-Readme.md) 已预装这些工具；普通手动烟测不需要浏览器。符合路径条件的现有 Authelia 任务只启动一次隔离栈，在基础检查后继续运行此浏览器阶段。
+
+此模式只在临时项目创建一个无管理员权限的成员。密码随机生成，TOTP 由 Authelia 官方命令预注册；浏览器仍须正常通过密码和 TOTP。浏览器使用单独的临时配置，只额外信任本次测试 CA，并保留证书和域名校验。仅两个测试域名映射至本次分配的回环 HTTPS 端口，不改宿主系统的 DNS 或信任库。测试经标准 OIDC 回调后确认 `/api/auth/me` 返回正确的成员身份与用户组。不保存浏览器日志、截图或网络记录；口令和 TOTP 配置只在私有临时目录/进程里存在，结束后与测试栈一同清理。
+
+不验证管理员权限、TOTP 自助注册、退出或真实 NAS。若本机没有这些预装工具，仍可运行默认烟测；不要为了测试关闭浏览器沙箱或 TLS 验证。

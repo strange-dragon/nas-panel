@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useSyncExternalStore } from 'react';
+import { useLayoutEffect, useMemo, useSyncExternalStore } from 'react';
 import { CONFIG } from './config';
 import { WIDGET_META } from './meta';
 import { createLayoutSync } from './layout-sync';
@@ -196,7 +196,7 @@ function applyGroupPlacement(layout: Layout, id: string, zone: Group['zone'], in
   };
 }
 
-function useLayout(userId: string) {
+function useLayout(userId: string, enabled = true) {
   const storageKey = LS_KEY + ':' + userId;
   const endpoint = CONFIG.live.layoutEndpoint || '';
   const controller = useMemo(() => createLayoutSync({
@@ -208,10 +208,11 @@ function useLayout(userId: string) {
   const sync = useSyncExternalStore(controller.subscribe, controller.get, controller.get);
   const { layout } = sync;
   const persist = controller.change;
-  useEffect(() => {
+  useLayoutEffect(() => {
+    if (!enabled) return;
     controller.start();
     return controller.stop;
-  }, [controller]);
+  }, [controller, enabled]);
 
   const api = useMemo(() => {
     // 紧凑排列：小卡回填大卡留下的轨位空洞。DOM 序 = 视觉序，拖拽落点自洽。

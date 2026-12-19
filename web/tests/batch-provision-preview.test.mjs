@@ -1,4 +1,6 @@
 import assert from 'node:assert/strict';
+import React from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
 import { test } from 'node:test';
 import { createServer } from 'vite';
 
@@ -30,4 +32,44 @@ test('batch preview sends only explicit scoped selectors and never accepts an ap
   }
   fetch.mock.mockImplementation(async () => Response.json({ message: '服务配置已变更，请刷新' }, { status: 409 }));
   await assert.rejects(loadBatchPreview('admin-a', services, controller.signal), /请刷新/);
+});
+
+test('batch review download is a deterministic receipt of checked revisions, not a config export', async t => {
+  const vite = await createServer({ server: { middlewareMode: true }, appType: 'custom' });
+  t.after(() => vite.close());
+  const { batchReviewText, loadBatchPreview, BatchReviewDownload } = await vite.ssrLoadModule('/src/batch-provision-preview.tsx');
+  const a = 'a'.repeat(32), b = 'b'.repeat(32);
+  const choices = [{ service_id: b, auth_mode: 'oidc', revision: 10 }, { service_id: a, auth_mode: 'local', revision: 2 }];
+  const records = choices.map(({ service_id, auth_mode }) => ({
+    service_id, auth_mode, applied: false, requires_manual_merge: true,
+    warnings: ['administrator supplied text'], haproxy_global: 'global', haproxy_common: 'http-request',
+    haproxy_frontend: 'private-route', haproxy_backend: 'internal.example', haproxy_authelia_backend: 'sensitive',
+    authelia_access_control: 'private-rule', authelia_oidc_client: 'client_secret: example',
+  }));
+  const fetch = t.mock.method(globalThis, 'fetch', async () => Response.json({
+    applied: false, requires_manual_merge: true, previews: records,
+  }));
+  const previews = await loadBatchPreview('admin-a', choices, new AbortController().signal);
+  const review = batchReviewText(choices, previews);
+  assert.equal(review, batchReviewText([...choices].reverse(), [...previews].reverse()));
+  assert.deepEqual(review.trimEnd().split('\n').slice(4), [
+    `服务 ID：${a} ｜ 预览版本：2 ｜ 认证：保留应用本地登录 ｜ 提示：1 条`,
+    `服务 ID：${b} ｜ 预览版本：10 ｜ 认证：原生 OIDC ｜ 提示：1 条`,
+  ]);
+  for (const value of [...records[0].warnings, ...Object.entries(records[0]).filter(([k]) => /^(haproxy|authelia)_/.test(k)).map(([, v]) => v)]) {
+    assert.ok(!review.includes(value));
+  }
+  for (const [selected, returned] of [
+    [[], []], [choices, [previews[0]]], [[choices[0], choices[0]], previews],
+    [[{ ...choices[0], revision: Infinity }, choices[1]], previews],
+    [[{ ...choices[0], auth_mode: 'local' }, choices[1]], previews],
+    [choices, [{ ...previews[0], applied: true }, previews[1]]],
+    [[{ ...choices[0], service_id: 'x\nexternal-address' }, choices[1]], [{ ...previews[0], service_id: 'x\nexternal-address' }, previews[1]]],
+  ]) assert.equal(batchReviewText(selected, returned), null);
+  const markup = renderToStaticMarkup(React.createElement(BatchReviewDownload, { review }));
+  assert.match(markup, /download="nas-panel-proxy-review.txt"/);
+  const [, data] = markup.match(/href="data:text\/plain;charset=utf-8,([^"]+)"/);
+  assert.equal(decodeURIComponent(data), review);
+  assert.doesNotMatch(renderToStaticMarkup(React.createElement(BatchReviewDownload, { review: null })), /href=/);
+  assert.equal(fetch.mock.callCount(), 1, 'preparing the handoff has no request of its own');
 });

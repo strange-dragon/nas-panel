@@ -167,6 +167,37 @@ test('a failed save is visible, retry checks its ETag, and late replies cannot p
   });
 });
 
+test('pausing a verified workspace cancels a pending write and retains the same-account draft', async () => {
+  await withSync(async ({ create, opts }) => {
+    let reads = 0;
+    const saves = [];
+    const sync = create({ delay: 25, fetcher: (_url, init) => {
+      if (init.method === 'PUT') {
+        saves.push(init);
+        return response({ ok: true }, etag(2));
+      }
+      reads += 1;
+      return response(layout('server'), etag(1));
+    }});
+    sync.start();
+    await until(() => sync.get().phase === 'ready');
+    const draft = layout('existing edit');
+    sync.change(() => draft);
+    sync.stop(); // Same transition used when the authenticated workspace is masked.
+    sync.change(() => layout('masked change not applied'));
+    await new Promise(resolve => setTimeout(resolve, 45));
+    assert.equal(saves.length, 0, 'no pending autosave runs while masked');
+    assert.deepEqual(JSON.parse(opts.tab.getItem('layout:a:draft')).layout, draft);
+    assert.deepEqual(sync.get().layout, draft);
+    sync.start(); // Once the current check confirms the same account.
+    await until(() => saves.length === 1 && sync.get().phase === 'ready');
+    assert.equal(reads, 2, 'resume revalidates the server revision once before saving');
+    assert.equal(saves[0].headers['X-NAS-User-ID'], 'a');
+    assert.deepEqual(JSON.parse(saves[0].body), draft);
+    sync.stop();
+  });
+});
+
 test('standalone layouts save to localStorage and never request the hosting server', async () => {
   await withSync(async ({ create, opts }) => {
     const local = create({ endpoint: '', fetcher: () => assert.fail('standalone sent a request') });

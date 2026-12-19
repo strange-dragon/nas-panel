@@ -2,10 +2,22 @@
 # Run only on an authorized, disposable Docker test host. No production inputs.
 set -Eeuo pipefail
 umask 077
+browser_login=0
+if [[ $# == 1 && $1 == --browser-login ]]; then
+  browser_login=1
+elif (( $# )); then
+  echo 'Usage: bash deploy/isolated/smoke.sh [--browser-login]' >&2
+  exit 2
+fi
 repo="$(git -C "$(dirname -- "${BASH_SOURCE[0]}")" rev-parse --show-toplevel)"
 for tool in git docker openssl curl python3 tar id timeout; do
   command -v "$tool" >/dev/null || { echo "Missing smoke prerequisite: $tool" >&2; exit 1; }
 done
+if (( browser_login )); then
+  for tool in certutil chromedriver google-chrome; do
+    command -v "$tool" >/dev/null || { echo "Missing optional browser smoke prerequisite: $tool" >&2; exit 1; }
+  done
+fi
 export R09_TEST_UID="$(id -u)" R09_TEST_GID="$(id -g)"
 if ! [[ "$R09_TEST_UID" =~ ^[1-9][0-9]*$ && "$R09_TEST_GID" =~ ^[1-9][0-9]*$ ]]; then
   echo 'Run the disposable smoke as an unprivileged user and group.' >&2
@@ -51,13 +63,16 @@ compose=(docker compose -p "$project" -f compose.yml -f compose.smoke.yml)
 mkdir -p local/authelia local/tls
 cp ../authelia/{init.sh,configuration.example.yml,users_database.example.yml} local/authelia/
 bash local/authelia/init.sh auth.r09.test panel.r09.test
-# The file provider rejects an empty user database at startup. This one
-# synthetic account is disabled, has no groups, and receives a fresh digest
-# unrelated to the OIDC client. Keep the CLI password and digest out of logs.
+# Default to a disabled account. The opt-in browser test alone needs a
+# login-capable fixture in this temporary stack. Keep both values out of logs.
+fixture=(local/authelia/config/users_database.yml)
+if (( browser_login )); then
+  fixture+=("$tmp/browser-password")
+fi
 if ! docker run --rm --network none --pull=never --user "$R09_TEST_UID:$R09_TEST_GID" \
     "authelia/authelia:$AUTHELIA_IMAGE_TAG" authelia crypto hash generate argon2 --random 2>/dev/null |
-    python3 smoke_user.py local/authelia/config/users_database.yml; then
-  echo 'Could not seed the disabled R09 smoke user.' >&2
+    python3 smoke_user.py "${fixture[@]}"; then
+  echo 'Could not seed the R09 smoke user.' >&2
   exit 1
 fi
 # Short-lived synthetic CA and leaf. The CA private key is never mounted.
@@ -190,4 +205,16 @@ then
   exit 1
 fi
 echo 'R09 smoke passed: Panel readiness, trusted TLS routing, OIDC discovery and login redirect.'
-echo 'Browser login, MFA, token exchange and real NAS acceptance were not tested.'
+if (( browser_login )); then
+  # Provision the second factor using the provider's supported admin command.
+  # Store its generated URI privately; the browser still has to present TOTP.
+  if ! timeout 20 "${compose[@]}" exec -T authelia authelia storage user totp generate r09-member \
+      --config /config/configuration.yml >"$tmp/browser-totp" 2>/dev/null; then
+    echo 'R09 browser test could not provision the disposable TOTP fixture.' >&2
+    exit 1
+  fi
+  timeout --kill-after=18 110 python3 smoke_browser.py "$tmp" "$proxy_addr" local/tls/ca.pem
+  echo 'Admin role, logout, enrollment UI and real NAS acceptance were not tested.'
+else
+  echo 'Browser login, MFA, token exchange and real NAS acceptance were not tested.'
+fi

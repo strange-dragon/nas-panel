@@ -46,5 +46,5 @@ class SmokeUserTests(unittest.TestCase):
                     result = self.run_fixture(path, content)
                     self.assertEqual(result.returncode, 1)
                     self.assertEqual(result.stdout, "")
-                    self.assertEqual(result.stderr, "Could not prepare the private disabled R09 fixture user.\n")
+                    self.assertEqual(result.stderr, "Could not prepare the private R09 fixture user.\n")
                     self.assertEqual(path.read_text(), "users: {}\n")

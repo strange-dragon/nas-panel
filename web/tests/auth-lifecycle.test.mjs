@@ -158,6 +158,54 @@ test('authentication entry point invalidates old reads and preserves explicit si
     assert.equal(state().user.id, 'B');
   });
 
+  await t.test('peer revalidation masks existing workspace, then restores only a verified same session', async t => {
+    const { auth, probes, state } = harness(t);
+    const initial = auth.refresh();
+    probes[0].resolve(account('A')); await initial;
+    const old = auth.peerChanged();
+    assert.equal(state().loading, true);
+    assert.equal(state().peerRevalidating, true);
+    assert.equal(state().user.id, 'A', 'keep owner mounted behind the mask to preserve draft state');
+    const current = auth.peerChanged();
+    assert.equal(probes[1].init.signal.aborted, true);
+    probes[1].resolve(account('B')); await old;
+    assert.equal(state().peerRevalidating, true);
+    assert.equal(state().user.id, 'A', 'late new identity cannot open a workspace');
+    probes[2].resolve(account('A')); await current;
+    assert.equal(state().peerRevalidating, false);
+    assert.equal(state().user.id, 'A');
+    const failed = auth.peerChanged();
+    probes[3].resolve(Response.json({}, {status: 503})); await failed;
+    assert.equal(state().user, null);
+    assert.equal(state().authenticated, false, 'inconclusive identity may never reveal a prior account');
+  });
+
+  await t.test('several peer signals during logout coalesce; latest server reply wins', async (t) => {
+    const { auth, probes, logouts, state } = harness(t);
+    const initial = auth.refresh();
+    probes[0].resolve(account('A')); await initial;
+    const signOut = auth.logout();
+    auth.peerChanged(); auth.peerChanged();
+    await Promise.resolve();
+    assert.equal(probes.length, 1);
+    logouts[0].resolve(Response.json({ ok: true, logout_url: null }));
+    await signOut;
+    assert.equal(probes.length, 2);
+    assert.equal(state().user, null);
+    const newest = auth.peerChanged();
+    assert.equal(probes[1].init.signal.aborted, true);
+    probes[2].resolve(account('B')); await newest;
+    probes[1].resolve(anonymous()); await new Promise(resolve => setImmediate(resolve));
+    assert.equal(state().user.id, 'B');
+    const failed = auth.peerChanged();
+    assert.equal(state().peerRevalidating, true);
+    assert.equal(state().user.id, 'B', 'the last verified owner remains mounted only while masked');
+    probes[3].resolve(Response.json({}, {status: 503})); await failed;
+    assert.equal(state().user, null, 'inconclusive validation disposes the old owner');
+    assert.equal(state().autoLoginSuppressed, false, 'a hint cannot prove sign-out');
+    assert.match(state().error, /503/);
+  });
+
   await t.test('an old unmounted lifecycle cannot publish state or redirect a new page lifecycle', async (t) => {
     const { auth, probes, logouts, redirects, state } = harness(t);
     const check = auth.refresh();
