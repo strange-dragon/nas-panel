@@ -114,7 +114,7 @@ Authelia 当前的 Discovery 文档没有发布 `end_session_endpoint`。NAS Pan
 - **影视**：登记 Jellyfin，按授权账号读取最近入库与续播；图片使用受登录及实例 ACL 保护的同源代理。
 - **音乐**：登记 OpenSubsonic 或 webMusic，有能力的适配器读取当前播放或最近专辑。音乐服务密码及 Token 在服务中心填写，不放进全局 `.env`。
 - **游戏**：配置 `ESDE_ROOT`（如 `/home/nas/ES-DE`），并登记 ES-DE 实例，选择根目录内的库。详见 [ES-DE 设置](docs/esde-settings.md)。
-- **Docker**：按现有部署配置 `DOCKER_SOCK`。服务发现只列出明确加 `nas-panel.enable=true` 与 `nas-panel.port` 标签的运行中容器，由管理员确认后再关联。容器运行数据仍按实例权限显示。
+- **Docker**：状态采集和本机标签发现默认关闭；仅在明确配置 `DOCKER_SOCK` 为 Unix Socket 路径时启用。空值、`none` 和 `0` 都保持关闭。以前依赖默认路径的部署，升级后需显式配置才恢复；已有明确路径的部署继续使用原配置。服务发现只列出明确加 `nas-panel.enable=true` 与 `nas-panel.port` 标签的运行中容器，由管理员确认后再关联。容器运行数据仍按实例权限显示。
 - **其他指标**：天气按 `WEATHER_LAT/LON/CITY` 配置，可用 `WEATHER_ENABLE=0` 关闭；系统更新只读现有本机索引，见[系统更新提示](#动态服务中心)。如已部署兼容紫微 API，可设 `ZIWEI_API`，各账号在面板分别填写个人资料，不设置全局生辰。
 
 现行 FastAPI 不读取 `QBIT_*`、`JELLYFIN_*`、`MUSIC_*` 环境变量；已有安装可在服务中心登记相应实例，无需批量导入旧密码。该说明不适用于根目录保留的历史 BFF 和原型。
@@ -148,7 +148,7 @@ Authelia 当前的 Discovery 文档没有发布 `end_session_endpoint`。NAS Pan
 账号隔离按每个适配器 Manifest 决定：
 - per-user（默认）：每名家庭成员各自保存上游账号、Token 或 Cookie；凭据按 service_id + user_id 加密隔离。
 - shared：只有管理员显式启用时，授权成员才共用 NAS 统一服务账号；只有管理员可维护共享凭据。
-- Docker Engine 使用 NAS 本地只读 Docker Socket，因此只允许 shared 模式。
+- Docker Engine 数据来自 NAS 本地配置的 Unix Socket，只支持 shared 模式。Panel 目前只发查询，但直接授予 Docker 守护进程 Socket（包括 `:ro` 挂载）不等于只读 API 权限，可能授予宿主机控制能力；不需要容器指标时请保持关闭。Dockcg 的管理员 Web 入口不依赖该 Socket。
 
 已接入只读摘要：Jellyfin 当前用户/片库，qBittorrent 速度/任务，OpenSubsonic 专辑/播放状态，Docker 容器状态。ES-DE 已读取 ESDE_ROOT 下的 gamelists/*/gamelist.xml，服务实例可通过 settings.library_subdir 选择 ESDE_ROOT 内的相对目录；游戏封面不暴露宿主机路径，必须通过登录会话和服务 ACL 访问。面板不提供任意服务代理，不把密码、Token、Cookie 或任务哈希发送到浏览器。
 

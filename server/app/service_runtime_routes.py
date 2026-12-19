@@ -6,7 +6,7 @@ import asyncio
 from fastapi import APIRouter, Request, Response
 from fastapi.responses import JSONResponse
 
-from . import auth
+from . import auth, config
 from .integrations import detector as service_detector
 from .integrations import registry as integration_registry
 from .integrations import runtime as integration_runtime
@@ -40,9 +40,12 @@ async def test_service(service_id: str, request: Request):
     adapter = service["adapter_id"]
     if adapter == "docker":
         from .collectors.docker import ping_docker
-        healthy = await asyncio.to_thread(ping_docker)
-        result = {"reachable": healthy, "health_state": "healthy" if healthy else "unhealthy",
-                  "status_code": 200 if healthy else None}
+        if not config.DOCKER_SOCK:
+            result = {"reachable": False, "health_state": "unknown"}
+        else:
+            healthy = await asyncio.to_thread(ping_docker)
+            result = {"reachable": healthy, "health_state": "healthy" if healthy else "unhealthy",
+                      "status_code": 200 if healthy else None}
     elif adapter == "es-de":
         from .integrations.esde import read_library
         try:

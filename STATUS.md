@@ -96,9 +96,10 @@
   - [ ] R07.b2：真实 IdP、多标签切号及其余独立请求状态端到端验收。
 
 - [ ] **R08｜Docker 权限隔离（待确认具体部署方式）**  
-  证据：`config.py:66-67` 默认原生 Docker socket；`collectors/docker.py:12-19` 直接访问 daemon。当前代码只 GET 不等于进程只读权限，socket 即便 bind mount :ro 也不限制 Docker API 动作。  
-  改动建议：默认禁用 Docker 采集直到明确配置；设计最小权限的受限只读访问方式，比较已有宿主机只读采集方式与独立限制组件（如需新组件必须用户确认）。不把 Docker/HAProxy 管理 socket 暴露给 Web 或任意请求。  
+  原复审证据：`config.py` 曾默认使用原生 Docker socket；`collectors/docker.py:12-19` 直接访问 daemon。当前代码只 GET 不等于进程只读权限，socket 即便 bind mount :ro 也不限制 Docker API 动作。
+  下一步：设计最小权限的受限只读访问方式，比较已有宿主机只读采集方式与独立限制组件（如需新组件必须用户确认）。不把 Docker/HAProxy 管理 socket 暴露给 Web 或任意请求。
   验收：不授予 Panel 任意 Docker 控制能力、只暴露必需指标；权限被拒时面板明确提示而非伪造空列表；未授权成员看不到容器清单。
+  - [x] R08.a：本机 Docker 数据采集、连接探测和标签发现默认关闭；仍可显式配置路径。授权实例显示未启用而不是零，Dockcg 管理员入口保持独立。只读权限方案与真机验收仍待。
 
 #### P1 · 核心部署、性能、数据真实性和工程可靠性
 

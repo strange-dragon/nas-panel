@@ -28,7 +28,8 @@ import { fileURLToPath } from 'node:url';
 
 const ROOT = path.dirname(fileURLToPath(import.meta.url));
 const PORT = Number(process.env.PORT || 8787);
-const DOCKER_SOCK = process.env.DOCKER_SOCK ?? '/var/run/docker.sock';
+const socketSetting = (process.env.DOCKER_SOCK ?? '').trim();
+const DOCKER_SOCK = ['', 'none', '0'].includes(socketSetting.toLowerCase()) ? '' : socketSetting;
 const QBIT_URL = (process.env.QBIT_URL || '').replace(/\/$/, '');
 const QBIT_USER = process.env.QBIT_USER || '';
 const QBIT_PASS = process.env.QBIT_PASS || '';

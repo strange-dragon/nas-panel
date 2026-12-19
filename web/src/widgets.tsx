@@ -538,7 +538,7 @@ const DockerPanel = ({ group }) => {
   if (!rows.length) {
     return (
       <div className="p-5">
-        <Empty title={sources.some(s => s.data_state === 'healthy' || s.data_state === 'empty') ? "当前没有容器" : sources.length ? "Docker 数据暂不可用" : "没有已授权的 Docker 实例"} desc={manageLink || "可在服务中心检查连接或关联已有实例。"} hint={null} />
+        <Empty title={sources.some(s => s.data_state === 'healthy' || s.data_state === 'empty') ? "当前没有容器" : sources.length && sources.every(s => s.data_state === "disabled") ? "Docker 状态采集未启用" : sources.length ? "Docker 数据暂不可用" : "没有已授权的 Docker 实例"} desc={manageLink || "可在服务中心检查连接或关联已有实例。"} hint={null} />
       </div>
     );
   }

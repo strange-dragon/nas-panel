@@ -66,7 +66,7 @@ SESSION_COOKIE_SECURE = (
     else PANEL_PUBLIC_ORIGIN.startswith("https://")
 )
 
-_sock = os.getenv("DOCKER_SOCK", "/var/run/docker.sock").strip()
+_sock = os.getenv("DOCKER_SOCK", "").strip()
 DOCKER_SOCK = "" if _sock.lower() in ("", "none", "0") else _sock
 
 NET_CAP = _float("NET_CAP", 125.0)

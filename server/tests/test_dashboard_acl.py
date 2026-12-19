@@ -239,6 +239,12 @@ class DashboardACLTests(unittest.TestCase):
             probe.assert_awaited_once_with(draft["base_url"],"metax",verify_selected=True)
 
     def test_dockcg_management_entry_is_admin_only_and_never_collects_credentials(self):
+        self.stack.enter_context(patch.object(config, "DOCKER_SOCK", ""))
+        transport = self.stack.enter_context(patch(
+            "app.collectors.docker.httpx.HTTPTransport", side_effect=AssertionError("Docker is disabled")
+        ))
+        engine = store.create_service({"name": "Docker", "base_url": "docker://local",
+                                       "adapter_id": "docker"}, self.admin["id"])
         service = store.create_service({"name":"Dockcg","base_url":"https://dockcg.internal","adapter_id":"dockcg"},self.admin["id"])
         with self.assertRaises(ValueError):
             store.create_service({"name":"Public","base_url":"https://dockcg.internal","public_url":"https://dockcg.example.com","visibility":"members","adapter_id":"dockcg"},self.admin["id"])
@@ -261,6 +267,19 @@ class DashboardACLTests(unittest.TestCase):
             self.assertEqual(row["scope"],"web_only")
             self.assertEqual(row["status"],"up")
             self.assertEqual(result["docker"],[])
+            self.assertEqual(row["url"], "https://dockcg.internal")
+            engine_row = next(item for item in result["services"] if item["id"] == engine["id"])
+            self.assertEqual(engine_row["data_state"], "disabled")
+            data = self.client.get(f"/api/services/{engine['id']}/data").json()["data"]
+            self.assertEqual(data["state"], "disabled")
+            self.assertNotIn("counts", data)
+            self.assertFalse(self.client.get("/api/services/discover/docker").json()["available"])
+            response = self.client.post(f"/api/services/{engine['id']}/test",
+                                        headers={"origin": config.PANEL_PUBLIC_ORIGIN})
+            self.assertEqual(response.status_code, 200, response.text)
+            health = response.json()
+            self.assertEqual(health["result"]["health_state"], "unknown")
+            transport.assert_not_called()
 
     def test_owned_services_use_instance_acl_and_per_user_music_credentials(self):
         aria = store.create_service({"name":"Downloads","base_url":"https://aria.internal",

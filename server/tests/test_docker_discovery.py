@@ -2,11 +2,41 @@
 from __future__ import annotations
 
 import unittest
+from unittest.mock import patch
+
+import httpx
+from app.collectors import docker
 
 from app.collectors.docker import _docker_service_candidate
 
 
 class DockerDiscoveryTests(unittest.TestCase):
+    def test_unconfigured_socket_never_constructs_a_transport(self):
+        with patch.object(docker.config, "DOCKER_SOCK", ""), patch.object(docker.httpx, "HTTPTransport") as transport:
+            self.assertFalse(docker.ping_docker())
+            self.assertEqual(docker.read_docker_result(), {"state": "disabled", "containers": []})
+            self.assertFalse(docker.discover_web_services()["available"])
+            transport.assert_not_called()
+
+    def test_configured_docker_empty_headcount_is_observed_not_inferred(self):
+        transport = httpx.MockTransport(lambda request: httpx.Response(200, json=[]))
+        with patch.object(docker.config, "DOCKER_SOCK", "/run/test-docker.sock"), patch.object(
+            docker.httpx, "HTTPTransport", return_value=transport
+        ) as factory:
+            result = docker.read_docker_result()
+            self.assertEqual(result["state"], "healthy")
+            self.assertEqual(result["counts"]["containers_total"], 0)
+            factory.assert_called_once_with(uds="/run/test-docker.sock")
+
+    def test_configured_docker_unreachable_has_no_headcount(self):
+        def unreachable(request):
+            raise httpx.ConnectError("fixture", request=request)
+
+        with patch.object(docker.config, "DOCKER_SOCK", "/run/test-docker.sock"), patch.object(
+            docker.httpx, "HTTPTransport", return_value=httpx.MockTransport(unreachable)
+        ):
+            self.assertEqual(docker.read_docker_result(), {"state": "unreachable", "containers": []})
+
     def _container(self, labels=None):
         return {
             "Id": "a" * 64,

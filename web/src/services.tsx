@@ -741,6 +741,7 @@ export const ServiceCenter = ({ user }: { user: PanelUser }) => {
                         serviceData.state === 'credentials_required' ? '需要配置账号' :
                         serviceData.state === 'invalid_credentials' ? '账号验证失败' :
                         serviceData.state === 'manifest_only' ? '尚无运行时采集器' :
+                        serviceData.state === 'disabled' ? 'Docker 状态采集未启用' :
                         serviceData.state === 'unreachable' ? '服务不可达' :
                         serviceData.state === 'unhealthy' ? '服务响应异常' : '状态未知'}
                     </span>

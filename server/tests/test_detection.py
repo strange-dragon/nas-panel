@@ -112,6 +112,7 @@ class DetectionTests(unittest.IsolatedAsyncioTestCase):
         result = await self.probe(lambda req: httpx.Response(200,headers={"Content-Type":"text/html"},text="<title>Dockcg</title>"),"dockcg",True)
         self.assertFalse(result["matched"])
 
+    @patch.object(docker.config, "DOCKER_SOCK", "/run/test-docker.sock")
     def test_docker_compose_summary_uses_full_listing_without_extra_requests(self):
         calls = []
         listing = [{"Id":str(i),"Names":[f"/app-{i}"],"State":"exited",
@@ -129,6 +130,7 @@ class DetectionTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result["compose_projects"],[{"name":"example","total":25,"running":0}])
         self.assertNotIn("/private",str(result))
 
+    @patch.object(docker.config, "DOCKER_SOCK", "/run/test-docker.sock")
     def test_docker_empty_inventory_distinct_from_failure(self):
         def client(handler):
             return httpx.Client(transport=httpx.MockTransport(handler))

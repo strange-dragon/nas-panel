@@ -52,6 +52,8 @@ def _compose_summary(listing: list[dict[str, Any]]) -> dict[str, Any]:
 
 
 def read_docker_result() -> dict[str, Any]:
+    if not config.DOCKER_SOCK:
+        return {"state": "disabled", "containers": []}
     client = _client()
     if client is None:
         return {"state": "unreachable", "containers": []}
@@ -156,6 +158,8 @@ def _docker_service_candidate(container: dict[str, Any]) -> dict[str, Any] | Non
 
 def discover_web_services() -> dict[str, Any]:
     """Return explicitly labelled, running web containers; never creates services."""
+    if not config.DOCKER_SOCK:
+        return {"available": False, "services": [], "message": "Docker 状态采集未启用"}
     client = _client()
     if client is None:
         return {"available": False, "services": [], "message": "Docker Socket 未配置或不可用"}
