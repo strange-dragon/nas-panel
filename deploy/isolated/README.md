@@ -41,6 +41,6 @@ docker compose -p nas-panel-r09 up -d --build
 
 ## 4. 一次性烟测
 
-仅在有空闲回环 443、Docker Engine 28+ 和 Compose v2 的专用测试机上运行 `bash deploy/isolated/smoke.sh`。脚本只打包当前 checkout 的 **HEAD** 版本，从空目录生成临时项目与测试证书，不读取你部署目录中的 `local/`。会构建镜像并启动三个测试容器，核对 Panel 就绪、Authelia 发现文档和登录跳转后自动清理本次项目。首次构建需要下载既有镜像和锁定的依赖，请勿在生产 NAS 上执行。
+仅在有 Docker Engine 28+ 和 Compose v2.24.4+ 的专用测试机上运行 `bash deploy/isolated/smoke.sh`。脚本只打包当前 checkout 的 **HEAD** 版本，从空目录生成临时项目与测试证书，不读取你部署目录中的 `local/`。会构建镜像并启动三个测试容器。Docker 为烟测分配一个只监听回环的高位端口，不占用或要求宿主机能绑定 443；容器、TLS 主机名、浏览器手动验收及 OIDC 公开 URL 仍使用标准 HTTPS 443。脚本核对 Panel 就绪、Authelia 发现文档和登录跳转后自动清理本次项目。首次构建需要下载既有镜像和锁定的依赖，请勿在生产 NAS 上执行。
 
 流水线仅在推送 `main` 且实际改动隔离部署输入时，在现有 Authelia 校验任务内运行烟测；文档改动、PR 和每周校验不会额外启动容器组。通过不等于已经验证真实账号、MFA、换票、退出或实体 NAS。

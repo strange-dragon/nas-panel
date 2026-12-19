@@ -1,0 +1,6 @@
+# Only the disposable smoke overrides the documented Compose stack.
+# Let Docker assign a single high loopback host port; container TLS stays on 443.
+services:
+  proxy:
+    ports: !override
+      - '127.0.0.1::443'
