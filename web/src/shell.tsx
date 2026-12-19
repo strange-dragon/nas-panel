@@ -334,7 +334,7 @@ const Group = ({ group, index, total }) => {
       {editing && <GroupEditBar group={group} index={index} total={total} />}
       {!bare && (
         <div className={`px-5 pt-5 ${group.kind === 'services' ? 'mb-3' : ''}`}>
-          <GroupHead title={group.name} action={group.action} />
+          <GroupHead title={group.name} action={group.widget === 'activity' ? undefined : group.action} />
         </div>
       )}
       <Comp group={group} />

@@ -106,7 +106,11 @@ def _sqlite_snapshot(source: Path, destination: Path) -> None:
                 raise ValueError("Could not make a standalone SQLite snapshot")
 
 
-def _verify_sqlite(path: Path) -> None:
+# Match the service store's startup marker without importing app config.
+SUPPORTED_SERVICE_SCHEMA_VERSION = 1
+
+
+def _verify_sqlite(path: Path, *, check_restore_compatibility: bool = False) -> None:
     # The backup is a checked, standalone file with no WAL or other sidecars.
     with closing(sqlite3.connect(path.as_uri() + "?mode=ro&immutable=1", uri=True)) as db:
         db.execute("PRAGMA trusted_schema=OFF")
@@ -115,6 +119,11 @@ def _verify_sqlite(path: Path) -> None:
         tables = {name for (name,) in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
         if not REQUIRED_TABLES.issubset(tables):
             raise ValueError("SQLite file is not an initialized NAS Panel database")
+        if check_restore_compatibility and "nas_service_schema" in tables:
+            # No marker table means the legacy additive startup migration applies.
+            rows = db.execute("SELECT id, version FROM nas_service_schema LIMIT 2").fetchall()
+            if rows != [(1, SUPPORTED_SERVICE_SCHEMA_VERSION)] or type(rows[0][1]) is not int:
+                raise ValueError("SQLite service schema is incompatible with this Panel release")
 
 
 def _read_manifest(file) -> dict:
@@ -304,7 +313,7 @@ def stage_backup(*, directory: Path, output: Path, live_data_dir: Path, include_
                     for name, expected in files.items():
                         destination = (stage if include_env else None) if name == ENV else data
                         _stage_member(bundle_fd, destination, name, expected)
-                _verify_sqlite(output / "data" / DB)
+                _verify_sqlite(output / "data" / DB, check_restore_compatibility=True)
             return len(files) - (0 if include_env else 1)
         except BaseException:
             shutil.rmtree(output.name, dir_fd=parent_fd)

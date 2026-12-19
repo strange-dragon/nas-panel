@@ -499,10 +499,11 @@ const StoragePanel = ({ group }) => {
   );
 };
 
-const ActivityPanel = ({ group }) => {
-  const list = useLive(group?.dataKey || 'activity') || [];
-  if (!list.length) {
-    return <div className="px-5 pb-5"><Empty title="还没有事件" desc="备份、更新、登录这些动作发生后会出现在这里。" /></div>;
+const ActivityPanel = () => <ActivityCard list={useLive('activity')} />;
+
+export const ActivityCard = ({ list }) => {
+  if (!Array.isArray(list) || !list.length) {
+    return <div className="px-5 pb-5"><Empty icon="clock" title="尚未接入活动来源" desc="面板目前无法显示此账号的活动记录。" /></div>;
   }
   return (
     <ol className="flex min-h-0 flex-1 flex-col px-5 pb-5">

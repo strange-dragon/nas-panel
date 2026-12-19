@@ -40,7 +40,7 @@ const CONFIG: Config = {
     { id: 'docker',   view: 'home',  name: 'Docker 服务', zone: 'primary', span: 3, rows: 1, kind: 'widget', widget: 'docker', action: { label: '查看全部' } },
     { id: 'download', view: 'home',  name: '下载入库', zone: 'primary', span: 2, rows: 1, kind: 'widget', widget: 'transfer' },
     { id: 'alerts',   view: 'home',  name: '待处理',   zone: 'side',    rows: 1, kind: 'widget', widget: 'alerts', action: { label: '全部' } },
-    { id: 'activity', view: 'home',  name: '最近活动', zone: 'side',    rows: 1, kind: 'widget', widget: 'activity', action: { label: '全部' } },
+    { id: 'activity', view: 'home',  name: '最近活动', zone: 'side',    rows: 1, kind: 'widget', widget: 'activity' },
     { id: 'storage',  view: 'home',  name: '存储池',   zone: 'side',    rows: 1, kind: 'widget', widget: 'storage' },
     { id: 'apps',     view: 'home',  name: '常用入口', zone: 'side',    rows: 1, kind: 'services' },
 

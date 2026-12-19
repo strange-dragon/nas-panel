@@ -56,6 +56,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && '0' || '1' }}
       - name: Check bootstrap shell syntax
         run: bash -n deploy/authelia/init.sh
       - name: Generate isolated config and cryptographic fixtures
@@ -69,3 +71,26 @@ jobs:
             authelia config validate --config /config/configuration.yml
       - name: Validate Compose file
         run: docker compose -f deploy/authelia/compose.yml config --quiet
+
+      - name: Check whether isolated deployment inputs changed
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        id: r09
+        env:
+          PREVIOUS_SHA: ${{ github.event.before }}
+        run: |
+          set -eu
+          base="$PREVIOUS_SHA"
+          if [[ "$base" == 0000000000000000000000000000000000000000 ]]; then
+            base="$(git hash-object -t tree /dev/null)"
+          fi
+          changed=false
+          git diff --quiet "$base" "$GITHUB_SHA" -- \
+            deploy/isolated/Dockerfile deploy/isolated/Dockerfile.dockerignore \
+            deploy/isolated/compose.yml deploy/isolated/haproxy.cfg deploy/isolated/smoke.sh \
+            deploy/authelia/init.sh deploy/authelia/configuration.example.yml \
+            deploy/authelia/users_database.example.yml || { rc=$?; [[ $rc == 1 ]] || exit "$rc"; changed=true; }
+          echo "changed=$changed" >> "$GITHUB_OUTPUT"
+      - name: Smoke test the disposable R09 stack
+        if: steps.r09.outputs.changed == 'true'
+        timeout-minutes: 20
+        run: bash deploy/isolated/smoke.sh
