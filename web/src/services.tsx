@@ -4,6 +4,7 @@ import { categoryLabels, filterServices, serviceCardAuth } from './service-view'
 import { routeModes, verificationLabel, type CredentialField, type SetupVerification } from './service-setup-state';
 import { CredentialDraftFields, useCredentialDraft } from './service-credential-fields';
 import type { PanelUser } from './auth';
+import { DockerInventory } from './docker-inventory';
 import { discoverHttpService, discoverLocalDocker, listRegisteredServices, saveRegisteredService } from './service-api';
 import type { DiscoveryResult, DockerCandidate, ServiceRecord, ServiceUpdate } from './service-api';
 import { previewServiceConfig, saveServiceCredentials, verifyServiceCredentials } from './service-actions-api';
@@ -290,7 +291,10 @@ export function ServiceSetup({ initial, integration, user, trigger, fallbackFocu
   );
 }
 
-export const ServiceCenter = ({ user }: { user: PanelUser }) => {
+export const ServiceCenter = ({ user }: { user: PanelUser }) =>
+  <ServiceCenterAccount key={JSON.stringify([user.id, user.role])} user={user} />;
+
+const ServiceCenterAccount = ({ user }: { user: PanelUser }) => {
   const isAdmin = user.role === 'admin';
   const [services, setServices] = useState<ServiceRecord[]>([]);
   const [integrations, setIntegrations] = useState<Integration[]>([]);
@@ -377,6 +381,10 @@ export const ServiceCenter = ({ user }: { user: PanelUser }) => {
   const openCreate = () => {
     setStep(0); setFormError(''); setDockerCandidates([]);
     setEditingRecord(null); setEditingId(null); setForm({ ...emptyForm }); setDiscovery(null); setFormOpen(true);
+  };
+  const openDockerLink = (name: string, base_url: string) => {
+    openCreate();
+    setForm({ ...emptyForm, name, base_url });
   };
   const openEdit = (service: ServiceRecord) => {
     setStep(0); setFormError(''); setDockerCandidates([]);
@@ -590,6 +598,8 @@ export const ServiceCenter = ({ user }: { user: PanelUser }) => {
           )}
         </div>
       </header>
+
+      {isAdmin && <DockerInventory userId={user.id} onLink={openDockerLink} />}
 
       {error && <div role="alert" className="rounded-xl border border-rose-500/25 bg-rose-500/10 px-4 py-3 text-[12px] text-rose-200">{error}</div>}
 

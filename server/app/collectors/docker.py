@@ -179,3 +179,79 @@ def discover_web_services() -> dict[str, Any]:
             return {"available": True, "services": services}
     except (httpx.HTTPError, ValueError, TypeError):
         return {"available": False, "services": [], "message": "无法读取 Docker 容器清单"}
+
+
+def read_docker_inventory() -> dict[str, Any]:
+    """One bounded listing for admin setup; never contact a published service."""
+    import ipaddress
+    import json
+
+    def empty(state: str) -> dict[str, Any]:
+        return {"state": state, "containers": [], "truncated": False}
+
+    if not config.DOCKER_SOCK:
+        return empty("disabled")
+    client = _client()
+    if client is None:
+        return empty("unreachable")
+    try:
+        body = bytearray()
+        with client, client.stream("GET", "http://docker/containers/json", params={"all": 0}) as response:
+            response.raise_for_status()
+            for part in response.iter_bytes(chunk_size=65536):
+                if len(body) + len(part) > 4 * MB:
+                    return empty("unreachable")
+                body.extend(part)
+        rows = json.loads(body)
+        if not isinstance(rows, list):
+            return empty("unreachable")
+    except (httpx.HTTPError, ValueError, OSError):
+        return empty("unreachable")
+
+    def safe_name(value: Any) -> str | None:
+        return value if isinstance(value, str) and re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_.-]{0,127}", value) else None
+
+    result = empty("ready")
+    result["truncated"] = len(rows) > 200
+    for row in rows[:200]:
+        if not isinstance(row, dict) or row.get("State") != "running":
+            continue
+        names = row.get("Names")
+        first = names[0] if isinstance(names, list) and names else None
+        name = safe_name(first.lstrip("/")) if isinstance(first, str) else None
+        if not name:
+            continue
+        labels = row.get("Labels")
+        if not isinstance(labels, dict):
+            labels = {}
+        project = safe_name(labels.get("com.docker.compose.project"))
+        service = safe_name(labels.get("com.docker.compose.service")) if project else None
+        mappings = row.get("Ports")
+        ports = set()
+        if isinstance(mappings, list):
+            result["truncated"] |= len(mappings) > 128
+            for item in mappings[:128]:
+                if not isinstance(item, dict) or item.get("Type") != "tcp":
+                    continue
+                host, internal = item.get("PublicPort"), item.get("PrivatePort")
+                if any(type(port) is not int or not 1 <= port <= 65535 for port in (host, internal)):
+                    continue
+                bind = item.get("IP")
+                if not isinstance(bind, str) or not bind or len(bind) > 64 or "%" in bind:
+                    continue
+                try:
+                    address = ipaddress.ip_address(bind)
+                except ValueError:
+                    continue
+                if isinstance(address, ipaddress.IPv6Address) and address.ipv4_mapped:
+                    address = address.ipv4_mapped
+                scope = "any" if address.is_unspecified else "loopback" if address.is_loopback else "specific"
+                ports.add((host, internal, scope))
+        if project or ports:
+            result["containers"].append({
+                "name": name, "project": project, "service": service,
+                "ports": [{"host_port": h, "container_port": i, "protocol": "tcp", "binding": b}
+                          for h, i, b in sorted(ports)],
+            })
+    result["containers"].sort(key=lambda row: (row["project"] or "", row["service"] or "", row["name"]))
+    return result

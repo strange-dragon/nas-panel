@@ -144,6 +144,7 @@
   验收：通用 401/403/404、反向代理登录页、错误服务、空库、Docker 空列表/重建和真实各 Adapter fixtures。
   - [x] R13.a：协议指纹匹配、健康与连通性/认证状态分离；选定 HTTP Adapter 单独健康检测；ES-DE 空库和 Docker _ping/空容器列表专用检测；前端只推荐已识别类型，用户点击采用，未匹配不覆盖用户选项。模拟已知/未知、登录网关、HTTP 404/redirect、空库等回归通过。
   - [ ] R13.b：真实服务版本、Docker 稳定 DNS/IPv6-only 容器发现与重建验证；实际身份能力识别及可信多地址回退（R05）。
+  - [ ] R13.c（待真实环境验收）：新增管理员专用的本机 Docker 项目/已发布 TCP 端口清单，默认随 `DOCKER_SOCK` 关闭。只读取 Docker 元数据，不扫描端口；管理员显式选择地址、协议和映射后仅预填注册，原探测、保存仍需单独点击。
 
 - [ ] **R14｜账号模型与 Adapter/Manifest 契约收敛（进行中）**  
   证据：`registry.py` 声明 Jellyfin media-grid/continue-watching，`runtime.py:43-97` 只返回基本信息/片库数量；`main.py:438-449` ready Adapter overview 仍标 health-only；前端 `services.tsx:53-112,458-462` 部分组件硬编码、统一列出所有 auth mode；qBit 每用户 SID != 上游多用户隔离。  
@@ -298,6 +299,7 @@
 | 2026-12-18 | R13.a / R27.a | `detector.py`、`main.py`、`runtime.py`、`store.py`、`collectors/docker.py`、`services.tsx`、`test_detection.py`、`test_dashboard_acl.py`：产品签名、健康/认证状态、选定 Adapter 专用检测、Docker 空列表/ES-DE 空库、采用识别结果需用户操作。真实版本/稳定 DNS、完整配置向导待实施。 |
 | 2026-12-18 | R14.a | `registry.py`、`store.py`、`main.py`、`services.tsx`、README 及回归：Manifest 元数据、计划 Widget 区分、认证模式及凭据字段表单、具体 Adapter 字段校验。后端 requirements 安装后 77/77、compileall、Vite build、Node 实时通信 1/1 通过；TS 146 条历史错误，无新增计数；未做真实服务/浏览器验收，无新增依赖或服务。 |
 | 2026-12-18 | CI #99 | [Actions #99](https://github.com/strange-dragon/nas-panel/actions/runs/50259421908)（代码提交 `851c19d12d1473940c5ed95b0fb2c441e97fc63b`）：backend、frontend、authelia-config 全部成功；Authelia latest 配置和 Compose 校验通过。真实 HAProxy/Lua 与 NAS 多用户集成仍未验收。仅更新台账并跳过重复 CI。 |
+| 2026-12-19 | R13.c | `collectors/docker.py`、`service_routes.py`、`docker-inventory.tsx`、服务中心及回归：限量读取运行容器的 Compose 标签与已发布 TCP 映射；管理员角色、当前账号和会话复核，禁止缓存。显式地址、协议和端口仅预填注册，不扫描、不自动探测或保存。整批 `server/.venv/bin/python tools/check_local.py` 通过 239 项后端、8 项工具、46 项前端、类型检查和构建；本地浏览器二进制不可用，未验证真实 Docker、Dockge 或 NAS。未改动 R08 默认关闭、部署配置或依赖。 |
 
 
 ---

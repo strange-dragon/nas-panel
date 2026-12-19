@@ -11,6 +11,7 @@ from pydantic import ValidationError
 from . import auth
 from .contracts import RequestBodyError, json_object
 from .collectors.docker import discover_web_services as dockc_discover_web_services
+from .collectors.docker import read_docker_inventory
 from .integrations import detector as service_detector
 from .integrations import registry as integration_registry
 from .integrations import runtime as integration_runtime
@@ -68,6 +69,22 @@ async def discover_docker_services(request: Request):
         return JSONResponse({"error": "admin_required"}, status_code=403)
     result = await asyncio.to_thread(dockc_discover_web_services)
     return JSONResponse(result)
+
+
+@router.get("/api/services/discover/docker/inventory")
+async def discover_docker_inventory(request: Request):
+    user = request.state.user
+    if not is_admin(user):
+        return JSONResponse({"error": "admin_required"}, status_code=403)
+    if request.headers.get("X-NAS-User-ID") != user["id"]:
+        return JSONResponse({"error": "inventory_user_mismatch"}, status_code=409)
+    session = request.cookies.get(auth.SESSION_COOKIE)
+    if auth.session_user(session) != user:
+        return JSONResponse({"error": "unauthorized"}, status_code=401)
+    result = await asyncio.to_thread(read_docker_inventory)
+    if auth.session_user(session) != user:
+        return JSONResponse({"error": "unauthorized"}, status_code=401)
+    return JSONResponse(result, headers={"Cache-Control": "no-store"})
 
 
 @router.get("/api/services")

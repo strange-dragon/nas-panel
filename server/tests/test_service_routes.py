@@ -119,6 +119,23 @@ class ServiceRouteContracts(unittest.IsolatedAsyncioTestCase):
         r = await self.client.post("/api/services", headers=self.headers[0], content=b" " * (64 * 1024 + 1))
         self.assertEqual((r.status_code, r.json()["error"]), (413, "request_body_too_large"))
 
+    async def test_docker_inventory_is_admin_only(self):
+        url = "/api/services/discover/docker/inventory"
+        payload = {"state": "ready", "containers": [], "truncated": False}
+        with patch.object(service_routes, "read_docker_inventory", return_value=payload) as source:
+            self.assertEqual((await self.client.get(url, headers=self.headers[1])).status_code, 403)
+            source.assert_not_called()
+            stale = await self.client.get(url, headers={**self.headers[0], "X-NAS-User-ID": self.users[1]["id"]})
+            self.assertEqual((stale.status_code, stale.json()), (409, {"error": "inventory_user_mismatch"}))
+            unbound = {key: value for key, value in self.headers[0].items() if key != "X-NAS-User-ID"}
+            self.assertEqual((await self.client.get(url, headers=unbound)).status_code, 409)
+            source.assert_not_called()
+            response = await self.client.get(url, headers=self.headers[0])
+            self.assertEqual(response.status_code, 200, response.text)
+            self.assertEqual(response.json(), payload)
+            self.assertEqual(response.headers["cache-control"], "no-store")
+            source.assert_called_once_with()
+
     async def test_docker_discovery_still_routes_to_the_static_admin_endpoint(self):
         with patch.object(service_routes, "dockc_discover_web_services", return_value={"available": True, "services": []}) as source:
             url = "/api/services/discover/docker"
