@@ -36,6 +36,7 @@ type CarryState = { id: string; view: string; name: string; target: { zone: Grou
 const PanelApp = ({ user, onLogout }: { user: PanelUser; onLogout: () => Promise<void> }) => {
   const validView = (v) => (CONFIG.nav.some((n) => n.id === v) ? v : 'home');
   const [view, setViewState] = useState(() => validView((location.hash || '').slice(1)));
+  const [registrationRequested, setRegistrationRequested] = useState(false);
   const [search, setSearch] = useState(false);
   const [edit, setEdit] = useState(false);
   const [dialog, setDialog] = useState(null);
@@ -145,12 +146,16 @@ const PanelApp = ({ user, onLogout }: { user: PanelUser; onLogout: () => Promise
 
   // hash 路由：刷新保持当前页，也方便直接分享 #media
   const setView = useCallback((v) => {
+    setRegistrationRequested(false);
     setViewState(validView(v));
     if (location.hash !== `#${v}`) history.replaceState(null, '', `#${v}`);
   }, []);
 
   useEffect(() => {
-    const onHash = () => setViewState(validView((location.hash || '').slice(1)));
+    const onHash = () => {
+      setRegistrationRequested(false);
+      setViewState(validView((location.hash || '').slice(1)));
+    };
     window.addEventListener('hashchange', onHash);
     return () => window.removeEventListener('hashchange', onHash);
   }, []);
@@ -204,7 +209,10 @@ const PanelApp = ({ user, onLogout }: { user: PanelUser; onLogout: () => Promise
     openRename: (group: Group, trigger: HTMLElement) =>
       setDialog({ mode: 'rename', groupId: group.id, title: group.name || '', trigger }),
     canManageServices: user.role === 'admin',
-    openAddService: () => { setEdit(false); setView('services'); },
+    openAddService: () => {
+      if (user.role !== 'admin') return;
+      setEdit(false); setView('services'); setRegistrationRequested(true);
+    },
   }), [layout, visibleGroups, edit, view, carry, user.role, setView]);
 
   const exportConfig = () => {
@@ -258,7 +266,8 @@ const PanelApp = ({ user, onLogout }: { user: PanelUser; onLogout: () => Promise
                   </div>
                 )}
 
-                {view === 'services' ? <ServiceCenter user={user} /> : view === 'settings' ?
+                {view === 'services' ? <ServiceCenter user={user} registrationRequested={registrationRequested}
+                  onRegistrationOpened={() => setRegistrationRequested(false)} /> : view === 'settings' ?
                   <SettingsPage user={user} onServices={() => setView('services')}
                     onLogout={onLogout} onExport={exportConfig} onReset={resetConfig} isDefault={layout.isDefault}
                     sync={layout.sync} retrySync={layout.retrySync} loadServerLayout={layout.loadServerLayout} />

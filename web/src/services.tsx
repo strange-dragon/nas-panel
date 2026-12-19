@@ -292,10 +292,89 @@ export function ServiceSetup({ initial, integration, user, trigger, fallbackFocu
   );
 }
 
-export const ServiceCenter = ({ user }: { user: PanelUser }) =>
-  <ServiceCenterAccount key={JSON.stringify([user.id, user.role])} user={user} />;
+export function createRegistrationProbeScope() {
+  let generation = 0;
+  return {
+    invalidate: () => { generation += 1; },
+    capture: () => {
+      const current = generation;
+      return () => current === generation;
+    },
+  };
+}
 
-const ServiceCenterAccount = ({ user }: { user: PanelUser }) => {
+export function registrationCancelAllowed(saving: boolean, composing: boolean) {
+  return !saving && !composing;
+}
+
+export function ServiceRegistrationDialog({ label, saving, onClose, fallbackFocus, children }: {
+  label: string; saving: boolean; onClose: () => void;
+  fallbackFocus: React.RefObject<HTMLButtonElement>; children: React.ReactNode;
+}) {
+  const modal = useRef<HTMLDialogElement>(null);
+  const composing = useRef(false);
+  useLayoutEffect(() => {
+    const dialog = modal.current;
+    if (!dialog) return;
+    const active = document.activeElement;
+    const opener = active instanceof HTMLElement && active !== document.body ? active : null;
+    if (!dialog.open) dialog.showModal();
+    dialog.querySelector<HTMLElement>('[data-registration-heading]')?.focus({ preventScroll: true });
+    return () => {
+      if (dialog.open) dialog.close();
+      queueMicrotask(() => {
+        if (document.querySelector('dialog:modal')) return;
+        const target = opener?.isConnected ? opener : fallbackFocus.current;
+        if (target?.isConnected) target.focus({ preventScroll: true });
+      });
+    };
+  }, [fallbackFocus]);
+  return <dialog ref={modal} role="dialog" aria-modal="true" aria-label={label}
+    className="m-0 mt-auto max-h-[92dvh] w-full max-w-none overflow-hidden rounded-t-2xl border border-slate-700 bg-slate-900 p-0 text-slate-100 shadow-2xl backdrop:bg-black/70 backdrop:backdrop-blur-sm sm:m-auto sm:w-[calc(100%_-_2rem)] sm:max-w-xl sm:rounded-2xl"
+    onCancel={event => {
+      event.preventDefault();
+      if (registrationCancelAllowed(saving, composing.current)) onClose();
+    }}
+    onCompositionStart={() => { composing.current = true; }}
+    onCompositionEnd={() => { composing.current = false; }}
+    onMouseDown={event => { if (event.target === event.currentTarget && !saving) onClose(); }}>
+    <section className="flex max-h-[92dvh] w-full flex-col overflow-hidden">{children}</section>
+  </dialog>;
+}
+
+type ServiceCardActionsProps = {
+  serviceName: string; serviceUrl?: string | null; isAdmin: boolean; canConfigure: boolean;
+  testing: boolean; deleting: boolean; onView: () => void; onConfigure: () => void;
+  onTest: () => void; onEdit: () => void; onRemove: () => void;
+};
+
+export function ServiceCardActions({ serviceName, serviceUrl, isAdmin, canConfigure,
+  testing, deleting, onView, onConfigure, onTest, onEdit, onRemove }: ServiceCardActionsProps) {
+  const action = 'focus-ring inline-flex min-h-10 items-center px-3 py-2 rounded-lg border border-slate-700 text-xs text-slate-200 hover:bg-slate-800 disabled:opacity-40';
+  return <div className="flex min-w-0 flex-wrap items-start gap-2">
+    {serviceUrl && <a href={serviceUrl} target="_blank" rel="noopener noreferrer"
+      aria-label={'打开 ' + serviceName + ' WebUI'} className={action}>打开 WebUI</a>}
+    <button type="button" onClick={onView} aria-label={'查看 ' + serviceName + ' 数据'} className={action}>查看数据</button>
+    {canConfigure && <button type="button" onClick={onConfigure}
+      aria-label={'配置账号 ' + serviceName} className={action}>配置账号</button>}
+    {isAdmin && <details className="min-w-0 max-w-full">
+      <summary aria-label={'管理 ' + serviceName} className={action + ' cursor-pointer'}>管理 <span aria-hidden="true" className="ml-1">▾</span></summary>
+      <div className="mt-2 flex flex-wrap gap-2" aria-label="服务管理操作">
+        <button type="button" onClick={onTest} disabled={testing}
+          aria-label={'检测 ' + serviceName} className={action}>{testing ? '检测中…' : '检测连通性'}</button>
+        <button type="button" onClick={onEdit} aria-label={'编辑 ' + serviceName} className={action}>编辑服务</button>
+        <button type="button" onClick={onRemove} disabled={deleting} aria-label={'删除 ' + serviceName}
+          className={action + ' hover:bg-rose-500/10 hover:text-rose-300'}>删除服务</button>
+      </div>
+    </details>}
+  </div>;
+}
+
+type ServiceCenterProps = { user: PanelUser; registrationRequested?: boolean; onRegistrationOpened?: () => void };
+export const ServiceCenter = (props: ServiceCenterProps) =>
+  <ServiceCenterAccount key={JSON.stringify([props.user.id, props.user.role])} {...props} />;
+
+const ServiceCenterAccount = ({ user, registrationRequested, onRegistrationOpened }: ServiceCenterProps) => {
   const isAdmin = user.role === 'admin';
   const [services, setServices] = useState<ServiceRecord[]>([]);
   const [integrations, setIntegrations] = useState<Integration[]>([]);
@@ -322,6 +401,17 @@ const ServiceCenterAccount = ({ user }: { user: PanelUser }) => {
   const [discovering, setDiscovering] = useState(false);
   const [dockerCandidates, setDockerCandidates] = useState<DockerCandidate[]>([]);
   const [discoveringDocker, setDiscoveringDocker] = useState(false);
+  const [registrationProbes] = useState(createRegistrationProbeScope);
+  useEffect(() => registrationProbes.invalidate, [registrationProbes]);
+  const resetRegistrationProbes = useCallback(() => {
+    registrationProbes.invalidate();
+    setDiscovery(null); setDockerCandidates([]);
+    setDiscovering(false); setDiscoveringDocker(false);
+  }, [registrationProbes]);
+  const closeRegistration = () => {
+    resetRegistrationProbes();
+    setFormOpen(false);
+  };
   const [credentialService, setCredentialService] = useState<ServiceRecord | null>(null);
   const [credentialError, setCredentialError] = useState('');
   const [detailsService, setDetailsService] = useState<ServiceRecord | null>(null);
@@ -380,16 +470,23 @@ const ServiceCenterAccount = ({ user }: { user: PanelUser }) => {
     if (key === 'base_url') setDiscovery(null);
   };
 
-  const openCreate = () => {
-    setStep(0); setFormError(''); setDockerCandidates([]);
-    setEditingRecord(null); setEditingId(null); setForm({ ...emptyForm }); setDiscovery(null); setFormOpen(true);
-  };
+  const openCreate = useCallback(() => {
+    resetRegistrationProbes();
+    setStep(0); setFormError('');
+    setEditingRecord(null); setEditingId(null); setForm({ ...emptyForm }); setFormOpen(true);
+  }, [resetRegistrationProbes]);
+  useEffect(() => {
+    if (!registrationRequested) return;
+    if (isAdmin) openCreate();
+    onRegistrationOpened?.();
+  }, [isAdmin, onRegistrationOpened, openCreate, registrationRequested]);
   const openDockerLink = (name: string, base_url: string) => {
     openCreate();
     setForm({ ...emptyForm, name, base_url });
   };
   const openEdit = (service: ServiceRecord) => {
-    setStep(0); setFormError(''); setDockerCandidates([]);
+    resetRegistrationProbes();
+    setStep(0); setFormError('');
     setEditingRecord(service); setEditingId(service.id);
     setForm({
       name: service.name, base_url: service.base_url || '', public_url: service.public_url || '',
@@ -399,28 +496,31 @@ const ServiceCenterAccount = ({ user }: { user: PanelUser }) => {
       library_subdir: typeof service.settings?.library_subdir === 'string' ? service.settings.library_subdir : '.',
       credential_mode: service.credential_mode || 'per-user', settings: service.settings || {},
     });
-    setDiscovery(null); setFormOpen(true);
+    setFormOpen(true);
   };
   const discover = async () => {
+    const isCurrent = registrationProbes.capture();
     setDiscovering(true); setDiscovery(null); setError('');
     try {
       const result = await discoverHttpService(form.base_url, form.adapter_id);
-      setDiscovery({ ...result, requestedUrl: form.base_url });
+      if (isCurrent()) setDiscovery({ ...result, requestedUrl: form.base_url });
     } catch (e) {
-      setError(e instanceof Error ? e.message : '探测服务失败');
+      if (isCurrent()) setError(e instanceof Error ? e.message : '探测服务失败');
     } finally {
-      setDiscovering(false);
+      if (isCurrent()) setDiscovering(false);
     }
   };
   const discoverDocker = async () => {
+    const isCurrent = registrationProbes.capture();
     setDiscoveringDocker(true); setDockerCandidates([]); setError('');
     try {
       const result = await discoverLocalDocker();
+      if (!isCurrent()) return;
       setDockerCandidates(result.services || []);
       if (!result.available) setError(result.message || 'Docker 自动发现不可用');
     } catch (e) {
-      setError(e instanceof Error ? e.message : 'Docker 自动发现失败');
-    } finally { setDiscoveringDocker(false); }
+      if (isCurrent()) setError(e instanceof Error ? e.message : 'Docker 自动发现失败');
+    } finally { if (isCurrent()) setDiscoveringDocker(false); }
   };
   const validateConnection = () => {
     if (!form.name.trim() || !form.base_url.trim()) return '请填写服务名称和服务端地址。';
@@ -476,7 +576,7 @@ const ServiceCenterAccount = ({ user }: { user: PanelUser }) => {
         setupTrigger.current = null; // The registration form will be removed.
         setSetupService(service);
       }
-      setFormOpen(false); setEditingId(null); await load();
+      closeRegistration(); setEditingId(null); await load();
     } catch (e) {
       setFormError(e instanceof Error ? e.message : '保存服务失败');
     } finally {
@@ -592,6 +692,8 @@ const ServiceCenterAccount = ({ user }: { user: PanelUser }) => {
             className="focus-ring flex h-9 items-center gap-2 rounded-xl border border-slate-700 px-3 text-[12px] text-slate-300 hover:bg-slate-800 disabled:opacity-50">
             <Icon name="refresh-cw" className="h-3.5 w-3.5" />刷新
           </button>
+          {isAdmin && services.length > 0 && <button type="button" onClick={() => document.getElementById('docker-inventory')?.focus()}
+            className="focus-ring rounded-xl border border-slate-700 px-3 py-2 text-[12px] text-slate-300">发现 Docker</button>}
           {isAdmin && (
             <button ref={addServiceTrigger} type="button" onClick={openCreate}
               className="focus-ring flex h-9 items-center gap-2 rounded-xl bg-accent px-3.5 text-[12px] font-semibold text-slate-950 hover:bg-accent/85">
@@ -601,7 +703,7 @@ const ServiceCenterAccount = ({ user }: { user: PanelUser }) => {
         </div>
       </header>
 
-      {isAdmin && <DockerInventory userId={user.id} onLink={openDockerLink} />}
+      {isAdmin && services.length === 0 && <DockerInventory key="docker-inventory" userId={user.id} onLink={openDockerLink} />}
 
       {error && <div role="alert" className="rounded-xl border border-rose-500/25 bg-rose-500/10 px-4 py-3 text-[12px] text-rose-200">{error}</div>}
 
@@ -669,7 +771,7 @@ const ServiceCenterAccount = ({ user }: { user: PanelUser }) => {
                   setupTrigger.current = event.currentTarget;
                   setSetupService(service);
                 }} className="focus-ring mt-2 text-xs text-accent hover:underline">配置向导</button>}
-                <div className="mt-4 flex items-center justify-between gap-2 border-t border-slate-800 pt-3">
+                <div className="mt-4 space-y-3 border-t border-slate-800 pt-3">
                   <div className="min-w-0 text-[10px] text-slate-600">
                     <div>{isAdmin ? visibilityLabel(service.visibility) : '已授权服务'}</div>
                     {service.health?.checked_at != null && (
@@ -679,39 +781,11 @@ const ServiceCenterAccount = ({ user }: { user: PanelUser }) => {
                       <div>最近检测成功 · {new Date(service.health.last_success_at * 1000).toLocaleString()}</div>
                     )}
                   </div>
-                  <div className="flex shrink-0 items-center gap-1">
-                    <button type="button" title="查看服务数据" aria-label={'查看 ' + service.name + ' 数据'}
-                      onClick={() => void openDetails(service)}
-                      className="focus-ring grid h-8 w-8 place-items-center rounded-lg text-slate-400 hover:bg-slate-800 hover:text-slate-200">
-                      <Icon name="chart-no-axes-column" className="h-4 w-4" />
-                    </button>
-                    {(service.credential_mode === 'per-user' || isAdmin) && !!integrationMap.get(service.adapter_id)?.credential_fields?.length && (
-                      <button type="button" title="配置当前账号的服务凭据" aria-label={'配置账号 ' + service.name}
-                        onClick={() => openCredentials(service)}
-                        className="focus-ring grid h-8 w-8 place-items-center rounded-lg text-slate-400 hover:bg-slate-800 hover:text-slate-200">
-                        <Icon name="key-round" className="h-4 w-4" />
-                      </button>
-                    )}
-                    {isAdmin && (
-                      <>
-                        <button type="button" title="检测连通性" aria-label={'检测 ' + service.name}
-                          onClick={() => void test(service)} disabled={testing === service.id}
-                          className="focus-ring grid h-8 w-8 place-items-center rounded-lg text-slate-400 hover:bg-slate-800 hover:text-slate-200 disabled:opacity-40">
-                          <Icon name="activity" className="h-4 w-4" />
-                        </button>
-                        <button type="button" title="编辑服务" aria-label={'编辑 ' + service.name}
-                          onClick={() => openEdit(service)}
-                          className="focus-ring grid h-8 w-8 place-items-center rounded-lg text-slate-400 hover:bg-slate-800 hover:text-slate-200">
-                          <Icon name="edit" className="h-4 w-4" />
-                        </button>
-                        <button type="button" title="删除服务" aria-label={'删除 ' + service.name}
-                          onClick={() => void remove(service)} disabled={deleting === service.id}
-                          className="focus-ring grid h-8 w-8 place-items-center rounded-lg text-slate-400 hover:bg-rose-500/10 hover:text-rose-300 disabled:opacity-40">
-                          <Icon name="trash" className="h-4 w-4" />
-                        </button>
-                      </>
-                    )}
-                  </div>
+                  <ServiceCardActions serviceName={service.name} serviceUrl={service.url} isAdmin={isAdmin}
+                    canConfigure={(service.credential_mode === 'per-user' || isAdmin) && !!integrationMap.get(service.adapter_id)?.credential_fields?.length}
+                    testing={testing === service.id} deleting={deleting === service.id}
+                    onView={() => void openDetails(service)} onConfigure={() => openCredentials(service)}
+                    onTest={() => void test(service)} onEdit={() => openEdit(service)} onRemove={() => void remove(service)} />
                 </div>
               </article>
             );
@@ -724,6 +798,8 @@ const ServiceCenterAccount = ({ user }: { user: PanelUser }) => {
           <p className="mt-1 text-[12px] text-slate-500">{services.length ? '试试其他分类、搜索词或取消收藏筛选。' : isAdmin ? '添加第一个服务入口，或先探测 NAS 上的现有服务。' : '管理员尚未向当前账号授权任何服务。'}</p>
         </div>
       )}
+
+      {isAdmin && services.length > 0 && <DockerInventory key="docker-inventory" userId={user.id} onLink={openDockerLink} />}
 
       {detailsService && (
         <div className="fixed inset-0 z-[55] flex items-end justify-center bg-black/70 p-0 backdrop-blur-sm sm:items-center sm:p-4"
@@ -834,14 +910,12 @@ const ServiceCenterAccount = ({ user }: { user: PanelUser }) => {
         trigger={setupTrigger.current} fallbackFocus={addServiceTrigger}
         onClose={() => setSetupService(null)} onChanged={() => { void load(); }} />}
       {isAdmin && formOpen && (
-        <div className="fixed inset-0 z-50 flex items-end justify-center bg-black/70 p-0 backdrop-blur-sm sm:items-center sm:p-4"
-          onMouseDown={(event) => { if (event.target === event.currentTarget && !saving) setFormOpen(false); }}>
-          <section role="dialog" aria-modal="true" aria-label={editingId ? '编辑服务' : '添加服务'}
-            className="flex max-h-[92vh] w-full max-w-xl flex-col overflow-hidden rounded-t-2xl border border-slate-700 bg-slate-900 shadow-2xl sm:rounded-2xl">
+        <ServiceRegistrationDialog label={editingId ? '编辑服务' : '添加服务'} saving={saving}
+          fallbackFocus={addServiceTrigger} onClose={closeRegistration}>
             <header className="flex items-center gap-2 border-b border-slate-800 px-5 py-4">
               <Icon name="plus" className="h-4 w-4 text-accent" />
-              <h2 className="text-[14px] font-medium text-slate-100">{editingId ? '编辑服务' : '添加服务'}</h2>
-              <button type="button" onClick={() => setFormOpen(false)} disabled={saving} aria-label="关闭"
+              <h2 data-registration-heading tabIndex={-1} className="text-[14px] font-medium text-slate-100">{editingId ? '编辑服务' : '添加服务'}</h2>
+              <button type="button" onClick={closeRegistration} disabled={saving} aria-label="关闭"
                 className="focus-ring ml-auto grid h-7 w-7 place-items-center rounded-lg text-slate-500 hover:bg-slate-800 hover:text-slate-200">
                 <Icon name="x" className="h-4 w-4" />
               </button>
@@ -1009,7 +1083,7 @@ const ServiceCenterAccount = ({ user }: { user: PanelUser }) => {
               </div>}
             </div>
             <footer className="flex items-center justify-end gap-2 border-t border-slate-800 px-5 py-3">
-              <button type="button" onClick={() => setFormOpen(false)} disabled={saving}
+              <button type="button" onClick={closeRegistration} disabled={saving}
                 className="focus-ring h-9 rounded-lg border border-slate-700 px-3.5 text-[12px] text-slate-300 hover:bg-slate-800">取消</button>
               {!editingId && step > 0 && <button type="button" disabled={saving} onClick={() => { setStep(value => value - 1); setFormError(''); }}
                 className="focus-ring h-9 rounded-lg border border-slate-700 px-3 text-xs text-slate-300">上一步</button>}
@@ -1020,8 +1094,7 @@ const ServiceCenterAccount = ({ user }: { user: PanelUser }) => {
                   {saving ? '保存中…' : '保存服务'}
                 </button>}
             </footer>
-          </section>
-        </div>
+        </ServiceRegistrationDialog>
       )}
     </section>
   );
