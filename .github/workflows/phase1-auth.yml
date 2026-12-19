@@ -87,7 +87,7 @@ jobs:
           git diff --quiet "$base" "$GITHUB_SHA" -- \
             deploy/isolated/Dockerfile deploy/isolated/Dockerfile.dockerignore \
             deploy/isolated/compose.yml deploy/isolated/compose.smoke.yml \
-            deploy/isolated/haproxy.cfg deploy/isolated/smoke.sh \
+            deploy/isolated/haproxy.cfg deploy/isolated/smoke.sh deploy/isolated/smoke_user.py \
             deploy/authelia/init.sh deploy/authelia/configuration.example.yml \
             deploy/authelia/users_database.example.yml || { rc=$?; [[ $rc == 1 ]] || exit "$rc"; changed=true; }
           echo "changed=$changed" >> "$GITHUB_OUTPUT"

@@ -51,6 +51,15 @@ compose=(docker compose -p "$project" -f compose.yml -f compose.smoke.yml)
 mkdir -p local/authelia local/tls
 cp ../authelia/{init.sh,configuration.example.yml,users_database.example.yml} local/authelia/
 bash local/authelia/init.sh auth.r09.test panel.r09.test
+# The file provider rejects an empty user database at startup. This one
+# synthetic account is disabled, has no groups, and receives a fresh digest
+# unrelated to the OIDC client. Keep the CLI password and digest out of logs.
+if ! docker run --rm --network none --pull=never --user "$R09_TEST_UID:$R09_TEST_GID" \
+    "authelia/authelia:$AUTHELIA_IMAGE_TAG" authelia crypto hash generate argon2 --random 2>/dev/null |
+    python3 smoke_user.py local/authelia/config/users_database.yml; then
+  echo 'Could not seed the disabled R09 smoke user.' >&2
+  exit 1
+fi
 # Short-lived synthetic CA and leaf. The CA private key is never mounted.
 openssl req -x509 -newkey rsa:2048 -noenc -days 1 -subj '/CN=R09 Smoke CA' \
   -addext 'basicConstraints=critical,CA:TRUE' -addext 'keyUsage=critical,keyCertSign,cRLSign' \

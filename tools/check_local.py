@@ -27,6 +27,7 @@ STATIC_FILES = (
     "web/postcss.config.js", "web/tailwind.config.js",
     "deploy/authelia/init.sh", "deploy/authelia/create-oidc-client.sh",
     "deploy/authelia/configuration.example.yml", "deploy/authelia/compose.yml",
+    "deploy/authelia/users_database.example.yml", "deploy/isolated/smoke_user.py",
 )
 
 
