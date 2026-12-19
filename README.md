@@ -228,6 +228,8 @@ python -m unittest discover -s tests -v
 
 ## 部署提示
 
+要在独立项目验证完整的启动配置，见 [Dockge 隔离 Compose](deploy/isolated/README.md)。该模板仅绑定测试主机的回环入口，不适用于直接覆盖生产。
+
 - 2 核 2G 环境跑 FastAPI + 这些采集器内存占用很低，无需额外调优。
 - 若前端域名与 API 不同源，需配反向代理把 `/api` 和 `/api/ws` 转发到后端，WS 需代理支持 upgrade（由 HAProxy 承担）。
 - 前端版式规范见 `CARD-SPEC.md`，项目进度见 `STATUS.md`。

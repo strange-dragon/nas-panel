@@ -43,11 +43,15 @@ export function useBusinessData(key: string) {
 export type MediaWidgetCapability = 'media-grid' | 'continue-watching';
 export const MEDIA_PIN_UNAVAILABLE = '所选服务不可用或无权访问';
 
-export function mediaWidgetCapability(group?: Group): MediaWidgetCapability | null {
+export function mediaWidgetCapability(group?: Pick<Group, 'kind' | 'widget'> & { dataKey?: unknown }): MediaWidgetCapability | null {
   if (group?.kind !== 'widget' || (group.dataKey || 'media') !== 'media') return null;
   if (group.widget === 'posters') return 'media-grid';
   if (group.widget === 'continue') return 'continue-watching';
   return null;
+}
+
+export function canSubmitMediaBinding(pin: string, capability: MediaWidgetCapability | null, options: Instance[]): boolean {
+  return !pin || Boolean(capability && options.some(({ id }) => id === pin));
 }
 
 export function mediaServicePin(group?: Group): string {

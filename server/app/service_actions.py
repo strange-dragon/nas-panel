@@ -170,7 +170,9 @@ async def preview_service_provisioning(service_id: str, request: Request):
     if not current or current["revision"] != service["revision"] or request.headers.get("X-NAS-Service-Revision", str(service["revision"])) != str(service["revision"]):
         return JSONResponse({"error": "service_changed", "message": "服务已变更，请重新打开向导"}, status_code=409)
     try:
-        result = service_provisioning.build_preview(current, mode)
+        result = service_provisioning.build_preview(
+            current, mode, registered_services=service_store.list_public_routes(),
+        )
     except ValueError as exc:
         return JSONResponse({"error": "provisioning_preview_invalid", "message": str(exc)}, status_code=400)
     return JSONResponse({"preview": result})

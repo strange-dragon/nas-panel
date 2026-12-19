@@ -152,6 +152,23 @@ class ServiceActionContracts(unittest.IsolatedAsyncioTestCase):
             self.assertEqual((r.status_code, r.json()["error"]), (413, "request_body_too_large"))
             verify.assert_not_awaited()
 
+    async def test_preview_rejects_duplicate_registered_https_host(self):
+        first = await self.client.post(self.preview, headers=self.headers[0])
+        self.assertEqual(first.status_code, 200)
+        self.assertIs(first.json()["preview"]["applied"], False)
+        store.create_service({
+            "adapter_id": "jellyfin", "name": "Second test server",
+            "base_url": "https://second.internal.test",
+            "public_url": "https://MEDIA.panel.test:443/",
+        }, self.users[0]["id"])
+        member = await self.client.post(self.preview, headers=self.headers[1])
+        self.assertEqual(member.status_code, 403)
+        admin = await self.client.post(self.preview, headers=self.headers[0])
+        self.assertEqual(admin.status_code, 400)
+        self.assertIn("相同", admin.json()["message"])
+        self.assertNotIn("preview", admin.json())
+        self.assertNotIn("second.internal.test", admin.text)
+
     async def test_preview_defaults_only_when_empty_and_never_generates_on_invalid_input(self):
         builder = service_actions.service_provisioning.build_preview
         with patch.object(service_actions.service_provisioning, "build_preview", wraps=builder) as preview:

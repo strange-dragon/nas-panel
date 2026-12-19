@@ -278,6 +278,14 @@ def create_service(data: dict[str, Any], actor_id: str) -> dict[str, Any]:
         row = db.execute("SELECT * FROM services WHERE id=?", (identifier,)).fetchone()
     return _row(row)
 
+def list_public_routes() -> list[dict[str, Any]]:
+    """Read only candidate route declarations; no credentials or settings."""
+    with _connect() as db:
+        return [dict(row) for row in db.execute(
+            "SELECT id, public_url FROM services WHERE public_url <> ''"
+        )]
+
+
 def list_services(user: dict[str, Any]) -> list[dict[str, Any]]:
     with _connect() as db:
         rows = db.execute("SELECT * FROM services ORDER BY name COLLATE NOCASE, created_at").fetchall()

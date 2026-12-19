@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Icon } from './primitives';
+import { serviceBrowserTarget } from './first-use';
 import { categoryLabels, filterServices, serviceCardAuth } from './service-view';
 import { routeModes, verificationLabel, type CredentialField, type SetupVerification } from './service-setup-state';
 import { CredentialDraftFields, useCredentialDraft } from './service-credential-fields';
@@ -353,6 +354,7 @@ const ServiceCenterAccount = ({ user }: { user: PanelUser }) => {
   }, []);
   useEffect(() => { void load(); }, [load]);
 
+  const browserTarget = serviceBrowserTarget(form);
   const integrationMap = useMemo(
     () => new Map(integrations.map((item) => [item.id, item])),
     [integrations],
@@ -861,7 +863,7 @@ const ServiceCenterAccount = ({ user }: { user: PanelUser }) => {
                 <span className="mb-1.5 block text-[11px] text-slate-400">服务端地址（服务端探测使用）</span>
                 <input value={form.base_url} onChange={(e) => updateForm('base_url', e.target.value)} type="url"
                   placeholder={form.adapter_id === 'docker' ? 'docker://local（使用 NAS Docker Socket）' : 'http://192.168.1.10:8096'} className="h-10 w-full rounded-xl border border-slate-700 bg-slate-950/60 px-3 font-mono text-[12px] text-slate-100 outline-none focus:border-accent/60" />
-                <span className="mt-1 block text-[10px] leading-5 text-slate-600">允许内网服务地址；禁止 localhost、云元数据地址和危险 IP。探测不会跟随重定向。</span>
+                <span className="mt-1 block text-[10px] leading-5 text-slate-400">此地址供 Panel 后端读取数据；探测成功不代表你当前的浏览器也能打开。探测不会跟随重定向。</span>
               </label>
               <div className="space-y-2 rounded-xl border border-slate-800 bg-slate-950/40 p-3">
                 <div className="flex flex-wrap items-center justify-between gap-2">
@@ -947,8 +949,11 @@ const ServiceCenterAccount = ({ user }: { user: PanelUser }) => {
                 <span className="mb-1.5 block text-[11px] text-slate-400">浏览器打开地址（可选）</span>
                 <input value={form.public_url} onChange={(e) => updateForm('public_url', e.target.value)} type="url"
                   placeholder="留空则使用服务端地址" className="h-10 w-full rounded-xl border border-slate-700 bg-slate-950/60 px-3 font-mono text-[12px] text-slate-100 outline-none focus:border-accent/60" />
-                <span className="mt-1 block text-[10px] leading-5 text-slate-600">向成员或用户组开放时必须提供浏览器可访问地址；留空则仅管理员可见。服务端不会向普通成员返回内部地址。</span>
+                <span className="mt-1 block text-[10px] leading-5 text-slate-400">填写你在当前浏览器通常用来打开这个 WebUI 的地址。向成员或用户组开放时必填；仅管理员可见且留空时，可尝试服务端地址。</span>
               </label>}
+              {browserTarget && <a href={browserTarget.url} target="_blank" rel="noopener noreferrer" className="focus-ring inline-block rounded-lg border border-slate-700 px-3 py-2 text-xs text-slate-200">
+                {browserTarget.source === 'explicit' ? '在浏览器试开 WebUI（新标签页）' : '在浏览器试开服务端地址（新标签页）'}
+              </a>}
               <label className="block">
                 <span className="mb-1.5 block text-[11px] text-slate-400">服务可见范围</span>
                 <select value={form.visibility} onChange={(e) => updateForm('visibility', e.target.value as ServiceForm['visibility'])}
@@ -995,8 +1000,11 @@ const ServiceCenterAccount = ({ user }: { user: PanelUser }) => {
                   <dt className="text-slate-500">打开地址</dt><dd className="break-all">{form.adapter_id === 'metax' ? '无（仅后端监测）' : form.public_url || '默认地址'}</dd>
                   <dt className="text-slate-500">可见范围</dt><dd>{visibilityLabel(form.visibility)}{form.visibility === 'groups' ? ' · ' + form.allowed_groups : ''}</dd>
                   <dt className="text-slate-500">账号模式</dt><dd>{form.adapter_id === 'metax' ? '无需账号' : form.credential_mode === 'per-user' ? '每用户独立' : '共享'}</dd>
-                  <dt className="text-slate-500">连接探测</dt><dd>{discovery?.requestedUrl === form.base_url ? (discovery.reachable ? '已响应（不代表凭据有效）' : '未响应') : '尚未探测'}</dd>
+                  <dt className="text-slate-500">Panel 后端探测</dt><dd>{discovery?.requestedUrl === form.base_url ? (discovery.reachable ? '已响应（不代表浏览器可打开，也不代表凭据有效）' : '未响应') : '尚未探测'}</dd>
                 </dl>
+                {browserTarget && <a href={browserTarget.url} target="_blank" rel="noopener noreferrer" className="focus-ring inline-block rounded-lg border border-slate-700 px-3 py-2 text-xs text-slate-200">
+                  {browserTarget.source === 'explicit' ? '在浏览器试开 WebUI（新标签页）' : '在浏览器试开服务端地址（新标签页）'}
+                </a>}
                 <p className="leading-5 text-slate-400">保存即注册服务，并进入连接检测、账号验证、认证路由预览向导；每一步可稍后配置，不会自动修改 HAProxy 或 Authelia。</p>
               </div>}
             </div>

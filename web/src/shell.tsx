@@ -8,7 +8,7 @@ import { usePanel, useSort } from './sort';
 import { INPUT_MODE_LABEL, INPUT_MODE_ICON, setInputMode, useInputMode } from './input';
 import { WIDGETS } from './widgets';
 import {
-  BusinessScope, MEDIA_PIN_UNAVAILABLE, mediaServicePin, mediaWidgetCapability, useMediaServiceOptions,
+  BusinessScope, MEDIA_PIN_UNAVAILABLE, canSubmitMediaBinding, mediaServicePin, mediaWidgetCapability, useMediaServiceOptions,
   type MediaWidgetCapability,
 } from './business-data';
 import type { Group } from './types';
@@ -453,12 +453,18 @@ const AddCardDialog = ({ state, fallbackFocus, onClose }: AddCardDialogProps) =>
   });
 
   const meta = type ? WIDGET_META[type] : null;
+  const resolvedKey = (dataKey || meta?.dataKey || '').trim();
+  const mediaCapability = mediaWidgetCapability({ kind: 'widget', widget: type, dataKey: resolvedKey });
+  const mediaOptions = useMediaServiceOptions(isService ? null : mediaCapability);
+  const [serviceInstanceId, setServiceInstanceId] = useState('');
+  const canBind = canSubmitMediaBinding(serviceInstanceId, mediaCapability, mediaOptions);
 
   const pick = (t) => {
     lastType.current = t;
     const m = WIDGET_META[t];
     const z = (m.zones && m.zones[0]) || 'primary';
     setType(t);
+    setServiceInstanceId('');
     setName(m.name || '');
     setDataKey(m.dataKey || '');
     setZone(z);
@@ -468,15 +474,15 @@ const AddCardDialog = ({ state, fallbackFocus, onClose }: AddCardDialogProps) =>
 
   const canSubmit = isService
     ? svc.name.trim() && svc.url.trim() && svc.group
-    : type && name.trim();
+    : type && name.trim() && Boolean(canBind);
 
   const submit = () => {
     if (!canSubmit) return;
     if (isService) {
       panel.addService({ group: svc.group, name: svc.name.trim(), icon: svc.icon, url: svc.url.trim() });
     } else {
-      panel.addGroup({ name: name.trim(), zone, widget: type, dataKey: (dataKey || meta.dataKey || '').trim(),
-        view: panel.view, span: zone === 'side' ? 1 : span, rows });
+      panel.addGroup({ name: name.trim(), zone, widget: type, dataKey: resolvedKey,
+        view: panel.view, span: zone === 'side' ? 1 : span, rows, serviceInstanceId });
     }
     onClose();
   };
@@ -599,6 +605,16 @@ const AddCardDialog = ({ state, fallbackFocus, onClose }: AddCardDialogProps) =>
               <Field label="卡片标题">
                 <input className={inputCls} value={name} data-add-card-focus="" onChange={(e) => setName(e.target.value)} />
               </Field>
+              {mediaCapability && (mediaOptions.length > 0 || serviceInstanceId) && (
+                <Field label="数据来源" hint="只列出当前账号已授权且支持此卡片的服务。">
+                  <select aria-label="数据来源" className={inputCls} value={serviceInstanceId}
+                    onChange={(e) => setServiceInstanceId(e.target.value)}>
+                    <option value="">跟随页面</option>
+                    {!canBind && <option value={serviceInstanceId} disabled>{MEDIA_PIN_UNAVAILABLE}</option>}
+                    {mediaOptions.map(({ id, name }) => <option key={id} value={id}>{name}</option>)}
+                  </select>
+                </Field>
+              )}
               <Field label="摆放位置">
                 <Segmented value={zone} onChange={(z) => { setZone(z); if (z === 'side') setSpan(1); }} options={ZONES.filter(([z]) => meta.zones.includes(z))} />
               </Field>
@@ -619,7 +635,7 @@ const AddCardDialog = ({ state, fallbackFocus, onClose }: AddCardDialogProps) =>
                 </Field>
               )}
               <Field label="数据键" hint="对应 BFF /api/panel 返回的字段名；两个同类型卡片可用不同键看不同数据">
-                <input className={inputCls + ' font-mono text-[12px]'} value={dataKey} onChange={(e) => setDataKey(e.target.value)} />
+                <input className={inputCls + ' font-mono text-[12px]'} value={dataKey} onChange={(e) => { setDataKey(e.target.value); setServiceInstanceId(''); }} />
               </Field>
             </div>
           )}

@@ -7,6 +7,7 @@ client-secret hashes.
 """
 from __future__ import annotations
 
+from collections.abc import Iterable
 import json
 import re
 from .. import config
@@ -34,7 +35,8 @@ def _host_label(url: str) -> tuple[str, str]:
     return site, host
 
 
-def build_preview(service: dict[str, Any], auth_mode: str = "forward_auth") -> dict[str, Any]:
+def build_preview(service: dict[str, Any], auth_mode: str = "forward_auth", *,
+                  registered_services: Iterable[dict[str, Any]] = ()) -> dict[str, Any]:
     if auth_mode not in _AUTH_MODES:
         raise ValueError("auth_mode 必须是 oidc、trusted_proxy、forward_auth 或 local")
     if service.get("adapter_id") == "docker":
@@ -49,6 +51,17 @@ def build_preview(service: dict[str, Any], auth_mode: str = "forward_auth") -> d
     if urlsplit(upstream).path not in ("", "/"):
         raise ValueError("当前模板要求服务端地址不带路径前缀")
     site, host = _host_label(public_url)
+    for other in registered_services:
+        if other.get("id") == service.get("id"):
+            continue
+        try:
+            _, other_host = _host_label(str(other.get("public_url") or "").strip())
+        except ValueError:
+            # Addresses outside this renderer's supported route space do not
+            # describe an independent HTTPS host ACL.
+            continue
+        if other_host == host:
+            raise ValueError("其他已注册服务使用相同的代理公开域名，请先为服务分配独立域名")
     if auth_mode != "oidc":
         domain = config.AUTHELIA_COOKIE_DOMAIN
         issuer_host = urlsplit(config.OIDC_ISSUER_URL).hostname or ""

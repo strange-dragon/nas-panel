@@ -1,6 +1,6 @@
 """Per-user personal profile storage."""
 from __future__ import annotations
-import datetime, hashlib, json, re
+import datetime, hashlib, json, os, re, tempfile
 from pathlib import Path
 from typing import Any
 
@@ -61,13 +61,21 @@ def save(data: dict, user_id: str) -> dict[str, Any]:
         path.parent.chmod(0o700)
     except OSError:
         pass
-    temporary = path.with_suffix(".json.tmp")
-    temporary.write_text(json.dumps(saved, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    temporary: Path | None = None
     try:
-        temporary.chmod(0o600)
-    except OSError:
-        pass
-    temporary.replace(path)
+        # Separate staging files allow concurrent saves without sharing or
+        # overwriting partial data. The last completed replacement wins.
+        with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=path.parent,
+                                         prefix=".profile-", suffix=".tmp", delete=False) as file:
+            temporary = Path(file.name)
+            json.dump(saved, file, ensure_ascii=False, indent=2)
+            file.write("\n")
+            file.flush()
+            os.fsync(file.fileno())
+        os.replace(temporary, path)
+    finally:
+        if temporary is not None:
+            temporary.unlink(missing_ok=True)
     return saved
 
 def reset(user_id: str) -> dict[str, Any]:

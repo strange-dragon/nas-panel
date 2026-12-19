@@ -1,0 +1,93 @@
+name: nas-panel-r09
+
+services:
+  proxy:
+    image: haproxy:3.2-trixie
+    depends_on:
+      - panel
+      - authelia
+    ports:
+      - '127.0.0.1:443:443'
+    volumes:
+      - type: bind
+        source: ./haproxy.cfg
+        target: /usr/local/etc/haproxy/haproxy.cfg
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ./local/tls/hosts.pem
+        target: /r09/tls/hosts.pem
+        read_only: true
+        bind:
+          create_host_path: false
+    networks:
+      ingress:
+      backend:
+        aliases:
+          - auth.r09.test
+          - panel.r09.test
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    sysctls:
+      net.ipv4.ip_unprivileged_port_start: '443'
+
+  panel:
+    build:
+      context: ../..
+      dockerfile: deploy/isolated/Dockerfile
+    env_file:
+      - ./local/authelia/panel-oidc.env
+    environment:
+      APP_ENV: production
+      DOCKER_SOCK: 'none'
+      WEATHER_ENABLE: '0'
+      UPDATES_ENABLE: '0'
+      SSL_CERT_FILE: /r09/tls/ca.pem
+      NO_PROXY: 'auth.r09.test,panel.r09.test,127.0.0.1,localhost'
+      no_proxy: 'auth.r09.test,panel.r09.test,127.0.0.1,localhost'
+    volumes:
+      - panel-data:/app/server/data
+      - type: bind
+        source: ./local/tls/ca.pem
+        target: /r09/tls/ca.pem
+        read_only: true
+        bind:
+          create_host_path: false
+    networks:
+      - backend
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+
+  authelia:
+    image: authelia/authelia:${AUTHELIA_IMAGE_TAG:-latest}
+    pull_policy: always
+    environment:
+      TZ: Asia/Singapore
+      X_AUTHELIA_CONFIG_FILTERS: template
+    volumes:
+      - type: bind
+        source: ./local/authelia/config
+        target: /config
+        bind:
+          create_host_path: false
+    networks:
+      - backend
+    security_opt:
+      - no-new-privileges:true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,nodev,size=16m
+
+networks:
+  ingress:
+    driver: bridge
+  backend:
+    driver: bridge
+    internal: true
+
+volumes:
+  panel-data:

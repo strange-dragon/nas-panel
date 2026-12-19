@@ -2,6 +2,7 @@ import React, { useState, useEffect, useRef, useCallback, useMemo } from 'react'
 import { CONFIG } from './config';
 import { LiveOwnerContext, store, useMode } from './store';
 import { useAuth, type PanelUser } from './auth';
+import { firstUseAuthStatus } from './first-use';
 import { useLayout } from './layout';
 import { useDragSort, PanelCtx, SortCtx, DragBar, H_NEIGHBOR } from './sort';
 import { useInputMode, useInput } from './input';
@@ -323,22 +324,24 @@ const App = () => {
   }
 
   if (!auth.authenticated || !auth.user) {
+    const screen = firstUseAuthStatus(auth);
     return <AuthScreen>
       <h1 className="text-xl font-semibold">
-        {auth.autoLoginSuppressed ? '已退出登录' : auth.configured ? '暂时无法登录' : '面板尚未完成配置'}
+        {screen === 'signed-out' ? '已退出登录' : screen === 'login-failed' ? '暂时无法登录' :
+          screen === 'unconfigured' ? '面板尚未完成配置' : '暂时无法确认登录状态'}
       </h1>
       {auth.autoLoginSuppressed ? (
         <p className="mt-2 text-sm leading-6 text-slate-400">当前 NAS Panel 会话已结束。</p>
-      ) : auth.configured ? (
+      ) : screen === 'login-failed' ? (
         <p className="mt-2 text-sm leading-6 text-slate-400">
-          登录未能完成。请重试；如果问题持续存在，请联系面板管理员。
+          身份认证已配置，但本次登录没有完成。请先重试；若仍失败，请管理员检查认证入口和登录回调地址。
         </p>
-      ) : (
+      ) : screen === 'unconfigured' ? (
         <div className="mt-4 rounded-xl border border-amber-500/30 bg-amber-500/10 p-3">
           <div className="text-sm font-medium text-amber-200">尚未配置 OIDC 身份认证</div>
           <p className="mt-1 text-xs leading-5 text-amber-100/70">
-            管理员需要在 server/.env 中配置 OIDC_ISSUER_URL、OIDC_CLIENT_ID、OIDC_CLIENT_SECRET、
-            OIDC_REDIRECT_URI 和 SESSION_SECRET，并重启后端。
+            管理员：用 Dockge 部署时，在 Panel 所在的 Compose 项目检查服务的环境变量或 env_file；源码运行则检查 server/.env。
+            配齐 OIDC_ISSUER_URL、OIDC_CLIENT_ID、OIDC_CLIENT_SECRET、OIDC_REDIRECT_URI 和 SESSION_SECRET 后，重启 Panel，再点下方按钮。
           </p>
           {auth.configurationError && (
             <p className="mt-2 break-words font-mono text-[10px] leading-5 text-amber-100/60">
@@ -346,6 +349,10 @@ const App = () => {
             </p>
           )}
         </div>
+      ) : (
+        <p className="mt-2 text-sm leading-6 text-slate-400">
+          目前没有读到有效的登录状态，不能判断是否缺配置。请先重新检查；如果仍失败，请管理员查看 Panel 容器与代理的状态。
+        </p>
       )}
       {auth.error && (
         <div className="mt-4 rounded-xl border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-sm text-rose-200">

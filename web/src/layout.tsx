@@ -218,11 +218,12 @@ function useLayout(userId: string) {
     const groups = compactLayout(layout);
     const services = layout.services;
 
-    const addGroup = ({ name, zone, widget, dataKey, view, span, rows }) => persist(current => {
+    const addGroup = ({ name, zone, widget, dataKey, view, span, rows, serviceInstanceId = '' }) => persist(current => {
       const sib = current.groups.filter((g) => g.view === view && g.zone === zone);
       const order = sib.length ? Math.max(...sib.map((g) => g.order ?? 0)) + 100 : 0;
       const group: Group = { id: newId('g'), name, zone, view, kind: 'widget', widget, dataKey, order,
-        span: clampSpan(span || (zone === 'side' ? 1 : 4)), rows: clampSpan(rows || 1) };
+        span: clampSpan(span || (zone === 'side' ? 1 : 4)), rows: clampSpan(rows || 1),
+        ...(serviceInstanceId ? { serviceInstanceId } : {}) };
       return { ...current, groups: [...current.groups, group] };
     });
 
