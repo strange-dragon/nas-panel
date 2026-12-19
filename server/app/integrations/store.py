@@ -305,6 +305,22 @@ def list_public_routes() -> list[dict[str, Any]]:
         )]
 
 
+def provisioning_snapshot(service_ids: list[str]) -> tuple[dict[str, dict[str, Any]], list[dict[str, Any]]]:
+    """Read selected service configurations and the domain index from one snapshot."""
+    if not service_ids:
+        return {}, []
+    with closing(_connect()) as db, db:
+        db.execute("BEGIN")
+        placeholders = ",".join("?" for _ in service_ids)
+        selected = {row["id"]: _row(row) for row in db.execute(
+            f"SELECT * FROM services WHERE id IN ({placeholders})", service_ids
+        )}
+        public_routes = [dict(row) for row in db.execute(
+            "SELECT id, public_url FROM services WHERE public_url <> ''"
+        )]
+    return selected, public_routes
+
+
 def list_services(user: dict[str, Any]) -> list[dict[str, Any]]:
     with _connect() as db:
         rows = db.execute("SELECT * FROM services ORDER BY name COLLATE NOCASE, created_at").fetchall()

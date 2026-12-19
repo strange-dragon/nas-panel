@@ -6,7 +6,7 @@ import { formatWeatherMetric, readWeatherCard } from './weather-data';
 import { activeTransferCount, summarizeTransfers } from './transfer-data';
 import { isBirthGender, isBirthSchool, loadBirthProfile, saveBirthProfile } from './profile-api';
 import type { BirthFields } from './profile-api';
-import { businessEmpty, WIDGET_SOURCE_UNAVAILABLE, useBusinessData, useBoundWidgetData } from './business-data';
+import { widgetServicePin, businessEmpty, WIDGET_SOURCE_UNAVAILABLE, useBusinessData, useBoundWidgetData } from './business-data';
 import { CONFIG } from './config';
 import { WIDGET_META } from './meta';
 import { usePanel } from './sort';
@@ -582,10 +582,11 @@ const DockerPanel = ({ group }) => {
 
 const TransferPanel = ({ group }) => {
   const { clients, state, active, download, credentialsMissing } = summarizeTransfers(
-    useLive(group?.dataKey || 'transfers'), useLive('services'), CONFIG.live.mode === 'mock');
+    useLive(group?.dataKey || 'transfers'), useLive('services'), CONFIG.live.mode === 'mock', widgetServicePin(group));
   if (!active) {
     const title = state === 'empty' ? '当前没有活动传输任务'
       : state === 'partial' ? '部分下载数据暂不可用'
+      : state === 'source_unavailable' ? WIDGET_SOURCE_UNAVAILABLE
       : state === 'not_configured' ? '没有已授权的下载实例'
       : state === 'pending' ? '等待下载数据' : '下载数据暂不可用';
     const desc = credentialsMissing ? '请在服务中心检查缺少的服务凭据。'
@@ -602,9 +603,9 @@ const TransferPanel = ({ group }) => {
         <span>{state === 'partial' ? '已采集 ' : ''}{active} 进行中</span>
         {download !== null && <span>↓ {fmtSpeed(download)}</span>}
       </div>
-      <div className="nas-split grid min-h-0 flex-1 grid-cols-1 gap-5 sm:grid-cols-2 sm:gap-0 sm:divide-x sm:divide-slate-800/70">
+      <div className={`nas-split grid min-h-0 flex-1 grid-cols-1 gap-5 ${clients.length > 1 ? "sm:grid-cols-2 sm:gap-0 sm:divide-x sm:divide-slate-800/70" : ""}`}>
         {clients.map((c, i) => (
-          <div key={c.id} className={`flex min-h-0 flex-col justify-center ${i === 0 ? 'sm:pr-5' : 'sm:pl-5'}`}>
+          <div key={c.id} className={`flex min-h-0 flex-col justify-center ${clients.length > 1 ? (i === 0 ? 'sm:pr-5' : 'sm:pl-5') : ''}`}>
             <div className="mb-3 flex items-center justify-between">
               <span className="flex items-center gap-2 text-[12px] font-medium text-slate-300">
                 <span className={`h-1.5 w-1.5 rounded-full ${c.tone === 'ok' ? 'bg-emerald-400' : 'bg-sky-400'}`} />

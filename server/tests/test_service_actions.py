@@ -189,3 +189,49 @@ class ServiceActionContracts(unittest.IsolatedAsyncioTestCase):
             self.assertFalse(result["applied"])
             self.assertIn("HAProxy", result["warnings"][0])
             preview.assert_called_once()
+
+    async def test_batch_preview_is_ordered_explicit_and_read_only(self):
+        second = store.create_service({
+            "adapter_id": "jellyfin", "name": "Second test server",
+            "base_url": "https://second.internal.test",
+            "public_url": "https://second.panel.test", "visibility": "admin",
+        }, self.users[0]["id"])
+        items = [{"service_id": s["id"], "revision": s["revision"], "auth_mode": mode}
+                 for s, mode in ((self.service, "forward_auth"), (second, "oidc"))]
+        url = "/api/services/provision/batch-preview"
+        first = await self.client.post(url, headers=self.headers[0], json={"services": items})
+        reverse = await self.client.post(url, headers=self.headers[0], json={"services": items[::-1]})
+        self.assertEqual(first.status_code, 200, first.text)
+        self.assertEqual(first.json(), reverse.json())
+        payload = first.json()
+        self.assertFalse(payload["applied"])
+        self.assertTrue(payload["requires_manual_merge"])
+        self.assertEqual([item["service_id"] for item in payload["previews"]],
+                         sorted(item["service_id"] for item in items))
+        self.assertEqual({item["service_id"]: item["auth_mode"] for item in payload["previews"]},
+                         {item["service_id"]: item["auth_mode"] for item in items})
+
+    async def test_batch_preview_refuses_implicit_mode_stale_duplicates_and_nonadmin(self):
+        url = "/api/services/provision/batch-preview"
+        item = {"service_id": self.service["id"], "revision": self.service["revision"],
+                "auth_mode": "forward_auth"}
+        for index, items, expected in (
+            (1, [item], 403),
+            (0, [{k: v for k, v in item.items() if k != "auth_mode"}], 400),
+            (0, [{**item, "revision": item["revision"] + 1}], 409),
+            (0, [item, item], 400),
+            (0, [item] * 21, 400),
+        ):
+            response = await self.client.post(url, headers=self.headers[index], json={"services": items})
+            self.assertEqual(response.status_code, expected, response.text)
+            self.assertNotIn("previews", response.json())
+        store.create_service({
+            "adapter_id": "jellyfin", "name": "Collision",
+            "base_url": "https://confidential.internal.test",
+            "public_url": "https://MEDIA.panel.test:443/",
+        }, self.users[0]["id"])
+        response = await self.client.post(url, headers=self.headers[0], json={"services": [item]})
+        self.assertEqual(response.status_code, 400, response.text)
+        self.assertIn("相同", response.json()["message"])
+        self.assertNotIn("previews", response.json())
+        self.assertNotIn("confidential.internal.test", response.text)

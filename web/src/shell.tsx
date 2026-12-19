@@ -253,7 +253,7 @@ const WidgetSourceEditor = ({ group, capability }: { group: Group; capability: W
           }
         }}
         className="focus-ring min-w-0 max-w-full truncate rounded-lg border border-slate-700 bg-slate-950 px-2 py-1 text-slate-200">
-        <option value="">自动（跟随页面或默认实例）</option>
+        <option value="">{capability === 'transfer-list' ? '自动（汇总下载实例）' : '自动（跟随页面或默认实例）'}</option>
         {missing && <option value="__missing__" disabled>{WIDGET_SOURCE_UNAVAILABLE}</option>}
         {options.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}
       </select>
@@ -609,7 +609,7 @@ const AddCardDialog = ({ state, fallbackFocus, onClose }: AddCardDialogProps) =>
                 <Field label="数据来源" hint="只列出当前账号已授权且支持此卡片的服务。">
                   <select aria-label="数据来源" className={inputCls} value={serviceInstanceId}
                     onChange={(e) => setServiceInstanceId(e.target.value)}>
-                    <option value="">跟随页面</option>
+                    <option value="">{widgetCapability === 'transfer-list' ? '汇总下载实例' : '跟随页面'}</option>
                     {!canBind && <option value={serviceInstanceId} disabled>{WIDGET_SOURCE_UNAVAILABLE}</option>}
                     {widgetOptions.map(({ id, name }) => <option key={id} value={id}>{name}</option>)}
                   </select>

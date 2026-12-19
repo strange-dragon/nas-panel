@@ -26,9 +26,24 @@ class CredentialInput(BaseModel):
     credentials: Annotated[dict[CredentialKey, CredentialValue], Field(max_length=40, repr=False)]
 
 
+ProvisionAuthMode = Literal["oidc", "trusted_proxy", "forward_auth", "local"]
+
+
 class ProvisionPreviewInput(BaseModel):
     model_config = ConfigDict(strict=True, extra="ignore")
-    auth_mode: Literal["oidc", "trusted_proxy", "forward_auth", "local"] = "forward_auth"
+    auth_mode: ProvisionAuthMode = "forward_auth"
+
+
+class ProvisionBatchService(BaseModel):
+    model_config = ConfigDict(strict=True, extra="forbid")
+    service_id: Annotated[str, StringConstraints(min_length=1, max_length=128)]
+    auth_mode: ProvisionAuthMode
+    revision: Annotated[int, Field(ge=1, le=9223372036854775807)]
+
+
+class ProvisionBatchInput(BaseModel):
+    model_config = ConfigDict(strict=True, extra="forbid")
+    services: Annotated[list[ProvisionBatchService], Field(min_length=1, max_length=20)]
 
 
 def invalid_credentials() -> JSONResponse:
@@ -176,3 +191,43 @@ async def preview_service_provisioning(service_id: str, request: Request):
     except ValueError as exc:
         return JSONResponse({"error": "provisioning_preview_invalid", "message": str(exc)}, status_code=400)
     return JSONResponse({"preview": result})
+
+@router.post("/api/services/provision/batch-preview")
+async def preview_batch_provisioning(request: Request):
+    """Return independent fragments, not a combined deployable configuration."""
+    user = request.state.user
+    if not is_admin(user):
+        return JSONResponse({"error": "admin_required"}, status_code=403)
+    if request.headers.get("X-NAS-User-ID", user["id"]) != user["id"]:
+        return JSONResponse({"error": "service_user_mismatch"}, status_code=409)
+    try:
+        raw = await json_object(request, limit=8192, invalid_shape="provisioning_preview_invalid")
+        draft = ProvisionBatchInput.model_validate(raw)
+    except RequestBodyError as exc:
+        return exc.response()
+    except ValidationError:
+        return JSONResponse({"error": "provisioning_preview_invalid",
+                             "message": "请为 1 至 20 个服务分别选择认证模式和配置版本"}, status_code=400)
+    items = sorted(draft.services, key=lambda item: item.service_id)
+    ids = [item.service_id for item in items]
+    if len(ids) != len(set(ids)):
+        return JSONResponse({"error": "provisioning_preview_invalid",
+                             "message": "不能重复选择同一服务"}, status_code=400)
+    if auth.session_user(request.cookies.get(auth.SESSION_COOKIE)) != user:
+        return JSONResponse({"error": "unauthorized"}, status_code=401)
+    selected, registered = service_store.provisioning_snapshot(ids)
+    for item in items:
+        current = selected.get(item.service_id)
+        if not current or current["revision"] != item.revision:
+            return JSONResponse({"error": "service_changed", "message": "服务已变更，请刷新后重试",
+                                 "service_id": item.service_id}, status_code=409)
+    previews = []
+    for item in items:
+        try:
+            previews.append(service_provisioning.build_preview(
+                selected[item.service_id], item.auth_mode, registered_services=registered,
+            ))
+        except ValueError as exc:
+            return JSONResponse({"error": "provisioning_preview_invalid", "message": str(exc),
+                                 "service_id": item.service_id}, status_code=400)
+    return JSONResponse({"applied": False, "requires_manual_merge": True, "previews": previews})

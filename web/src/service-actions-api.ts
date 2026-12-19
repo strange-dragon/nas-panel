@@ -66,7 +66,7 @@ export async function saveServiceCredentials(
   if (!object(data) || data.ok !== true || typeof data.credentials_configured !== 'boolean') return invalidResponse();
 }
 
-function isReviewOnlyPreview(value: unknown): value is ProvisionPreview {
+export function isReviewOnlyPreview(value: unknown): value is ProvisionPreview {
   return object(value) && isMode(value.auth_mode) && typeof value.service_id === 'string'
     && value.requires_manual_merge === true && value.applied === false
     && Array.isArray(value.warnings) && value.warnings.every((item: unknown) => typeof item === 'string')

@@ -31,6 +31,27 @@ test('transfer summary counts full authorized totals but never mistakes a failed
     assert.deepEqual(summarizeTransfers({ clients: [rows, aReady, extra] }, [qbit, aria, docker]), {
       state: 'ready', active: 20, download: 3, clients: [rows, aReady], credentialsMissing: false,
     });
+    const qManifest = { ...qbit, name: 'qBittorrent', widgets: ['transfer-list'] };
+    const aManifest = { ...aria, name: 'Aria2', widgets: ['transfer-list'] };
+    const sources = [qManifest, aManifest];
+    const sample = { clients: [rows, aReady] };
+    const pick = summarizeTransfers(sample, sources, false, 'aria');
+    assert.deepEqual(pick.clients, [aReady]);
+    assert.equal(pick.active, 9);
+    assert.equal(summarizeTransfers({ clients: [qEmpty, aReady] }, sources, false, 'qbit').state, 'empty');
+    const unavailable = summarizeTransfers({ clients: [rows] }, sources, false, 'aria');
+    assert.equal(unavailable.state, 'unavailable');
+    assert.equal(unavailable.credentialsMissing, true);
+    const revoked = summarizeTransfers(sample, [qManifest], false, 'aria');
+    assert.equal(revoked.state, 'source_unavailable');
+    assert.deepEqual(revoked.clients, []);
+    assert.equal(revoked.active, null);
+    assert.equal(summarizeTransfers(sample, [qManifest, { ...aManifest, widgets: [] }], false, 'aria').state, 'source_unavailable');
+    const { widgetServiceCapability, widgetServiceOptions } = await server.ssrLoadModule('/src/business-data.tsx');
+    assert.equal(widgetServiceCapability({ kind: 'widget', widget: 'transfer' }), 'transfer-list');
+    assert.equal(widgetServiceCapability({ kind: 'widget', widget: 'transfer', dataKey: 'games' }), null);
+    assert.deepEqual(widgetServiceOptions(undefined, [...sources, { ...docker, name: 'Docker', widgets: ['transfer-list'] }], 'transfer-list')
+      .map(source => source.id), ['qbit', 'aria']);
     const mock = { id: 'demo', items: [{ speed: 2 }] };
     assert.equal(summarizeTransfers({ clients: [mock] }, undefined, true).active, 1);
   } finally { await server.close(); }

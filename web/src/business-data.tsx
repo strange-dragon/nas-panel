@@ -45,11 +45,13 @@ const SERVICE_CAPABILITY_VIEW = {
   'continue-watching': 'media',
   'album-grid': 'music',
   'game-library': 'games',
+  'transfer-list': 'transfers',
 } as const;
 export type WidgetServiceCapability = keyof typeof SERVICE_CAPABILITY_VIEW;
 
 const WIDGET_SERVICE_BINDINGS: Record<string, WidgetServiceCapability> = {
   posters: 'media-grid', continue: 'continue-watching', albums: 'album-grid', gameLibrary: 'game-library',
+  transfer: 'transfer-list',
 };
 export const WIDGET_SOURCE_UNAVAILABLE = '所选服务不可用或无权访问';
 
@@ -69,7 +71,15 @@ export function widgetServicePin(group?: Group): string {
 }
 
 export function widgetServiceOptions(instances: Instance[] | undefined, services: unknown, capability: WidgetServiceCapability | null): Instance[] {
-  if (!capability || !Array.isArray(instances) || !Array.isArray(services)) return [];
+  if (!capability || !Array.isArray(services)) return [];
+  if (capability === 'transfer-list') {
+    // A downloader remains selectable even when there is no current sample.
+    return services.filter(service => typeof service?.id === 'string' && typeof service?.name === 'string'
+      && (service.adapter_id === 'qbittorrent' || service.adapter_id === 'aria2')
+      && Array.isArray(service.widgets) && service.widgets.includes(capability))
+      .map(({ id, name, data_state }) => ({ id, name, url: '', state: data_state || 'unknown' }));
+  }
+  if (!Array.isArray(instances)) return [];
   // Only the current account's snapshot can supply a binding. The layout stores
   // an opaque ID, not a display name, upstream URL or grant.
   const available = new Set<string>();

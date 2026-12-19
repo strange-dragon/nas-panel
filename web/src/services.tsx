@@ -2,10 +2,12 @@ import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useSta
 import { Icon } from './primitives';
 import { serviceBrowserTarget } from './first-use';
 import { categoryLabels, filterServices, serviceCardAuth } from './service-view';
+import { serviceDiagnosticHint } from './service-diagnostics';
 import { routeModes, verificationLabel, type CredentialField, type SetupVerification } from './service-setup-state';
 import { CredentialDraftFields, useCredentialDraft } from './service-credential-fields';
 import type { PanelUser } from './auth';
 import { DockerInventory } from './docker-inventory';
+import { BatchProvisionPreview } from './batch-provision-preview';
 import { discoverHttpService, discoverLocalDocker, listRegisteredServices, saveRegisteredService } from './service-api';
 import type { DiscoveryResult, DockerCandidate, ServiceRecord, ServiceUpdate } from './service-api';
 import { previewServiceConfig, saveServiceCredentials, verifyServiceCredentials } from './service-actions-api';
@@ -371,6 +373,11 @@ export function ServiceCardActions({ serviceName, serviceUrl, isAdmin, canConfig
 }
 
 type ServiceCenterProps = { user: PanelUser; registrationRequested?: boolean; onRegistrationOpened?: () => void };
+function ServiceDiagnosticHint({ state, mode, isAdmin }: { state: string; mode: ServiceRecord['credential_mode']; isAdmin: boolean }) {
+  const hint = serviceDiagnosticHint(state, mode, isAdmin);
+  return hint ? <p className="rounded-lg border border-slate-800 bg-slate-950/40 px-3 py-2 text-[12px] leading-5 text-slate-300">{hint}</p> : null;
+}
+
 export const ServiceCenter = (props: ServiceCenterProps) =>
   <ServiceCenterAccount key={JSON.stringify([props.user.id, props.user.role])} {...props} />;
 
@@ -799,6 +806,9 @@ const ServiceCenterAccount = ({ user, registrationRequested, onRegistrationOpene
         </div>
       )}
 
+      {isAdmin && <BatchProvisionPreview key={user.id} userId={user.id} services={services}
+        allowedModes={service => routeModes(service.adapter_id, integrationMap.get(service.adapter_id)?.auth?.modes || [])}
+        renderPreview={preview => <ProvisionFragments preview={preview} />} onRefresh={() => void load()} />}
       {isAdmin && services.length > 0 && <DockerInventory key="docker-inventory" userId={user.id} onLink={openDockerLink} />}
 
       {detailsService && (
@@ -835,6 +845,7 @@ const ServiceCenterAccount = ({ user, registrationRequested, onRegistrationOpene
                     </span>
                     <span className="text-[10px] text-slate-600">{integrationMap.get(detailsService.adapter_id)?.name || detailsService.adapter_id}</span>
                   </div>
+                  <ServiceDiagnosticHint state={serviceData.state} mode={detailsService.credential_mode} isAdmin={isAdmin} />
                   <ManifestWidgetRenderer widgets={integrationMap.get(detailsService.adapter_id)?.default_widgets || []} data={serviceData} />
                   {isAdmin && !['docker', 'es-de', 'aria2', 'dockcg', 'metax'].includes(detailsService.adapter_id) && (
                     <section className="space-y-3 rounded-xl border border-slate-800 bg-slate-950/40 p-3">
