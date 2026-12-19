@@ -170,7 +170,7 @@ Authelia 当前的 Discovery 文档没有发布 `end_session_endpoint`。NAS Pan
 
 - 首页对各源并行等待，默认每源最多 1.5 秒（`PANEL_COLLECTION_BUDGET`，0.1–15）；慢源返回缺测，不拿过期数值冒充实时指标；其他卡片照常更新。没有已知主机状态时不显示在线。服务详情接口最长等待 15 秒；阻塞式 Docker/ES-DE 本地工作在实际结束前仍占用名额，避免超时触发重复扫描。
 - 所有面板与详情合计最多 3 个活动适配器、24 个候位任务；只保留最近 256 份用户级摘要。通过受限 transport 的服务 HTTP 请求最多 6 个在途（`UPSTREAM_CONCURRENCY`，1–32）、每秒补充 12 个启动令牌（`UPSTREAM_STARTS_PER_SECOND`，1–100，允许首批突发）。以上不是针对整个 NAS 所有流量的限速；Docker Socket、外部天气等有独立采样策略。多 worker 不共享计数或内存缓存。
-- 在 `server/` 可运行 `python -m unittest discover -s tests -p test_sampling.py`，本地复验 1/2/5 个 WebSocket 连接和 HTTP 轮询。测试使用模拟采集源，不预测 N150 功耗或保证机械盘休眠。
+- 在 `server/` 可运行 `python -m unittest discover -s tests -p test_sampling.py`，本地复验 1/2/5 个 WebSocket 连接和 HTTP 轮询。测试使用模拟采集源，不预测 N150 功耗或保证机械盘休眠。实机、休眠和功耗对照见 [N150 验收说明](docs/n150-performance-acceptance.md)。
 
 **采样状态**：`/api/panel`、WebSocket 和 SSE 给出 `sourceStatus`。主机快指标、存储、天气、更新样本分别有效 3 秒、60 秒、10 分钟和 30 分钟；过期数值不再下发，只有短期的上次成功时间作为提示（过期后 30 秒、5 分钟、30 分钟、30 分钟）。成员只会得到管理员来源的受限状态，不含上次采样时间；停用的来源不触发采样。
 

@@ -208,3 +208,133 @@ test('standalone layouts save to localStorage and never request the hosting serv
     local.stop();
   });
 });
+
+test('retry confirms a layout already saved when the previous response was lost', async () => {
+  await withSync(async ({ create, opts }) => {
+    let server = layout('original');
+    let version = 1;
+    let puts = 0;
+    const fetcher = (_url, init) => {
+      if (init.method !== 'PUT') return response(server, etag(version));
+      puts++;
+      assert.equal(init.headers['If-Match'], etag(version));
+      const body = JSON.parse(init.body);
+      // The server validates and serializes its own JSON field order.
+      server = { services: body.services, groups: body.groups.map(({ id, ...rest }) => ({...rest, id})), rev: body.rev };
+      version++;
+      if (puts === 1) return Promise.reject(new TypeError('response lost'));
+      return response({ ok: true }, etag(version));
+    };
+    const sync = create({ fetcher });
+    sync.start();
+    try {
+      await until(() => sync.get().phase === 'ready');
+      const edited = layout('saved');
+      sync.change(() => edited);
+      await until(() => sync.get().phase === 'error');
+      assert.equal(sync.get().hasDraft, true);
+      sync.retry();
+      await until(() => ['ready', 'conflict'].includes(sync.get().phase));
+      assert.equal(sync.get().phase, 'ready');
+      assert.deepEqual(sync.get().layout, edited);
+      assert.equal(sync.get().hasDraft, false);
+      assert.equal(opts.tab.getItem('layout:a:draft'), null);
+      assert.equal(puts, 1, 'a confirmed server copy needs no further write');
+      sync.change(() => layout('next edit'));
+      await until(() => puts === 2 && sync.get().phase === 'ready');
+    } finally { sync.stop(); }
+  });
+});
+
+test('retry cannot coalesce a newer server layout with a differently ordered draft', async () => {
+  await withSync(async ({ create }) => {
+    let server = layout('original');
+    let version = 1;
+    let puts = 0;
+    const fetcher = (_url, init) => {
+      if (init.method !== 'PUT') return response(server, etag(version));
+      puts++;
+      server = layout('second', 'first');
+      version++;
+      return Promise.reject(new TypeError('response lost'));
+    };
+    const sync = create({ fetcher });
+    sync.start();
+    try {
+      await until(() => sync.get().phase === 'ready');
+      const edited = layout('first', 'second');
+      sync.change(() => edited);
+      await until(() => sync.get().phase === 'error');
+      sync.retry();
+      await until(() => sync.get().phase === 'conflict');
+      assert.deepEqual(sync.get().layout, edited);
+      assert.equal(sync.get().hasDraft, true);
+      assert.equal(puts, 1);
+    } finally { sync.stop(); }
+  });
+});
+
+test('matching draft needs a full, versioned reply for the correct owner and the same raw fields', async () => {
+  await withSync(async ({ create }) => {
+    for (const scenario of ['owner', 'raw extension', 'unconfigured version', 'partial response']) {
+      let reads = 0;
+      let puts = 0;
+      const draft = layout('kept');
+      const fetcher = (_url, init) => {
+        if (init.method === 'PUT') {
+          puts++;
+          return Promise.reject(new TypeError('response lost'));
+        }
+        if (++reads === 1) return response(layout('original'), etag(1));
+        if (scenario === 'owner') return response(draft, etag(2), { account: 'b' });
+        if (scenario === 'unconfigured version') return response(draft, '"layout-unconfigured"');
+        if (scenario === 'partial response') return response(draft, etag(2), { status: 206 });
+        return response({ ...draft, extension: 'new remote field' }, etag(2));
+      };
+      const sync = create({
+        shared: memory(), tab: memory(), fetcher,
+        normalize: ({ groups, services }) => ({ rev: 5, groups, services }),
+      });
+      sync.start();
+      try {
+        await until(() => sync.get().phase === 'ready');
+        sync.change(() => draft);
+        await until(() => sync.get().phase === 'error');
+        sync.retry();
+        await until(() => sync.get().phase === (scenario === 'owner' ? 'error' : 'conflict'));
+        assert.deepEqual(sync.get().layout, draft);
+        assert.equal(sync.get().hasDraft, true);
+        assert.equal(puts, 1);
+      } finally { sync.stop(); }
+    }
+  });
+});
+
+test('a newer local edit during retry cannot be cleared by an older saved server copy', async () => {
+  await withSync(async ({ create, opts }) => {
+    let reads = 0, puts = 0;
+    let reply;
+    const fetcher = (_url, init) => {
+      if (init.method === 'PUT') { puts++; return Promise.reject(new TypeError('response lost')); }
+      if (++reads === 1) return response(layout('original'), etag(1));
+      return new Promise(resolve => { reply = resolve; });
+    };
+    const sync = create({ fetcher });
+    sync.start();
+    try {
+      await until(() => sync.get().phase === 'ready');
+      const saved = layout('saved before response lost');
+      const latest = layout('kept during retry');
+      sync.change(() => saved);
+      await until(() => sync.get().phase === 'error');
+      sync.retry();
+      await until(() => typeof reply === 'function');
+      sync.change(() => latest);
+      reply(response(saved, etag(2)));
+      await until(() => sync.get().phase === 'conflict');
+      assert.deepEqual(sync.get().layout, latest);
+      assert.deepEqual(JSON.parse(opts.tab.getItem('layout:a:draft')).layout, latest);
+      assert.equal(puts, 1);
+    } finally { sync.stop(); }
+  });
+});

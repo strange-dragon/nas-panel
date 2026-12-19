@@ -30,6 +30,14 @@ function isLayout(value: unknown): value is Layout {
     && (value.rev === undefined || (Number.isInteger(value.rev) && Number(value.rev) >= 0));
 }
 
+// Compare the actual JSON snapshot, ignoring object member order but retaining
+// the order of cards/services and every persisted extension field.
+function layoutJson(value: unknown): string | undefined {
+  return JSON.stringify(value, (_key: string, item: unknown) => object(item)
+    ? Object.fromEntries(Object.keys(item).sort().map(key => [key, item[key]]))
+    : item);
+}
+
 function load(storage: StoragePort | undefined, key: string): unknown {
   try {
     const raw = storage?.getItem(key);
@@ -175,7 +183,14 @@ export function createLayoutSync(options: Options) {
         publish({ phase: 'conflict' });
         return;
       }
-      if (discard) setDraft(null);
+      // A lost PUT response can leave a draft that the verified server already
+      // holds. Compare with the raw reply rather than folding differences away
+      // during layout normalization. Do not retry the write in this case.
+      const alreadySaved = response.status === 200 && etag !== '"layout-unconfigured"'
+        && draft && next && draft.base !== etag && layoutJson(data) === layoutJson(draft.layout);
+      if (discard || alreadySaved) {
+        setDraft(null);
+      }
       if (!draft) {
         publish({ layout: current, phase: 'ready' });
       } else if (draft.base === etag || (draft.base === null && next === null)) {
