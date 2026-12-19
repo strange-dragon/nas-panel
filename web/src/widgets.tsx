@@ -882,6 +882,18 @@ const GameLibrary = ({ group }) => {
   );
 };
 
+export const CurrentMusicTrack = ({ track, instanceId }: {
+  track: { title: string; artist?: string; playing?: boolean; img?: string }; instanceId: string;
+}) => (
+  <div className="flex min-w-0 items-center gap-4">
+      <span className="relative block h-16 w-16 shrink-0 overflow-hidden rounded-xl bg-slate-800">
+        <AlbumCover key={track.img} image={track.img} title="当前曲目的专辑封面" instanceId={instanceId} />
+      </span>
+      <div className="min-w-0"><span className="text-xs text-accent">{track.playing === false ? "当前曲目 · 已暂停" : "当前服务正在播放"}</span>
+        <h3 className="truncate text-xl font-semibold text-slate-100">{track.title}</h3><p className="truncate text-sm text-slate-400">{track.artist}</p></div>
+    </div>
+);
+
 const MusicPlayer = ({ group }) => {
   const d = useBusinessData(group?.dataKey || 'music');
   const n = d && d.now;
@@ -895,7 +907,7 @@ const MusicPlayer = ({ group }) => {
   useEffect(() => { if (n && typeof n.liked === 'boolean') setLiked(n.liked); }, [n && n.liked]);
 
   if (CONFIG.live.mode !== 'mock') return <div className="flex flex-1 flex-col justify-center gap-4 p-5">
-    {n ? <><span className="text-xs text-accent">{n.playing === false ? "当前曲目 · 已暂停" : "当前服务正在播放"}</span><h3 className="text-xl font-semibold text-slate-100">{n.title}</h3><p className="text-sm text-slate-400">{n.artist}</p></>
+    {n ? <CurrentMusicTrack track={n} instanceId={d.id} />
       : <Empty title={businessEmpty(d, d?.now_state === 'unavailable' ? "当前账号的播放状态不可用" : "没有播放记录", d?.now_state === 'ready' ? 'ready' : undefined)} desc="仅展示能够确认属于此账号的会话。" hint={null} />}
     {d?.url && <a href={d.url} target="_blank" rel="noopener noreferrer" className="focus-ring w-max rounded-xl bg-accent px-4 py-2 text-xs font-semibold text-slate-950">打开音乐服务</a>}
   </div>;

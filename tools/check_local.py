@@ -21,6 +21,7 @@ SOURCE_SETS = {
 }
 STATIC_FILES = (
     "tools/check_local.py", "tools/browser_smoke.mjs",
+    "deploy/docker-inventory/collect.py", "deploy/docker-inventory/test_collect.py",
     "web/package.json", "web/package-lock.json", "web/index.html",
     "web/tsconfig.json", "web/tsconfig.contracts.json", "web/vite.config.ts",
     "web/postcss.config.js", "web/tailwind.config.js",
@@ -146,6 +147,7 @@ def run_checks(target: Path, env: dict[str, str], *, dependencies: bool, compose
         run_step("Python version", [sys.executable, "--version"], target, env),
         run_step("Backend compile", [sys.executable, "-m", "compileall", "-q", "app", "tools", "tests"], server, env),
         run_step("Backend unit and regression tests", [sys.executable, "-m", "unittest", "discover", "-s", "tests", "-v"], server, env),
+        run_step("Docker inventory exporter fixture tests", [sys.executable, "-m", "unittest", "discover", "-s", "deploy/docker-inventory", "-v"], target, env),
         run_step("Local runner unit tests", [sys.executable, "-m", "unittest", "discover", "-s", "tools/tests", "-v"], target, env),
     ]
     node = run_step("Node version", ["node", "--version"], web, env)

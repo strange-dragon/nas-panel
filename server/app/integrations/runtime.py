@@ -321,7 +321,7 @@ async def _opensubsonic(service: dict[str, Any], user_id: str, credentials: dict
                 if isinstance(rows, list):
                     candidates = rows[:8]
                     album_rows = [
-                        {"name": row["name"].strip(), "coverArt": row.get("coverArt"),
+                        {"id": row.get("id"), "name": row["name"].strip(), "coverArt": row.get("coverArt"),
                          "artist": row["artist"] if isinstance(row.get("artist"), str) else ""}
                         for row in candidates if isinstance(row, dict) and isinstance(row.get("name"), str)
                         and row["name"].strip()
@@ -348,6 +348,15 @@ async def _opensubsonic(service: dict[str, Any], user_id: str, credentials: dict
             if use_saved_credentials and not issue_covers:
                 subsonic_covers.clear_scope(service, user_id)
             # On a malformed/failed album read the empty projection removes only this account's old grants.
+            albums_view = subsonic_covers.project_albums(service, user_id, album_rows, issue_covers=issue_covers)
+            tracks = []
+            for item in current[:5]:
+                track = {"title": str(item.get("title") or "")[:120], "artist": str(item.get("artist") or "")[:100]}
+                # A playing entry is not an artwork grant. Never follow its own coverArt or infer an album by name.
+                image = subsonic_covers.indexed_album_cover(item.get("albumId"), album_rows, albums_view)
+                if image:
+                    track["img"] = image
+                tracks.append(track)
             return {
                 "adapter": "opensubsonic",
                 "state": "healthy",
@@ -358,13 +367,8 @@ async def _opensubsonic(service: dict[str, Any], user_id: str, credentials: dict
                     **({"recent_albums": len(album_rows)} if albums_state == "ready" else {}),
                     **({"now_playing": len(current)} if isinstance(entries, list) else {}),
                 },
-                "now": [
-                    {"title": str(item.get("title") or "")[:120], "artist": str(item.get("artist") or "")[:100]}
-                    for item in current[:5]
-                ],
-                "recent_albums": subsonic_covers.project_albums(
-                    service, user_id, album_rows, issue_covers=issue_covers,
-                ),
+                "now": tracks,
+                "recent_albums": albums_view,
             }
         except (httpx.HTTPError, ValueError, TypeError, AttributeError):
             if use_saved_credentials:
@@ -529,7 +533,7 @@ async def _collect_uncached(service: dict[str, Any], user_id: str, revision: int
         from . import esde
         result = await asyncio.to_thread(esde.read_library, service.get("settings") or {}, service_id)
     elif adapter == "docker":
-        # This source is exclusively the local configured socket; no instance credentials
+        # This source is the local configured snapshot file or explicitly enabled socket; no instance credentials
         # or private fields are projected until collect_service_data rechecks its ACL.
         local = await coordinator().sample("local-docker", docker_collector.read_docker_result, 15,
                                            {"state": "unavailable", "containers": []}, retain_slot=True)

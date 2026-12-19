@@ -17,6 +17,8 @@ test('Docker inventory is linked only from the administrator service center and 
   assert.equal(isDockerInventory(inventory), true);
   assert.equal(isDockerInventory({ state: 'disabled', truncated: false, containers: [] }), true);
   assert.equal(isDockerInventory({ ...inventory, state: 'disabled' }), false);
+  assert.equal(isDockerInventory({ state: 'stale', truncated: false, containers: [] }), true);
+  assert.equal(isDockerInventory({ ...inventory, state: 'stale' }), false);
   for (const changed of [{ protocol: 'udp' }, { host_port: 0 }, { host_port: 7654.5 }, { binding: 'unknown' }]) {
     assert.equal(isDockerInventory({ ...inventory, containers: [{ ...inventory.containers[0], ports: [{ ...port, ...changed }] }] }), false);
   }

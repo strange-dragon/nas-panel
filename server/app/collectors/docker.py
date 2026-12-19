@@ -5,12 +5,13 @@ from typing import Any
 import re
 import httpx
 from .. import config
+from . import docker_snapshot
 
 MB = 1024 * 1024
 TIMEOUT = 1.5
 
 def _client() -> httpx.Client | None:
-    if not config.DOCKER_SOCK:
+    if config.DOCKER_SNAPSHOT_FILE or not config.DOCKER_SOCK:
         return None
     try:
         transport = httpx.HTTPTransport(uds=config.DOCKER_SOCK)
@@ -19,6 +20,8 @@ def _client() -> httpx.Client | None:
         return None
 
 def ping_docker() -> bool:
+    if config.DOCKER_SNAPSHOT_FILE:
+        return docker_snapshot.read(config.DOCKER_SNAPSHOT_FILE)[0] == "ready"
     client = _client()
     if client is None:
         return False
@@ -52,6 +55,8 @@ def _compose_summary(listing: list[dict[str, Any]]) -> dict[str, Any]:
 
 
 def read_docker_result() -> dict[str, Any]:
+    if config.DOCKER_SNAPSHOT_FILE:
+        return docker_snapshot.summary(config.DOCKER_SNAPSHOT_FILE)
     if not config.DOCKER_SOCK:
         return {"state": "disabled", "containers": []}
     client = _client()
@@ -158,6 +163,8 @@ def _docker_service_candidate(container: dict[str, Any]) -> dict[str, Any] | Non
 
 def discover_web_services() -> dict[str, Any]:
     """Return explicitly labelled, running web containers; never creates services."""
+    if config.DOCKER_SNAPSHOT_FILE:
+        return {"available": False, "services": [], "message": "已选择只读清单。请在 Docker 项目与端口中关联 WebUI；清单不包含标签发现数据。"}
     if not config.DOCKER_SOCK:
         return {"available": False, "services": [], "message": "Docker 状态采集未启用"}
     client = _client()
@@ -189,6 +196,8 @@ def read_docker_inventory() -> dict[str, Any]:
     def empty(state: str) -> dict[str, Any]:
         return {"state": state, "containers": [], "truncated": False}
 
+    if config.DOCKER_SNAPSHOT_FILE:
+        return docker_snapshot.inventory(config.DOCKER_SNAPSHOT_FILE)
     if not config.DOCKER_SOCK:
         return empty("disabled")
     client = _client()

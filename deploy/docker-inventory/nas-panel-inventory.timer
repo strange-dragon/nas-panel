@@ -1,0 +1,12 @@
+[Unit]
+Description=Refresh the NAS Panel Docker inventory about once a minute
+
+[Timer]
+OnActiveSec=5s
+OnUnitInactiveSec=60s
+AccuracySec=1s
+Persistent=false
+WakeSystem=false
+
+[Install]
+WantedBy=timers.target

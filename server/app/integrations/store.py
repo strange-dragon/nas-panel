@@ -186,7 +186,7 @@ def _service_base_url(adapter_id: str, value: Any) -> str:
     if adapter_id == "docker":
         if value in ("docker://local", "docker://default"):
             return "docker://local"
-        raise ValueError("Docker 集成使用 Docker Socket，base_url 必须为 docker://local")
+        raise ValueError("Docker 集成使用本地部署配置的数据源，base_url 必须为 docker://local")
     return normalize_service_url(value)
 
 

@@ -3,7 +3,7 @@ import { fetchJson, object } from './service-api';
 
 type Mapping = { host_port: number; container_port: number; protocol: 'tcp'; binding: 'any' | 'loopback' | 'specific' };
 type Container = { name: string; project: string | null; service: string | null; ports: Mapping[] };
-type Inventory = { state: 'disabled' | 'unreachable' | 'ready'; containers: Container[]; truncated: boolean };
+type Inventory = { state: 'disabled' | 'unreachable' | 'stale' | 'ready'; containers: Container[]; truncated: boolean };
 const validPort = (value: unknown): value is number =>
   typeof value === 'number' && Number.isInteger(value) && value >= 1 && value <= 65535;
 const nullableText = (value: unknown) => value === null || typeof value === 'string';
@@ -14,7 +14,7 @@ const container = (value: unknown): value is Container =>
   object(value) && typeof value.name === 'string' && nullableText(value.project) && nullableText(value.service) &&
   Array.isArray(value.ports) && value.ports.every(mapping);
 export function isDockerInventory(value: unknown): value is Inventory {
-  return object(value) && (value.state === 'disabled' || value.state === 'unreachable' || value.state === 'ready') &&
+  return object(value) && (value.state === 'disabled' || value.state === 'unreachable' || value.state === 'stale' || value.state === 'ready') &&
     typeof value.truncated === 'boolean' && Array.isArray(value.containers) && value.containers.every(container) &&
     (value.state === 'ready' || value.containers.length === 0);
 }
@@ -98,7 +98,8 @@ export function DockerInventory({ userId, onLink }: { userId: string; onLink: (n
     </div>
     <div aria-live="polite" className="text-xs text-slate-400">
       {loading ? '正在读取 Docker 清单…' : error ? '暂时无法读取 Docker 清单。' :
-        data?.state === 'disabled' ? 'Docker 未启用。需在部署时显式配置 DOCKER_SOCK 才会读取清单，也可以手动添加 WebUI。' :
+        data?.state === 'disabled' ? 'Docker 未启用。部署时配置只读清单后，Panel 会自动读取，也可以手动添加 WebUI。' :
+        data?.state === 'stale' ? 'Docker 清单已过期，请检查部署端的数据源。未显示旧记录。' :
         data?.state === 'unreachable' ? 'Docker 已配置，但清单暂不可用。' :
         data?.state === 'ready' && data.containers.length === 0 ? (data.truncated ? '清单已截断，当前没有可显示的条目。' : '当前没有可显示的 Docker 项目或端口。') : null}
     </div>

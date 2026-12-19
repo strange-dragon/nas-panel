@@ -1,5 +1,7 @@
 """Service control-plane API contracts using real auth/ACL, with mock detection."""
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
+import runpy
 from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import AsyncMock, patch
@@ -7,6 +9,7 @@ from unittest.mock import AsyncMock, patch
 import httpx
 
 from app import auth, config, main, service_routes
+from app.collectors import docker
 
 
 class ServiceRouteContracts(unittest.IsolatedAsyncioTestCase):
@@ -135,6 +138,74 @@ class ServiceRouteContracts(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(response.json(), payload)
             self.assertEqual(response.headers["cache-control"], "no-store")
             source.assert_called_once_with()
+
+    async def test_exported_docker_snapshot_reaches_admin_inventory_only(self):
+        exporter = runpy.run_path(str(Path(__file__).resolve().parents[2] / "deploy/docker-inventory/collect.py"))
+        make_snapshot = exporter["make_snapshot"]
+        write_snapshot = exporter["write_snapshot"]
+        directory = Path(self.enterContext(TemporaryDirectory()))
+        path = directory / "inventory.json"
+        url = "/api/services/discover/docker/inventory"
+        admin, member = self.headers[:2]
+        captured = datetime.now(timezone.utc)
+
+        def sample(delta=0, running=True):
+            when = (captured + timedelta(seconds=delta)).isoformat(timespec="seconds").replace("+00:00", "Z")
+            rows = [{
+                "Names": ["/music-1"],
+                "State": "running" if running else "exited",
+                "Labels": {"com.docker.compose.project": "media",
+                           "com.docker.compose.service": "music",
+                           "ignored.label": "label-fixture"},
+                "Ports": [{"IP": "0.0.0.0", "PublicPort": 7654, "PrivatePort": 80, "Type": "tcp"},
+                          {"IP": "192.0.2.10", "PublicPort": 8080, "PrivatePort": 80, "Type": "tcp"},
+                          {"IP": "::1", "PublicPort": 9090, "PrivatePort": 90, "Type": "tcp"},
+                          {"IP": "0.0.0.0", "PublicPort": 8000, "PrivatePort": 80, "Type": "udp"}],
+                "Image": "image-fixture", "Env": ["EXAMPLE=env-fixture"],
+                "NetworkSettings": {"Networks": {"net-fixture": {"IPAddress": "192.0.2.55"}}},
+            }]
+            write_snapshot(directory, make_snapshot(rows, when))
+            raw = path.read_text()
+            for value in ("label-fixture", "image-fixture", "env-fixture", "net-fixture", "192.0.2.", "::1"):
+                self.assertNotIn(value, raw)
+
+        with patch.object(docker, "_client") as direct:
+            with patch.multiple(config, DOCKER_SNAPSHOT_FILE="", DOCKER_SOCK=""):
+                disabled = await self.client.get(url, headers=admin)
+                self.assertEqual(disabled.json(), {"state": "disabled", "containers": [], "truncated": False})
+                self.assertEqual(docker.read_docker_result()["state"], "disabled")
+
+            with patch.multiple(config, DOCKER_SNAPSHOT_FILE=str(path), DOCKER_SOCK="/unused.sock"):
+                unavailable = await self.client.get(url, headers=admin)
+                self.assertEqual(unavailable.json(), {"state": "unreachable", "containers": [], "truncated": False})
+                sample(-200)
+                stale = await self.client.get(url, headers=admin)
+                self.assertEqual(stale.json(), {"state": "stale", "containers": [], "truncated": False})
+                self.assertEqual(docker.read_docker_result()["state"], "stale")
+                self.assertFalse(docker.ping_docker())
+                sample()
+                forbidden = await self.client.get(url, headers=member)
+                self.assertEqual(forbidden.status_code, 403)
+                live = await self.client.get(url, headers=admin)
+                self.assertEqual(live.status_code, 200)
+                self.assertEqual(live.headers["cache-control"], "no-store")
+                self.assertEqual(live.json(), {"state": "ready", "truncated": False, "containers": [
+                    {"name": "music-1", "project": "media", "service": "music", "ports": [
+                        {"host_port": 7654, "container_port": 80, "protocol": "tcp", "binding": "any"},
+                        {"host_port": 8080, "container_port": 80, "protocol": "tcp", "binding": "specific"},
+                        {"host_port": 9090, "container_port": 90, "protocol": "tcp", "binding": "loopback"},
+                    ]}
+                ]})
+                self.assertEqual(docker.read_docker_result()["counts"]["running_containers"], 1)
+                sample(running=False)
+                self.assertEqual((await self.client.get(url, headers=admin)).json(),
+                                 {"state": "ready", "containers": [], "truncated": False})
+                self.assertEqual(docker.read_docker_result()["counts"]["containers_total"], 1)
+                write_snapshot(directory, make_snapshot([], captured.strftime("%Y-%m-%dT%H:%M:%SZ")))
+                self.assertEqual((await self.client.get(url, headers=admin)).json(),
+                                 {"state": "ready", "containers": [], "truncated": False})
+                self.assertEqual(docker.read_docker_result()["counts"]["containers_total"], 0)
+            direct.assert_not_called()
 
     async def test_docker_discovery_still_routes_to_the_static_admin_endpoint(self):
         with patch.object(service_routes, "dockc_discover_web_services", return_value={"available": True, "services": []}) as source:

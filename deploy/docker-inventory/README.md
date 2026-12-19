@@ -1,0 +1,48 @@
+# 自动读取宿主机 Docker 清单（可选）
+
+适用：使用 systemd 的 Linux（含 CachyOS）、系统级 Docker（`docker.service`、`/run/docker.sock`）、已含 v1 清单读取器的 Panel。不支持 rootless / 远程 Engine。默认不安装、不采集。启用后不需要逐项目填写 Compose 路径或手工导入文件。
+
+### 一次设置
+
+1. 在 NAS 上从本仓库根目录运行以下命令。专用账号不供登录；只有采集服务临时获授 Docker 组权限，**不要**把 Panel 加入 Docker 组。使用系统自带 Python 3.9+、systemd 和账号管理工具，不安装 pip 包或镜像。若主机已有同名账号/组，先确认确为此模板专用。
+
+```sh
+getent group nas-panel-inventory >/dev/null || sudo groupadd --system nas-panel-inventory
+id nas-panel-inventory >/dev/null 2>&1 || sudo useradd --system --no-create-home --home-dir /nonexistent --shell /usr/bin/nologin --gid nas-panel-inventory nas-panel-inventory
+sudo install -D -m 0644 deploy/docker-inventory/collect.py /usr/local/lib/nas-panel-inventory/collect.py
+sudo install -m 0644 deploy/docker-inventory/nas-panel-inventory.service deploy/docker-inventory/nas-panel-inventory.timer /etc/systemd/system/
+sudo install -D -m 0644 deploy/docker-inventory/nas-panel-inventory.conf /etc/tmpfiles.d/nas-panel-inventory.conf
+sudo systemd-tmpfiles --create /etc/tmpfiles.d/nas-panel-inventory.conf
+sudo systemctl daemon-reload
+sudo systemctl enable --now nas-panel-inventory.timer
+getent group nas-panel-inventory | cut -d: -f3
+```
+
+2. 把上一步最后输出的数字填入 Dockge 堆栈环境变量 `NAS_PANEL_INVENTORY_GID`，把下面设置**合并进现有 panel 服务**（保留原有 environment 和 volumes），重新部署 Panel。只读挂**目录**，不要单独挂 JSON 文件；原子替换后 Panel 才能看到新样本。不要添加 Docker socket 挂载。
+
+```yaml
+services:
+  panel:
+    environment:
+      DOCKER_SNAPSHOT_FILE: /run/nas-panel-inventory/inventory.json
+      DOCKER_SOCK: 'none'
+    group_add:
+      - "${NAS_PANEL_INVENTORY_GID:?set NAS_PANEL_INVENTORY_GID in Dockge}"
+    volumes:
+      - type: bind
+        source: /run/nas-panel-inventory
+        target: /run/nas-panel-inventory
+        read_only: true
+        bind:
+          create_host_path: false
+```
+
+3. Docker 已启动时，通常 5 秒后有第一份清单，之后每次结束约 60 秒刷新。用 `systemctl list-timers nas-panel-inventory.timer` 和 `stat /run/nas-panel-inventory/inventory.json` 核对刷新，无需打印清单。Docker 停止、不可读或响应失败时不伪造空清单；上次成功样本保留，超过 180 秒由 Panel 判为过期。目录放在 /run（重启清空），由 tmpfiles 在系统启动时预建，oneshot 结束不删目录。Docker 停止时不请求启动它；本模板不添加 Docker unit 启动依赖，也不唤醒休眠机器补采。
+
+### 读取范围
+
+每次只向本机 Unix socket 发一个容器列表 GET，请求最多 201 条以判断是否截断；不发 inspect、stats、管理或互联网请求。响应和输出均限 4 MiB，进程限时。输出只有 UTC 时间、版本、截断标记以及最多 200 个容器的名称、Compose 项目/服务名、简化运行状态（非 running 一律记 stopped），以及每个容器最多 128 个去重的已发布 TCP 端口映射（宿主端口、容器端口、绑定范围）。不保存 IP、ID、命令、镜像、路径、环境变量或其他标签。UDP 或未发布端口不会变成 WebUI；端口记录本身不证明它是网页或能从浏览器访问。
+
+源列表本身可能携带其他元数据，程序只在内存中过滤，不落盘或打印原始响应。Docker 组权限通常等同宿主 root：**采集程序和 unit 必须由可信管理员控制**；只读快照并不使 Docker socket 变成只读。清单仍包含内部服务名称和端口，不要公开目录。容器使用 user namespace remapping 时需要按本机映射提供等效只读权限，不要把目录改成所有人可读。
+
+要停用：先从 Dockge 的 panel 服务移除上述 `DOCKER_SNAPSHOT_FILE`、`group_add` 和挂载（保持 Docker socket 关闭）并重新部署；再运行 `sudo systemctl disable --now nas-panel-inventory.timer`。这不会停止 Docker 或其他服务；最后一份样本保留到重启。

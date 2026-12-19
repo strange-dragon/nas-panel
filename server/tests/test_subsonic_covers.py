@@ -56,6 +56,13 @@ class SubsonicCoverRoutes(IsolatedAsyncioTestCase):
                     {"name": "No artwork", "id": "ordinary-without-art"},
                     {"name": "Other provider format", "coverArt": "https://image.example.test/cover"},
                 ]}
+            if method == "getNowPlaying.view":
+                reply["nowPlaying"] = {"entry": [
+                    {"username": "synthetic-user", "title": "Indexed", "albumId": "ordinary-album-id"},
+                    {"username": "synthetic-user", "title": "Not indexed", "albumId": "unknown-album", "coverArt": ART},
+                    {"username": "synthetic-user", "title": "Only a name", "album": "Album", "coverArt": ART},
+                    {"username": "another-user", "title": "Other session", "albumId": "ordinary-album-id"},
+                ]}
             if method == "getCoverArt.view":
                 self.assertEqual(form["id"], ART)
                 self.assertEqual(form["size"], "480")
@@ -115,6 +122,28 @@ class SubsonicCoverRoutes(IsolatedAsyncioTestCase):
         self.assertEqual([method for method, _ in self.calls[seen_before:]], ["getCoverArt.view"] * 2)
         self.assertEqual(self.calls[-1][1]["apiKey"], "synthetic-first-api-key")
         self.assertNotIn("u", self.calls[-1][1])
+
+    async def test_current_user_track_reuses_only_an_indexed_album_cover(self):
+        store.save_credentials(self.service["id"], self.first["id"],
+                               {"username": "synthetic-user", "password": "synthetic-password"}, self.first["id"])
+        data = (await self.album_images()).json()["data"]
+        local = data["recent_albums"][0]["img"]
+        self.assertEqual([row["title"] for row in data["now"]], ["Indexed", "Not indexed", "Only a name"])
+        self.assertEqual([row.get("img") for row in data["now"]], [local, None, None])
+        self.assertNotIn("ordinary-album-id", str(data))
+        self.assertEqual([method for method, _ in self.calls],
+                         ["ping.view", "getAlbumList2.view", "getNowPlaying.view"])
+        panel = (await self.get("/api/panel", self.first)).json()
+        self.assertEqual(panel["music"]["instances"][0]["now"]["img"], local)
+        draft = await runtime._opensubsonic(self.service, self.first["id"],
+                                            {"username": "synthetic-user", "password": "draft"})
+        self.assertTrue(all("img" not in row for row in draft["now"]))
+
+    def test_ambiguous_album_identity_does_not_select_an_arbitrary_cover(self):
+        lookup = subsonic_covers.indexed_album_cover
+        self.assertIsNone(lookup("same", [{"id": "same"}] * 2, [{"img": "first"}, {"img": "second"}]))
+        self.assertIsNone(lookup(None, [{"id": None}], [{"img": "sample"}]))
+        self.assertIsNone(lookup("no-artwork", [{"id": "no-artwork"}], [{}]))
 
     async def test_foreign_user_instance_version_and_unknown_id_do_not_reach_upstream(self):
         local = (await self.album_images()).json()["data"]["recent_albums"][0]["img"]

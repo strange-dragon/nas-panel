@@ -1,0 +1,111 @@
+"""Synthetic data only: no installed unit, Docker daemon or external service."""
+import contextlib
+import json
+import io
+import os
+from pathlib import Path
+import socket
+import stat
+import tempfile
+import unittest
+from unittest.mock import patch
+
+import collect
+
+NOW = "2026-01-01T12:00:00Z"
+
+
+def row(n="music", **kw):
+    return dict({"Names": ["/" + n], "State": "running", "Labels": {}, "Ports": []}, **kw)
+
+
+def port(ip, host=7654, internal=80, proto="tcp"):
+    return {"IP": ip, "Type": proto, "PublicPort": host, "PrivatePort": internal}
+
+
+@contextlib.contextmanager
+def fixture_engine(directory, body, requests, status=200):
+    # A Unix socket transport double: exercises the real HTTP request/response code
+    # without opening any socket or requiring Docker/network permissions.
+    path = str(directory / "fixture.sock")
+    header = f"HTTP/1.1 {status} fixture\r\nContent-Length: {len(body)}\r\n\r\n"
+    with patch.object(collect.socket, "socket", autospec=True) as factory:
+        sock = factory.return_value
+        sock.makefile.return_value = io.BytesIO(header.encode() + body)
+        sock.sendall.side_effect = lambda data: requests.append(data.splitlines()[0])
+        yield path
+        factory.assert_called_once_with(socket.AF_UNIX, socket.SOCK_STREAM)
+        sock.connect.assert_called_once_with(path)
+
+
+class CollectorTest(unittest.TestCase):
+    def test_one_get_minimal_atomic_output(self):
+        rows = [row(Labels={"com.docker.compose.project": "stack",
+                            "com.docker.compose.service": "web", "arbitrary": "not exported"},
+                    Image="not exported", Command="not exported", Ports=[
+                        port("0.0.0.0"), port("::"), port("127.0.0.1", 7655),
+                        port("192.0.2.1", 7656), port("::1", 53, 53, "udp"),
+                        {"Type": "tcp", "PrivatePort": 42}
+                    ]), row("db", State="exited")]
+        with tempfile.TemporaryDirectory() as tmp:
+            directory = Path(tmp)
+            requests = []
+            with fixture_engine(directory, json.dumps(rows).encode(), requests) as path:
+                sample = collect.make_snapshot(collect.read_engine(path), NOW)
+            self.assertEqual(requests, [b"GET /containers/json?all=1&limit=201 HTTP/1.1"])
+            collect.write_snapshot(directory, sample)
+            file = directory / "inventory.json"
+            self.assertEqual(stat.S_IMODE(file.stat().st_mode), 0o640)
+            self.assertEqual(json.loads(file.read_text()), {
+                "schema_version": 1, "sampled_at": NOW, "truncated": False,
+                "containers": [{"name":"db", "project": None, "service": None,
+                                "state": "stopped", "ports":[]},
+                    {"name":"music","project":"stack","service":"web","state":"running","ports":[
+                        {"host_port":7654,"container_port":80,"protocol":"tcp","binding":"any"},
+                        {"host_port":7655,"container_port":80,"protocol":"tcp","binding":"loopback"},
+                        {"host_port":7656,"container_port":80,"protocol":"tcp","binding":"specific"}]}]})
+            with file.open("rb") as old:
+                collect.write_snapshot(directory, collect.make_snapshot([], NOW))
+                self.assertNotEqual(os.fstat(old.fileno()).st_ino, file.stat().st_ino)
+                self.assertEqual(json.load(old), sample)
+
+    def test_inactive_never_connects(self):
+        with patch.object(collect.subprocess, "run") as run, patch.object(collect, "read_engine") as read:
+            run.return_value.returncode = 3
+            collect.main()
+            self.assertIn("is-active", run.call_args.args[0])
+            read.assert_not_called()
+
+    def test_failure_keeps_previous_file(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            directory = Path(tmp)
+            sample = collect.make_snapshot([], NOW)
+            collect.write_snapshot(directory, sample)
+            for payload, code in [(b"invalid JSON", 200), (b"not available", 503)]:
+                with self.subTest(code=code):
+                    with fixture_engine(directory, payload, [], code) as path:
+                        with self.assertRaises(ValueError):
+                            collect.read_engine(path)
+            with patch.object(collect.os, "replace", side_effect=OSError):
+                with self.assertRaises(OSError):
+                    collect.write_snapshot(directory, collect.make_snapshot([row()], NOW))
+            self.assertEqual(list(directory.iterdir()), [directory / "inventory.json"])
+            self.assertEqual(json.loads((directory / "inventory.json").read_text()), sample)
+
+    def test_limits_and_duplicates(self):
+        capped = collect.make_snapshot([row(f"c{i}") for i in range(201)], NOW)
+        self.assertTrue(capped["truncated"])
+        self.assertEqual(len(capped["containers"]), 200)
+        mappings = [port("::", i + 1) for i in range(128)] + [port("0.0.0.0", 1)]
+        self.assertFalse(collect.make_snapshot([row(Ports=mappings)], NOW)["truncated"])
+        capped = collect.make_snapshot([row(Ports=mappings + [port("::", 129)])], NOW)
+        self.assertTrue(capped["truncated"])
+        self.assertEqual(len(capped["containers"][0]["ports"]), 128)
+        self.assertIsNone(collect.binding(""))
+        self.assertIsNone(collect.binding("fe80::1%eth0"))
+        self.assertEqual(collect.binding("::ffff:127.0.0.1"), "loopback")
+        self.assertTrue(collect.make_snapshot([row(),row()], NOW)["truncated"])
+
+
+if __name__ == "__main__":
+    unittest.main()

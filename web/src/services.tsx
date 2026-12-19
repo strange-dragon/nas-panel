@@ -835,12 +835,14 @@ const ServiceCenterAccount = ({ user, registrationRequested, onRegistrationOpene
                 <>
                   <div className="flex flex-wrap items-center gap-2">
                     <span className={'rounded-full border px-2.5 py-1 text-[11px] ' + healthTone(serviceData.state === 'healthy' ? 'healthy' : serviceData.state === 'unhealthy' || serviceData.state === 'unreachable' || serviceData.state === 'invalid_credentials' ? 'unhealthy' : 'unknown')}>
-                      {serviceData.state === 'healthy' ? (serviceData.scope === 'web_only' ? '管理页面可达' : serviceData.scope === 'identity_only' ? '后端可达' : '服务正常') :
+                      {serviceData.state === 'healthy' ? (serviceData.scope === 'web_only' ? '管理页面可达' : serviceData.scope === 'identity_only' ? '后端可达' : serviceData.scope === 'snapshot' ? '本地清单已更新' : '服务正常') :
                         serviceData.state === 'credentials_required' ? '需要配置账号' :
                         serviceData.state === 'invalid_credentials' ? '账号验证失败' :
                         serviceData.state === 'manifest_only' ? '尚无运行时采集器' :
                         serviceData.state === 'disabled' ? 'Docker 状态采集未启用' :
-                        serviceData.state === 'unreachable' ? '服务不可达' :
+                        serviceData.state === 'stale' && serviceData.scope === 'snapshot' ? '本地清单已过期' :
+                        serviceData.state === 'partial' && serviceData.scope === 'snapshot' ? '清单已截断，未统计全机总数' :
+                        serviceData.state === 'unreachable' ? (serviceData.scope === 'snapshot' ? '本地清单不可用' : '服务不可达') :
                         serviceData.state === 'unhealthy' ? '服务响应异常' : '状态未知'}
                     </span>
                     <span className="text-[10px] text-slate-600">{integrationMap.get(detailsService.adapter_id)?.name || detailsService.adapter_id}</span>

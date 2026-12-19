@@ -40,12 +40,12 @@ async def test_service(service_id: str, request: Request):
     adapter = service["adapter_id"]
     if adapter == "docker":
         from .collectors.docker import ping_docker
-        if not config.DOCKER_SOCK:
+        if not (config.DOCKER_SNAPSHOT_FILE or config.DOCKER_SOCK):
             result = {"reachable": False, "health_state": "unknown"}
         else:
             healthy = await asyncio.to_thread(ping_docker)
             result = {"reachable": healthy, "health_state": "healthy" if healthy else "unhealthy",
-                      "status_code": 200 if healthy else None}
+                      "status_code": 200 if healthy and not config.DOCKER_SNAPSHOT_FILE else None}
     elif adapter == "es-de":
         from .integrations.esde import read_library
         try:

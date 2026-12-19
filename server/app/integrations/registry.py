@@ -211,7 +211,7 @@ _DATA_FIELDS = {
     "opensubsonic": ["state", "counts", "now", "recent_albums"],
     "dockcg": ["state", "status_code", "scope"],
     "metax": ["state", "status_code", "scope", "server"],
-    "docker": ["state", "containers", "counts", "compose_projects"],
+    "docker": ["state", "containers", "counts", "compose_projects", "scope"],
     "es-de": ["state", "counts", "systems", "games"],
 }
 

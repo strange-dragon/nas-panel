@@ -114,7 +114,7 @@ Authelia 当前的 Discovery 文档没有发布 `end_session_endpoint`。NAS Pan
 - **影视**：登记 Jellyfin，按授权账号读取最近入库与续播；图片使用受登录及实例 ACL 保护的同源代理。
 - **音乐**：登记 OpenSubsonic 或 webMusic，有能力的适配器读取当前播放或最近专辑。音乐服务密码及 Token 在服务中心填写，不放进全局 `.env`。
 - **游戏**：配置 `ESDE_ROOT`（如 `/home/nas/ES-DE`），并登记 ES-DE 实例，选择根目录内的库。详见 [ES-DE 设置](docs/esde-settings.md)。
-- **Docker**：状态采集和本机标签发现默认关闭；仅在明确配置 `DOCKER_SOCK` 为 Unix Socket 路径时启用。空值、`none` 和 `0` 都保持关闭。以前依赖默认路径的部署，升级后需显式配置才恢复；已有明确路径的部署继续使用原配置。服务发现只列出明确加 `nas-panel.enable=true` 与 `nas-panel.port` 标签的运行中容器，由管理员确认后再关联。容器运行数据仍按实例权限显示。
+- **Docker**：默认关闭。项目和已发布端口可通过[宿主自动采集模板](deploy/docker-inventory/README.md)只读提供，无须给 Panel 挂 Docker Socket。旧部署仍可明确配置 `DOCKER_SOCK`；其标签发现只列出明确加 `nas-panel.enable=true` 与 `nas-panel.port` 标签的运行中容器，由管理员确认后再关联。容器运行数据仍按实例权限显示。
 - **其他指标**：天气按 `WEATHER_LAT/LON/CITY` 配置，可用 `WEATHER_ENABLE=0` 关闭；系统更新只读现有本机索引，见[系统更新提示](#动态服务中心)。如已部署兼容紫微 API，可设 `ZIWEI_API`，各账号在面板分别填写个人资料，不设置全局生辰。
 
 现行 FastAPI 不读取 `QBIT_*`、`JELLYFIN_*`、`MUSIC_*` 环境变量；已有安装可在服务中心登记相应实例，无需批量导入旧密码。该说明不适用于根目录保留的历史 BFF 和原型。
@@ -147,7 +147,7 @@ Authelia 当前的 Discovery 文档没有发布 `end_session_endpoint`。NAS Pan
 
 ### 通过 Docker 已发布端口关联 WebUI
 
-管理员打开「服务 → Docker 项目与端口」，可查看本机运行中的 Compose 项目和 Docker 已记录的 TCP 端口映射。Docker 采集默认关闭；只有在已授权的部署配置中明确设置 `DOCKER_SOCK`（如已有可用的 Unix Socket 路径）才读取，不需要 Docker 清单时保持为空。直连 Docker 守护进程 Socket 不是只读权限，即使使用 `:ro` 挂载也一样；请不要公开它。未配置 Socket 时仍可手动关联现有 WebUI，这也不影响已配置的 Dockcg 管理入口。
+管理员打开「服务 → Docker 项目与端口」，可查看本机运行中的 Compose 项目和 Docker 已记录的 TCP 端口映射。默认不采集。使用 Dockge 时，可一次配置[宿主采集定时器和只读目录](deploy/docker-inventory/README.md)，之后不用逐个项目导入；已有可信发布者也可输出[相同格式](docs/docker-snapshot.md)。Panel 不需要 Docker Socket，文件缺失、无效或过期也不会回退到 Socket。未启用时仍可手动关联 WebUI 或使用已配置的 Dockcg 入口。
 
 端口映射不等于 WebUI 或可达状态，Panel 不扫描网络、不猜测协议或服务类型。确认该映射确实提供 WebUI 后，填写实际 NAS 主机名或 IP（IPv6 用方括号），选择 HTTP 或 HTTPS，再点击「用于关联」。如绑定特定地址，请先核对填写的地址；仅回环端口不会生成关联草稿，已有反代或未发布端口可通过手动地址关联。选择只会预填新增表单，不会探测、注册、改 Docker 或改代理配置；后续仍须管理员主动检测或保存。
 

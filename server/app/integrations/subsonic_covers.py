@@ -66,6 +66,14 @@ def project_albums(service: dict, user_id: str, rows: list, *, issue_covers: boo
     return projected
 
 
+def indexed_album_cover(album_id: object, albums: list, projected: list) -> str | None:
+    """Reuse an issued cover only for one unambiguous album in this collection."""
+    if not isinstance(album_id, str) or not _RESOURCE_ID.fullmatch(album_id):
+        return None
+    matches = [view for album, view in zip(albums, projected, strict=True) if album.get("id") == album_id]
+    return matches[0].get("img") if len(matches) == 1 else None
+
+
 def resolve_cover(service: dict, user_id: str, media_id: str) -> str | None:
     if not _BROWSE_ID.fullmatch(media_id):
         return None

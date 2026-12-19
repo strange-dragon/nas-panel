@@ -66,6 +66,7 @@ SESSION_COOKIE_SECURE = (
     else PANEL_PUBLIC_ORIGIN.startswith("https://")
 )
 
+DOCKER_SNAPSHOT_FILE = os.getenv("DOCKER_SNAPSHOT_FILE", "").strip()
 _sock = os.getenv("DOCKER_SOCK", "").strip()
 DOCKER_SOCK = "" if _sock.lower() in ("", "none", "0") else _sock
 
