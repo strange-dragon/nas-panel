@@ -57,6 +57,8 @@ const server = createServer(async (request, response) => {
     });
   }
   if (url.pathname === '/api/panel') return json({});
+  if (url.pathname === '/api/services') return json({ services: [] });
+  if (url.pathname === '/api/integrations') return json({ integrations: [] });
   if (url.pathname === '/api/admin/audit') {
     auditCalls.push({ admin, userId: request.headers['x-nas-user-id'], limit: url.searchParams.get('limit') });
     if (!admin) return json({ error: 'admin_required' }, 403);
@@ -238,6 +240,18 @@ try {
         await page.getByRole('list', { name: '服务审计事件' }).waitFor({ state: 'detached' });
       }
       assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1), 'Settings overflowed the viewport');
+      if (width === 390) {
+        await page.getByRole('button', { name: '打开服务中心', exact: true }).click();
+        await page.getByRole('heading', { name: '服务中心', exact: true }).waitFor();
+        await page.getByRole('navigation', { name: '主导航' }).getByRole('button', { name: '服务中心' }).click();
+        assert.equal(new URL(page.url()).hash, '#services');
+        await page.goBack();
+        await page.getByRole('heading', { name: '系统设置', exact: true }).waitFor();
+        assert.equal(new URL(page.url()).hash, '#settings', 'Back must stay in the panel');
+        await page.goForward();
+        await page.getByRole('heading', { name: '服务中心', exact: true }).waitFor();
+        assert.equal(new URL(page.url()).hash, '#services');
+      }
       assert.deepEqual(errors, [], 'unhandled errors in the release UI');
       console.log(`${engine} ${browser.version()} ${width}px ${role}: local Settings fixture passed`);
     } finally { await context.close(); }

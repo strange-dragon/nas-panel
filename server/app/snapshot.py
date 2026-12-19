@@ -68,16 +68,22 @@ def _fast_host() -> dict[str, Any]:
 async def _host_snapshot(user: dict[str, Any]) -> dict[str, Any]:
     # Status metadata is projected alongside values, never a shared assembled view.
     state = coordinator()
+    async def own_ziwei():
+        if not zwc.is_configured():
+            return "disabled", None
+        return await state.sample("ziwei", lambda: zwc.read_ziwei(user["id"]), 0,
+                                  ("unavailable", None), user_id=user["id"])
+
     calls = [state.observe("weather", wxc.read_weather, 600, stale_for=1800, enabled=config.WEATHER_ENABLE),
-             state.sample("ziwei", lambda: zwc.read_ziwei(user["id"]), 0, None, user_id=user["id"])]
+             own_ziwei()]
     if user.get("role") != "admin":
-        weather, ziwei = await asyncio.gather(*calls)
+        weather, (ziwei_state, ziwei) = await asyncio.gather(*calls)
         restricted = Observation("restricted").metadata()
         return {"system": {"restricted": True}, "monitor": {"cpu": [], "net": []},
                 "storage": {"pools": []}, "updates": None, "weather": weather.data, "ziwei": ziwei,
                 "sourceStatus": {"system": restricted, "storage": restricted, "updates": restricted,
-                                 "weather": weather.metadata()}}
-    weather, ziwei, fast, storage, updates = await asyncio.gather(
+                                 "weather": weather.metadata(), "ziwei": Observation(ziwei_state).metadata()}}
+    weather, (ziwei_state, ziwei), fast, storage, updates = await asyncio.gather(
         *calls, state.observe("admin-fast", _fast_host, 3, stale_for=30),
         state.observe("admin-storage", sysc.read_storage, 60, stale_for=300),
         state.observe("admin-updates", updc.read_updates, 1800, stale_for=1800, enabled=config.UPDATES_ENABLE))
@@ -92,7 +98,7 @@ async def _host_snapshot(user: dict[str, Any]) -> dict[str, Any]:
             "storage": storage.data or {"pools": []}, "updates": updates.data,
             "weather": weather.data, "ziwei": ziwei,
             "sourceStatus": {"system": fast.metadata(), "storage": storage.metadata(),
-                             "updates": updates.metadata(), "weather": weather.metadata()}}
+                             "updates": updates.metadata(), "weather": weather.metadata(), "ziwei": Observation(ziwei_state).metadata()}}
 
 async def snapshot(force: bool = False, *, user: dict[str, Any]) -> dict[str, Any]:
     """Build the dashboard from the same service ACL used by the service center.

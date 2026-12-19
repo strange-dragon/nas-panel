@@ -23,7 +23,7 @@ class SamplingTests(unittest.IsolatedAsyncioTestCase):
         tmp = s.enter_context(TemporaryDirectory())
         s.enter_context(patch.multiple(config, AUTH_DB_PATH=Path(tmp) / "auth.db",
                           SESSION_SECRET="x" * 40, SERVICE_ENCRYPTION_KEY="y" * 40,
-                          WEATHER_ENABLE=True, UPDATES_ENABLE=True))
+                          WEATHER_ENABLE=True, UPDATES_ENABLE=True, ZIWEI_API="https://ziwei.example.test"))
         s.enter_context(patch.object(auth, "is_configured", return_value=True))
         s.enter_context(patch.object(runtime, "_CACHE", OrderedDict()))
         await main.startup()
@@ -45,7 +45,7 @@ class SamplingTests(unittest.IsolatedAsyncioTestCase):
         self.s.enter_context(patch.object(snapshot.sysc, "read_storage", fake("disk", {"pools": []})))
         self.s.enter_context(patch.object(snapshot.updc, "read_updates", fake("updates", {"total": 0})))
         self.s.enter_context(patch.object(snapshot.wxc, "read_weather", fake("weather", {"temp": 20})))
-        self.s.enter_context(patch.object(snapshot.zwc, "read_ziwei", fake("personal", lambda uid: {"id": uid})))
+        self.s.enter_context(patch.object(snapshot.zwc, "read_ziwei", fake("personal", lambda uid: ("fresh", {"id": uid}))))
 
     async def get(self, user=0, path="/api/panel"):
         response = await self.client.get(path, headers={"cookie": self.cookies[user]})

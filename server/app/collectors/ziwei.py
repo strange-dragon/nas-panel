@@ -8,14 +8,16 @@
 红线（继承紫微工程）：宜忌是「查表映照」的产品化极性归类、方位是通识提示、非预测；
 API 强制的 limitations 一并透传，前端必须展示（不可剔除）。
 
-缓存：按 (生辰 + 目标日) 做 key，缓存 30 分钟；用户改生辰或跨天自动失效。
-缺配置或调用失败返回 None，由 snapshot 回退到 content.json 静态示例。
+缓存：按账号、已配置端点、生辰和目标日隔离，最多 30 分钟。
+缺配置、未填写资料或调用失败只返回状态，不回退静态示例。
 """
 from __future__ import annotations
 
+import json
 import time
 from datetime import date as _date
 from typing import Any
+from urllib.parse import urlsplit
 
 import httpx
 
@@ -29,27 +31,45 @@ def _cache_key(p: dict, today: str) -> str:
     return f"{p['date']}|{p['hour']}|{p['gender']}|{p['sihua']}|{today}"
 
 
-def read_ziwei(user_id: str | None = None) -> dict[str, Any] | None:
-    """返回当前用户的紫微「今日」卡数据；未配置或失败返回 None。"""
-    global _cache
-    if not config.ZIWEI_API or not user_id:
+def _daily_url(base: str) -> str | None:
+    try:
+        parsed = urlsplit(base)
+        port = parsed.port
+    except ValueError:
         return None
+    if (parsed.scheme not in ("http", "https") or not parsed.hostname or parsed.username is not None
+            or any(ch in base for ch in "?#\\") or port == 0
+            or any(ch.isspace() or ord(ch) < 32 for ch in base)):
+        return None
+    return base.rstrip("/") + "/api/daily"
+
+
+def is_configured() -> bool:
+    return _daily_url(config.ZIWEI_API) is not None
+
+
+def read_ziwei(user_id: str) -> tuple[str, dict[str, Any] | None]:
+    """Return a safe availability state and only the current user's real chart data."""
+    global _cache
+    url = _daily_url(config.ZIWEI_API)
+    if not url or not user_id:
+        return "disabled", None
 
     p = profile.load(user_id)
     # Do not generate a real personal chart from the example placeholder profile.
     if not p.get("configured"):
-        return None
+        return "profile_required", None
     today = _date.today().isoformat()
-    key = (user_id, _cache_key(p, today))
+    key = (user_id, url, _cache_key(p, today))
     now = time.time()
     cached = _cache  # Read key and value from the same immutable-by-replacement record.
     if cached.get("key") == key and (now - cached["at"]) < _TTL:
-        return cached["data"]
+        return "fresh", cached["data"]
 
     try:
-        with httpx.Client(timeout=6.0) as client:
+        with httpx.Client(timeout=6.0, follow_redirects=False) as client:
             r = client.get(
-                f"{config.ZIWEI_API}/api/daily",
+                url,
                 params={
                     "date": p["date"], "hour": p["hour"], "gender": p["gender"],
                     "sihua": p["sihua"], "targetDate": today,
@@ -57,12 +77,12 @@ def read_ziwei(user_id: str | None = None) -> dict[str, Any] | None:
             )
             r.raise_for_status()
             payload = r.json()
-    except Exception:
-        return None
+    except (httpx.HTTPError, ValueError):
+        return "unavailable", None
 
-    if not payload.get("ok"):
-        return None
-    data = payload.get("data") or {}
+    if not isinstance(payload, dict) or payload.get("ok") is not True or not isinstance(payload.get("data"), dict):
+        return "unavailable", None
+    data = payload["data"]
     chart = data.get("chart") or {}
     daily = data.get("daily") or {}
     interp = data.get("interpretation") or {}
@@ -96,12 +116,15 @@ def read_ziwei(user_id: str | None = None) -> dict[str, Any] | None:
     ganzhi = chart.get("daily_ganzhi", "")
     mutagen = chart.get("daily_mutagen") or []
     native = chart.get("native_chart") or {}
+    sign = daily.get("sign") or "".join(mutagen[:3]) or ganzhi
+    if not isinstance(sign, str) or not sign.strip() or chart.get("target_date", today) != today:
+        return "unavailable", None
     result: dict[str, Any] = {
         # —— 今日视图专有字段 ——
         "mode": "daily",
         "date": chart.get("target_date", today),
         "ganzhi": ganzhi,
-        "sign": daily.get("sign") or "".join(mutagen[:3]) or ganzhi,
+        "sign": sign,
         "note": daily.get("summary") or "",
         "lucky": direction.get("dir") or "",
         "direction": {
@@ -124,5 +147,11 @@ def read_ziwei(user_id: str | None = None) -> dict[str, Any] | None:
             "birth": f"{p['date']} {p['hour']}时 {p['gender']}",
         },
     }
+    # A provider can put diagnostics in fields we normally present as chart
+    # text. Do not echo its configured address even if it sends that address
+    # back in a successful-looking payload.
+    configured_base = url.removesuffix("/api/daily").casefold()
+    if configured_base in json.dumps(result, ensure_ascii=False).casefold():
+        return "unavailable", None
     _cache = {"key": key, "at": now, "data": result}
-    return result
+    return "fresh", result

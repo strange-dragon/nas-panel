@@ -17,13 +17,17 @@ test('birth profile API normalizes date, validates input and binds saves to the 
       return Response.json({ error: 'profile_user_mismatch' }, { status: 409 });
     }
     assert.equal(init.signal, signal);
-    return Response.json({ ...fields, date: '1994-8-7' }, { headers });
+    return Response.json({ ...fields, date: '1994-8-7', configured: true }, { headers });
   });
   const result = await loadBirthProfile(signal);
   assert.deepEqual(result, { userId: user, fields });
   await assert.rejects(saveBirthProfile(result.userId, result.fields), /登录账号已变化/);
 
-  for (const [body, responseHeaders] of [[fields, {}], [{ ...fields, hour: '7' }, headers], [[fields], headers]]) {
+  const otherHeaders = { 'X-NAS-User-ID': 'b'.repeat(64) };
+  globalThis.fetch = async () => Response.json({ ...fields, configured: false }, { headers: otherHeaders });
+  assert.deepEqual(await loadBirthProfile(signal), { userId: 'b'.repeat(64), fields: null });
+
+  for (const [body, responseHeaders] of [[fields, {}], [{ ...fields, configured: true, hour: '7' }, headers], [[fields], headers]]) {
     globalThis.fetch = async () => Response.json(body, { headers: responseHeaders });
     await assert.rejects(loadBirthProfile(signal), /生辰配置格式无效/);
   }

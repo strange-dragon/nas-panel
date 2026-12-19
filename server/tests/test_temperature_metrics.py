@@ -84,7 +84,7 @@ class TemperatureMetricsTests(unittest.TestCase):
             config, AUTH_DB_PATH=self.directory / "auth.sqlite3", SOC_TEMP_UNIT="millicelsius",
             SESSION_SECRET="s" * 40, SERVICE_ENCRYPTION_KEY="k" * 40, WEATHER_ENABLE=False, UPDATES_ENABLE=False))
         self.enterContext(patch.object(auth, "is_configured", return_value=True))
-        self.enterContext(patch.object(snapshot.zwc, "read_ziwei", return_value=None))
+        self.enterContext(patch.object(snapshot.zwc, "read_ziwei", return_value=("disabled", None)))
         for name, value in {"read_cpu": None, "read_mem": None, "read_net": None, "host_name": "fixture",
                             "uptime_str": "0m", "push_history": None, "read_storage": None,
                             "cpu_history": [], "net_history": []}.items():

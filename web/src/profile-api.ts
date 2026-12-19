@@ -7,7 +7,7 @@ export interface BirthFields {
 
 interface LoadedBirthProfile {
   userId: string;
-  fields: BirthFields;
+  fields: BirthFields | null;
 }
 
 function record(data: unknown): data is Record<string, unknown> {
@@ -27,8 +27,12 @@ export async function loadBirthProfile(signal: AbortSignal): Promise<LoadedBirth
   if (!response.ok) throw new Error('读取生辰配置失败');
   const data: unknown = await response.json();
   const userId = response.headers.get('X-NAS-User-ID');
-  if (!userId || !/^[0-9a-f]{64}$/.test(userId) || !record(data) || typeof data.date !== 'string'
-      || typeof data.hour !== 'number' || !Number.isInteger(data.hour) || data.hour < 0 || data.hour > 12
+  if (!userId || !/^[0-9a-f]{64}$/.test(userId) || !record(data) || typeof data.configured !== 'boolean') {
+    throw new Error('生辰配置格式无效');
+  }
+  // An unconfigured API response contains example values, never the user's birth.
+  if (!data.configured) return { userId, fields: null };
+  if (typeof data.date !== 'string' || typeof data.hour !== 'number' || !Number.isInteger(data.hour) || data.hour < 0 || data.hour > 12
       || !isBirthGender(data.gender) || !isBirthSchool(data.sihua)) throw new Error('生辰配置格式无效');
   const date = /^(\d{4})-(\d{1,2})-(\d{1,2})$/.exec(data.date);
   if (!date) throw new Error('生辰配置格式无效');

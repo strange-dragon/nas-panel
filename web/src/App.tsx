@@ -10,6 +10,7 @@ import { useInputMode, useInput } from './input';
 import { Icon } from './primitives';
 import { ServiceCenter } from './services';
 import { LayoutStatus, SettingsPage } from './settings';
+import { navigatePanel, panelView } from './panel-navigation';
 import { CardRenameDialog } from './card-rename-dialog';
 import type { Group } from './types';
 import {
@@ -35,8 +36,7 @@ const MoveHint = ({ name, onDone, onCancel }) => (
 type CarryState = { id: string; view: string; name: string; target: { zone: Group['zone']; index: number } | null };
 
 const PanelApp = ({ user, onLogout, suspended }: { user: PanelUser; onLogout: () => Promise<void>; suspended: boolean }) => {
-  const validView = (v) => (CONFIG.nav.some((n) => n.id === v) ? v : 'home');
-  const [view, setViewState] = useState(() => validView((location.hash || '').slice(1)));
+  const [view, setViewState] = useState(() => panelView(window.location.hash));
   const [registrationRequested, setRegistrationRequested] = useState(false);
   const [search, setSearch] = useState(false);
   const [edit, setEdit] = useState(false);
@@ -147,19 +147,22 @@ const PanelApp = ({ user, onLogout, suspended }: { user: PanelUser; onLogout: ()
   }, [carry]);
 
   // hash 路由：刷新保持当前页，也方便直接分享 #media
-  const setView = useCallback((v) => {
+  const setView = useCallback((v: string) => {
     setRegistrationRequested(false);
-    setViewState(validView(v));
-    if (location.hash !== `#${v}`) history.replaceState(null, '', `#${v}`);
+    setViewState(navigatePanel(window, v));
   }, []);
 
   useEffect(() => {
-    const onHash = () => {
+    const restoreView = () => {
       setRegistrationRequested(false);
-      setViewState(validView((location.hash || '').slice(1)));
+      setViewState(panelView(window.location.hash));
     };
-    window.addEventListener('hashchange', onHash);
-    return () => window.removeEventListener('hashchange', onHash);
+    window.addEventListener('popstate', restoreView);
+    window.addEventListener('hashchange', restoreView);
+    return () => {
+      window.removeEventListener('hashchange', restoreView);
+      window.removeEventListener('popstate', restoreView);
+    };
   }, []);
 
   const layoutView = view !== 'services' && view !== 'settings';

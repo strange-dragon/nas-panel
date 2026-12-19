@@ -115,7 +115,7 @@ Authelia 当前的 Discovery 文档没有发布 `end_session_endpoint`。NAS Pan
 - **音乐**：登记 OpenSubsonic 或 webMusic，有能力的适配器读取当前播放或最近专辑。音乐服务密码及 Token 在服务中心填写，不放进全局 `.env`。
 - **游戏**：配置 `ESDE_ROOT`（如 `/home/nas/ES-DE`），并登记 ES-DE 实例，选择根目录内的库。详见 [ES-DE 设置](docs/esde-settings.md)。
 - **Docker**：默认关闭。项目和已发布端口可通过[宿主自动采集模板](deploy/docker-inventory/README.md)只读提供，无须给 Panel 挂 Docker Socket。旧部署仍可明确配置 `DOCKER_SOCK`；其标签发现只列出明确加 `nas-panel.enable=true` 与 `nas-panel.port` 标签的运行中容器，由管理员确认后再关联。容器运行数据仍按实例权限显示。
-- **其他指标**：天气按 `WEATHER_LAT/LON/CITY` 配置，可用 `WEATHER_ENABLE=0` 关闭；系统更新只读现有本机索引，见[系统更新提示](#动态服务中心)。如已部署兼容紫微 API，可设 `ZIWEI_API`，各账号在面板分别填写个人资料，不设置全局生辰。
+- **其他指标**：天气按 `WEATHER_LAT/LON/CITY` 配置，可用 `WEATHER_ENABLE=0` 关闭；系统更新只读现有本机索引，见[系统更新提示](#动态服务中心)。如已部署兼容紫微 API，可设 `ZIWEI_API`，各账号在首页紫微卡的「设置我的生辰」分别填写本人资料，不设置全局生辰。未接入时不要求填写，首次填写不预填示例；只有排盘时才将本账号资料发给已配置的紫微服务。
 
 现行 FastAPI 不读取 `QBIT_*`、`JELLYFIN_*`、`MUSIC_*` 环境变量；已有安装可在服务中心登记相应实例，无需批量导入旧密码。该说明不适用于根目录保留的历史 BFF 和原型。
 

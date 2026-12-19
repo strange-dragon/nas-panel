@@ -1,5 +1,5 @@
-import React, { useState, useEffect, useRef, useMemo, memo } from 'react';
-import { useLive } from './store';
+import React, { useContext, useState, useEffect, useRef, useMemo, memo } from 'react';
+import { LiveOwnerContext, useLive, useMode } from './store';
 import { sourceMessage } from './source-status';
 import type { PanelSourceMeta } from './source-status';
 import { formatWeatherMetric, readWeatherCard } from './weather-data';
@@ -231,31 +231,39 @@ const HOUR_OPTIONS = [
 const SIHUA_OPTIONS = [['feixing', '飞星'], ['quanshu', '全书'], ['zhongzhou', '中州']];
 
 /** 我的生辰配置弹层：存到后端 profile，保存后刷新页面让 WS 推新盘。 */
-const BirthDialog = ({ onClose }: { onClose: () => void }) => {
-  const [form, setForm] = useState<BirthFields | null>(null);
-  const [userId, setUserId] = useState('');
+type BirthDraft = {
+  date: string; hour: number | null;
+  gender: BirthFields['gender'] | ''; sihua: BirthFields['sihua'] | '';
+};
+
+const BirthDialog = ({ owner, onClose }: { owner: string; onClose: () => void }) => {
+  const [form, setForm] = useState<BirthDraft | null>(null);
   const [err, setErr] = useState('');
   const [saving, setSaving] = useState(false);
+  const active = useRef(false);
   useEffect(() => {
+    active.current = true;
     const controller = new AbortController();
     loadBirthProfile(controller.signal).then((profile) => {
       if (controller.signal.aborted) return;
-      setUserId(profile.userId);
-      setForm(profile.fields);
+      if (profile.userId !== owner) throw new Error('登录账号已变化，请重新打开配置');
+      setForm(profile.fields ?? { date: '', hour: null, gender: '', sihua: '' });
     }).catch((error: unknown) => {
       if (!controller.signal.aborted) setErr(error instanceof Error ? error.message : '读取生辰配置失败');
     });
-    return () => controller.abort();
-  }, []);
+    return () => { active.current = false; controller.abort(); };
+  }, [owner]);
   const save = async () => {
-    if (!form || !userId || saving) return;
+    if (!form || !form.date || form.hour === null || !form.gender || !form.sihua || saving) return;
     setSaving(true); setErr('');
     try {
-      await saveBirthProfile(userId, form);
-      window.location.reload();
+      await saveBirthProfile(owner, { date: form.date, hour: form.hour, gender: form.gender, sihua: form.sihua });
+      if (active.current) window.location.reload();
     } catch (error) {
-      setErr(error instanceof Error ? error.message : '保存生辰配置失败');
-      setSaving(false);
+      if (active.current) {
+        setErr(error instanceof Error ? error.message : '保存生辰配置失败');
+        setSaving(false);
+      }
     }
   };
   return (
@@ -264,7 +272,7 @@ const BirthDialog = ({ onClose }: { onClose: () => void }) => {
         <div className="mb-4 flex items-center justify-between">
           <div>
             <div className="font-serif text-[17px] font-bold tracking-widest text-amber-400/90">我的生辰</div>
-            <div className="mt-1 text-[11px] text-amber-700/70">按你的生辰排真流日盘 · 存本机</div>
+            <div className="mt-1 text-[11px] text-amber-700/70">资料保存在面板；排盘时会发送给已接入的紫微服务。</div>
           </div>
           <button onClick={onClose} className="rounded-lg px-2 py-1 text-amber-700/70 hover:bg-amber-900/20 hover:text-amber-300" aria-label="关闭">✕</button>
         </div>
@@ -278,8 +286,9 @@ const BirthDialog = ({ onClose }: { onClose: () => void }) => {
             <div className="grid grid-cols-2 gap-3">
               <label className="block">
                 <span className="mb-1.5 block text-[11px] tracking-wider text-amber-700/70">出生时辰</span>
-                <select value={form.hour} onChange={(e) => setForm({ ...form, hour: Number(e.target.value) })}
+                <select value={form.hour ?? ''} onChange={(e) => setForm({ ...form, hour: e.target.value ? Number(e.target.value) : null })}
                         className="nas-birth-input w-full rounded-xl">
+                  <option value="" disabled>请选择</option>
                   {HOUR_OPTIONS.map(([v, l]) => <option key={v} value={v}>{l}</option>)}
                 </select>
               </label>
@@ -287,6 +296,7 @@ const BirthDialog = ({ onClose }: { onClose: () => void }) => {
                 <span className="mb-1.5 block text-[11px] tracking-wider text-amber-700/70">性别</span>
                 <select value={form.gender} onChange={(e) => isBirthGender(e.target.value) && setForm({ ...form, gender: e.target.value })}
                         className="nas-birth-input w-full rounded-xl">
+                  <option value="" disabled>请选择</option>
                   <option value="男">男</option><option value="女">女</option>
                 </select>
               </label>
@@ -295,13 +305,14 @@ const BirthDialog = ({ onClose }: { onClose: () => void }) => {
               <span className="mb-1.5 block text-[11px] tracking-wider text-amber-700/70">四化口径</span>
               <select value={form.sihua} onChange={(e) => isBirthSchool(e.target.value) && setForm({ ...form, sihua: e.target.value })}
                       className="nas-birth-input w-full rounded-xl">
+                <option value="" disabled>请选择</option>
                 {SIHUA_OPTIONS.map(([v, l]) => <option key={v} value={v}>{l}</option>)}
               </select>
             </label>
             {err && <div className="rounded-lg border border-rose-900/40 bg-rose-950/30 px-3 py-2 text-[11px] text-rose-300">{err}</div>}
             <div className="flex justify-end gap-2 pt-1">
               <button onClick={onClose} className="rounded-xl border border-slate-700/60 px-4 py-2 text-[12px] text-slate-300 hover:border-slate-500">取消</button>
-              <button onClick={save} disabled={saving} className="rounded-xl bg-amber-600/90 px-5 py-2 text-[12px] font-medium text-slate-950 hover:bg-amber-500 disabled:opacity-50">{saving ? '保存中…' : '保存并重排'}</button>
+              <button onClick={save} disabled={saving || !form.date || form.hour === null || !form.gender || !form.sihua} className="rounded-xl bg-amber-600/90 px-5 py-2 text-[12px] font-medium text-slate-950 hover:bg-amber-500 disabled:opacity-50">{saving ? '保存中…' : '保存并重排'}</button>
             </div>
           </div>
         )}
@@ -310,10 +321,41 @@ const BirthDialog = ({ onClose }: { onClose: () => void }) => {
   );
 };
 
-const ZiweiPanel = ({ group }) => {
-  const z = useLive(group?.dataKey || 'ziwei');
+export function ZiweiAvailability({ state, onConfigure }: { state?: unknown; onConfigure?: () => void }) {
+  const title = state === 'disabled' ? '尚未接入紫微服务'
+    : state === 'profile_required' ? '填写我的生辰后查看排盘'
+    : state === 'unavailable' ? '紫微排盘暂不可用' : '等待紫微数据';
+  const canConfigure = onConfigure && (state === 'profile_required' || state === 'unavailable');
+  return <div className="p-5">
+    <Empty title={title} desc={state === 'disabled' ? '接入后才需要填写个人资料。' : null} hint={null} />
+    {canConfigure && <button type="button" onClick={onConfigure}
+      className="focus-ring mt-2 rounded-lg px-2 py-1 text-xs text-accent hover:underline">设置我的生辰</button>}
+  </div>;
+}
+
+const ZiweiPanel = ({ group }: { group?: Group }) => {
+  const owner = useContext(LiveOwnerContext);
+  return <ZiweiAccountPanel key={owner ?? ''} group={group} owner={owner} />;
+};
+
+const ZiweiAccountPanel = ({ group, owner }: { group?: Group; owner: string | null }) => {
+  const dataKey = group?.dataKey || 'ziwei';
+  const received = useLive(dataKey);
+  const status = useLive('sourceStatus');
+  const mode = useMode();
+  const state = dataKey === 'ziwei' ? status?.ziwei?.state : undefined;
+  const demo = mode === 'mock';
+  const z = dataKey === 'ziwei' && !demo && state !== 'fresh' ? null : received;
   const [showBirth, setShowBirth] = useState(false);
-  if (!z) return <div className="p-5"><Empty title="没有黄历数据" desc="ziwei 通道还没返回值。" /></div>;
+  const openBirth = owner && !demo && dataKey === 'ziwei'
+    && (state === 'profile_required' || state === 'unavailable' || state === 'fresh')
+    ? () => setShowBirth(true) : undefined;
+  const dialog = owner && showBirth && openBirth
+    ? <BirthDialog owner={owner} onClose={() => setShowBirth(false)} /> : null;
+  if (!z) {
+    return <><ZiweiAvailability state={state} onConfigure={openBirth} />
+      {(state === 'profile_required' || state === 'unavailable') && dialog}</>;
+  }
   const good = z.good || [], bad = z.bad || [];
   const detail = z.detail || null;
   const yiji = z.yiji || [];
@@ -337,9 +379,9 @@ const ZiweiPanel = ({ group }) => {
         </div>
         <div className="flex items-center gap-2">
           <span className="truncate font-serif text-[10px] tracking-[0.24em] text-amber-700/60">{isDaily ? z.date : z.day}</span>
-          <button onClick={() => setShowBirth(true)} className="nas-z-set" title="设置我的生辰" aria-label="设置我的生辰">
+          {openBirth && <button type="button" onClick={openBirth} className="nas-z-set" title="设置我的生辰" aria-label="设置我的生辰">
             <Icon name="settings" />
-          </button>
+          </button>}
         </div>
       </div>
 
@@ -383,8 +425,8 @@ const ZiweiPanel = ({ group }) => {
               <><span>有利方位 · {dirText}</span><span className="h-px w-4 bg-amber-900/40" /><span title={z.direction?.note || ''}>{z.direction?.fly_to || ''}位</span></>
             ) : <span>{z.month}</span>}
           </div>
-          {birthHint && (
-            <button onClick={() => setShowBirth(true)} className="nas-z-birth mt-3 font-serif text-[10px] text-amber-600/70 hover:text-amber-300">
+          {birthHint && openBirth && (
+            <button type="button" onClick={openBirth} className="nas-z-birth mt-3 font-serif text-[10px] text-amber-600/70 hover:text-amber-300">
               {configured ? '按我的生辰：' : '示例生辰：'}{birthHint} · 点击修改
             </button>
           )}
@@ -433,7 +475,7 @@ const ZiweiPanel = ({ group }) => {
         </div>
       </div>
 
-      {showBirth && <BirthDialog onClose={() => setShowBirth(false)} />}
+      {dialog}
     </div>
   );
 };
