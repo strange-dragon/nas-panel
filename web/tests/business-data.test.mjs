@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { createServer } from 'vite';
+import React from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
 
 test('selected business instance is always one of the current authorized instances', async () => {
   const server = await createServer({ server: { middlewareMode: true, hmr: false }, optimizeDeps: { noDiscovery: true, include: [] }, appType: 'custom' });
@@ -28,24 +30,70 @@ test('selected business instance is always one of the current authorized instanc
 test('add-card selected service is rechecked against the current account and capability', async (t) => {
   const server = await createServer({ server: { middlewareMode: true, hmr: false }, optimizeDeps: { noDiscovery: true, include: [] }, appType: 'custom' });
   t.after(() => server.close());
-  const { canSubmitMediaBinding, mediaServiceOptions, resolveMediaService } = await server.ssrLoadModule('/src/business-data.tsx');
+  const { canSubmitWidgetBinding, widgetServiceOptions, resolveWidgetService } = await server.ssrLoadModule('/src/business-data.tsx');
   const a = { id: 'a', name: 'Library A', url: '', state: 'ready' };
   const b = { id: 'b', name: 'Library B', url: '', state: 'ready' };
   const ad = { id: 'a', widgets: ['media-grid'] };
   const bd = { id: 'b', widgets: ['continue-watching'] };
-  const before = mediaServiceOptions([a, b], [ad, bd], 'media-grid');
+  const before = widgetServiceOptions([a, b], [ad, bd], 'media-grid');
   assert.deepEqual(before, [a]);
-  assert.equal(canSubmitMediaBinding('', 'media-grid', before), true);
-  assert.equal(canSubmitMediaBinding('a', 'media-grid', before), true);
-  assert.equal(canSubmitMediaBinding('b', 'media-grid', before), false);
-  assert.equal(canSubmitMediaBinding('a', null, before), false);
+  assert.equal(canSubmitWidgetBinding('', 'media-grid', before), true);
+  assert.equal(canSubmitWidgetBinding('a', 'media-grid', before), true);
+  assert.equal(canSubmitWidgetBinding('b', 'media-grid', before), false);
+  assert.equal(canSubmitWidgetBinding('a', null, before), false);
 
   // The dialog can stay open while the current service snapshot changes.
-  const after = mediaServiceOptions([a, b], [bd], 'media-grid');
+  const after = widgetServiceOptions([a, b], [bd], 'media-grid');
   assert.deepEqual(after, []);
-  assert.equal(canSubmitMediaBinding('a', 'media-grid', after), false);
-  assert.equal(canSubmitMediaBinding('', 'media-grid', after), true);
+  assert.equal(canSubmitWidgetBinding('a', 'media-grid', after), false);
+  assert.equal(canSubmitWidgetBinding('', 'media-grid', after), true);
   // An existing pinned personal card goes unavailable, not to another library.
-  assert.equal(resolveMediaService(b, after, 'a'), null);
-  assert.equal(resolveMediaService(b, after, ''), b);
+  assert.equal(resolveWidgetService(b, after, 'a'), null);
+  assert.equal(resolveWidgetService(b, after, ''), b);
+});
+
+test('album and game-library cards bind only to a matching authorized instance, without changing default behavior', async (t) => {
+  const server = await createServer({ server: { middlewareMode: true, hmr: false }, optimizeDeps: { noDiscovery: true, include: [] }, appType: 'custom' });
+  t.after(() => server.close());
+  const { widgetServiceCapability, widgetServiceOptions, widgetServicePin, resolveWidgetService,
+    canSubmitWidgetBinding, WIDGET_SOURCE_UNAVAILABLE } = await server.ssrLoadModule('/src/business-data.tsx');
+  const { WIDGETS } = await server.ssrLoadModule('/src/widgets.tsx');
+  const tagged = (id, cap) => ({ id, widgets: [cap] });
+  const instance = (id) => ({ id, name: id, url: '', state: 'healthy' });
+  const a = instance('Navidrome');
+  const w = instance('webMusic');
+  const e = instance('ES-DE primary');
+  const f = instance('ES-DE second');
+  const manifests = [tagged(a.id, 'album-grid'), tagged(w.id, 'now-playing'), tagged(e.id, 'game-library'), tagged(f.id, 'game-library')];
+
+  const albumCard = { kind: 'widget', widget: 'albums', dataKey: 'music' };
+  const gameCard = { kind: 'widget', widget: 'gameLibrary', dataKey: 'games' };
+  const mc = widgetServiceCapability(albumCard), gc = widgetServiceCapability(gameCard);
+  assert.equal(mc, 'album-grid');
+  assert.equal(gc, 'game-library');
+  assert.equal(widgetServiceCapability({ ...albumCard, dataKey: 'games' }), null);
+  assert.equal(widgetServiceCapability({ ...gameCard, widget: 'constructor' }), null);
+
+  const musicOptions = widgetServiceOptions([a, w], manifests, mc);
+  const gameOptions = widgetServiceOptions([e, f], manifests, gc);
+  assert.deepEqual(musicOptions, [a]);
+  assert.deepEqual(gameOptions, [e, f]);
+  assert.equal(canSubmitWidgetBinding(w.id, mc, musicOptions), false);
+  assert.equal(canSubmitWidgetBinding(a.id, mc, musicOptions), true);
+  assert.equal(resolveWidgetService(w, musicOptions, widgetServicePin(albumCard)), w);
+  assert.equal(resolveWidgetService(e, gameOptions, widgetServicePin(gameCard)), e);
+
+  const pinnedAlbum = { ...albumCard, serviceInstanceId: a.id };
+  const pinnedGame = { ...gameCard, serviceInstanceId: f.id };
+  assert.equal(resolveWidgetService(w, musicOptions, widgetServicePin(pinnedAlbum)), a);
+  assert.equal(resolveWidgetService(e, gameOptions, widgetServicePin(pinnedGame)), f);
+
+  // A still-cached data item is not a grant, and a manifest alone is not a visible instance.
+  assert.equal(resolveWidgetService(w, widgetServiceOptions([a, w], manifests.slice(1), mc), widgetServicePin(pinnedAlbum)), null);
+  assert.equal(resolveWidgetService(e, widgetServiceOptions([e], manifests, gc), widgetServicePin(pinnedGame)), null);
+  for (const [name, group] of [['albums', pinnedAlbum], ['gameLibrary', pinnedGame]]) {
+    const html = renderToStaticMarkup(React.createElement(WIDGETS[name], { group }));
+    assert.ok(html.includes(WIDGET_SOURCE_UNAVAILABLE));
+    assert.ok(!html.includes(group.serviceInstanceId), 'a revoked service name must not leak');
+  }
 });

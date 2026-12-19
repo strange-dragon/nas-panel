@@ -40,25 +40,35 @@ export function useBusinessData(key: string) {
   return resolveInstance(root.instances, selection.view === key ? selection.id : null);
 }
 
-export type MediaWidgetCapability = 'media-grid' | 'continue-watching';
-export const MEDIA_PIN_UNAVAILABLE = '所选服务不可用或无权访问';
+const SERVICE_CAPABILITY_VIEW = {
+  'media-grid': 'media',
+  'continue-watching': 'media',
+  'album-grid': 'music',
+  'game-library': 'games',
+} as const;
+export type WidgetServiceCapability = keyof typeof SERVICE_CAPABILITY_VIEW;
 
-export function mediaWidgetCapability(group?: Pick<Group, 'kind' | 'widget'> & { dataKey?: unknown }): MediaWidgetCapability | null {
-  if (group?.kind !== 'widget' || (group.dataKey || 'media') !== 'media') return null;
-  if (group.widget === 'posters') return 'media-grid';
-  if (group.widget === 'continue') return 'continue-watching';
-  return null;
+const WIDGET_SERVICE_BINDINGS: Record<string, WidgetServiceCapability> = {
+  posters: 'media-grid', continue: 'continue-watching', albums: 'album-grid', gameLibrary: 'game-library',
+};
+export const WIDGET_SOURCE_UNAVAILABLE = '所选服务不可用或无权访问';
+
+export function widgetServiceCapability(group?: Pick<Group, 'kind' | 'widget'> & { dataKey?: unknown }): WidgetServiceCapability | null {
+  if (group?.kind !== 'widget' || !group.widget || !Object.prototype.hasOwnProperty.call(WIDGET_SERVICE_BINDINGS, group.widget)) return null;
+  const capability = WIDGET_SERVICE_BINDINGS[group.widget];
+  const view = SERVICE_CAPABILITY_VIEW[capability];
+  return (group.dataKey || view) === view ? capability : null;
 }
 
-export function canSubmitMediaBinding(pin: string, capability: MediaWidgetCapability | null, options: Instance[]): boolean {
+export function canSubmitWidgetBinding(pin: string, capability: WidgetServiceCapability | null, options: Instance[]): boolean {
   return !pin || Boolean(capability && options.some(({ id }) => id === pin));
 }
 
-export function mediaServicePin(group?: Group): string {
-  return mediaWidgetCapability(group) && typeof group?.serviceInstanceId === 'string' ? group.serviceInstanceId : '';
+export function widgetServicePin(group?: Group): string {
+  return widgetServiceCapability(group) && typeof group?.serviceInstanceId === 'string' ? group.serviceInstanceId : '';
 }
 
-export function mediaServiceOptions(instances: Instance[] | undefined, services: unknown, capability: MediaWidgetCapability | null): Instance[] {
+export function widgetServiceOptions(instances: Instance[] | undefined, services: unknown, capability: WidgetServiceCapability | null): Instance[] {
   if (!capability || !Array.isArray(instances) || !Array.isArray(services)) return [];
   // Only the current account's snapshot can supply a binding. The layout stores
   // an opaque ID, not a display name, upstream URL or grant.
@@ -71,22 +81,22 @@ export function mediaServiceOptions(instances: Instance[] | undefined, services:
   return instances.filter(item => typeof item?.name === 'string' && available.has(item.id));
 }
 
-export function useMediaServiceOptions(capability: MediaWidgetCapability | null): Instance[] {
-  const media = useLive('media');
+export function useWidgetServiceOptions(capability: WidgetServiceCapability | null): Instance[] {
+  const data = useLive(capability ? SERVICE_CAPABILITY_VIEW[capability] : '');
   const services = useLive('services');
-  return CONFIG.live.mode === 'mock' ? [] : mediaServiceOptions(media?.instances, services, capability);
+  return CONFIG.live.mode === 'mock' ? [] : widgetServiceOptions(data?.instances, services, capability);
 }
 
-export function resolveMediaService(followed: Instance | null, options: Instance[], pin: string): Instance | null {
+export function resolveWidgetService(followed: Instance | null, options: Instance[], pin: string): Instance | null {
   // Losing access must not silently change the meaning of an explicit binding.
   return pin ? options.find(item => item.id === pin) ?? null : followed;
 }
 
-export function useMediaWidgetData(key: string, group?: Group) {
+export function useBoundWidgetData(key: string, group?: Group) {
   const followed = useBusinessData(key);
-  const options = useMediaServiceOptions(mediaWidgetCapability(group));
-  const pin = mediaServicePin(group);
-  return { data: resolveMediaService(followed, options, pin), pinned: Boolean(pin) };
+  const options = useWidgetServiceOptions(widgetServiceCapability(group));
+  const pin = widgetServicePin(group);
+  return { data: resolveWidgetService(followed, options, pin), pinned: Boolean(pin) };
 }
 
 const stateLabels: Record<string, string> = {

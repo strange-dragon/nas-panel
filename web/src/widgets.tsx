@@ -6,7 +6,7 @@ import { formatWeatherMetric, readWeatherCard } from './weather-data';
 import { activeTransferCount, summarizeTransfers } from './transfer-data';
 import { isBirthGender, isBirthSchool, loadBirthProfile, saveBirthProfile } from './profile-api';
 import type { BirthFields } from './profile-api';
-import { businessEmpty, MEDIA_PIN_UNAVAILABLE, useBusinessData, useMediaWidgetData } from './business-data';
+import { businessEmpty, WIDGET_SOURCE_UNAVAILABLE, useBusinessData, useBoundWidgetData } from './business-data';
 import { CONFIG } from './config';
 import { WIDGET_META } from './meta';
 import { usePanel } from './sort';
@@ -760,10 +760,10 @@ const FeaturedCarousel = ({ group }) => {
 };
 
 const ContinueWatching = ({ group }) => {
-  const { data: d, pinned } = useMediaWidgetData(group?.dataKey || 'media', group);
+  const { data: d, pinned } = useBoundWidgetData(group?.dataKey || 'media', group);
   const c = d?.continue;
   if (!c) {
-    const title = pinned && !d ? MEDIA_PIN_UNAVAILABLE : businessEmpty(d, '没有播放记录', d?.continue_state);
+    const title = pinned && !d ? WIDGET_SOURCE_UNAVAILABLE : businessEmpty(d, '没有播放记录', d?.continue_state);
     return <div className="p-5"><Empty title={title} desc="显示此服务账号的继续观看记录。" /></div>;
   }
   return (
@@ -789,10 +789,10 @@ const ContinueWatching = ({ group }) => {
 };
 
 const RecentPosters = ({ group }) => {
-  const { data: d, pinned } = useMediaWidgetData(group?.dataKey || 'media', group);
+  const { data: d, pinned } = useBoundWidgetData(group?.dataKey || 'media', group);
   const items = (d && d.recent) || [];
   if (!items.length) {
-    const title = pinned && !d ? MEDIA_PIN_UNAVAILABLE : businessEmpty(d, '没有最近入库内容', d?.recent_state);
+    const title = pinned && !d ? WIDGET_SOURCE_UNAVAILABLE : businessEmpty(d, '没有最近入库内容', d?.recent_state);
     return <div className="p-5"><Empty title={title} desc="仅显示当前实例授权片库。" hint={null} /></div>;
   }
   return (
@@ -860,9 +860,9 @@ const GamePick = ({ group }) => {
 };
 
 const GameLibrary = ({ group }) => {
-  const d = useBusinessData(group?.dataKey || 'games');
+  const { data: d, pinned } = useBoundWidgetData(group?.dataKey || 'games', group);
   const list = (d && d.library) || [];
-  if (!list.length) return <div className="p-5"><Empty title={businessEmpty(d, "游戏库是空的")} desc="接入 ES-DE 的 gamelist.xml 后自动填充。" /></div>;
+  if (!list.length) return <div className="p-5"><Empty title={pinned && !d ? WIDGET_SOURCE_UNAVAILABLE : businessEmpty(d, "游戏库是空的")} desc="接入 ES-DE 的 gamelist.xml 后自动填充。" /></div>;
   return (
     <div className="nas-poster-grid min-h-0 flex-1 px-5 pb-5">
       <GamePartialNotice state={d?.state} grid />
@@ -1062,9 +1062,9 @@ const AlbumCover = ({ image, title, instanceId }: { image?: string; title: strin
 };
 
 const AlbumRow = ({ group }) => {
-  const d = useBusinessData(group?.dataKey || 'music');
+  const { data: d, pinned } = useBoundWidgetData(group?.dataKey || 'music', group);
   const list = (d && d.albums) || [];
-  if (!list.length) return <div className="p-5"><Empty title={businessEmpty(d, "没有专辑", d?.albums_state)} desc="当前服务账号的最近专辑。" /></div>;
+  if (!list.length) return <div className="p-5"><Empty title={pinned && !d ? WIDGET_SOURCE_UNAVAILABLE : businessEmpty(d, "没有专辑", d?.albums_state)} desc="当前服务账号的最近专辑。" /></div>;
   return (
     <div className="nas-poster-grid min-h-0 flex-1 px-5 pb-5">
       {list.map((a) => (

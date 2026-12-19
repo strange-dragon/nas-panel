@@ -8,8 +8,8 @@ import { usePanel, useSort } from './sort';
 import { INPUT_MODE_LABEL, INPUT_MODE_ICON, setInputMode, useInputMode } from './input';
 import { WIDGETS } from './widgets';
 import {
-  BusinessScope, MEDIA_PIN_UNAVAILABLE, canSubmitMediaBinding, mediaServicePin, mediaWidgetCapability, useMediaServiceOptions,
-  type MediaWidgetCapability,
+  BusinessScope, WIDGET_SOURCE_UNAVAILABLE, canSubmitWidgetBinding, widgetServicePin, widgetServiceCapability, useWidgetServiceOptions,
+  type WidgetServiceCapability,
 } from './business-data';
 import type { Group } from './types';
 
@@ -233,10 +233,10 @@ const SizePicker = ({ span = 1, rows = 1, spanMax = 4, rowsMax = 4, onChange }) 
   </div>
 );
 
-const MediaSourceEditor = ({ group, capability }: { group: Group; capability: MediaWidgetCapability }) => {
+const WidgetSourceEditor = ({ group, capability }: { group: Group; capability: WidgetServiceCapability }) => {
   const panel = usePanel();
-  const options = useMediaServiceOptions(capability);
-  const pin = mediaServicePin(group);
+  const options = useWidgetServiceOptions(capability);
+  const pin = widgetServicePin(group);
   const missing = Boolean(pin && !options.some(item => item.id === pin));
   return (
     <label className="flex min-w-0 basis-full flex-wrap items-center gap-1.5 text-[11px] text-slate-400">
@@ -254,7 +254,7 @@ const MediaSourceEditor = ({ group, capability }: { group: Group; capability: Me
         }}
         className="focus-ring min-w-0 max-w-full truncate rounded-lg border border-slate-700 bg-slate-950 px-2 py-1 text-slate-200">
         <option value="">自动（跟随页面或默认实例）</option>
-        {missing && <option value="__missing__" disabled>{MEDIA_PIN_UNAVAILABLE}</option>}
+        {missing && <option value="__missing__" disabled>{WIDGET_SOURCE_UNAVAILABLE}</option>}
         {options.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}
       </select>
     </label>
@@ -269,7 +269,7 @@ const GroupEditBar = ({ group, index, total }) => {
   const wantC = spanOf(group), wantR = rowsOf(group);
   const shownC = Math.min(wantC, capC), shownR = Math.min(wantR, capR);
   const clipped = wantC > capC || wantR > capR;
-  const mediaCapability = mediaWidgetCapability(group);
+  const widgetCapability = widgetServiceCapability(group);
   return (
     <div className="flex flex-wrap items-center gap-x-2 gap-y-1.5 border-b border-dashed border-slate-700/50 px-3 py-1.5">
       <span className="flex min-w-0 flex-1 items-center gap-1.5 truncate font-mono text-[10px] text-slate-500">
@@ -290,7 +290,7 @@ const GroupEditBar = ({ group, index, total }) => {
         <EditIconBtn icon="arrowDown" label="下移" disabled={index === total - 1} onClick={() => panel.moveGroup(group.id, 1)} />
         <EditIconBtn icon="trash" label="删除卡片" danger onClick={() => panel.removeGroup(group.id)} />
       </div>
-      {CONFIG.live.mode !== 'mock' && mediaCapability && <MediaSourceEditor group={group} capability={mediaCapability} />}
+      {CONFIG.live.mode !== 'mock' && widgetCapability && <WidgetSourceEditor group={group} capability={widgetCapability} />}
     </div>
   );
 };
@@ -454,10 +454,10 @@ const AddCardDialog = ({ state, fallbackFocus, onClose }: AddCardDialogProps) =>
 
   const meta = type ? WIDGET_META[type] : null;
   const resolvedKey = (dataKey || meta?.dataKey || '').trim();
-  const mediaCapability = mediaWidgetCapability({ kind: 'widget', widget: type, dataKey: resolvedKey });
-  const mediaOptions = useMediaServiceOptions(isService ? null : mediaCapability);
+  const widgetCapability = widgetServiceCapability({ kind: 'widget', widget: type, dataKey: resolvedKey });
+  const widgetOptions = useWidgetServiceOptions(isService ? null : widgetCapability);
   const [serviceInstanceId, setServiceInstanceId] = useState('');
-  const canBind = canSubmitMediaBinding(serviceInstanceId, mediaCapability, mediaOptions);
+  const canBind = canSubmitWidgetBinding(serviceInstanceId, widgetCapability, widgetOptions);
 
   const pick = (t) => {
     lastType.current = t;
@@ -605,13 +605,13 @@ const AddCardDialog = ({ state, fallbackFocus, onClose }: AddCardDialogProps) =>
               <Field label="卡片标题">
                 <input className={inputCls} value={name} data-add-card-focus="" onChange={(e) => setName(e.target.value)} />
               </Field>
-              {mediaCapability && (mediaOptions.length > 0 || serviceInstanceId) && (
+              {widgetCapability && (widgetOptions.length > 0 || serviceInstanceId) && (
                 <Field label="数据来源" hint="只列出当前账号已授权且支持此卡片的服务。">
                   <select aria-label="数据来源" className={inputCls} value={serviceInstanceId}
                     onChange={(e) => setServiceInstanceId(e.target.value)}>
                     <option value="">跟随页面</option>
-                    {!canBind && <option value={serviceInstanceId} disabled>{MEDIA_PIN_UNAVAILABLE}</option>}
-                    {mediaOptions.map(({ id, name }) => <option key={id} value={id}>{name}</option>)}
+                    {!canBind && <option value={serviceInstanceId} disabled>{WIDGET_SOURCE_UNAVAILABLE}</option>}
+                    {widgetOptions.map(({ id, name }) => <option key={id} value={id}>{name}</option>)}
                   </select>
                 </Field>
               )}

@@ -1,0 +1,70 @@
+import sqlite3
+import tempfile
+import unittest
+from contextlib import closing
+from pathlib import Path
+from unittest.mock import patch
+
+from app import config
+from app.integrations import store
+
+
+class ServiceSchemaVersionTests(unittest.TestCase):
+    def setUp(self):
+        temp = self.enterContext(tempfile.TemporaryDirectory())
+        self.path = Path(temp) / "legacy.db"
+        self.enterContext(patch.object(config, "AUTH_DB_PATH", self.path))
+
+    def connect(self):
+        return closing(sqlite3.connect(self.path))
+
+    def legacy(self, fail=False):
+        with self.connect() as db, db:
+            db.execute("""
+                CREATE TABLE services (
+                    id TEXT PRIMARY KEY, name TEXT NOT NULL,
+                    health_state TEXT NOT NULL, health_status_code INTEGER,
+                    health_checked_at INTEGER, health_error TEXT, credentials_ciphertext TEXT
+                )
+            """)
+            db.execute("INSERT INTO services VALUES ('stable-id', 'local fixture', 'healthy', 200, 123, NULL, NULL)")
+            db.execute("CREATE TABLE sibling_component (name TEXT NOT NULL)")
+            db.execute("INSERT INTO sibling_component VALUES ('unchanged')")
+            if fail:
+                db.execute("""
+                    CREATE TRIGGER synthetic_failed_update BEFORE UPDATE ON services
+                    BEGIN SELECT RAISE(ABORT, 'synthetic migration failure'); END
+                """)
+
+    def test_legacy_upgrade_preserves_rows_and_is_idempotent(self):
+        self.legacy()
+        store.initialize_store()
+        with self.connect() as db, db:
+            self.assertEqual(db.execute("SELECT id, name, revision, health_last_success_at FROM services").fetchone(),
+                             ("stable-id", "local fixture", 1, None))
+            self.assertEqual(db.execute("SELECT version FROM nas_service_schema").fetchone(), (1,))
+            self.assertEqual(db.execute("SELECT name FROM sibling_component").fetchone(), ("unchanged",))
+            db.execute("UPDATE services SET revision = 2, health_last_success_at = 42")
+        store.initialize_store()
+        with self.connect() as db:
+            self.assertEqual(db.execute("SELECT revision, health_last_success_at FROM services").fetchone(), (2, 42))
+
+    def test_migration_error_rolls_back_new_columns_and_version_marker(self):
+        self.legacy(fail=True)
+        with self.assertRaisesRegex(sqlite3.IntegrityError, "synthetic migration failure"):
+            store.initialize_store()
+        with self.connect() as db:
+            self.assertNotIn("revision", {x[1] for x in db.execute("PRAGMA table_info(services)")})
+            self.assertIsNone(db.execute("SELECT name FROM sqlite_master WHERE name = 'nas_service_schema'").fetchone())
+            self.assertEqual(db.execute("SELECT health_state FROM services").fetchone(), ("healthy",))
+
+    def test_unrecognized_future_version_refuses_migration(self):
+        self.legacy()
+        with self.connect() as db, db:
+            db.execute("CREATE TABLE nas_service_schema (id INTEGER PRIMARY KEY, version INTEGER NOT NULL)")
+            db.execute("INSERT INTO nas_service_schema VALUES (1, 99)")
+        with self.assertRaisesRegex(RuntimeError, "Unsupported NAS Panel service-store schema version"):
+            store.initialize_store()
+        with self.connect() as db:
+            self.assertNotIn("revision", {x[1] for x in db.execute("PRAGMA table_info(services)")})
+            self.assertEqual(db.execute("SELECT version FROM nas_service_schema").fetchone(), (99,))

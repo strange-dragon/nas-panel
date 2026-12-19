@@ -1,6 +1,7 @@
 """SQLite-backed service instances, isolated credentials and access policies."""
 from __future__ import annotations
 import base64, hashlib, hmac, json, re, sqlite3, time, uuid
+from contextlib import closing
 from pathlib import Path
 from typing import Any
 from cryptography.fernet import Fernet, InvalidToken
@@ -8,6 +9,8 @@ from .. import config
 from .adapter_settings import validate_settings
 from .detector import normalize_service_url
 from .registry import get_manifest
+
+_STORE_SCHEMA_VERSION = 1
 
 _VISIBILITIES = {"admin", "members", "groups"}
 _CREDENTIAL_MODES = {"per-user", "shared"}
@@ -30,8 +33,21 @@ def _connect() -> sqlite3.Connection:
 def initialize_store() -> None:
     path: Path = config.AUTH_DB_PATH
     path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-    with _connect() as db:
+    with closing(_connect()) as db, db:
         db.execute("BEGIN IMMEDIATE")
+        # The auth tables use the same database but have an independent schema.
+        # Keep this marker scoped to the service-store component.
+        db.execute("""
+            CREATE TABLE IF NOT EXISTS nas_service_schema (
+                id INTEGER PRIMARY KEY CHECK (id = 1),
+                version INTEGER NOT NULL CHECK (version > 0)
+            )
+        """)
+        row = db.execute("SELECT version FROM nas_service_schema WHERE id = 1").fetchone()
+        if row is not None and row["version"] != _STORE_SCHEMA_VERSION:
+            raise RuntimeError(
+                "Unsupported NAS Panel service-store schema version; use a compatible application version"
+            )
         db.execute("""
             CREATE TABLE IF NOT EXISTS services (
                 id TEXT PRIMARY KEY, slug TEXT NOT NULL UNIQUE, name TEXT NOT NULL,
@@ -85,6 +101,9 @@ def initialize_store() -> None:
                 details_json TEXT NOT NULL DEFAULT '{}', created_at INTEGER NOT NULL
             )
         """)
+        if row is None:
+            db.execute("INSERT INTO nas_service_schema (id, version) VALUES (1, ?)",
+                       (_STORE_SCHEMA_VERSION,))
     try: path.chmod(0o600)
     except OSError: pass
 
