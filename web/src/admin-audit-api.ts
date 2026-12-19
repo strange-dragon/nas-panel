@@ -26,10 +26,15 @@ export type AuditEvent = {
   service_id: string | null;
   created_at: number | null;
 };
+export type AuditRecordBounds = {
+  first_written_at: number | null;
+  last_written_at: number | null;
+};
 export type AuditPage = {
   events: AuditEvent[];
   count: number;
   next_before: string | null;
+  record_bounds?: AuditRecordBounds | null;
 };
 export class AuditError extends Error {
   constructor(readonly reason: AuditFailure) { super(reason); }
@@ -47,6 +52,10 @@ function allowedAction(value: unknown): AuditAction {
 }
 function safeId(value: unknown, shape: RegExp): string | null {
   return typeof value === 'string' && shape.test(value) ? value : null;
+}
+
+function validTimestamp(value: unknown): value is number {
+  return typeof value === 'number' && Number.isInteger(value) && value >= 0 && value <= maxTimestamp;
 }
 
 function readAuditPage(value: unknown, before: string | null): AuditPage {
@@ -67,12 +76,22 @@ function readAuditPage(value: unknown, before: string | null): AuditPage {
       action: allowedAction(raw.action),
       actor_id: safeId(raw.actor_id, id64),
       service_id: safeId(raw.service_id, id32),
-      created_at: typeof timestamp === 'number' && Number.isInteger(timestamp) && timestamp >= 0 && timestamp <= maxTimestamp
-        ? timestamp : null,
+      created_at: validTimestamp(timestamp) ? timestamp : null,
     });
   }
   if (next !== null && next !== events[events.length - 1]?.id) throw new AuditError('invalid');
-  return { events, count: events.length, next_before: next };
+  const page: AuditPage = { events, count: events.length, next_before: next };
+  // Older servers omit the optional summary. A malformed summary must not
+  // prevent reading an otherwise valid audit page.
+  const bounds = value.record_bounds;
+  if (before === null && !events.length && bounds === null) page.record_bounds = null;
+  if (before === null && events.length && object(bounds) && bounds.last_written_at === events[0].created_at) {
+    const oldest = validTimestamp(bounds.first_written_at) ? bounds.first_written_at : null;
+    if (oldest !== null || bounds.first_written_at === null) {
+      page.record_bounds = { first_written_at: oldest, last_written_at: events[0].created_at };
+    }
+  }
+  return page;
 }
 
 export async function loadAuditPage(user: AuditUser, before: string | null, signal: AbortSignal): Promise<AuditPage> {
@@ -81,6 +100,7 @@ export async function loadAuditPage(user: AuditUser, before: string | null, sign
   signal.throwIfAborted();
   const query = new URLSearchParams({ limit: String(auditPageSize) });
   if (before !== null) query.set('before', before);
+  else query.set('include_record_bounds', '1');
   const response = await fetch('/api/admin/audit?' + query, {
     method: 'GET', credentials: 'same-origin', cache: 'no-store', signal,
     headers: { Accept: 'application/json', 'X-NAS-User-ID': user.id },

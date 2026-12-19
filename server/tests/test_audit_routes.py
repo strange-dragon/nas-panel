@@ -42,7 +42,7 @@ class AuditRoutesTests(unittest.IsolatedAsyncioTestCase):
     async def test_anonymous_and_member_rejected_before_reading(self):
         with patch.object(audit_routes, "_read_page", side_effect=AssertionError):
             for token, status, message in ((None, 401, "unauthorized"), (self.member_token, 403, "admin_required")):
-                response = await self.get_audit(token)
+                response = await self.get_audit(token, {"include_record_bounds": "1"})
                 self.assertEqual(response.status_code, status)
                 self.assertEqual(response.json(), {"error": message})
                 self.assertEqual(response.headers["cache-control"], "no-store")
@@ -69,6 +69,111 @@ class AuditRoutesTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([event["id"] for event in second["events"]], list(map(str, range(55, 0, -1))))
         self.assertEqual((await self.get_audit(self.admin_token, {"before": "1"})).json(),
                          {"events": [], "count": 0, "next_before": None})
+
+    async def test_first_page_bounds_are_opt_in_and_follow_row_order_even_after_clock_rollback(self):
+        params = {"include_record_bounds": "1", "limit": "1"}
+        empty = (await self.get_audit(self.admin_token, params)).json()
+        self.assertEqual(empty, {"events": [], "count": 0, "next_before": None, "record_bounds": None})
+        with closing(sqlite3.connect(self.db)) as db, db:
+            db.executemany("""
+                INSERT INTO service_audit_events(actor_id, action, created_at)
+                VALUES (?, 'service.update', ?)
+            """, [(self.admin["id"], stamp) for stamp in (900, 1200, 500)])
+
+        response = await self.get_audit(self.admin_token, params)
+        self.assertEqual(response.status_code, 200)
+        page = response.json()
+        self.assertEqual(page.pop("record_bounds"), {"first_written_at": 900, "last_written_at": 500})
+        self.assertEqual(page, (await self.get_audit(self.admin_token, {"limit": "1"})).json())
+        self.assertEqual(page["next_before"], "3")
+        older = (await self.get_audit(self.admin_token, {"before": page["next_before"]})).json()
+        self.assertEqual([event["id"] for event in older["events"]], ["2", "1"])
+        self.assertNotIn("record_bounds", older)
+
+    async def test_bounds_do_not_skip_invalid_endpoints_or_change_the_database(self):
+        params = {"include_record_bounds": "1"}
+        self.add_events(1)
+        single = (await self.get_audit(self.admin_token, params)).json()
+        self.assertEqual(single["record_bounds"], {"first_written_at": 123, "last_written_at": 123})
+        self.add_events(2)
+        with closing(sqlite3.connect(self.db)) as db, db:
+            db.execute("UPDATE service_audit_events SET created_at = 'invalid private value' WHERE id = 1")
+            db.execute("UPDATE service_audit_events SET created_at = -1 WHERE id = 3")
+        snapshot = self.db.read_bytes()
+        response = await self.get_audit(self.admin_token, {**params, "limit": "1"})
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()["record_bounds"], {"first_written_at": None, "last_written_at": None})
+        self.assertNotIn("invalid private value", response.text)
+        self.assertEqual(self.db.read_bytes(), snapshot)
+
+    def test_bounds_use_at_most_one_additional_primary_key_query(self):
+        self.add_events(105)
+        original = sqlite3.connect
+        queries = []
+
+        def trace_connection(*args, **kwargs):
+            db = original(*args, **kwargs)
+            db.set_trace_callback(lambda query: queries.append(" ".join(query.lower().split())))
+            return db
+
+        with patch.object(audit_routes.sqlite3, "connect", side_effect=trace_connection):
+            audit_routes._read_page(1, None, True)
+            self.assertEqual(queries[0], "begin")
+            self.assertEqual(len(queries), 3)
+            self.assertTrue(queries[-1].endswith("where id > 0 order by id asc limit 1"))
+            bound_queries = queries[1:]
+            queries.clear()
+            audit_routes._read_page(100, None, False)
+            self.assertEqual(len(queries), 1)
+            queries.clear()
+            audit_routes._read_page(10, 50, False)
+            self.assertEqual(len(queries), 1)
+
+        with closing(original(self.db)) as db:
+            for query in bound_queries:
+                plan = db.execute("EXPLAIN QUERY PLAN " + query).fetchall()
+                self.assertEqual(len(plan), 1)
+                self.assertRegex(plan[0][3], r"^SEARCH .* USING INTEGER PRIMARY KEY")
+                self.assertNotIn("SCAN", plan[0][3])
+
+    def test_bounds_and_first_page_share_the_same_wal_snapshot(self):
+        # The writer below uses an isolated synthetic DB and commits between
+        # the first-page lookup and the lookup of its oldest record.
+        original = sqlite3.connect
+        with closing(original(self.db)) as db, db:
+            self.assertEqual(db.execute("PRAGMA journal_mode=WAL").fetchone(), ("wal",))
+            db.executemany(
+                "INSERT INTO service_audit_events(id, actor_id, action, created_at) VALUES (?, ?, 'service.update', ?)",
+                [(identifier, self.admin["id"], stamp) for identifier, stamp in ((10, 900), (20, 1200))],
+            )
+
+        write_result = []
+
+        def track_query(sql):
+            if "ORDER BY id ASC LIMIT 1" not in sql:
+                return
+            try:
+                with closing(original(self.db)) as writer, writer:
+                    writer.execute(
+                        "INSERT INTO service_audit_events(id, actor_id, action, created_at) VALUES (1, ?, 'service.update', 77)",
+                        (self.admin["id"],),
+                    )
+                write_result.append(True)
+            except sqlite3.Error:
+                write_result.append(False)
+
+        def attach_tracker(*args, **kwargs):
+            connection = original(*args, **kwargs)
+            connection.set_trace_callback(track_query)
+            return connection
+
+        with patch.object(audit_routes.sqlite3, "connect", side_effect=attach_tracker):
+            page = audit_routes._read_page(1, None, True)
+        self.assertEqual(write_result, [True], "the concurrent synthetic write was not committed")
+        self.assertEqual(page["events"][0]["id"], "20")
+        self.assertEqual(page["record_bounds"], {"first_written_at": 900, "last_written_at": 1200})
+        self.assertEqual(audit_routes._read_page(1, None, True)["record_bounds"],
+                         {"first_written_at": 77, "last_written_at": 1200})
 
     async def test_projection_excludes_details_and_masks_malformed_legacy_data(self):
         service = store.create_service({"name": "Not in audit response", "base_url": "https://only.internal.test",
@@ -99,6 +204,8 @@ class AuditRoutesTests(unittest.IsolatedAsyncioTestCase):
             {"limit": "0"}, {"limit": "101"}, {"limit": "2.5"}, {"limit": "synthetic"},
             {"before": "-1"}, {"before": "9223372036854775808"}, {"before": "9" * 100},
             [("before", "2"), ("before", "3")], [("limit", "1"), ("limit", "2")],
+            {"include_record_bounds": "true"}, {"include_record_bounds": "1", "before": "1"},
+            [("include_record_bounds", "1"), ("include_record_bounds", "1")],
         ]
         with patch.object(audit_routes, "_read_page", side_effect=AssertionError):
             for params in samples:
@@ -127,7 +234,7 @@ class AuditRoutesTests(unittest.IsolatedAsyncioTestCase):
             return page
 
         with patch.object(audit_routes, "_read_page", side_effect=read_and_revoke):
-            response = await self.get_audit(self.admin_token)
+            response = await self.get_audit(self.admin_token, {"include_record_bounds": "1"})
         self.assertEqual(response.status_code, 401)
         self.assertEqual(response.json(), {"error": "unauthorized"})
 

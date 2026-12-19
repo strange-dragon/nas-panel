@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useId, useState } from 'react';
 import type { PanelUser } from './auth';
 import { AuditError, auditActionLabel, loadAuditPage } from './admin-audit-api';
-import type { AuditPage } from './admin-audit-api';
+import type { AuditPage, AuditRecordBounds } from './admin-audit-api';
 
 type Identity = Pick<PanelUser, 'id' | 'role'>;
 type PageRequest = { before: string | null };
@@ -23,6 +23,22 @@ function errorMessage(error: unknown): string {
     }
   }
   return '暂时无法读取服务审计，请稍后重试。';
+}
+
+function AuditTime({ epoch }: { epoch: number | null }) {
+  if (epoch === null) return <span className="text-slate-400">时间未记录</span>;
+  const timestamp = new Date(epoch * 1000);
+  return <time className="text-slate-400" dateTime={timestamp.toISOString()}>{dateFormat.format(timestamp)}</time>;
+}
+
+export function AuditRecordSummary({ bounds }: { bounds: AuditRecordBounds }) {
+  return <div className="space-y-1 text-xs text-slate-400">
+    <p>当前保留的记录（按写入顺序）</p>
+    <dl className="flex flex-wrap gap-x-4 gap-y-1">
+      <div className="flex gap-1"><dt>首条：</dt><dd><AuditTime epoch={bounds.first_written_at} /></dd></div>
+      <div className="flex gap-1"><dt>末条：</dt><dd><AuditTime epoch={bounds.last_written_at} /></dd></div>
+    </dl>
+  </div>;
 }
 
 function AuditResults({ identity, onClose }: { identity: Identity; onClose: () => void }) {
@@ -63,22 +79,19 @@ function AuditResults({ identity, onClose }: { identity: Identity; onClose: () =
       <p role="alert" className="text-xs text-amber-200">{current.error}</p>
       <button type="button" className={action} onClick={() => setRequest({ before: request.before })}>重试</button>
     </div>}
+    {page?.record_bounds && <AuditRecordSummary bounds={page.record_bounds} />}
     {page && (page.events.length === 0
       ? <p role="status" className="text-xs text-slate-400">{request.before === null ? '暂无服务审计记录。' : '没有更早的记录。'}</p>
       : <>
         <p role="status" className="text-xs text-slate-400">本页 {page.count} 条</p>
         <ul aria-label="服务审计事件" className="divide-y divide-slate-800 rounded-xl border border-slate-800">
-          {page.events.map(event => {
-            const time = event.created_at === null ? null : new Date(event.created_at * 1000);
-            return <li key={event.id} className="flex flex-wrap items-start justify-between gap-x-4 gap-y-1 px-3 py-2 text-xs">
+          {page.events.map(event => <li key={event.id} className="flex flex-wrap items-start justify-between gap-x-4 gap-y-1 px-3 py-2 text-xs">
               <div className="space-y-1">
                 <div className="font-medium text-slate-200">{auditActionLabel[event.action]}</div>
                 <div className="break-words text-slate-400">账号 {shortId(event.actor_id)} · 服务 {shortId(event.service_id)}</div>
               </div>
-              {time ? <time className="text-slate-400" dateTime={time.toISOString()}>{dateFormat.format(time)}</time>
-                : <span className="text-slate-400">时间未记录</span>}
-            </li>;
-          })}
+              <AuditTime epoch={event.created_at} />
+            </li>)}
         </ul>
       </>)}
     {(request.before || page?.next_before) && <nav aria-label="服务审计分页" className="flex flex-wrap gap-2">

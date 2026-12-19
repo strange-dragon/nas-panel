@@ -43,6 +43,30 @@ export function serviceCardAuth(service: CardAuthRecord, manifest?: AuthManifest
   };
 }
 
+type ManualHealth = Pick<ServiceRecord['health'], 'state' | 'checked_at' | 'last_success_at'>;
+
+function manualCheckDate(value: number | null | undefined): Date | null {
+  if (typeof value !== 'number' || !Number.isSafeInteger(value) || value <= 0) return null;
+  const date = new Date(value * 1000);
+  return Number.isNaN(date.getTime()) ? null : date;
+}
+
+const manualHealthLabels = new Map([
+  ['healthy', '上次手动检查正常'], ['unhealthy', '上次手动检查异常'],
+  ['auth_required', '上次手动检查需要认证'], ['redirect', '上次手动检查返回重定向'],
+]);
+
+export function serviceManualHealth(health: ManualHealth | null | undefined) {
+  const checkedAt = manualCheckDate(health?.checked_at);
+  if (!health || !checkedAt) return { label: '尚无手动检查记录', checkedAt: null, lastSuccessAt: null };
+  // This is a recorded probe, never a current availability signal.
+  return {
+    label: manualHealthLabels.get(health.state) ?? '上次手动检查结果未知',
+    checkedAt,
+    lastSuccessAt: manualCheckDate(health.last_success_at),
+  };
+}
+
 // Use authorized entries only, and do not silently select a remote manager among several.
 export function dockcgEntry(services: {adapter_id: string; url?: string}[]) {
   const managers = services.filter(item => item.adapter_id === 'dockcg' && item.url);

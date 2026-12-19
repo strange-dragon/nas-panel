@@ -54,3 +54,30 @@ test('service card does not infer an active login or credential status from miss
     collection: '采集账号状态未知', credentialConfigured: false, browser: '入口登录方式未确认', supported: [],
   });
 });
+
+test('manual service health reports historical evidence, not current availability', async (t) => {
+  const server = await createServer({ server: { middlewareMode: true, hmr: false },
+    optimizeDeps: { noDiscovery: true, include: [] }, appType: 'custom' });
+  t.after(() => server.close());
+  const { serviceManualHealth } = await server.ssrLoadModule('/src/service-view.ts');
+  const previous = 946684800; // 2000-01-01 UTC; deliberately old, but still valid history.
+  const failed = previous + 60;
+
+  const oldSuccess = serviceManualHealth({ state: 'healthy', checked_at: previous, last_success_at: previous });
+  assert.equal(oldSuccess.label, '上次手动检查正常');
+  assert.equal(oldSuccess.checkedAt.toISOString(), '2000-01-01T00:00:00.000Z');
+  assert.equal(oldSuccess.lastSuccessAt.getTime(), previous * 1000);
+
+  const laterFailure = serviceManualHealth({ state: 'unhealthy', checked_at: failed, last_success_at: previous });
+  assert.equal(laterFailure.label, '上次手动检查异常');
+  assert.equal(laterFailure.checkedAt.getTime(), failed * 1000);
+  assert.equal(laterFailure.lastSuccessAt.getTime(), previous * 1000);
+
+  assert.equal(serviceManualHealth({ state: 'unknown', checked_at: failed }).label, '上次手动检查结果未知');
+  assert.equal(serviceManualHealth({ state: 'auth_required', checked_at: failed }).label, '上次手动检查需要认证');
+  assert.equal(serviceManualHealth({ state: 'redirect', checked_at: failed }).label, '上次手动检查返回重定向');
+  for (const timestamp of [null, undefined, 0, NaN, 1.5, Number.MAX_SAFE_INTEGER]) {
+    assert.deepEqual(serviceManualHealth({ state: 'healthy', checked_at: timestamp, last_success_at: previous }),
+      { label: '尚无手动检查记录', checkedAt: null, lastSuccessAt: null });
+  }
+});

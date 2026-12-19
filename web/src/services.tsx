@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Icon } from './primitives';
 import { dockerBrowserReuse, serviceBrowserTarget } from './first-use';
-import { categoryLabels, filterServices, serviceCardAuth } from './service-view';
+import { categoryLabels, filterServices, serviceCardAuth, serviceManualHealth } from './service-view';
 import { serviceDiagnosticHint } from './service-diagnostics';
 import { routeModes, verificationLabel, type CredentialField, type SetupVerification } from './service-setup-state';
 import { CredentialDraftFields, useCredentialDraft } from './service-credential-fields';
@@ -755,7 +755,7 @@ const ServiceCenterAccount = ({ user, registrationRequested, onRegistrationOpene
         <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-3">
           {filteredServices.map((service) => {
             const integration = integrationMap.get(service.adapter_id);
-            const health = service.health?.state || 'unknown';
+            const manualHealth = serviceManualHealth(service.health);
             const cardAuth = serviceCardAuth(service, integration);
             return (
               <article key={service.id} className="rounded-2xl border border-slate-800 bg-slate-900/55 p-4 transition-colors hover:border-slate-700">
@@ -773,7 +773,7 @@ const ServiceCenterAccount = ({ user, registrationRequested, onRegistrationOpene
                     <div className="mt-1 truncate font-mono text-[10px] text-slate-500">{service.url || 'NAS Docker Socket'}</div>
                     <div className="mt-2 flex flex-wrap items-center gap-1.5">
                       <span className={'rounded-full border px-2 py-0.5 text-[10px] ' + (cardAuth.credentialConfigured ? 'border-sky-500/20 bg-sky-500/10 text-sky-300' : 'border-slate-700 text-slate-600')}>{cardAuth.collection}</span>
-                      <span className={'rounded-full border px-2 py-0.5 text-[10px] ' + healthTone(health)}>{healthLabel(health)}</span>
+                      <span className="rounded-full border border-slate-700 bg-slate-800/70 px-2 py-0.5 text-[10px] text-slate-400">{manualHealth.label}</span>
                       <span className="rounded-full border border-slate-700/80 px-2 py-0.5 text-[10px] text-slate-500">{integration?.name || service.adapter_id}</span>
                     </div>
                     {integration && <p className="mt-2 text-[10px] leading-5 text-slate-500">
@@ -798,11 +798,11 @@ const ServiceCenterAccount = ({ user, registrationRequested, onRegistrationOpene
                 <div className="mt-4 space-y-3 border-t border-slate-800 pt-3">
                   <div className="min-w-0 text-[10px] text-slate-600">
                     <div>{isAdmin ? visibilityLabel(service.visibility) : '已授权服务'}</div>
-                    {service.health?.checked_at != null && (
-                      <div>最近检测 · {new Date(service.health.checked_at * 1000).toLocaleString()}</div>
+                    {manualHealth.checkedAt && (
+                      <div>检查时间 · <time dateTime={manualHealth.checkedAt.toISOString()}>{manualHealth.checkedAt.toLocaleString()}</time></div>
                     )}
-                    {service.health?.last_success_at != null && (
-                      <div>最近检测成功 · {new Date(service.health.last_success_at * 1000).toLocaleString()}</div>
+                    {manualHealth.lastSuccessAt && (
+                      <div>最近手动检查成功 · <time dateTime={manualHealth.lastSuccessAt.toISOString()}>{manualHealth.lastSuccessAt.toLocaleString()}</time></div>
                     )}
                   </div>
                   <ServiceCardActions serviceName={service.name} serviceUrl={service.url} isAdmin={isAdmin}

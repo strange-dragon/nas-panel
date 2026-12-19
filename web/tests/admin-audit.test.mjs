@@ -88,3 +88,35 @@ test('audit API rejects malformed pagination and cancelled stale replies without
   };
   await assert.rejects(loadAuditPage(admin, null, stale.signal), { name: 'AbortError' });
 }));
+
+
+test('only the first page asks for record bounds and keeps insertion order and privacy', () => withVite(async load => {
+  const { loadAuditPage } = await load('/src/admin-audit-api.ts');
+  const { AuditRecordSummary } = await load('/src/admin-audit.tsx');
+  const controller = new AbortController();
+  const record_bounds = { first_written_at: 900, last_written_at: 123 };
+  globalThis.fetch = async url => {
+    assert.equal(url, '/api/admin/audit?limit=20&include_record_bounds=1');
+    return json({ ...reply([row]), record_bounds: { ...record_bounds, private: 'ignored' } });
+  };
+  const page = await loadAuditPage(admin, null, controller.signal);
+  assert.deepEqual(page.record_bounds, record_bounds);
+  const html = renderToStaticMarkup(React.createElement(AuditRecordSummary, { bounds: page.record_bounds }));
+  assert.match(html, /当前保留的记录（按写入顺序）/);
+  assert.match(html, /首条：.*1970-01-01T00:15:00\.000Z.*末条：.*1970-01-01T00:02:03\.000Z/);
+  const missing = renderToStaticMarkup(React.createElement(AuditRecordSummary, {
+    bounds: { first_written_at: null, last_written_at: 0 },
+  }));
+  assert.match(missing, /首条：.*时间未记录.*末条：.*1970-01-01T00:00:00\.000Z/);
+  assert.doesNotMatch(html, /ignored/);
+
+  for (const ignored of [undefined, { first_written_at: 'private timestamp', last_written_at: 123 },
+    { first_written_at: 900, last_written_at: 999 }]) {
+    globalThis.fetch = async () => json({ ...reply([row]), record_bounds: ignored });
+    assert.deepEqual(await loadAuditPage(admin, null, controller.signal), reply([row]));
+  }
+  globalThis.fetch = async () => json({ ...reply([row]), record_bounds });
+  assert.deepEqual(await loadAuditPage(admin, '9007199254740994', controller.signal), reply([row]));
+  globalThis.fetch = async () => json({ ...reply([]), record_bounds: null });
+  assert.equal((await loadAuditPage(admin, null, controller.signal)).record_bounds, null);
+}));
