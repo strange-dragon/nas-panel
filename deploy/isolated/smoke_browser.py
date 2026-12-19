@@ -16,7 +16,7 @@ from urllib.error import HTTPError
 from urllib.parse import parse_qs, urlsplit
 from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
 
-from smoke_user import GROUP, USERNAME
+from smoke_user import FIXTURES
 
 
 AUTH = "https://auth.r09.test"
@@ -137,8 +137,9 @@ class Driver:
     def go(self, url):
         self.command("POST", "/url", {"url": url})
 
-    def script(self, js, args=()):
-        return self.command("POST", "/execute/sync", {"script": js, "args": list(args)})
+    def script(self, js, args=(), *, asynchronous=False):
+        path = "/execute/async" if asynchronous else "/execute/sync"
+        return self.command("POST", path, {"script": js, "args": list(args)})
 
     def send(self, selector, value=None):
         element = self.command("POST", "/element", {"using": "css selector", "value": selector})
@@ -248,14 +249,14 @@ return arguments[1].every(s => {
     return e && !e.disabled && e.getClientRects().length > 0;
 });
 """
-PANEL_MEMBER = """
+PANEL_IDENTITY = """
 if (location.origin !== arguments[0] || location.pathname !== '/api/auth/me') return false;
 try {
     const a = JSON.parse(document.querySelector("pre")?.textContent ?? document.body.innerText);
     return a.configured === true && a.authenticated === true && a.provider === 'oidc'
-        && a.user?.username === arguments[1] && a.user?.role === 'member'
-        && Array.isArray(a.user?.groups) && a.user.groups.includes(arguments[2])
-        && !a.user.groups.includes('nas-admins');
+        && a.user?.username === arguments[1] && a.user?.role === arguments[2]
+        && Array.isArray(a.user?.groups) && a.user.groups.includes(arguments[3])
+        && a.user.groups.includes('nas-admins') === (arguments[2] === 'admin');
 } catch (_) { return false; }
 """
 CONSENT_OR_COMPLETED = """
@@ -267,7 +268,51 @@ return location.origin === arguments[1] && location.pathname === '/api/auth/me' 
 """
 
 
-def verify_login(driver, password, key):
+PANEL_LOGOUT = """
+const [origin, role, done] = arguments;
+if (location.origin !== origin || location.pathname !== '/api/auth/me') {
+    done('origin'); return;
+}
+const request = (path, method = 'GET') => fetch(path, {
+    method, credentials: 'same-origin', redirect: 'error', cache: 'no-store',
+});
+(async () => {
+    const audit = '/api/admin/audit?limit=1';
+    const before = await request(audit);
+    if (role === 'admin') {
+        if (before.status !== 200 || !Array.isArray((await before.json()).events)) return 'admin';
+    } else if (before.status !== 403 || (await before.json()).error !== 'admin_required') {
+        return 'member';
+    }
+    const logout = await request('/api/auth/logout', 'POST');
+    if (logout.status !== 200 || (await logout.json()).ok !== true) return 'logout';
+    const me = await request('/api/auth/me');
+    if (me.status !== 200 || (await me.json()).authenticated !== false) return 'session';
+    const after = await request(audit);
+    if (after.status !== 401 || (await after.json()).error !== 'unauthorized') return 'protected';
+    return 'ok';
+})().then(done, () => done('request'));
+"""
+LOGOUT_FAILURES = {
+    "origin": "Panel logout origin",
+    "admin": "administrator audit access",
+    "member": "member audit restriction",
+    "logout": "Panel logout response",
+    "session": "logged-out Panel identity",
+    "protected": "logged-out protected endpoint",
+}
+
+
+def verify_logout(driver, role):
+    # Follow only the local Panel contract. The response's optional IdP URL
+    # includes a sensitive hint; never return, follow, or log that URL.
+    step = driver.script(PANEL_LOGOUT, [PANEL, role], asynchronous=True)
+    if step != "ok":
+        raise SmokeError(LOGOUT_FAILURES.get(step, "Panel logout request"))
+
+
+def verify_login(driver, password, key, role):
+    username, group = FIXTURES[role]
     # Test both exact origins with full browser TLS verification before secrets.
     driver.go(READY)
     wait_for(driver, JSON_IS, [PANEL, "/api/ready", "ok", True], "browser Panel TLS")
@@ -278,7 +323,7 @@ def verify_login(driver, password, key):
     driver.go(FLOW)
     wait_for(driver, ELEMENT_IS, [AUTH, ["#username-textfield", "#password-textfield", "#sign-in-button"]],
              "Authelia password prompt")
-    driver.send("#username-textfield", USERNAME)
+    driver.send("#username-textfield", username)
     driver.send("#password-textfield", password)
     driver.send("#sign-in-button")
     wait_for(driver, ELEMENT_IS, [AUTH, ["#otp-input input:not([aria-hidden='true'])"]], "Authelia TOTP prompt")
@@ -291,27 +336,29 @@ def verify_login(driver, password, key):
     step = wait_for(driver, CONSENT_OR_COMPLETED, [AUTH, PANEL], "Authelia consent or callback", 15)
     if step == "consent":
         driver.send("#openid-consent-accept")
-    wait_for(driver, PANEL_MEMBER, [PANEL, USERNAME, GROUP], "OIDC callback and Panel member session", 15)
+    wait_for(driver, PANEL_IDENTITY, [PANEL, username, role, group], "OIDC callback and Panel identity", 15)
 
 
 def main(root, proxy, ca):
-    phase = "synthetic credentials"
-    try:
-        password = private_read(root / "browser-password")
-        if not re.fullmatch(r"[!-~]{16,256}", password):
-            raise SmokeError("invalid disposable password")
-        key = totp_config(private_read(root / "browser-totp"))
-        phase = "local browser startup or navigation"
-        profile_root = root / "browser-home"
-        profile_root.mkdir(mode=0o700)
-        with browser(profile_root, proxy, ca) as driver:
-            verify_login(driver, password, key)
-    except (SmokeError, OSError, ValueError, TypeError, KeyError, subprocess.TimeoutExpired) as exc:
-        if isinstance(exc, SmokeError):
-            phase = str(exc)
-        print(f"R09 browser smoke failed: {phase}.", file=sys.stderr)
-        return 1
-    print("R09 browser smoke passed: verified TLS, password + TOTP, OIDC callback and member session.")
+    for role in FIXTURES:
+        phase = "synthetic credentials"
+        try:
+            password = private_read(root / f"browser-password-{role}")
+            if not re.fullmatch(r"[!-~]{16,256}", password):
+                raise SmokeError("invalid disposable password")
+            key = totp_config(private_read(root / f"browser-totp-{role}"))
+            phase = "local browser startup or navigation"
+            profile_root = root / f"browser-home-{role}"
+            profile_root.mkdir(mode=0o700)
+            with browser(profile_root, proxy, ca) as driver:
+                verify_login(driver, password, key, role)
+                verify_logout(driver, role)
+        except (SmokeError, OSError, ValueError, TypeError, KeyError, subprocess.TimeoutExpired) as exc:
+            if isinstance(exc, SmokeError):
+                phase = str(exc)
+            print(f"R09 browser smoke failed ({role}): {phase}.", file=sys.stderr)
+            return 1
+        print(f"R09 browser smoke passed ({role}): TLS, MFA, OIDC, audit role and local logout.")
     return 0
 
 

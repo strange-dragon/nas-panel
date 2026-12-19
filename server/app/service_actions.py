@@ -51,6 +51,11 @@ def invalid_credentials() -> JSONResponse:
     return JSONResponse({"error": "invalid_credentials", "message": "凭据字段名、数量或值不符合格式"}, status_code=400)
 
 
+def unreadable_credentials() -> JSONResponse:
+    return JSONResponse({"error": "credential_storage_failed",
+                         "message": "已有服务凭据无法解密；请核对 SERVICE_ENCRYPTION_KEY。未更改原凭据。"}, status_code=400)
+
+
 @router.put("/api/services/{service_id}/credentials")
 async def put_service_credentials(service_id: str, request: Request):
     user = request.state.user
@@ -82,6 +87,8 @@ async def put_service_credentials(service_id: str, request: Request):
         integration_runtime.clear_service_cache(service_id)
     except service_store.ServiceChanged as exc:
         return JSONResponse({"error": "service_changed", "message": str(exc)}, status_code=409)
+    except service_store.CredentialUnreadable:
+        return unreadable_credentials()
     except ValueError as exc:
         return JSONResponse({"error": "invalid_credentials", "message": str(exc)}, status_code=400)
     return JSONResponse({"ok": True, "credentials_configured": any(draft.credentials.values())})
@@ -132,6 +139,8 @@ async def verify_and_save_credentials(service_id: str, request: Request):
         integration_runtime.clear_service_cache(service_id)
     except service_store.ServiceChanged:
         return JSONResponse({"error": "service_changed", "message": "服务已变更，请重新打开向导"}, status_code=409)
+    except service_store.CredentialUnreadable:
+        return unreadable_credentials()
     except ValueError:
         return JSONResponse({"error": "credential_storage_failed"}, status_code=400)
     return JSONResponse({"ok": True, "verification": "verified", "saved": True,
@@ -157,6 +166,8 @@ async def remove_service_credentials(service_id: str, request: Request):
             return JSONResponse({"error": "service_not_found"}, status_code=404)
     except service_store.ServiceChanged as exc:
         return JSONResponse({"error": "service_changed", "message": str(exc)}, status_code=409)
+    except service_store.CredentialUnreadable:
+        return unreadable_credentials()
     integration_runtime.clear_service_cache(service_id)
     return JSONResponse({"ok": True})
 

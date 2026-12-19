@@ -63,16 +63,21 @@ compose=(docker compose -p "$project" -f compose.yml -f compose.smoke.yml)
 mkdir -p local/authelia local/tls
 cp ../authelia/{init.sh,configuration.example.yml,users_database.example.yml} local/authelia/
 bash local/authelia/init.sh auth.r09.test panel.r09.test
-# Default to a disabled account. The opt-in browser test alone needs a
-# login-capable fixture in this temporary stack. Keep both values out of logs.
-fixture=(local/authelia/config/users_database.yml)
+# The default fixture stays disabled. Browser mode alone creates two disposable
+# accounts, each with its own random CLI password. Do not echo CLI output.
+user_db=local/authelia/config/users_database.yml
+fixture_cli=(docker run --rm --network none --pull=never --user "$R09_TEST_UID:$R09_TEST_GID"
+  "authelia/authelia:$AUTHELIA_IMAGE_TAG" authelia crypto hash generate argon2 --random)
 if (( browser_login )); then
-  fixture+=("$tmp/browser-password")
-fi
-if ! docker run --rm --network none --pull=never --user "$R09_TEST_UID:$R09_TEST_GID" \
-    "authelia/authelia:$AUTHELIA_IMAGE_TAG" authelia crypto hash generate argon2 --random 2>/dev/null |
-    python3 smoke_user.py "${fixture[@]}"; then
-  echo 'Could not seed the R09 smoke user.' >&2
+  for role in member admin; do
+    if ! "${fixture_cli[@]}" 2>/dev/null |
+        python3 smoke_user.py "$user_db" "$tmp/browser-password-$role" "$role"; then
+      echo 'Could not seed the private R09 browser fixtures.' >&2
+      exit 1
+    fi
+  done
+elif ! "${fixture_cli[@]}" 2>/dev/null | python3 smoke_user.py "$user_db"; then
+  echo 'Could not seed the disabled R09 smoke user.' >&2
   exit 1
 fi
 # Short-lived synthetic CA and leaf. The CA private key is never mounted.
@@ -206,15 +211,32 @@ then
 fi
 echo 'R09 smoke passed: Panel readiness, trusted TLS routing, OIDC discovery and login redirect.'
 if (( browser_login )); then
-  # Provision the second factor using the provider's supported admin command.
-  # Store its generated URI privately; the browser still has to present TOTP.
-  if ! timeout 20 "${compose[@]}" exec -T authelia authelia storage user totp generate r09-member \
-      --config /config/configuration.yml >"$tmp/browser-totp" 2>/dev/null; then
-    echo 'R09 browser test could not provision the disposable TOTP fixture.' >&2
+  # Enroll the two disposable accounts with the provider's native CLI. Each
+  # browser still has to present its own TOTP. Keep provisioning output private.
+  for role in member admin; do
+    if ! timeout 20 "${compose[@]}" exec -T authelia authelia storage user totp generate "r09-$role" \
+        --config /config/configuration.yml >"$tmp/browser-totp-$role" 2>/dev/null; then
+      echo 'R09 browser test could not provision a disposable TOTP fixture.' >&2
+      exit 1
+    fi
+  done
+  timeout --kill-after=18 220 python3 smoke_browser.py "$tmp" "$proxy_addr" local/tls/ca.pem
+  # The browser verified both successful sessions and their subsequent 401s.
+  # Check that neither row remains in the fresh test database, not just that
+  # the browser lost its cookie. Read only an existence flag, never any token.
+  if ! timeout 10 "${compose[@]}" exec -T panel python -c '
+import sqlite3
+from contextlib import closing
+
+with closing(sqlite3.connect("file:/app/server/data/auth.sqlite3?mode=ro", uri=True)) as db:
+    if db.execute("SELECT EXISTS (SELECT 1 FROM auth_sessions)").fetchone() != (0,):
+        raise SystemExit(1)
+' >/dev/null 2>&1; then
+    echo 'R09 browser test could not confirm local session revocation in the disposable store.' >&2
     exit 1
   fi
-  timeout --kill-after=18 110 python3 smoke_browser.py "$tmp" "$proxy_addr" local/tls/ca.pem
-  echo 'Admin role, logout, enrollment UI and real NAS acceptance were not tested.'
+  echo 'R09 browser logout passed: both local Panel sessions were revoked.'
+  echo 'Authelia-wide logout, enrollment UI and real NAS acceptance were not tested.'
 else
   echo 'Browser login, MFA, token exchange and real NAS acceptance were not tested.'
 fi

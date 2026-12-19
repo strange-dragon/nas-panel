@@ -1,6 +1,9 @@
 """Offline smoke-harness regression tests; never launch a daemon or use network."""
 from pathlib import Path
 import tempfile
+from contextlib import contextmanager, redirect_stdout
+import io
+import json
 import unittest
 from unittest.mock import Mock, patch
 
@@ -60,15 +63,14 @@ class BrowserHarnessTest(unittest.TestCase):
         fake = Mock()
         fake.script.side_effect = [True, True, True, True, True, "consent", True]
         with patch.object(smoke.time, "time", return_value=59 - 4):
-            smoke.verify_login(fake, "synthetic-no-runtime-password", TEST_KEY)
+            smoke.verify_login(fake, "synthetic-no-runtime-password", TEST_KEY, "member")
         self.assertEqual([call.args[0] for call in fake.go.call_args_list],
                          [smoke.READY, smoke.DISCOVERY, smoke.ME, smoke.FLOW])
         self.assertEqual([call.args[0] for call in fake.send.call_args_list],
                          ["#username-textfield", "#password-textfield", "#sign-in-button",
                           "#openid-consent-accept"])
         fake.enter_otp.assert_called_once_with("287082")
-        self.assertEqual(fake.script.call_args.args, (smoke.PANEL_MEMBER, [smoke.PANEL, "r09-member",
-                                                                          "r09-members"]))
+        self.assertEqual(fake.script.call_args.args, (smoke.PANEL_IDENTITY, [smoke.PANEL, "r09-member", "member", "r09-members"]))
 
     def test_tls_preflight_stops_before_password(self):
         fake = Mock()
@@ -76,9 +78,71 @@ class BrowserHarnessTest(unittest.TestCase):
         with patch.object(smoke.time, "monotonic", side_effect=[0, 1, 0, 1, 11]), \
                 patch.object(smoke.time, "sleep"):
             with self.assertRaisesRegex(smoke.SmokeError, "browser Auth TLS"):
-                smoke.verify_login(fake, "synthetic-no-runtime-password", TEST_KEY)
+                smoke.verify_login(fake, "synthetic-no-runtime-password", TEST_KEY, "member")
         fake.send.assert_not_called()
         fake.enter_otp.assert_not_called()
+
+    def test_only_the_disposable_admin_has_admin_group(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            db = root / "db.yml"
+            db.touch(mode=0o600)
+            member_pw = root / "member"
+            admin_pw = root / "admin"
+            smoke_user.seed(db, OUTPUT, member_pw, "member")
+            with self.assertRaises(ValueError):
+                smoke_user.seed(db, OUTPUT, admin_pw, "admin")
+            self.assertFalse(admin_pw.exists())
+            distinct = OUTPUT.replace("synthetic-no-runtime-password", "another-synthetic-no-runtime-password")
+            smoke_user.seed(db, distinct.replace("$YmI=", "$dG8="), admin_pw, "admin")
+            data = json.loads(db.read_text())
+            self.assertEqual(data["users"]["r09-member"]["groups"], ["r09-members"])
+            self.assertEqual(data["users"]["r09-admin"]["groups"], ["nas-admins"])
+            self.assertEqual(admin_pw.stat().st_mode & 0o777, 0o600)
+            self.assertNotEqual(smoke.private_read(member_pw), smoke.private_read(admin_pw))
+
+    def test_admin_login_and_same_origin_logout(self):
+        fake = Mock()
+        fake.script.side_effect = [True, True, True, True, True, "complete", True, "ok"]
+        with patch.object(smoke.time, "time", return_value=55):
+            smoke.verify_login(fake, "second-synthetic", TEST_KEY, "admin")
+        self.assertEqual(fake.send.call_args_list[0].args, ("#username-textfield", "r09-admin"))
+        self.assertEqual(fake.script.call_args.args,
+                         (smoke.PANEL_IDENTITY, [smoke.PANEL, "r09-admin", "admin", "nas-admins"]))
+        smoke.verify_logout(fake, "admin")
+        fake.script.assert_called_with(smoke.PANEL_LOGOUT, [smoke.PANEL, "admin"], asynchronous=True)
+
+    def test_logout_failure_does_not_echo_provider_result(self):
+        for stage, error in (("session", "logged-out Panel identity"),
+                             ("protected", "logged-out protected endpoint"),
+                             ("private-upstream-url", "Panel logout request")):
+            fake = Mock()
+            fake.script.return_value = stage
+            with self.assertRaisesRegex(smoke.SmokeError, error):
+                smoke.verify_logout(fake, "member")
+
+    def test_roles_get_distinct_private_browser_homes(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            agents = []
+
+            @contextmanager
+            def fake_browser(profile, proxy, ca):
+                agents.append(profile)
+                yield Mock()
+
+            def fixture_read(path):
+                return "synthetic-password-123" if "password" in path.name else "synthetic-fixture-uri"
+
+            with patch.object(smoke, "private_read", side_effect=fixture_read), \
+                    patch.object(smoke, "totp_config", return_value=TEST_KEY), \
+                    patch.object(smoke, "browser", side_effect=fake_browser), \
+                    patch.object(smoke, "verify_login") as login, \
+                    patch.object(smoke, "verify_logout") as logout, redirect_stdout(io.StringIO()):
+                self.assertEqual(smoke.main(root, "127.0.0.1:32768", root / "ca.pem"), 0)
+            self.assertEqual([path.name for path in agents], ["browser-home-member", "browser-home-admin"])
+            self.assertEqual([call.args[-1] for call in login.call_args_list], ["member", "admin"])
+            self.assertEqual([call.args[-1] for call in logout.call_args_list], ["member", "admin"])
 
     def test_otp_slots_are_real_visible_widget_inputs(self):
         driver = smoke.Driver(12345)

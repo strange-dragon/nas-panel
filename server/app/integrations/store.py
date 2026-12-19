@@ -24,6 +24,9 @@ class ServiceChanged(ValueError):
 class CredentialResetRequired(ValueError):
     """Changing the target or account mode requires explicit consent."""
 
+class CredentialUnreadable(ValueError):
+    """An existing credential record could not be decoded with the active key."""
+
 def _connect() -> sqlite3.Connection:
     db = sqlite3.connect(str(config.AUTH_DB_PATH), timeout=10)
     db.row_factory = sqlite3.Row
@@ -422,10 +425,29 @@ def update_service(service_id: str, data: dict[str, Any], actor_id: str) -> dict
     return _row(row)
 
 
+def _credential_slot(db: sqlite3.Connection, service: sqlite3.Row, user_id: str) -> tuple[str | None, str]:
+    if service["credential_mode"] == "shared":
+        return service["shared_credentials_ciphertext"], "shared"
+    row = db.execute("SELECT credentials_ciphertext FROM service_user_credentials WHERE service_id=? AND user_id=?",
+                     (service["id"], user_id)).fetchone()
+    return (row["credentials_ciphertext"] if row else None), "user:" + user_id
+
+
+def _decode_credentials(ciphertext: str, service_id: str, scope: str) -> dict[str, str]:
+    try:
+        raw = _box("service:" + service_id + ":" + scope).decrypt(ciphertext.encode("ascii"))
+        value = json.loads(raw.decode("utf-8"))
+        if not isinstance(value, dict):
+            raise ValueError("invalid stored credential shape")
+    except (InvalidToken, ValueError, AttributeError):
+        raise CredentialUnreadable("服务凭据无法解密；请检查 SERVICE_ENCRYPTION_KEY") from None
+    return value
+
+
 def save_credentials(service_id: str, user_id: str, credentials: Any, actor_id: str,
                      *, expected_revision: int | None = None) -> bool:
     clean = _clean_credentials(credentials); now = int(time.time())
-    with _connect() as db:
+    with closing(_connect()) as db, db:
         db.execute("BEGIN IMMEDIATE")
         service = db.execute("SELECT * FROM services WHERE id=?", (service_id,)).fetchone()
         if not service: return False
@@ -433,13 +455,17 @@ def save_credentials(service_id: str, user_id: str, credentials: Any, actor_id: 
             raise ServiceChanged("服务已变更，请刷新后重新填写凭据")
         adapter_id = service["adapter_id"]
         _validate_credential_combination(adapter_id, clean, get_manifest(adapter_id) or {}, verify=False)
+        existing, scope = _credential_slot(db, service, user_id)
+        if existing is not None:
+            # Check only the target slot, before replacing or clearing it in this write transaction.
+            _decode_credentials(existing, service_id, scope)
         if service["credential_mode"] == "shared":
-            encrypted = _encrypt_credentials(clean, service_id, "shared") if clean else None
+            encrypted = _encrypt_credentials(clean, service_id, scope) if clean else None
             db.execute("UPDATE services SET shared_credentials_ciphertext=? WHERE id=?", (encrypted, service_id))
             _audit(db, actor_id, "service.credentials.shared", service_id)
         else:
             if clean:
-                encrypted = _encrypt_credentials(clean, service_id, "user:" + user_id)
+                encrypted = _encrypt_credentials(clean, service_id, scope)
                 db.execute("""
                     INSERT INTO service_user_credentials(service_id,user_id,credentials_ciphertext,created_at,updated_at)
                     VALUES (?,?,?,?,?) ON CONFLICT(service_id,user_id) DO UPDATE SET
@@ -460,26 +486,15 @@ def delete_credentials(service_id: str, user_id: str, actor_id: str,
 def load_credentials(service_id: str, user_id: str | None = None,
                      *, expected_revision: int | None = None) -> dict[str, str]:
     # Same transaction snapshot for revision, mode and ciphertext.
-    with _connect() as db:
+    with closing(_connect()) as db, db:
         db.execute("BEGIN")
         service = db.execute("SELECT * FROM services WHERE id=?", (service_id,)).fetchone()
         if not service: return {}
         if expected_revision is not None and service["revision"] != expected_revision:
             raise ServiceChanged("服务已变更，请重新采集")
-        if service["credential_mode"] == "shared":
-            ciphertext = service["shared_credentials_ciphertext"]; scope = "shared"
-        else:
-            if not user_id: return {}
-            row = db.execute("SELECT credentials_ciphertext FROM service_user_credentials WHERE service_id=? AND user_id=?",
-                             (service_id, user_id)).fetchone()
-            ciphertext = row["credentials_ciphertext"] if row else None; scope = "user:" + user_id
-    if not ciphertext: return {}
-    try:
-        raw = _box("service:" + service_id + ":" + scope).decrypt(ciphertext.encode("ascii"))
-        value = json.loads(raw.decode("utf-8"))
-    except (InvalidToken, ValueError, UnicodeError, json.JSONDecodeError):
-        raise ValueError("服务凭据无法解密；请检查 SERVICE_ENCRYPTION_KEY") from None
-    return value if isinstance(value, dict) else {}
+        if service["credential_mode"] != "shared" and not user_id: return {}
+        ciphertext, scope = _credential_slot(db, service, user_id or "")
+    return {} if ciphertext is None else _decode_credentials(ciphertext, service_id, scope)
 
 def delete_service(service_id: str, actor_id: str) -> bool:
     with _connect() as db:
