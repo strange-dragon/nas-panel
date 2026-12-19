@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 
-import { bindSessionTabs, markPanelLogin } from './session-tabs';
+import { bindSessionTabs, markPanelLogin, tabLogoutPreference } from './session-tabs';
 
 export type PanelUser = {
   id: string;
@@ -41,10 +41,11 @@ type AuthIO = {
   navigate: (url: string) => void;
   update: (apply: (current: AuthState) => AuthState) => void;
   announce?: () => void;
+  logoutPreference?: ReturnType<typeof tabLogoutPreference>;
   checkTimeoutMs?: number;
 };
 
-export function createAuthLifecycle({ request, navigate, update, announce, checkTimeoutMs = AUTH_CHECK_TIMEOUT_MS }: AuthIO) {
+export function createAuthLifecycle({ request, navigate, update, announce, logoutPreference, checkTimeoutMs = AUTH_CHECK_TIMEOUT_MS }: AuthIO) {
   let active = true;
   let check: { controller: AbortController; deadline: ReturnType<typeof setTimeout>; peer: boolean } | null = null;
   let signingOut: Promise<void> | null = null;
@@ -113,12 +114,15 @@ export function createAuthLifecycle({ request, navigate, update, announce, check
       if (!current()) return;
       const user = result.configured === true && result.authenticated === true && typeof result.user?.id === 'string' && result.user.id.trim()
         ? result.user : null;
+      if (user) logoutPreference?.set(false);
+      const explicitLogout = result.configured === true && result.authenticated === false
+        && logoutPreference?.isSet() === true;
       update((state) => ({
         loading: false,
         peerRevalidating: false,
         configured: Boolean(result.configured),
         authenticated: user !== null,
-        autoLoginSuppressed: !user && (state.autoLoginSuppressed || ((peer || state.peerRevalidating) && Boolean(result.configured))),
+        autoLoginSuppressed: !user && (explicitLogout || state.autoLoginSuppressed || ((peer || state.peerRevalidating) && Boolean(result.configured))),
         user,
         configurationError: result.configuration_error || null,
         error: null,
@@ -143,6 +147,7 @@ export function createAuthLifecycle({ request, navigate, update, announce, check
   function login() {
     if (!active || signingOut) return;
     cancelCheck();
+    logoutPreference?.set(false);
     navigate('/api/auth/login');
   }
 
@@ -162,6 +167,7 @@ export function createAuthLifecycle({ request, navigate, update, announce, check
         });
         if (!active) return;
         if (!response.ok) throw new Error('退出登录失败（HTTP ' + response.status + '）');
+        logoutPreference?.set(true);
         announce?.(); // The successful POST has revoked the local session.
         const result = await response.json();
         if (!active) return;
@@ -204,6 +210,7 @@ export function useAuth() {
     const tabs = bindSessionTabs(window, () => { void lifecycle.current?.peerChanged(); });
     const auth = createAuthLifecycle({
       announce: tabs.announce,
+      logoutPreference: tabLogoutPreference(window),
       update: setState,
       request: (url, init) => fetch(url, init),
       navigate: (url) => {

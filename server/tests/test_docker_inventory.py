@@ -51,5 +51,36 @@ class DockerInventoryTests(unittest.TestCase):
             {"host_port": 7654, "container_port": 80, "protocol": "tcp", "binding": b}
             for b in ("any", "loopback", "specific")])
 
+    def _mapping(self, host, ip="::", internal=80):
+        return {"IP": ip, "PublicPort": host, "PrivatePort": internal, "Type": "tcp"}
+
+    def _ports(self, mappings):
+        value = self.read([{"Names": ["/player"], "State": "running", "Ports": mappings}])
+        self.assertEqual(value["state"], "ready")
+        self.assertEqual(len(value["containers"]), 1)
+        return value["truncated"], [(p["host_port"], p["container_port"], p["binding"])
+                                    for p in value["containers"][0]["ports"]]
+
+    def test_late_published_ipv6_only_port_after_unpublished_and_udp(self):
+        ignored = ([{"PrivatePort": 1000 + i, "Type": "tcp"} for i in range(64)] +
+                   [{**self._mapping(2000 + i), "Type": "udp"} for i in range(64)])
+        partial, ports = self._ports(ignored + [self._mapping(7654, "2001:db8::1")])
+        self.assertFalse(partial)
+        self.assertEqual(ports, [(7654, 80, "specific")])
+
+    def test_limit_counts_distinct_normalized_mappings(self):
+        dual_stack = [self._mapping(i, ip) for i in range(1, 127) for ip in ("0.0.0.0", "::")]
+        # Same published port, different target or binding must not be collapsed.
+        at_limit = dual_stack + [self._mapping(126, internal=81), self._mapping(126, "::1")]
+        # An equivalent binding at capacity is not an omitted mapping.
+        partial, ports = self._ports(at_limit + [self._mapping(126, "127.0.0.1")])
+        expected = sorted([(i, 80, "any") for i in range(1, 127)] +
+                          [(126, 81, "any"), (126, 80, "loopback")])
+        self.assertFalse(partial)
+        self.assertEqual(ports, expected)
+        partial, ports = self._ports(at_limit + [self._mapping(7654, "2001:db8::1")])
+        self.assertTrue(partial)
+        self.assertEqual(ports, expected)
+
     def test_truncated(self):
         self.assertTrue(self.read([None] * 201)["truncated"])

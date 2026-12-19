@@ -2,6 +2,24 @@
 const topic = 'nas-panel:session-recheck:v1';
 const pulse = 'recheck';
 const pending = 'nas-panel:login-pending:v1';
+const explicitLogout = 'nas-panel:manual-login:v1';
+
+// UX hint only. Keep it in the initiating tab across reloads. It must never
+// grant access, store an identity, or influence any server authorization.
+export function tabLogoutPreference(win: Pick<Window, 'sessionStorage'>) {
+  return {
+    isSet() {
+      try { return win.sessionStorage.getItem(explicitLogout) === '1'; } catch { return false; }
+    },
+    set(required: boolean) {
+      try {
+        if (required) win.sessionStorage.setItem(explicitLogout, '1');
+        else win.sessionStorage.removeItem(explicitLogout);
+      } catch { /* the current in-memory signed-out screen still works */ }
+    },
+  };
+}
+
 
 export function markPanelLogin(win: Window) {
   try { win.sessionStorage.setItem(pending, pulse); } catch { /* storage may be disabled */ }

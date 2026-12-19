@@ -208,7 +208,7 @@ _DATA_FIELDS = {
     "qbittorrent": ["state", "server", "counts", "recent"],
     "aria2": ["state", "server", "counts", "recent", "scope"],
     "webmusic": ["state", "account_state", "now_state", "counts", "now"],
-    "opensubsonic": ["state", "counts", "now", "recent_albums"],
+    "opensubsonic": ["state", "counts", "now", "recent_albums", "albums_state"],
     "dockcg": ["state", "status_code", "scope"],
     "metax": ["state", "status_code", "scope", "server"],
     "docker": ["state", "containers", "counts", "compose_projects", "scope"],

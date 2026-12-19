@@ -10,7 +10,7 @@ export type SummaryRow = {
 type Metrics = Record<string, string | number>;
 type ComposeProject = { name: string; running: number; total: number };
 export interface ServiceSummary {
-  state: string; scope?: string; now_state?: string;
+  state: string; scope?: string; now_state?: string; albums_state?: string;
   games?: SummaryRow[]; media?: SummaryRow[]; recent_albums?: SummaryRow[];
   recent?: SummaryRow[]; now?: SummaryRow[]; containers?: SummaryRow[];
   continue?: SummaryRow;
@@ -82,7 +82,7 @@ export async function getServiceSummary(
   const currentState = data.state;
   if (!state(currentState)) return invalid();
   return {
-    state: currentState, scope: text(data.scope), now_state: text(data.now_state),
+    state: currentState, scope: text(data.scope), now_state: text(data.now_state), albums_state: text(data.albums_state),
     games: rows(data.games), media: rows(data.media), recent_albums: rows(data.recent_albums),
     recent: rows(data.recent), now: rows(data.now), containers: rows(data.containers),
     continue: data.continue == null ? undefined : row(data.continue),

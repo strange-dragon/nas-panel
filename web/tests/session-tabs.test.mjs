@@ -101,3 +101,23 @@ test('panel session tabs recheck the server across ordinary account transitions'
     } finally {sender.dispose(); remote.dispose(); receiver.dispose(); owner.dispose();}
   });
 });
+
+test('an explicit sign-out preference uses only its own tab’s storage', async (t) => {
+  const vite = await createServer({server: {middlewareMode: true, hmr: false},
+    optimizeDeps: {noDiscovery: true, include: []}, appType: 'custom'});
+  t.after(() => vite.close());
+  const {tabLogoutPreference} = await vite.ssrLoadModule('/src/session-tabs.ts');
+  const {tab, messages} = browser(true);
+  const one = tab(), two = tab();
+  const original = tabLogoutPreference(one);
+  assert.equal(original.isSet(), false);
+  original.set(true);
+  assert.equal(tabLogoutPreference(one).isSet(), true, 'survives remount with the same browser tab');
+  assert.equal(tabLogoutPreference(two).isSet(), false, 'never opt another tab out of normal login');
+  assert.deepEqual(messages, []);
+  original.set(false);
+  assert.equal(tabLogoutPreference(one).isSet(), false);
+  const disabled = tabLogoutPreference({get sessionStorage() {throw Error('Storage unavailable');}});
+  assert.doesNotThrow(() => disabled.set(true));
+  assert.equal(disabled.isSet(), false);
+});

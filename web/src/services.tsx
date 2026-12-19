@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Icon } from './primitives';
+import { AlbumCover } from './album-cover';
 import { dockerBrowserReuse, serviceBrowserTarget } from './first-use';
 import { categoryLabels, filterServices, hiddenCreatedService, serviceCardAuth, serviceManualHealth } from './service-view';
 import { serviceDiagnosticHint } from './service-diagnostics';
@@ -60,32 +61,50 @@ const healthTone = (value: string) => ({
 }[value] || 'border-slate-700 bg-slate-800/70 text-slate-400');
 
 
-type ManifestWidgetRendererProps = { widgets: string[]; data: ServiceSummary; };
-const ManifestWidgetRenderer = ({ widgets, data }: ManifestWidgetRendererProps) => {
+type ManifestWidgetRendererProps = { instanceId: string; widgets: string[]; data: ServiceSummary; };
+export const ManifestWidgetRenderer = ({ instanceId, widgets, data }: ManifestWidgetRendererProps) => {
   const has = (name: string) => widgets.includes(name);
   const metricValues = { ...(data.server || {}), ...(data.counts || {}) };
   const metrics = Object.entries(metricValues).filter(([, value]) => ['string', 'number'].includes(typeof value));
   const rows = data.games || data.media || data.recent_albums || data.recent || data.now || [];
-  const renderCollection = (items: SummaryRow[], title: string, showImages: boolean) => items.length ? (
+  const renderCollection = (items: SummaryRow[], title: string, style: 'list' | 'grid' | 'album') => items.length ? (
     <section className="space-y-2">
       <h3 className="text-[11px] font-medium text-slate-400">{title}</h3>
-      <div className={showImages ? "grid grid-cols-2 gap-2 sm:grid-cols-3" : "space-y-2"}>
+      <div className={style !== 'list' ? "grid grid-cols-2 gap-2 sm:grid-cols-3" : "space-y-2"}>
         {items.slice(0, 24).map((item, index) => (
-          <article key={item.id || item.title || item.name || index}
-            className={showImages ? "overflow-hidden rounded-xl border border-slate-800 bg-slate-950/50" : "flex items-center justify-between gap-3 rounded-lg border border-slate-800 px-3 py-2"}>
-            {showImages && (item.image_url || item.img) && <img src={item.image_url || item.img} alt="" loading="lazy" className="aspect-[4/3] w-full object-cover bg-slate-900" />}
-            <div className={showImages ? "p-2" : "min-w-0"}>
+          <article key={style === 'album' ? index : (item.id || item.title || item.name || index)}
+            className={style !== 'list' ? "overflow-hidden rounded-xl border border-slate-800 bg-slate-950/50" : "flex items-center justify-between gap-3 rounded-lg border border-slate-800 px-3 py-2"}>
+            {style === 'album' && <span className="relative block aspect-square w-full overflow-hidden bg-slate-900">
+              <AlbumCover key={item.img} image={item.img} title={(item.title || '专辑') + '封面'} instanceId={instanceId} />
+            </span>}
+            {style === 'grid' && (item.image_url || item.img) && <img src={item.image_url || item.img} alt="" loading="lazy" className="aspect-[4/3] w-full object-cover bg-slate-900" />}
+            <div className={style !== 'list' ? "p-2" : "min-w-0"}>
               <div className="truncate text-[12px] text-slate-200">{item.title || item.name || '—'}</div>
               <div className="mt-1 truncate text-[10px] text-slate-500">
                 {[item.system, item.artist, ({active: '活动', waiting: '等待', paused: '暂停', error: '失败', complete: '完成', removed: '移除'} as Record<string, string>)[item.status || ''], item.playcount !== undefined ? item.playcount + ' 次游玩' : ''].filter(Boolean).join(' · ')}
               </div>
             </div>
-            {!showImages && item.progress !== undefined && <span className="shrink-0 text-[11px] tabular-nums text-accent">{item.progress}%</span>}
+            {style === 'list' && item.progress !== undefined && <span className="shrink-0 text-[11px] tabular-nums text-accent">{item.progress}%</span>}
           </article>
         ))}
       </div>
     </section>
   ) : null;
+  const renderAlbums = () => {
+    const albums = data.recent_albums;
+    // Older summaries lack section state: rows may be shown, but an empty list is not confirmed empty.
+    const legacyRows = data.albums_state === undefined && Boolean(albums?.length);
+    if (!albums || (!legacyRows && data.albums_state !== 'ready' && data.albums_state !== 'partial')) {
+      return <p className="text-xs text-slate-400">最近专辑暂不可用。</p>;
+    }
+    if (data.albums_state === 'ready' && !albums.length) {
+      return <p className="text-xs text-slate-400">当前账号没有最近专辑。</p>;
+    }
+    return <>
+      {renderCollection(albums, '最近专辑', 'album')}
+      {data.albums_state === 'partial' && <p className="text-xs text-amber-200">部分专辑数据不可用。</p>}
+    </>;
+  };
   return (
     <div className="space-y-4">
       {metrics.length > 0 && (
@@ -104,13 +123,13 @@ const ManifestWidgetRenderer = ({ widgets, data }: ManifestWidgetRendererProps) 
           ))}
         </div>
       )}
-      {has('game-library') && Array.isArray(data.games) && renderCollection(data.games, '游戏库', true)}
-      {has('media-grid') && Array.isArray(data.recent) && renderCollection(data.recent, '媒体库', true)}
+      {has('game-library') && Array.isArray(data.games) && renderCollection(data.games, '游戏库', 'grid')}
+      {has('media-grid') && Array.isArray(data.recent) && renderCollection(data.recent, '媒体库', 'grid')}
       {data.scope === 'shared_instance' && <p className="text-xs text-slate-400">共享下载实例；任务不按 NAS 用户隔离。</p>}
-      {has('now-playing') && (data.now_state === 'ready' ? renderCollection(data.now || [], '当前曲目', false) || <p className="text-xs text-slate-400">当前没有曲目。</p> : <p className="text-xs text-slate-400">播放状态不可用；请保持当前账号的 webMusic 页面在线。</p>)}
-      {has('album-grid') && Array.isArray(data.recent_albums) && renderCollection(data.recent_albums, '最近专辑', false)}
-      {has('continue-watching') && data.continue && renderCollection([data.continue], '继续观看', true)}
-      {has('transfer-list') && Array.isArray(data.recent) && renderCollection(data.recent, '传输任务', false)}
+      {has('now-playing') && (data.now_state === 'ready' ? renderCollection(data.now || [], '当前曲目', 'list') || <p className="text-xs text-slate-400">当前没有曲目。</p> : <p className="text-xs text-slate-400">播放状态不可用；请保持当前账号的 webMusic 页面在线。</p>)}
+      {has('album-grid') && data.state === 'healthy' && renderAlbums()}
+      {has('continue-watching') && data.continue && renderCollection([data.continue], '继续观看', 'grid')}
+      {has('transfer-list') && Array.isArray(data.recent) && renderCollection(data.recent, '传输任务', 'list')}
       {data.scope === 'identity_only' && <p className="text-xs text-slate-400">仅检测 metaX 后端身份与版本，不代表插件或上游数据源健康。</p>}
       {data.scope === 'web_only' && <p className="text-xs text-slate-400">仅检测 Dockcg Web 入口，不代表 Docker daemon、登录会话或远端 Agent 健康。</p>}
       {has('compose-stack-list') && Array.isArray(data.compose_projects) && (
@@ -125,9 +144,9 @@ const ManifestWidgetRenderer = ({ widgets, data }: ManifestWidgetRendererProps) 
           <p className="text-[10px] text-slate-500">按本机容器 Compose 标签统计，不包含 Dockcg 未部署堆栈或远端 Agent。</p>
         </section>
       )}
-      {has('container-list') && Array.isArray(data.containers) && renderCollection(data.containers, '容器', false)}
+      {has('container-list') && Array.isArray(data.containers) && renderCollection(data.containers, '容器', 'list')}
       {!['game-library', 'media-grid', 'album-grid', 'continue-watching', 'transfer-list', 'container-list', 'now-playing'].some(has)
-        && rows.length > 0 && renderCollection(rows, '最近内容', false)}
+        && rows.length > 0 && renderCollection(rows, '最近内容', 'list')}
       {data.server?.name && <div className="text-[11px] text-slate-500">{data.server.name} {data.server.version || ''}</div>}
       {data.library && (
         <div className="rounded-xl border border-slate-800 bg-slate-950/50 p-3">
@@ -876,7 +895,7 @@ const ServiceCenterAccount = ({ user, registrationRequested, onRegistrationOpene
                     <span className="text-[10px] text-slate-600">{integrationMap.get(detailsService.adapter_id)?.name || detailsService.adapter_id}</span>
                   </div>
                   <ServiceDiagnosticHint state={serviceData.state} mode={detailsService.credential_mode} isAdmin={isAdmin} />
-                  <ManifestWidgetRenderer widgets={integrationMap.get(detailsService.adapter_id)?.default_widgets || []} data={serviceData} />
+                  <ManifestWidgetRenderer instanceId={detailsService.id} widgets={integrationMap.get(detailsService.adapter_id)?.default_widgets || []} data={serviceData} />
                   {isAdmin && !['docker', 'es-de', 'aria2', 'dockcg', 'metax'].includes(detailsService.adapter_id) && (
                     <section className="space-y-3 rounded-xl border border-slate-800 bg-slate-950/40 p-3">
                       <div className="flex flex-wrap items-center gap-2">

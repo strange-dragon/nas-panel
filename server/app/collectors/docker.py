@@ -238,8 +238,8 @@ def read_docker_inventory() -> dict[str, Any]:
         mappings = row.get("Ports")
         ports = set()
         if isinstance(mappings, list):
-            result["truncated"] |= len(mappings) > 128
-            for item in mappings[:128]:
+            # Limit published mappings, not raw Engine rows (dual-stack or expose-only).
+            for item in mappings:
                 if not isinstance(item, dict) or item.get("Type") != "tcp":
                     continue
                 host, internal = item.get("PublicPort"), item.get("PrivatePort")
@@ -255,7 +255,11 @@ def read_docker_inventory() -> dict[str, Any]:
                 if isinstance(address, ipaddress.IPv6Address) and address.ipv4_mapped:
                     address = address.ipv4_mapped
                 scope = "any" if address.is_unspecified else "loopback" if address.is_loopback else "specific"
-                ports.add((host, internal, scope))
+                key = (host, internal, scope)
+                if len(ports) == 128 and key not in ports:
+                    result["truncated"] = True
+                    break
+                ports.add(key)
         if project or ports:
             result["containers"].append({
                 "name": name, "project": project, "service": service,

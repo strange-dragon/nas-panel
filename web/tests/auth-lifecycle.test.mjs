@@ -20,12 +20,12 @@ test('authentication entry point invalidates old reads and preserves explicit si
   t.after(() => server.close());
   const { createAuthLifecycle } = await server.ssrLoadModule('/src/auth.ts');
 
-  function harness(t, checkTimeoutMs) {
+  function harness(t, checkTimeoutMs, logoutPreference) {
     const probes = [], logouts = [], redirects = [];
     let state = { loading: true, configured: false, authenticated: false,
       autoLoginSuppressed: false, user: null, configurationError: null, error: null };
     const auth = createAuthLifecycle({
-      checkTimeoutMs,
+      checkTimeoutMs, logoutPreference,
       request(url, init) {
         const request = { init, ...deferred() };
         assert.equal(init.credentials, 'same-origin');
@@ -45,6 +45,48 @@ test('authentication entry point invalidates old reads and preserves explicit si
     t.after(auth.dispose);
     return { auth, probes, logouts, redirects, state: () => state };
   }
+
+  await t.test('only a confirmed explicit logout inhibits the initiating tab’s automatic login after reload', async (t) => {
+    let marked = false;
+    const logoutPreference = { isSet: () => marked, set: (value) => { marked = value; } };
+    const first = harness(t, undefined, logoutPreference);
+    let probe = first.auth.refresh();
+    first.probes[0].resolve(account('A')); await probe;
+    const denied = first.auth.logout();
+    await Promise.resolve();
+    first.logouts[0].resolve(Response.json({}, { status: 503 }));
+    await assert.rejects(denied, /503/);
+    assert.equal(marked, false);
+
+    const exited = first.auth.logout();
+    await Promise.resolve();
+    first.logouts[1].resolve(Response.json({ ok: true, logout_url: null }));
+    await exited;
+    first.auth.dispose();
+
+    const reload = harness(t, undefined, logoutPreference);
+    probe = reload.auth.refresh();
+    reload.probes[0].resolve(anonymous()); await probe;
+    assert.equal(reload.state().authenticated, false);
+    assert.equal(reload.state().autoLoginSuppressed, true, 'explicit logout must not restart transparent OIDC on reload');
+
+    const otherTab = harness(t);
+    probe = otherTab.auth.refresh();
+    otherTab.probes[0].resolve(anonymous()); await probe;
+    assert.equal(otherTab.state().autoLoginSuppressed, false, 'an ordinary first visit still allows transparent login');
+
+    reload.auth.login();
+    assert.deepEqual(reload.redirects, ['/api/auth/login']);
+    assert.equal(marked, false, 'explicitly choosing login clears this tab’s stored preference');
+
+    // A legitimate current server session also clears a prior tab-local hint.
+    logoutPreference.set(true);
+    probe = reload.auth.refresh();
+    reload.probes[1].resolve(account('B')); await probe;
+    assert.equal(reload.state().user.id, 'B');
+    assert.equal(reload.state().autoLoginSuppressed, false);
+    assert.equal(marked, false);
+  });
 
   await t.test('logout takes priority over a pending JSON body, shows local sign-out, then permits a fresh account', async (t) => {
     const { auth, probes, logouts, redirects, state } = harness(t);

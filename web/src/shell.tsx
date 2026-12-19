@@ -244,7 +244,7 @@ const WidgetSourceEditor = ({ group, capability }: { group: Group; capability: W
       <select aria-label={`来源：${group.name}`} value={missing ? '__missing__' : pin}
         disabled={!pin && options.length === 0}
         onKeyDown={(event) => {
-          if (event.key.startsWith('Arrow') || ['Home', 'End', 'Enter', ' '].includes(event.key)) event.stopPropagation();
+          if (event.key.startsWith('Arrow') || ['Home', 'End', 'PageUp', 'PageDown', 'Enter', ' '].includes(event.key)) event.stopPropagation();
         }}
         onChange={(event) => {
           const id = event.currentTarget.value;

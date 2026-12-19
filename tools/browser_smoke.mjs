@@ -56,7 +56,9 @@ const server = createServer(async (request, response) => {
       etag: '"layout-' + (configured ? 'f'.repeat(64) : 'unconfigured') + '"', 'x-nas-user-id': user.id,
     });
   }
-  if (url.pathname === '/api/panel') return json({});
+  if (url.pathname === '/api/panel') return json(cookies.includes('panel_fixture=admin') ? {
+    services: [{ id: 'fixture-downloader', name: 'Fixture downloader', adapter_id: 'aria2', widgets: ['transfer-list'] }],
+  } : {});
   if (url.pathname === '/api/services') return json({ services: [] });
   if (url.pathname === '/api/integrations') return json({ integrations: [] });
   if (url.pathname === '/api/admin/audit') {
@@ -251,6 +253,26 @@ try {
         await page.goForward();
         await page.getByRole('heading', { name: '服务中心', exact: true }).waitFor();
         assert.equal(new URL(page.url()).hash, '#services');
+      }
+      if (width === 1440) {
+        await page.getByRole('button', { name: '首页', exact: true }).click();
+        await page.getByRole('button', { name: '编辑面板', exact: true }).click();
+        const source = page.getByRole('combobox', { name: '来源：下载入库', exact: true });
+        await source.locator('option[value="fixture-downloader"]').waitFor({ state: 'attached' });
+        await source.focus();
+        for (const key of ['PageUp', 'PageDown']) {
+          // A cancelable event tests the actual select/window event path, without changing a real binding.
+          assert.equal(await source.evaluate((field, key) => field.dispatchEvent(
+            new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true })
+          ), key), true, key + ' must leave native select behavior enabled');
+          assert.equal(new URL(page.url()).hash, '#home', key + ' must not change the panel view');
+          assert.equal(await source.evaluate(field => document.activeElement === field), true);
+        }
+        await page.getByRole('button', { name: '退出编辑', exact: true }).focus();
+        await page.keyboard.press('PageDown');
+        await page.waitForURL('**/#media');
+        await page.keyboard.press('PageUp');
+        await page.waitForURL('**/#home');
       }
       assert.deepEqual(errors, [], 'unhandled errors in the release UI');
       console.log(`${engine} ${browser.version()} ${width}px ${role}: local Settings fixture passed`);
