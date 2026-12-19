@@ -83,7 +83,7 @@ export function DockerInventory({ userId, onLink }: { userId: string; onLink: (n
       window.removeEventListener('nas:auth-expired', clear);
       active.current?.abort();
     };
-  }, []);
+  }, [userId]);
 
   const groups = new Map<string | null, Container[]>();
   if (data?.state === 'ready') for (const row of filterDockerInventory(data.containers, query)) {
