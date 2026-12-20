@@ -197,7 +197,7 @@ export const ManifestWidgetRenderer = ({ instanceId, widgets, data }: ManifestWi
         renderCollection(data.recent, '传输任务', 'list') || <p className="text-xs text-slate-400">当前没有传输任务。</p>
       )}
       {data.scope === 'identity_only' && <p className="text-xs text-slate-400">仅检测 metaX 后端身份与版本，不代表插件或上游数据源健康。</p>}
-      {data.scope === 'web_only' && <p className="text-xs text-slate-400">仅检测 Dockcg Web 入口，不代表 Docker daemon、登录会话或远端 Agent 健康。</p>}
+      {data.scope === 'web_only' && <p className="text-xs text-slate-400">仅检测管理入口，不代表 Docker daemon、登录会话或远端 Agent 健康。</p>}
       {has('compose-stack-list') && Array.isArray(data.compose_projects) && (
         <section className="space-y-2">
           <h3 className="text-[11px] font-medium text-slate-400">本机 Docker · Compose 项目</h3>
@@ -207,7 +207,7 @@ export const ManifestWidgetRenderer = ({ instanceId, widgets, data }: ManifestWi
               <span className="shrink-0 text-[11px] tabular-nums text-slate-400">运行 {project.running}/{project.total}</span>
             </div>) : <p className="text-xs text-slate-400">未发现已创建容器的 Compose 项目。</p>}
           {Number(data.counts?.compose_projects || 0) > data.compose_projects.length && <p className="text-[11px] text-slate-500">显示前 {data.compose_projects.length} 项</p>}
-          <p className="text-[10px] text-slate-500">按本机容器 Compose 标签统计，不包含 Dockcg 未部署堆栈或远端 Agent。</p>
+          <p className="text-[10px] text-slate-500">按本机容器 Compose 标签统计，不包含未部署堆栈或远端 Agent。</p>
         </section>
       )}
       {has('container-list') && Array.isArray(data.containers) && (
@@ -706,7 +706,7 @@ const ServiceCenterAccount = ({ user, registrationRequested, onRegistrationOpene
   };
   const validatePermissions = () => {
     if (form.adapter_id === 'metax' && (form.visibility !== 'admin' || form.public_url.trim())) return 'metaX 仅允许管理员监测，不提供浏览器打开地址。';
-    if (form.adapter_id === 'dockcg' && form.visibility !== 'admin') return 'Dockcg 管理入口仅允许管理员访问。';
+    if (form.adapter_id === 'dockcg' && form.visibility !== 'admin') return '管理入口仅允许管理员访问。';
     if (form.visibility !== 'admin' && !form.public_url.trim()) return '向成员开放时必须设置浏览器访问地址。';
     if (form.public_url.trim()) {
       try {
@@ -1219,7 +1219,7 @@ const ServiceCenterAccount = ({ user, registrationRequested, onRegistrationOpene
               </>}
               {(editingId || step === 1) && <>
               {form.adapter_id === 'metax' && <p className="text-xs text-slate-400">仅管理员监测后端身份和版本；不保存上游账号、不提供浏览器入口、不生成反代。</p>}
-              {form.adapter_id === 'dockcg' && <p className="text-xs text-slate-400">仅管理员可见；请在原 Dockcg 页面登录。Panel 不保存 Dockcg 管理账号，不检查 Docker daemon 或远端 Agent，不生成反代。</p>}
+              {form.adapter_id === 'dockcg' && <p className="text-xs text-slate-400">仅管理员可见；请在原管理页面登录。Panel 不保存管理账号，不检查 Docker daemon 或远端 Agent，不生成反代。</p>}
               {form.adapter_id === 'aria2' && <p className="text-xs text-amber-400">RPC Secret 可访问整个 Aria2 实例。仅向允许查看全部任务的成员授权；浏览器打开地址请填写现有下载 WebUI，不要公开 RPC 端口。</p>}
               {form.adapter_id === 'webmusic' && <p className="text-xs text-slate-400">在 webMusic 的设置 → MCP Server 启用并复制当前账号 Token；浏览器在线时读取播放状态。</p>}
               {form.adapter_id !== 'metax' && <label className="block">
