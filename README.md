@@ -226,6 +226,51 @@ python3 server/tools/panel_backup.py verify "$backup"
 python -m unittest discover -s tests -v
 ```
 
+## Dockge 隔离 Compose：今天可启动的版本
+
+仓库现在可以用 Compose 启动一个**隔离测试版**（Panel + Authelia + HAProxy），适合今天在 NAS/Dockge 验收登录、权限和面板基础功能。它不挂 Docker Socket、不接入生产域名，也不会自动修改已有服务。由于真实 HAProxy/Lua、证书、OIDC/MFA 和 NAS 网络尚未在你的机器上验收，请不要把它当成生产一键部署。
+
+> **不要只复制 compose.yml。** 构建上下文需要完整仓库；Dockge 的 Stack 目录必须保留为 `<仓库>/deploy/isolated`。
+
+### 1. 准备 Stack 目录和 Authelia 配置
+
+```bash
+git clone https://github.com/strange-dragon/nas-panel.git /opt/stacks/nas-panel
+cd /opt/stacks/nas-panel/deploy/isolated
+mkdir -p local/authelia local/tls
+cp ../authelia/{init.sh,configuration.example.yml,users_database.example.yml} local/authelia/
+bash local/authelia/init.sh auth.r09.test panel.r09.test
+```
+
+初始化脚本只生成隔离配置和密钥，不启动服务，也不会覆盖已有的 `local/authelia/config` 或 `panel-oidc.env`。编辑 `local/authelia/config/users_database.yml`，至少添加一个属于 `nas-admins` 的管理员和一个普通成员；密码摘要生成方法见 [Authelia 部署说明](deploy/authelia/README.md)。
+
+### 2. 准备测试证书和本机解析
+
+把同时覆盖 `auth.r09.test`、`panel.r09.test` 的证书链与私钥合成 PEM，放到 `local/tls/hosts.pem`；把测试 CA 证书放到 `local/tls/ca.pem`，并让运行浏览器的系统信任该 CA。然后在测试主机的 hosts 文件添加：
+
+```text
+127.0.0.1 auth.r09.test panel.r09.test
+```
+
+不要关闭 TLS 校验，也不要把测试域名解析到公网。证书/密钥只放在被 Git 忽略的 `local/` 目录。
+
+### 3. 在 Dockge 中启动
+
+在 Dockge 中新建或打开 Stack，目录选择 `/opt/stacks/nas-panel/deploy/isolated`，使用其中的 `compose.yml`。也可以先在该目录执行同样的静态检查：
+
+```bash
+docker compose -p nas-panel-r09 config --quiet
+docker compose -p nas-panel-r09 up -d --build
+```
+
+然后访问 `https://panel.r09.test/`，使用测试账号登录并确认普通成员看不到管理功能。停止时只操作这个隔离项目：
+
+```bash
+docker compose -p nas-panel-r09 down
+```
+
+更完整的原生 HAProxy/Authelia 校验、浏览器烟测和清理边界见 [隔离 Compose 说明](deploy/isolated/README.md)。该版本的真实 NAS、真实域名、生产证书、MFA 和 Docker/Dockge 集成仍需单独验收。
+
 ## 部署提示
 
 要在独立项目验证完整的启动配置，见 [Dockge 隔离 Compose](deploy/isolated/README.md)。该模板仅绑定测试主机的回环入口，不适用于直接覆盖生产。
