@@ -65,6 +65,12 @@ class ReadinessProbe:
             return "database_unavailable"
 
 
+@router.get("/api/health")
+async def health():
+    """Liveness endpoint; does not require OIDC or an initialized database."""
+    return JSONResponse({"ok": True})
+
+
 @router.get("/api/ready")
 async def ready(request: Request):
     probe: ReadinessProbe | None = getattr(request.app.state, "readiness", None)
