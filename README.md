@@ -94,11 +94,11 @@ docker compose up -d
 docker compose ps
 ```
 
-查看日志和健康状态：
+查看日志和进程状态：
 
 ```bash
 docker compose logs -f nas-panel
-curl http://127.0.0.1:${PANEL_PORT:-8788}/api/ready
+curl http://127.0.0.1:${PANEL_PORT:-8788}/api/health
 ```
 
 ### 可选变量
@@ -115,7 +115,7 @@ Compose 会自动读取同目录的 `.env` 作为变量覆盖；不需要修改 
 | `PANEL_PUBLIC_ORIGIN` | 空 | 生产 HTTPS 地址 |
 | `SESSION_SECRET` | 空 | 登录前必须设置随机长密钥 |
 | `SERVICE_ENCRYPTION_KEY` | 空 | 保存服务凭据前必须设置随机长密钥 |
-| `DOCKER_SNAPSHOT_FILE` | 空 | 高级扩展：需额外挂载快照目录 |
+| `DOCKER_SNAPSHOT_FILE` | 空 | 高级扩展：需额外挂载只读快照目录 |
 | `DOCKER_SOCK` | 空 | 高级扩展：需额外挂载 Socket，不建议开启 |
 | `DOCKER_WEBUI_HOST` | 空 | 关联表单的部署默认值，可在面板中覆盖 |
 | `DOCKER_WEBUI_SCHEME` | `https` | 关联表单的部署默认值，可在面板中覆盖 |
@@ -243,3 +243,5 @@ npm run build
 ## 许可证
 
 本项目当前未声明开源许可证。除非仓库另有明确授权，请不要将代码用于再发布或商业分发。
+
+> `/api/health` 只检查进程存活；完成 OIDC 配置后可用 `/api/ready` 检查应用是否就绪。
