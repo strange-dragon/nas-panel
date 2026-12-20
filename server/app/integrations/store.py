@@ -245,9 +245,15 @@ def _has_credentials(service_id: str, service: dict[str, Any], user_id: str) -> 
                          (service_id, user_id)).fetchone()
         return bool(row)
 
-def for_user(service: dict[str, Any], user: dict[str, Any]) -> dict[str, Any]:
+def for_user(service: dict[str, Any], user: dict[str, Any], *,
+             credentials_configured: bool | None = None) -> dict[str, Any]:
     result = dict(service)
-    result["credentials_configured"] = _has_credentials(service["id"], service, str(user.get("id") or ""))
+    # list_services supplies this bit in one batch query. Keep the fallback for
+    # single-service callers so the public helper remains backwards compatible.
+    result["credentials_configured"] = (
+        _has_credentials(service["id"], service, str(user.get("id") or ""))
+        if credentials_configured is None else bool(credentials_configured)
+    )
     if user.get("role") != "admin":
         result.pop("base_url", None)
         result.pop("settings", None)
@@ -330,10 +336,32 @@ def list_services(user: dict[str, Any]) -> list[dict[str, Any]]:
         rows = db.execute("SELECT * FROM services ORDER BY name COLLATE NOCASE, created_at").fetchall()
         favorites = {row["service_id"] for row in db.execute(
             "SELECT service_id FROM service_favorites WHERE user_id=?", (user["id"],))}
+        # Avoid opening one SQLite connection per visible service just to check
+        # per-user credentials. Shared credentials are already present on the
+        # service row; all per-user records can be loaded in one bounded query.
+        per_user_ids = [row["id"] for row in rows if row["credential_mode"] != "shared"]
+        credentialed: set[str] = set()
+        if per_user_ids:
+            placeholders = ",".join("?" for _ in per_user_ids)
+            credentialed = {
+                row["service_id"] for row in db.execute(
+                    f"SELECT service_id FROM service_user_credentials "
+                    f"WHERE user_id=? AND service_id IN ({placeholders})",
+                    (user["id"], *per_user_ids),
+                )
+            }
     result = []
     for row in rows:
         item = _row(row)
-        if can_access(item, user): result.append({**for_user(item, user), "favorite": item["id"] in favorites})
+        if not can_access(item, user):
+            continue
+        configured = (
+            bool(row["shared_credentials_ciphertext"])
+            if row["credential_mode"] == "shared"
+            else item["id"] in credentialed
+        )
+        result.append({**for_user(item, user, credentials_configured=configured),
+                       "favorite": item["id"] in favorites})
     return result
 
 def set_favorite(service_id: str, user: dict[str, Any], favorite: bool) -> bool:
