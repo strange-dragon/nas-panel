@@ -16,12 +16,20 @@ import type { ProvisionPreview } from './service-actions-api';
 import { checkServiceHealth, getServiceSummary } from './service-runtime-api';
 import type { ServiceSummary, SummaryRow } from './service-runtime-api';
 
+type WidgetDefinition = {
+  id: string; schema_version: number; renderer: string;
+  data_fields: string[]; allowed_sizes: string[];
+  refresh_policy: string; states: string[];
+};
 type Integration = {
   id: string; name: string; category: string; description: string;
   implementation: 'ready' | 'manifest-only' | string;
   credential_modes: ('per-user' | 'shared')[];
   default_credential_mode: 'per-user' | 'shared';
   default_widgets: string[];
+  widget_schema_version?: number;
+  widget_definitions?: WidgetDefinition[];
+  capability_widgets?: Record<string, string[]>;
   auth: { modes: string[]; sso_guaranteed: boolean };
   credential_fields: CredentialField[];
   credential_combinations?: string[][];
