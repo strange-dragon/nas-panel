@@ -216,6 +216,24 @@ class RuntimeAdapterTests(unittest.TestCase):
         self.assertNotIn("password", params)
 
 
+    def test_collection_activity_tracks_transitions_and_acl(self):
+        visible = store.create_service({"name": "Family Media", "base_url": "http://media.internal",
+                                        "public_url": "https://media.example", "adapter_id": "jellyfin",
+                                        "visibility": "members"}, self.admin["id"])
+        hidden = store.create_service({"name": "Admin Media", "base_url": "http://admin.internal",
+                                       "adapter_id": "jellyfin"}, self.admin["id"])
+        store.record_collection_status(visible["id"], visible["revision"], {"state": "healthy", "status_code": 200})
+        # Repeating the same state is coalesced instead of filling the activity feed.
+        store.record_collection_status(visible["id"], visible["revision"], {"state": "healthy", "status_code": 200})
+        store.record_collection_status(visible["id"], visible["revision"], {"state": "unreachable", "status_code": 503})
+        store.record_collection_status(hidden["id"], hidden["revision"], {"state": "healthy", "status_code": 200})
+
+        member_events = store.collection_activity(self.member, visible_services=store.list_services(self.member))
+        self.assertEqual(len(member_events), 2)
+        self.assertTrue(all("Admin Media" not in event["title"] for event in member_events))
+        self.assertEqual(member_events[0]["tone"], "warn")
+        self.assertEqual(store.collection_activity(self.member, limit=1,
+                                                   visible_services=store.list_services(self.member))[0]["tone"], "warn")
 class DetectorSafetyTests(unittest.TestCase):
     def test_url_normalization(self):
         self.assertEqual(detector.normalize_service_url("http://nas.lan:8080/"),"http://nas.lan:8080")
@@ -297,23 +315,5 @@ class DetectorSafetyTests(unittest.TestCase):
                 for widgets in manifest["capability_widgets"].values():
                     self.assertTrue(set(widgets).issubset(defaults))
 
-    def test_collection_activity_tracks_transitions_and_acl(self):
-        visible = store.create_service({"name": "Family Media", "base_url": "http://media.internal",
-                                        "public_url": "https://media.example", "adapter_id": "jellyfin",
-                                        "visibility": "members"}, self.admin["id"])
-        hidden = store.create_service({"name": "Admin Media", "base_url": "http://admin.internal",
-                                       "adapter_id": "jellyfin"}, self.admin["id"])
-        store.record_collection_status(visible["id"], visible["revision"], {"state": "healthy", "status_code": 200})
-        # Repeating the same state is coalesced instead of filling the activity feed.
-        store.record_collection_status(visible["id"], visible["revision"], {"state": "healthy", "status_code": 200})
-        store.record_collection_status(visible["id"], visible["revision"], {"state": "unreachable", "status_code": 503})
-        store.record_collection_status(hidden["id"], hidden["revision"], {"state": "healthy", "status_code": 200})
-
-        member_events = store.collection_activity(self.member, visible_services=store.list_services(self.member))
-        self.assertEqual(len(member_events), 2)
-        self.assertTrue(all("Admin Media" not in event["title"] for event in member_events))
-        self.assertEqual(member_events[0]["tone"], "warn")
-        self.assertEqual(store.collection_activity(self.member, limit=1,
-                                                   visible_services=store.list_services(self.member))[0]["tone"], "warn")
 
 if __name__=="__main__": unittest.main()
