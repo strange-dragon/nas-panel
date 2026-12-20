@@ -48,6 +48,62 @@ async function api<T>(path: string, options: RequestInit = {}): Promise<T> {
   return data as T;
 }
 
+function dialogFocusableElements(dialog: HTMLElement): HTMLElement[] {
+  return Array.from(dialog.querySelectorAll<HTMLElement>(
+    'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])',
+  )).filter(element => !element.hasAttribute('aria-hidden'));
+}
+
+export function wrappedFocusIndex(length: number, current: number, backwards: boolean): number | null {
+  if (length <= 0) return null;
+  if (backwards) return current <= 0 ? length - 1 : current - 1;
+  return current >= length - 1 ? 0 : current + 1;
+}
+
+function useDialogFocus(open: boolean, dialog: React.RefObject<HTMLElement | null>, onEscape: () => void) {
+  const escapeRef = useRef(onEscape);
+  escapeRef.current = onEscape;
+  useEffect(() => {
+    if (!open) return;
+    const node = dialog.current;
+    if (!node) return;
+    const opener = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    const focusInitial = () => {
+      if (node.contains(document.activeElement)) return;
+      const first = dialogFocusableElements(node)[0] || node;
+      first.focus({ preventScroll: true });
+    };
+    queueMicrotask(focusInitial);
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        event.stopPropagation();
+        escapeRef.current();
+        return;
+      }
+      if (event.key !== 'Tab') return;
+      const focusables = dialogFocusableElements(node);
+      if (!focusables.length) {
+        event.preventDefault();
+        node.focus({ preventScroll: true });
+        return;
+      }
+      const current = focusables.indexOf(document.activeElement as HTMLElement);
+      const atBoundary = event.shiftKey ? current <= 0 : current === focusables.length - 1;
+      if (current >= 0 && atBoundary) {
+        event.preventDefault();
+        const next = wrappedFocusIndex(focusables.length, current, event.shiftKey);
+        if (next !== null) focusables[next].focus({ preventScroll: true });
+      }
+    };
+    node.addEventListener('keydown', onKeyDown);
+    return () => {
+      node.removeEventListener('keydown', onKeyDown);
+      if (opener?.isConnected) queueMicrotask(() => opener.focus({ preventScroll: true }));
+    };
+  }, [open, dialog]);
+}
+
 const visibilityLabel = (value: string) => ({
   admin: '仅管理员', members: '所有家庭成员', groups: '指定用户组',
 }[value] || value);
@@ -756,6 +812,8 @@ const ServiceCenterAccount = ({ user, registrationRequested, onRegistrationOpene
     setCredentialError(''); credentialDraft.reset();
   };
   const closeCredentials = () => { setCredentialService(null); credentialDraft.reset(); };
+  useDialogFocus(Boolean(detailsService), detailsCloseRef, closeDetails);
+  useDialogFocus(Boolean(credentialService), credentialCloseRef, closeCredentials);
   const saveCredentials = async (action: 'verify' | 'save' | 'clear') => {
     if (!credentialService) return;
     setCredentialError('');
