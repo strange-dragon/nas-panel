@@ -17,6 +17,7 @@ from .service_runtime_routes import router as service_runtime_router
 from .snapshot import snapshot
 from .rate_limit import SlidingWindowLimiter
 from .integrations import store as service_store
+from .collectors import system as sysc
 
 app = FastAPI(title="NAS Panel API", version="1.1.0", docs_url=None, redoc_url=None, openapi_url=None)
 app.include_router(health_router)
@@ -189,6 +190,19 @@ async def auth_logout(request: Request):
     auth.clear_cookies(response)
     return response
 
+
+@app.get("/api/metrics")
+async def get_metrics(request: Request):
+    """Return bounded real CPU/network history for the selected window."""
+    user = request.state.user
+    if user.get("role") != "admin":
+        return JSONResponse({"error": "forbidden"}, status_code=403)
+    window = request.query_params.get("range", "1H").upper()
+    try:
+        data = sysc.metric_history(window)
+    except ValueError:
+        return JSONResponse({"error": "unsupported_metric_range"}, status_code=400)
+    return JSONResponse(data)
 
 @app.get("/api/panel")
 async def get_panel(request: Request):
