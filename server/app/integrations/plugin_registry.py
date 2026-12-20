@@ -1,14 +1,14 @@
 """Versioned integration plugin contract and registry.
 
-The registry owns metadata only. Runtime collectors register separately so a new
-integration can expose a manifest without changing the request routing path.
+The metadata registry is separate from the trusted runtime collector registry. Runtime
+collectors are registered explicitly by application code; manifests never execute code.
 """
 from __future__ import annotations
 
 from copy import deepcopy
 from dataclasses import dataclass
 import re
-from typing import Any, Iterable, Mapping
+from typing import Any, Callable, Iterable, Mapping
 
 
 _REQUIRED_MANIFEST_KEYS = frozenset({
@@ -86,6 +86,42 @@ class IntegrationPlugin:
 
     def public_manifest(self) -> dict[str, Any]:
         return deepcopy(dict(self.manifest))
+
+
+RuntimeCollector = Callable[[dict[str, Any], str, int], Any]
+
+
+class RuntimeAdapterRegistry:
+    """Explicit registry for trusted in-process runtime collectors.
+
+    This registry is intentionally independent from plugin manifests. A manifest can
+    describe an integration, but it can never supply or execute a collector. Only
+    application code that imports this class can register a callable handler.
+    """
+
+    def __init__(self) -> None:
+        self._handlers: dict[str, RuntimeCollector] = {}
+
+    def register(self, adapter_id: str, handler: RuntimeCollector) -> RuntimeCollector:
+        adapter_id = adapter_id.strip() if isinstance(adapter_id, str) else ""
+        if not _ID_PATTERN.fullmatch(adapter_id):
+            raise ValueError("runtime adapter id must use lowercase letters, digits, '.', '_' or '-'")
+        if not callable(handler):
+            raise TypeError("runtime adapter handler must be callable")
+        if adapter_id in self._handlers:
+            raise ValueError(f"duplicate runtime adapter: {adapter_id}")
+        self._handlers[adapter_id] = handler
+        return handler
+
+    def get(self, adapter_id: str) -> RuntimeCollector | None:
+        return self._handlers.get(str(adapter_id or "").strip())
+
+    def ids(self) -> set[str]:
+        return set(self._handlers)
+
+    def as_mapping(self) -> dict[str, RuntimeCollector]:
+        """Return a copy for compatibility with existing diagnostics/tests."""
+        return dict(self._handlers)
 
 
 class PluginRegistry:
