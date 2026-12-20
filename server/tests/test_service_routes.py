@@ -59,6 +59,8 @@ class ServiceRouteContracts(unittest.IsolatedAsyncioTestCase):
         r = await self.client.get("/api/services", headers=self.headers[1])
         self.assertEqual([row["name"] for row in r.json()["services"]], ["Updated"])
         self.assertEqual((await self.client.delete(url, headers=self.headers[1])).status_code, 403)
+        bad_admin = {**self.headers[0], "X-NAS-User-ID": "f" * 64}
+        self.assertEqual((await self.client.delete(url, headers=bad_admin)).status_code, 409)
         self.assertEqual((await self.client.delete(url, headers=self.headers[0])).json(), {"ok": True})
         self.assertEqual((await self.client.get(url, headers=self.headers[1])).status_code, 404)
 
