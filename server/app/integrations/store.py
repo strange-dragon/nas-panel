@@ -15,6 +15,8 @@ _STORE_SCHEMA_VERSION = 1
 _VISIBILITIES = {"admin", "members", "groups"}
 _CREDENTIAL_MODES = {"per-user", "shared"}
 HEALTH_STATES = frozenset({"healthy", "unhealthy", "auth_required", "redirect", "unknown"})
+_COLLECTION_STATUS: dict[str, dict[str, Any]] = {}
+_COLLECTION_STATUS_LIMIT = 256
 _CLEAR_HEALTH = """health_state='unknown', health_status_code=NULL, health_checked_at=NULL,
                    health_last_success_at=NULL, health_error=NULL"""
 
@@ -202,15 +204,46 @@ def _audit(db: sqlite3.Connection, actor_id: str, action: str, service_id: str |
     db.execute("INSERT INTO service_audit_events(actor_id, action, service_id, details_json, created_at) VALUES (?, ?, ?, ?, ?)",
                (actor_id, action, service_id, json.dumps(details or {}, ensure_ascii=False), int(time.time())))
 
+def record_collection_status(service_id: str, revision: int, result: dict[str, Any]) -> None:
+    """Record the latest in-memory collection result without writing on every poll."""
+    state = result.get("state") or result.get("account_state") or "unknown"
+    if state in {"ready", "healthy"}:
+        state = "healthy"
+    elif not isinstance(state, str) or not state:
+        state = "unknown"
+    status = result.get("status_code")
+    if type(status) is not int or not 100 <= status <= 599:
+        status = None
+    now = int(time.time())
+    previous = _COLLECTION_STATUS.get(service_id)
+    last_success = now if state == "healthy" else (previous or {}).get("last_success_at")
+    _COLLECTION_STATUS[service_id] = {
+        "revision": revision, "state": state, "status_code": status,
+        "checked_at": now, "last_success_at": last_success,
+        "error": None if state == "healthy" else state,
+    }
+    while len(_COLLECTION_STATUS) > _COLLECTION_STATUS_LIMIT:
+        _COLLECTION_STATUS.pop(next(iter(_COLLECTION_STATUS)))
+
+
+def _collection_view(service_id: str, revision: int) -> dict[str, Any] | None:
+    value = _COLLECTION_STATUS.get(service_id)
+    if not value or value.get("revision") != revision:
+        return None
+    return dict(value)
+
+
 def _health_view(row: sqlite3.Row) -> dict[str, Any]:
     state = row["health_state"] if row["health_state"] in HEALTH_STATES else "unknown"
     status = row["health_status_code"]
     error = None if state in {"healthy", "unknown"} else state
     if state == "unhealthy" and row["health_error"] == "service_unreachable":
         error = "service_unreachable"
-    return {"state": state, "status_code": status if type(status) is int and 100 <= status <= 599 else None,
-            "checked_at": row["health_checked_at"], "last_success_at": row["health_last_success_at"],
-            "error": error}
+    probe = {"state": state, "status_code": status if type(status) is int and 100 <= status <= 599 else None,
+             "checked_at": row["health_checked_at"], "last_success_at": row["health_last_success_at"],
+             "error": error}
+    return {**probe, "last_probe": dict(probe),
+            "last_collection": _collection_view(row["id"], row["revision"]) if "revision" in row.keys() else None}
 
 
 def _row(row: sqlite3.Row) -> dict[str, Any]:
