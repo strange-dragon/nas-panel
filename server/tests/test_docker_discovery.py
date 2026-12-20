@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import unittest
+from types import SimpleNamespace
 from unittest.mock import patch
 
 import httpx
@@ -91,7 +92,7 @@ class DockerDiscoveryTests(unittest.TestCase):
             return value
         with patch.object(docker.config, "DOCKER_SOCK", "/run/test-docker.sock"), patch.object(
             docker.httpx, "HTTPTransport", return_value=transport
-        ), patch.object(docker.time, "monotonic", side_effect=clock):
+        ), patch.object(docker, "time", SimpleNamespace(monotonic=clock)):
             result = docker.read_docker_result()
         stat_requests = [request for request in requests if "/stats" in request.url.path]
         self.assertEqual(result["state"], "healthy")
