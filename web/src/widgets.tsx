@@ -150,6 +150,12 @@ const ResourcePanel = ({ group }) => {
             </button>
           ))}
         </div>
+        {mode !== 'mock' && (
+          <span className="font-mono text-[10px] text-slate-600">
+            {historyState === 'loading' ? '读取历史中…' : historyState === 'unavailable'
+              ? '暂无真实采样' : history?.sampleCount ? history.sampleCount + ' 个采样' : ''}
+          </span>
+        )}
       </div>
 
       <div className="nas-split nas-split-3 grid min-h-0 flex-1 grid-cols-1 gap-5 sm:grid-cols-2 sm:gap-0 sm:divide-x sm:divide-slate-800/70">
