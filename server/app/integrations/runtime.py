@@ -658,6 +658,8 @@ async def _collect_rest_http(service: dict[str, Any], user_id: str, revision: in
                 for key, expression in mapping.items()
                 if isinstance(key, str) and isinstance(expression, str)
             }
+            if isinstance(payload, dict) and isinstance(payload.get("title"), str):
+                result["title"] = str(payload["title"])[:160]
             return result
     except (ValueError, httpx.HTTPError, TimeoutError):
         return {"adapter": "rest-http", "state": "unreachable"}
