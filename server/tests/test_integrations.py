@@ -251,4 +251,19 @@ class DetectorSafetyTests(unittest.TestCase):
             with self.subTest(adapter=adapter):
                 self.assertIn(adapter, runtime._COLLECTOR_HANDLERS)
 
+    def test_manifest_default_widgets_have_versioned_schema_and_capabilities_align(self):
+        for manifest in registry.list_manifests():
+            with self.subTest(adapter=manifest["id"]):
+                defaults = set(manifest["default_widgets"])
+                definitions = {item["id"]: item for item in manifest["widget_definitions"]}
+                self.assertEqual(manifest["widget_schema_version"], 1)
+                self.assertEqual(defaults, set(definitions))
+                for widget_id, definition in definitions.items():
+                    self.assertEqual(definition["schema_version"], 1)
+                    self.assertTrue(definition["renderer"])
+                    self.assertTrue(definition["data_fields"])
+                    self.assertTrue(definition["states"])
+                for widgets in manifest["capability_widgets"].values():
+                    self.assertTrue(set(widgets).issubset(defaults))
+
 if __name__=="__main__": unittest.main()
