@@ -50,7 +50,7 @@ class AdapterSettingTests(unittest.IsolatedAsyncioTestCase):
             "properties": {
                 "path": {"type": "string", "pattern": r"^/[A-Za-z0-9._~/-]{0,255}$", "default": "/"},
                 "mapping": {"type": "object", "maxProperties": 16,
-                            "additionalProperties": {"type": "string", "pattern": r"^\\$\\.[A-Za-z0-9_-]+(?:\\.[A-Za-z0-9_-]+){0,7}$"}},
+                            "additionalProperties": {"type": "string", "pattern": r"^\$\.[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+){0,7}$"}},
             },
         })
         self.assertNotIn("settings_schema", integrations["jellyfin"])
