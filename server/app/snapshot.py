@@ -136,7 +136,7 @@ async def snapshot(force: bool = False, *, user: dict[str, Any]) -> dict[str, An
     for sid, service, data in collected:
         adapter = service["adapter_id"]
         current = store.get_service(sid)
-        if not current or current != service or not store.can_access(current, user):
+        if (not current or current.get("id") != service.get("id") or\n                current.get("revision") != service.get("revision") or\n                not store.can_access(current, user)):
             continue
         entry = store.for_user(current, user)
         state = data.get("state") or (entry.get("health") or {}).get("state")
