@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import hashlib
 import re
 import math
@@ -613,6 +614,54 @@ async def _collect_generic_http(service: dict[str, Any], user_id: str, revision:
     }
 
 
+def _rest_value(payload: Any, expression: str) -> Any:
+    if not isinstance(expression, str) or not expression.startswith("$."):
+        return None
+    current: Any = payload
+    for segment in expression[2:].split("."):
+        if not isinstance(current, dict) or segment not in current:
+            return None
+        current = current[segment]
+    if isinstance(current, (str, int, float, bool)) or current is None:
+        return current
+    if isinstance(current, list):
+        return current[:32]
+    return None
+
+
+async def _collect_rest_http(service: dict[str, Any], user_id: str, revision: int) -> dict[str, Any]:
+    settings = service.get("settings") if isinstance(service.get("settings"), dict) else {}
+    path = settings.get("path", "/")
+    mapping = settings.get("mapping", {})
+    if not isinstance(path, str) or not path.startswith("/") or len(path) > 256:
+        return {"adapter": "rest-http", "state": "invalid_config"}
+    if not isinstance(mapping, dict) or len(mapping) > 16:
+        return {"adapter": "rest-http", "state": "invalid_config"}
+    try:
+        client = await upstream_client(_base(service), timeout=_TIMEOUT, limit=512 * 1024, credentials=False)
+        async with client:
+            response = await client.get(_base(service) + path, headers={"Accept": "application/json"})
+            result: dict[str, Any] = {
+                "adapter": "rest-http",
+                "status_code": response.status_code,
+                "state": "ready" if response.status_code == 200 else "unhealthy",
+            }
+            if response.status_code != 200:
+                return result
+            try:
+                payload = response.json()
+            except (ValueError, json.JSONDecodeError):
+                return {**result, "state": "invalid_response"}
+            result["data"] = {
+                str(key): _rest_value(payload, expression)
+                for key, expression in mapping.items()
+                if isinstance(key, str) and isinstance(expression, str)
+            }
+            return result
+    except (ValueError, httpx.HTTPError, TimeoutError):
+        return {"adapter": "rest-http", "state": "unreachable"}
+
+
 _COLLECTOR_HANDLERS = {
     "jellyfin": _collect_jellyfin,
     "qbittorrent": _collect_qbittorrent,
@@ -624,6 +673,7 @@ _COLLECTOR_HANDLERS = {
     "dockcg": _collect_dockcg,
     "metax": _collect_metax,
     "generic-http": _collect_generic_http,
+    "rest-http": _collect_rest_http,
 }
 
 
