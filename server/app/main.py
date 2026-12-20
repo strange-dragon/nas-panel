@@ -15,6 +15,7 @@ from .service_routes import router as service_router
 from .service_actions import router as service_actions_router
 from .service_runtime_routes import router as service_runtime_router
 from .snapshot import snapshot
+from .rate_limit import SlidingWindowLimiter
 from .integrations import store as service_store
 
 app = FastAPI(title="NAS Panel API", version="1.1.0", docs_url=None, redoc_url=None, openapi_url=None)
@@ -24,6 +25,35 @@ app.include_router(user_router)
 app.include_router(service_router)
 app.include_router(service_actions_router)
 app.include_router(service_runtime_router)
+
+_REQUEST_LIMITER = SlidingWindowLimiter()
+_RATE_LIMITS = {
+    "login": 10,
+    "discovery": 20,
+    "verification": 20,
+    "credentials": 30,
+}
+
+
+def _rate_limit_bucket(request: Request) -> tuple[str, int] | None:
+    path, method = request.url.path, request.method.upper()
+    if path == "/api/auth/login" and method == "GET":
+        bucket = "login"
+    elif path == "/api/services/discover" and method == "POST":
+        bucket = "discovery"
+    elif path.endswith("/credentials/verify-and-save") and method == "POST":
+        bucket = "verification"
+    elif path.endswith("/test") and method == "POST":
+        bucket = "verification"
+    elif path.endswith("/credentials") and method == "PUT":
+        bucket = "credentials"
+    else:
+        return None
+    user = getattr(request.state, "user", None)
+    principal = user.get("id") if isinstance(user, dict) else None
+    if not principal:
+        principal = request.client.host if request.client else "unknown"
+    return f"{bucket}:{principal}", _RATE_LIMITS[bucket]
 
 
 @app.on_event("startup")
@@ -68,6 +98,17 @@ async def authentication_and_security(request: Request, call_next):
                 return JSONResponse({"error": "unauthorized"}, status_code=401,
                                     headers={"cache-control": "no-store"} if audit_read_only else None)
             request.state.user = user
+
+    limited = _rate_limit_bucket(request)
+    if limited is not None:
+        key, limit = limited
+        decision = _REQUEST_LIMITER.allow(key, limit)
+        if not decision.allowed:
+            return JSONResponse(
+                {"error": "rate_limited", "retry_after": decision.retry_after},
+                status_code=429,
+                headers={"Retry-After": str(decision.retry_after), "Cache-Control": "no-store"},
+            )
 
     response = await call_next(request)
     if path == "/api" or path.startswith("/api/"):
