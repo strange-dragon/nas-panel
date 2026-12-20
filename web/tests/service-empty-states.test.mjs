@@ -75,3 +75,32 @@ test('partial album summaries remain visible and explain incomplete data', async
   }));
   assert.match(html, /部分专辑数据不可用/);
 });
+
+test('Docker discovery explains an available but empty label scan and resets URL drafts', async (t) => {
+  const server = await createServer({
+    server: { middlewareMode: true, hmr: false },
+    optimizeDeps: { noDiscovery: true, include: [] },
+    appType: 'custom',
+  });
+  t.after(() => server.close());
+  const { dockerDiscoveryMessage, dockerCandidateDraft } = await server.ssrLoadModule('/src/services.tsx');
+  assert.equal(
+    dockerDiscoveryMessage('ready', 0),
+    '未发现带 nas-panel.enable=true 且带 nas-panel.port 的运行中容器。',
+  );
+  assert.equal(dockerDiscoveryMessage('ready', 1), null);
+  assert.equal(dockerDiscoveryMessage('unavailable', 0), null);
+
+  const current = {
+    name: '旧服务', base_url: 'https://old.internal', public_url: 'https://old.example',
+    adapter_id: 'generic-http', visibility: 'members', allowed_groups: 'family',
+    authelia_groups: 'family', library_subdir: '.', credential_mode: 'per-user', settings: {},
+  };
+  const candidate = { container_id: 'abc', name: '新服务', adapter_id: 'generic-http', base_url: 'http://nas.local:8080' };
+  const next = dockerCandidateDraft(current, candidate, 'generic-http', 'shared');
+  assert.equal(next.name, '新服务');
+  assert.equal(next.base_url, candidate.base_url);
+  assert.equal(next.public_url, '');
+  assert.equal(next.dockerWebUiUrl, candidate.base_url);
+  assert.equal(next.credential_mode, 'shared');
+});

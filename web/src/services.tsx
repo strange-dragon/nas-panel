@@ -426,6 +426,32 @@ function ServiceDiagnosticHint({ state, mode, isAdmin }: { state: string; mode: 
   return hint ? <p className="rounded-lg border border-slate-800 bg-slate-950/40 px-3 py-2 text-[12px] leading-5 text-slate-300">{hint}</p> : null;
 }
 
+export function dockerDiscoveryMessage(state: string, candidateCount: number): string | null {
+  return state === 'ready' && candidateCount === 0
+    ? '未发现带 nas-panel.enable=true 且带 nas-panel.port 的运行中容器。'
+    : null;
+}
+
+export function dockerCandidateDraft(
+  current: ServiceForm,
+  candidate: DockerCandidate,
+  adapter: string,
+  credentialMode?: ServiceForm['credential_mode'],
+): ServiceForm {
+  return {
+    ...current,
+    name: candidate.name,
+    base_url: candidate.base_url,
+    // Never carry the previous service's browser URL into a new candidate.
+    public_url: '',
+    // Keep the candidate address as an explicit, editable shortcut only.
+    dockerWebUiUrl: candidate.base_url,
+    adapter_id: adapter,
+    ...(adapter === 'metax' ? { visibility: 'admin' as const } : adapter === 'dockcg' ? { visibility: 'admin' as const } : {}),
+    credential_mode: credentialMode || 'per-user',
+  };
+}
+
 export const ServiceCenter = (props: ServiceCenterProps) =>
   <ServiceCenterAccount key={JSON.stringify([props.user.id, props.user.role])} {...props} />;
 
@@ -457,12 +483,13 @@ const ServiceCenterAccount = ({ user, registrationRequested, onRegistrationOpene
   const [discovering, setDiscovering] = useState(false);
   const [dockerCandidates, setDockerCandidates] = useState<DockerCandidate[]>([]);
   const [discoveringDocker, setDiscoveringDocker] = useState(false);
+  const [dockerDiscoveryState, setDockerDiscoveryState] = useState<'idle' | 'ready' | 'unavailable' | 'error'>('idle');
   const [registrationProbes] = useState(createRegistrationProbeScope);
   useEffect(() => registrationProbes.invalidate, [registrationProbes]);
   const resetRegistrationProbes = useCallback(() => {
     registrationProbes.invalidate();
     setDiscovery(null); setDockerCandidates([]);
-    setDiscovering(false); setDiscoveringDocker(false);
+    setDiscovering(false); setDiscoveringDocker(false); setDockerDiscoveryState('idle');
   }, [registrationProbes]);
   const closeRegistration = () => {
     resetRegistrationProbes();
@@ -577,14 +604,18 @@ const ServiceCenterAccount = ({ user, registrationRequested, onRegistrationOpene
   };
   const discoverDocker = async () => {
     const isCurrent = registrationProbes.capture();
-    setDiscoveringDocker(true); setDockerCandidates([]); setError('');
+    setDiscoveringDocker(true); setDockerCandidates([]); setDockerDiscoveryState('idle'); setError('');
     try {
       const result = await discoverLocalDocker();
       if (!isCurrent()) return;
       setDockerCandidates(result.services || []);
+      setDockerDiscoveryState(result.available ? 'ready' : 'unavailable');
       if (!result.available) setError(result.message || 'Docker 自动发现不可用');
     } catch (e) {
-      if (isCurrent()) setError(e instanceof Error ? e.message : 'Docker 自动发现失败');
+      if (isCurrent()) {
+        setDockerDiscoveryState('error');
+        setError(e instanceof Error ? e.message : 'Docker 自动发现失败');
+      }
     } finally { if (isCurrent()) setDiscoveringDocker(false); }
   };
   const validateConnection = () => {
@@ -1038,16 +1069,16 @@ const ServiceCenterAccount = ({ user, registrationRequested, onRegistrationOpene
                   </button>
                 </div>
                 <p className="text-[10px] leading-5 text-slate-600">只列出带有 nas-panel.enable=true 和 nas-panel.port 标签的运行中容器；不会自动创建服务。</p>
+                {dockerDiscoveryMessage(dockerDiscoveryState, dockerCandidates.length) && (
+                  <p role="status" className="text-xs text-slate-400">{dockerDiscoveryMessage(dockerDiscoveryState, dockerCandidates.length)}</p>
+                )}
                 {dockerCandidates.map((candidate) => (
                   <button key={candidate.container_id} type="button"
                     onClick={() => {
                       const adapter = integrationMap.has(candidate.adapter_id) ? candidate.adapter_id : 'generic-http';
-                      setForm((current) => ({
-                        ...current, name: candidate.name, base_url: candidate.base_url,
-                        adapter_id: adapter,
-                        ...(adapter === 'metax' ? {visibility: 'admin' as const, public_url: ''} : adapter === 'dockcg' ? {visibility: 'admin' as const} : {}),
-                        credential_mode: integrationMap.get(adapter)?.default_credential_mode || 'per-user',
-                      }));
+                      setForm((current) => dockerCandidateDraft(
+                        current, candidate, adapter, integrationMap.get(adapter)?.default_credential_mode,
+                      ));
                       setDiscovery(null);
                     }}
                     className="flex w-full items-center justify-between gap-3 rounded-lg border border-slate-800 px-3 py-2 text-left hover:border-accent/40 hover:bg-slate-900">
