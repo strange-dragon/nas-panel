@@ -300,7 +300,7 @@ echo "$CR_PAT" | docker login ghcr.io -u <github-user> --password-stdin
 精确回滚使用同一次构建产生的 `sha-<short-commit>` 标签，避免 `latest` 在回滚期间再次漂移：
 
 ```bash
-PANEL_IMAGE=ghcr.io/strange-dragon/nas-panel:sha-<short-commit> \\
+PANEL_IMAGE=ghcr.io/strange-dragon/nas-panel:sha-<short-commit> \
 PANEL_PULL_POLICY=missing docker compose up -d --no-deps panel
 
 docker compose ps panel
