@@ -15,13 +15,13 @@ test('selected business instance is always one of the current authorized instanc
     assert.equal(resolveInstance([], 'b'), null);
     assert.deepEqual(WIDGET_STATES, ['loading','ready','empty','stale','unauthorized','credential_required','error']);
     assert.equal(resolveWidgetState(a, 'ready'), 'ready');
-    assert.equal(resolveWidgetState(partial, 'partial'), 'stale');
     assert.equal(resolveWidgetState(b, 'credentials_required'), 'credential_required');
     assert.equal(resolveWidgetState(a, 'auth_required'), 'unauthorized');
     assert.equal(resolveWidgetState(null), 'unauthorized');
     assert.equal(businessEmpty(b, 'empty'), '尚未配置服务凭据');
     assert.equal(businessEmpty(a, 'empty'), 'empty');
     const partial = {id:'p',name:'P',url:'',state:'partial'};
+    assert.equal(resolveWidgetState(partial, 'partial'), 'stale');
     assert.equal(businessEmpty(partial, '没有最近入库内容', 'ready'), '没有最近入库内容');
     assert.equal(businessEmpty(partial, '没有播放记录', 'unreachable'), '服务无法连接');
     assert.equal(businessEmpty(partial, '没有播放记录', 'auth_required'), '服务需要认证');
