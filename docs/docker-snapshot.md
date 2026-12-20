@@ -2,7 +2,7 @@
 
 默认不读取 Docker。如果部署环境已有能定期生成下列脱敏 JSON 的可信采集源，可将**仅含该文件的专用目录**只读挂入 Panel，并将 `DOCKER_SNAPSHOT_FILE` 设为容器内文件的绝对路径。宿主端用临时文件再原子替换，不要给 Panel 写权限。挂目录而不是单个文件，才能读到替换后的版本。无需上传文件、改面板数据库或手动导入。不要挂宿主根目录、Docker socket、Compose 项目目录或实际配置文件。
 
-CachyOS/Dockge 没有现成发布者时，可按[仓库提供的可选采集模板](../deploy/docker-inventory/README.md)一次设置；它在宿主机定时更新，Panel 只读。
+Linux 主机 没有现成发布者时，可按[仓库提供的可选采集模板](../deploy/docker-inventory/README.md)一次设置；它在宿主机定时更新，Panel 只读。
 
 Panel 本身**只读取**，不创建清单、不安装采集器或宿主任务；若部署中尚无兼容的自动数据源，仅设置路径并不能完成自动发现。两个配置都为空时保持关闭；文件模式优先于显式 `DOCKER_SOCK`，读取失败也绝不会改走 socket。保留原有主动配置的直接 socket 模式不代表建议开启它。
 
