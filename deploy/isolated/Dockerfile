@@ -19,5 +19,5 @@ COPY --from=web-build /build/web/dist /app/web/dist
 USER 10001:10001
 EXPOSE 8788
 HEALTHCHECK --interval=15s --timeout=4s --start-period=10s --retries=3 \
-    CMD ["python", "-c", "from urllib.request import build_opener, ProxyHandler; build_opener(ProxyHandler({})).open('http://127.0.0.1:8788/api/ready', timeout=2).close()"]
+    CMD ["python", "-c", "from urllib.request import build_opener, ProxyHandler; build_opener(ProxyHandler({})).open('http://127.0.0.1:8788/api/health', timeout=2).close()"]
 CMD ["python", "-m", "uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8788", "--forwarded-allow-ips", ""]
