@@ -5,6 +5,7 @@ from copy import deepcopy
 from typing import Any
 
 from .adapter_settings import settings_schema
+from .plugin_registry import IntegrationPlugin, PluginRegistry
 
 
 _MANIFESTS: tuple[dict[str, Any], ...] = (
@@ -232,17 +233,25 @@ def _public_manifest(item: dict[str, Any]) -> dict[str, Any]:
     return result
 
 
+_PLUGIN_REGISTRY = PluginRegistry(
+    IntegrationPlugin(item["id"], item) for item in _MANIFESTS
+)
+
+
+def plugin_registry() -> PluginRegistry:
+    """Return the process registry used by discovery and runtime dispatch."""
+    return _PLUGIN_REGISTRY
+
+
 def list_manifests() -> list[dict[str, Any]]:
     """Return isolated copies so callers cannot mutate the process registry."""
-    return [_public_manifest(item) for item in _MANIFESTS]
+    return [_public_manifest(plugin.manifest) for plugin in _PLUGIN_REGISTRY.plugins()]
 
 
 def get_manifest(adapter_id: str) -> dict[str, Any] | None:
-    for item in _MANIFESTS:
-        if item["id"] == adapter_id:
-            return _public_manifest(item)
-    return None
+    plugin = _PLUGIN_REGISTRY.get(adapter_id)
+    return _public_manifest(plugin.manifest) if plugin else None
 
 
 def manifest_ids() -> set[str]:
-    return {item["id"] for item in _MANIFESTS}
+    return _PLUGIN_REGISTRY.ids()
