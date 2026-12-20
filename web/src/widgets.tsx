@@ -89,10 +89,46 @@ const RESOURCE_RANGES = ['1H', '24H', '7D'];
 
 const ResourcePanel = ({ group }) => {
   const [range, setRange] = useState('1H');
+  const [history, setHistory] = useState(null);
+  const [historyState, setHistoryState] = useState('loading');
+  const mode = useMode();
   const m = useLive(group?.dataKey || 'monitor') || { cpu: [], net: [] };
-  // 真实后端按 range 返回不同桶；mock 只有一条序列，这里用窗口长度模拟不同粒度
-  const win = (a) => (a || []).slice(range === '1H' ? -40 : range === '24H' ? -28 : -16);
-  const cpu = win(m.cpu), net = win(m.net);
+
+  useEffect(() => {
+    if (mode === 'mock') {
+      setHistory(null);
+      setHistoryState('fresh');
+      return;
+    }
+    const controller = new AbortController();
+    setHistoryState('loading');
+    fetch('/api/metrics?range=' + encodeURIComponent(range), {
+      credentials: 'same-origin',
+      cache: 'no-store',
+      headers: { Accept: 'application/json' },
+      signal: controller.signal,
+    }).then(async (response) => {
+      if (!response.ok) throw new Error('metrics_' + response.status);
+      const payload = await response.json();
+      if (!payload || !Array.isArray(payload.cpu) || !Array.isArray(payload.net)) throw new Error('metrics_invalid');
+      setHistory(payload);
+      setHistoryState(payload.state === 'fresh' ? 'fresh' : 'unavailable');
+    }).catch((error) => {
+      if (error?.name !== 'AbortError') {
+        setHistory(null);
+        setHistoryState('unavailable');
+      }
+    });
+    return () => controller.abort();
+  }, [mode, range]);
+
+  // 生产模式必须使用后端真实窗口；只有 mock 模式才使用本地模拟序列。
+  const cpu = mode === 'mock'
+    ? (m.cpu || []).slice(range === '1H' ? -40 : range === '24H' ? -28 : -16)
+    : (history?.cpu || []);
+  const net = mode === 'mock'
+    ? (m.net || []).slice(range === '1H' ? -40 : range === '24H' ? -28 : -16)
+    : (history?.net || []);
   const avg = (a) => Math.round(a.reduce((x, y) => x + y, 0) / a.length);
   const peak = (a) => Math.round(Math.max(...a));
   // 卡宽到 3 轨以上时补一栏「内存 / 存储」，否则两条曲线会被拉成很长很平的线
