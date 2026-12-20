@@ -2,7 +2,7 @@ import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useSta
 import { Icon } from './primitives';
 import { AlbumCover } from './album-cover';
 import { dockerBrowserReuse, serviceBrowserTarget } from './first-use';
-import { categoryLabels, filterServices, hiddenCreatedService, serviceCardAuth, serviceManualHealth } from './service-view';
+import { categoryLabels, filterServices, hiddenCreatedService, serviceCardAuth, serviceCollectionHealth, serviceManualHealth } from './service-view';
 import { serviceDiagnosticHint } from './service-diagnostics';
 import { routeModes, verificationLabel, type CredentialField, type SetupVerification } from './service-setup-state';
 import { CredentialDraftFields, useCredentialDraft } from './service-credential-fields';
@@ -924,6 +924,7 @@ const ServiceCenterAccount = ({ user, registrationRequested, onRegistrationOpene
           {filteredServices.map((service) => {
             const integration = integrationMap.get(service.adapter_id);
             const manualHealth = serviceManualHealth(service.health);
+            const collectionHealth = serviceCollectionHealth(service.health);
             const cardAuth = serviceCardAuth(service, integration);
             return (
               <article key={service.id} className="rounded-2xl border border-slate-800 bg-slate-900/55 p-4 transition-colors hover:border-slate-700">
@@ -942,6 +943,7 @@ const ServiceCenterAccount = ({ user, registrationRequested, onRegistrationOpene
                     <div className="mt-2 flex flex-wrap items-center gap-1.5">
                       <span className={'rounded-full border px-2 py-0.5 text-[10px] ' + (cardAuth.credentialConfigured ? 'border-sky-500/20 bg-sky-500/10 text-sky-300' : 'border-slate-700 text-slate-600')}>{cardAuth.collection}</span>
                       <span className="rounded-full border border-slate-700 bg-slate-800/70 px-2 py-0.5 text-[10px] text-slate-400">{manualHealth.label}</span>
+                      {collectionHealth && <span className="rounded-full border border-cyan-500/20 bg-cyan-500/10 px-2 py-0.5 text-[10px] text-cyan-300">{collectionHealth.label}</span>}
                       <span className="rounded-full border border-slate-700/80 px-2 py-0.5 text-[10px] text-slate-500">{integration?.name || service.adapter_id}</span>
                     </div>
                     {integration && <p className="mt-2 text-[10px] leading-5 text-slate-500">
@@ -971,6 +973,12 @@ const ServiceCenterAccount = ({ user, registrationRequested, onRegistrationOpene
                     )}
                     {manualHealth.lastSuccessAt && (
                       <div>最近手动检查成功 · <time dateTime={manualHealth.lastSuccessAt.toISOString()}>{manualHealth.lastSuccessAt.toLocaleString()}</time></div>
+                    )}
+                    {collectionHealth && (
+                      <div>最近采集 · <time dateTime={collectionHealth.checkedAt.toISOString()}>{collectionHealth.checkedAt.toLocaleString()}</time></div>
+                    )}
+                    {collectionHealth?.lastSuccessAt && (
+                      <div>最近采集成功 · <time dateTime={collectionHealth.lastSuccessAt.toISOString()}>{collectionHealth.lastSuccessAt.toLocaleString()}</time></div>
                     )}
                   </div>
                   <ServiceCardActions serviceName={service.name} serviceUrl={service.url} isAdmin={isAdmin}
