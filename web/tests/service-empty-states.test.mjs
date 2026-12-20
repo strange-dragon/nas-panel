@@ -53,3 +53,25 @@ test('generic service summaries do not hide non-empty rows behind an empty earli
   }));
   assert.match(html, /可见内容/);
 });
+
+test('partial album summaries remain visible and explain incomplete data', async (t) => {
+  const server = await createServer({
+    server: { middlewareMode: true, hmr: false },
+    optimizeDeps: { noDiscovery: true, include: [] },
+    appType: 'custom',
+  });
+  t.after(() => server.close());
+  const { ManifestWidgetRenderer } = await server.ssrLoadModule('/src/services.tsx');
+  const html = renderToStaticMarkup(React.createElement(ManifestWidgetRenderer, {
+    instanceId: 'partial-album-fixture',
+    widgets: ['album-grid'],
+    data: {
+      state: 'partial',
+      albums_state: 'partial',
+      recent_albums: [],
+      counts: {},
+      server: {},
+    },
+  }));
+  assert.match(html, /部分专辑数据不可用/);
+});

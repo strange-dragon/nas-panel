@@ -133,7 +133,7 @@ export const ManifestWidgetRenderer = ({ instanceId, widgets, data }: ManifestWi
       )}
       {data.scope === 'shared_instance' && <p className="text-xs text-slate-400">共享下载实例；任务不按 NAS 用户隔离。</p>}
       {has('now-playing') && (data.now_state === 'ready' ? renderCollection(data.now || [], '当前曲目', 'list') || <p className="text-xs text-slate-400">当前没有曲目。</p> : <p className="text-xs text-slate-400">播放状态不可用；请保持当前账号的 webMusic 页面在线。</p>)}
-      {has('album-grid') && data.state === 'healthy' && renderAlbums()}
+      {has('album-grid') && ['healthy', 'partial'].includes(data.state) && renderAlbums()}
       {has('continue-watching') && (data.continue
         ? renderCollection([data.continue], '继续观看', 'grid')
         : data.state === 'healthy' && <p className="text-xs text-slate-400">暂无继续观看内容。</p>)}
@@ -1037,7 +1037,7 @@ const ServiceCenterAccount = ({ user, registrationRequested, onRegistrationOpene
                     {discoveringDocker ? '扫描中…' : '发现已标记容器'}
                   </button>
                 </div>
-                <p className="text-[10px] leading-5 text-slate-600">只列出带有 nas-panel.enable=true 和 nas-panel.port 标签的运行中容器；可选 nas-panel.url（或 host/scheme/path）只预填浏览器地址草稿；不会自动创建服务、探测或保存。</p>
+                <p className="text-[10px] leading-5 text-slate-600">只列出带有 nas-panel.enable=true 和 nas-panel.port 标签的运行中容器；不会自动创建服务。</p>
                 {dockerCandidates.map((candidate) => (
                   <button key={candidate.container_id} type="button"
                     onClick={() => {
@@ -1045,19 +1045,13 @@ const ServiceCenterAccount = ({ user, registrationRequested, onRegistrationOpene
                       setForm((current) => ({
                         ...current, name: candidate.name, base_url: candidate.base_url,
                         adapter_id: adapter,
-                        ...(adapter === 'metax'
-                          ? {visibility: 'admin' as const, public_url: ''}
-                          : adapter === 'dockcg'
-                            ? {visibility: 'admin' as const}
-                            : (!current.public_url.trim() && candidate.public_url
-                              ? {public_url: candidate.public_url}
-                              : {})),
+                        ...(adapter === 'metax' ? {visibility: 'admin' as const, public_url: ''} : adapter === 'dockcg' ? {visibility: 'admin' as const} : {}),
                         credential_mode: integrationMap.get(adapter)?.default_credential_mode || 'per-user',
                       }));
                       setDiscovery(null);
                     }}
                     className="flex w-full items-center justify-between gap-3 rounded-lg border border-slate-800 px-3 py-2 text-left hover:border-accent/40 hover:bg-slate-900">
-                    <span className="min-w-0"><span className="block truncate text-[11px] text-slate-200">{candidate.name}</span><span className="block truncate font-mono text-[9px] text-slate-500">{candidate.base_url}{candidate.public_url ? ' · 浏览器 ' + candidate.public_url : ''}</span></span>
+                    <span className="min-w-0"><span className="block truncate text-[11px] text-slate-200">{candidate.name}</span><span className="block truncate font-mono text-[9px] text-slate-500">{candidate.base_url}</span></span>
                     <span className="shrink-0 text-[10px] text-accent">填入表单</span>
                   </button>
                 ))}
