@@ -19,7 +19,7 @@ Docker 清单默认关闭。启用后仍是只读采集，管理员必须手动�
 
 手动安装需要 Linux、Python 3.11+；构建前端需要 Node.js 20+。
 
-Docker 安装需要 Docker Engine 和 Docker Compose v2。
+Docker 安装需要 Docker Engine 和 Docker Compose v2.24.4 或更高版本。
 
 ## 手动安装
 
@@ -71,6 +71,9 @@ services:
     image: ghcr.io/strange-dragon/nas-panel:latest
     pull_policy: always
     restart: unless-stopped
+    env_file:
+      - path: .env
+        required: false
     ports:
       - "${PANEL_PORT:-8788}:8788"
     volumes:
