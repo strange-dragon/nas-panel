@@ -438,14 +438,16 @@ export function dockerCandidateDraft(
   adapter: string,
   credentialMode?: ServiceForm['credential_mode'],
 ): ServiceForm {
+  const publicUrl = adapter === 'metax' ? '' : candidate.public_url || '';
   return {
     ...current,
     name: candidate.name,
     base_url: candidate.base_url,
     // Never carry the previous service's browser URL into a new candidate.
-    public_url: '',
-    // Keep the candidate address as an explicit, editable shortcut only.
-    dockerWebUiUrl: candidate.base_url,
+    public_url: publicUrl,
+    // Keep only the explicit candidate URL as the persisted browser address.
+    // Otherwise retain the candidate base address as an editable shortcut.
+    dockerWebUiUrl: publicUrl ? undefined : candidate.base_url,
     adapter_id: adapter,
     ...(adapter === 'metax' ? { visibility: 'admin' as const } : adapter === 'dockcg' ? { visibility: 'admin' as const } : {}),
     credential_mode: credentialMode || 'per-user',

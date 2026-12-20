@@ -35,6 +35,16 @@ test('typed service endpoints handle member projection, registration, discovery,
   assert.deepEqual((await api.discoverLocalDocker()).services, docker.services);
   fetchMock.mock.mockImplementation(async () => Response.json({available: true, services: [{...docker.services[0], public_url: 42}]}));
   await assert.rejects(api.discoverLocalDocker(), /服务接口返回的格式无效/);
+
+  // The invalid Docker fixture above is intentionally scoped to that assertion.
+  // Restore the registration response before testing saveRegisteredService.
+  fetchMock.mock.mockImplementation(async (path, init) => {
+    assert.equal(path, '/api/services/s%2Fv');
+    assert.equal(init.method, 'PATCH');
+    assert.equal(init.headers.get('X-NAS-User-ID'), 'current');
+    assert.deepEqual(JSON.parse(init.body), draft);
+    return Response.json({ok: true, service: {...publicFields, base_url: draft.base_url}});
+  });
   assert.equal((await api.saveRegisteredService('current', 's/v', draft)).base_url, draft.base_url);
 
   fetchMock.mock.mockImplementation(async () => Response.json({services: [{...publicFields, revision: '1'}]}));

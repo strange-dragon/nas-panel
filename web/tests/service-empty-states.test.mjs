@@ -96,11 +96,19 @@ test('Docker discovery explains an available but empty label scan and resets URL
     adapter_id: 'generic-http', visibility: 'members', allowed_groups: 'family',
     authelia_groups: 'family', library_subdir: '.', credential_mode: 'per-user', settings: {},
   };
-  const candidate = { container_id: 'abc', name: '新服务', adapter_id: 'generic-http', base_url: 'http://nas.local:8080' };
+  const candidate = {
+    container_id: 'abc', name: '新服务', adapter_id: 'generic-http',
+    base_url: 'http://nas.local:8080', public_url: 'https://music.example',
+  };
   const next = dockerCandidateDraft(current, candidate, 'generic-http', 'shared');
   assert.equal(next.name, '新服务');
   assert.equal(next.base_url, candidate.base_url);
-  assert.equal(next.public_url, '');
-  assert.equal(next.dockerWebUiUrl, candidate.base_url);
+  assert.equal(next.public_url, candidate.public_url);
+  assert.equal(next.dockerWebUiUrl, undefined);
   assert.equal(next.credential_mode, 'shared');
+
+  const withoutPublicUrl = { ...candidate, public_url: null };
+  const fallback = dockerCandidateDraft(current, withoutPublicUrl, 'generic-http', 'per-user');
+  assert.equal(fallback.public_url, '');
+  assert.equal(fallback.dockerWebUiUrl, withoutPublicUrl.base_url);
 });
