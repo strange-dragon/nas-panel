@@ -4,6 +4,7 @@ import tempfile, unittest
 from pathlib import Path
 from unittest.mock import patch
 from app.integrations import detector, registry, store
+from app.integrations.plugin_registry import IntegrationPlugin, PluginRegistry
 from app.integrations.runtime import _qbit_login_succeeded, _qbit_summary, _subsonic_params
 
 class ServiceStoreTests(unittest.TestCase):
@@ -227,5 +228,27 @@ class DetectorSafetyTests(unittest.TestCase):
         self.assertIn("generic-http",{item["id"] for item in manifests})
         manifests[0]["name"]="tampered"
         self.assertNotEqual(registry.get_manifest("generic-http")["name"],"tampered")
+
+    def test_plugin_registry_is_versioned_duplicate_safe_and_copy_safe(self):
+        manifest = registry.get_manifest("generic-http")
+        self.assertEqual(manifest["schema_version"], 1)
+        plugin = IntegrationPlugin("custom-http", {
+            **manifest,
+            "id": "custom-http",
+            "name": "Custom HTTP",
+        })
+        plugins = PluginRegistry([plugin])
+        self.assertEqual(plugins.ids(), {"custom-http"})
+        public = plugins.manifests()[0]
+        public["name"] = "tampered"
+        self.assertEqual(plugins.get("custom-http").public_manifest()["name"], "Custom HTTP")
+        with self.assertRaisesRegex(ValueError, "duplicate"):
+            plugins.register(plugin)
+
+    def test_runtime_handlers_cover_registered_runtime_adapters(self):
+        from app.integrations import runtime
+        for adapter in ("jellyfin", "qbittorrent", "opensubsonic", "aria2", "webmusic", "es-de", "docker", "dockcg", "metax", "generic-http"):
+            with self.subTest(adapter=adapter):
+                self.assertIn(adapter, runtime._COLLECTOR_HANDLERS)
 
 if __name__=="__main__": unittest.main()
