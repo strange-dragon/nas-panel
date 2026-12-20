@@ -120,7 +120,9 @@ test('Docker inventory stays available to admins after services are registered',
     appType: 'custom',
   });
   t.after(() => server.close());
-  const { shouldRenderDockerInventory } = await server.ssrLoadModule('/src/services.tsx');
+  const { shouldRenderDockerInventory, createdServiceNoticeAfterOpen } = await server.ssrLoadModule('/src/services.tsx');
   assert.equal(shouldRenderDockerInventory(true), true);
   assert.equal(shouldRenderDockerInventory(false), false);
+  assert.equal(createdServiceNoticeAfterOpen('stale-service-id'), null);
+  assert.equal(createdServiceNoticeAfterOpen(null), null);
 });

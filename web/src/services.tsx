@@ -454,6 +454,10 @@ export function dockerCandidateDraft(
   };
 }
 
+export function createdServiceNoticeAfterOpen(_previous: string | null): null {
+  return null;
+}
+
 export const shouldRenderDockerInventory = (isAdmin: boolean) => isAdmin;
 
 export const ServiceCenter = (props: ServiceCenterProps) =>
@@ -568,6 +572,7 @@ const ServiceCenterAccount = ({ user, registrationRequested, onRegistrationOpene
 
   const openCreate = useCallback(() => {
     resetRegistrationProbes();
+    setCreatedServiceId(previous => createdServiceNoticeAfterOpen(previous));
     setStep(0); setFormError('');
     setEditingRecord(null); setEditingId(null); setForm({ ...emptyForm }); setFormOpen(true);
   }, [resetRegistrationProbes]);
@@ -582,6 +587,7 @@ const ServiceCenterAccount = ({ user, registrationRequested, onRegistrationOpene
   };
   const openEdit = (service: ServiceRecord) => {
     resetRegistrationProbes();
+    setCreatedServiceId(previous => createdServiceNoticeAfterOpen(previous));
     setStep(0); setFormError('');
     setEditingRecord(service); setEditingId(service.id);
     setForm({
