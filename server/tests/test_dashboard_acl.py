@@ -46,7 +46,7 @@ class DashboardACLTests(unittest.TestCase):
         self.client.cookies.set(auth.SESSION_COOKIE, token)
         return token
 
-    def test_docker_card_preserves_visible_partial_sample_but_not_stale_rows(self):
+    def test_docker_card_is_admin_only_and_preserves_partial_sample(self):
         directory = Path(self.stack.enter_context(TemporaryDirectory()))
         path = directory / "inventory.json"
         path.write_text(json.dumps({"schema_version": 1, "sampled_at": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
@@ -56,14 +56,20 @@ class DashboardACLTests(unittest.TestCase):
         sample = docker_snapshot.summary(str(path))
         self.assertEqual(sample["state"], "partial")
         self.assertNotIn("counts", sample)
-        dock = store.create_service({"name": "Shared engine", "base_url": "docker://local", "public_url": "https://docker.example.test",
-                                     "adapter_id": "docker", "visibility": "groups", "allowed_groups": ["family"]},
-                                    self.admin["id"])
+        dock = store.create_service({"name": "Private engine", "base_url": "docker://local",
+                                     "adapter_id": "docker"}, self.admin["id"])
         async def collect(service, user, **kwargs):
             return sample if service["id"] == dock["id"] else {"state": "unavailable"}
 
         self.login(self.member)
         with patch.object(runtime, "collect_service_data", side_effect=collect):
+            panel = self.client.get("/api/panel")
+            self.assertEqual(panel.status_code, 200)
+            self.assertEqual(panel.json()["docker"], [])
+            self.assertNotIn(dock["id"], panel.text)
+            self.assertEqual(self.client.get(f"/api/services/{dock['id']}/data").status_code, 404)
+
+            self.login(self.admin)
             panel = self.client.get("/api/panel")
             self.assertEqual(panel.status_code, 200)
             body = panel.json()
@@ -73,12 +79,6 @@ class DashboardACLTests(unittest.TestCase):
             stale = self.client.get("/api/panel").json()
             self.assertEqual(stale["docker"], [])
             self.assertEqual(next(s["data_state"] for s in stale["services"] if s["id"] == dock["id"]), "stale")
-            sample = {**sample, "state": "partial"}
-            self.login(self.other)
-            denied = self.client.get("/api/panel")
-            self.assertEqual(denied.status_code, 200)
-            self.assertNotIn("known-container", denied.text)
-            self.assertNotIn(dock["id"], denied.text)
 
     def test_esde_failed_index_is_not_an_empty_game_library(self):
         root = Path(self.stack.enter_context(TemporaryDirectory()))
@@ -282,6 +282,15 @@ class DashboardACLTests(unittest.TestCase):
         ))
         engine = store.create_service({"name": "Docker", "base_url": "docker://local",
                                        "adapter_id": "docker"}, self.admin["id"])
+        with self.assertRaises(ValueError):
+            store.create_service({"name": "Public Docker", "base_url": "docker://local",
+                                  "public_url": "https://docker.example.com",
+                                  "visibility": "members", "adapter_id": "docker"}, self.admin["id"])
+        with self.assertRaises(ValueError):
+            store.update_service(engine["id"], {"visibility": "groups",
+                                                "allowed_groups": ["family"],
+                                                "public_url": "https://docker.example.com"},
+                                 self.admin["id"])
         service = store.create_service({"name":"Dockcg","base_url":"https://dockcg.internal","adapter_id":"dockcg"},self.admin["id"])
         with self.assertRaises(ValueError):
             store.create_service({"name":"Public","base_url":"https://dockcg.internal","public_url":"https://dockcg.example.com","visibility":"members","adapter_id":"dockcg"},self.admin["id"])
@@ -289,11 +298,16 @@ class DashboardACLTests(unittest.TestCase):
             store.update_service(service["id"],{"visibility":"members","public_url":"https://dockcg.example.com"},self.admin["id"])
         with self.assertRaises(ValueError):
             store.save_credentials(service["id"],self.admin["id"],{"token":"test-token"},self.admin["id"])
-        # Even a corrupted or older row cannot open management to members.
+        # Even a corrupted or older row cannot expose infrastructure to members.
+        self.assertTrue(store.can_access(engine, self.admin))
+        self.assertFalse(store.can_access({**engine,"visibility":"members"}, self.member))
         self.assertFalse(store.can_access({**service,"visibility":"members"},self.member))
         self.login(self.member)
         self.assertEqual(self.client.get(f"/api/services/{service['id']}/data").status_code,404)
-        self.assertNotIn(service["id"],self.client.get("/api/panel").text)
+        self.assertEqual(self.client.get(f"/api/services/{engine['id']}/data").status_code,404)
+        panel = self.client.get("/api/panel")
+        self.assertNotIn(service["id"], panel.text)
+        self.assertNotIn(engine["id"], panel.text)
         self.login(self.admin)
         with patch.object(runtime.detector,"probe_service",new=AsyncMock(return_value={"health_state":"healthy","reachable":True,"status_code":200})), patch.object(runtime.store,"load_credentials",side_effect=AssertionError("Dockcg must not load credentials")):
             result = self.client.get(f"/api/services/{service['id']}/data")
