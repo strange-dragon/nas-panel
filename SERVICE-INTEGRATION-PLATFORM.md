@@ -153,7 +153,7 @@ web/src/integrations/
 | OpenSubsonic | 已有专辑/播放状态采集 | 最近专辑、当前播放、队列 |
 | ES-DE | 已有 gamelist 解析 | 游戏库、最近游玩、游戏详情 |
 
-Immich、Nextcloud、Home Assistant、Dockge、Portainer 等作为后续适配器候选，逐个核验 API、权限模型和可自动配置程度后再标记为正式支持。没有验证过的功能不能只靠 UI 宣称支持。
+Immich、Nextcloud、Home Assistant、Compose 管理界面、Portainer 等作为后续适配器候选，逐个核验 API、权限模型和可自动配置程度后再标记为正式支持。没有验证过的功能不能只靠 UI 宣称支持。
 
 用户自定义布局覆盖层与适配器默认布局分离：适配器升级可以新增默认卡片，但不得覆盖用户手工排序、隐藏和尺寸调整。
 
@@ -191,7 +191,7 @@ Authelia 是 OIDC 身份来源；本地用 `issuer + subject` 关联用户，不
 
 默认授权按适配器风险等级设置：
 
-- Docker、Dockge、Portainer、下载器管理入口等高权限服务：默认仅管理员。
+- Docker、Compose 管理界面、Portainer、下载器管理入口等高权限服务：默认仅管理员。
 - 普通家庭媒体/照片服务：默认家庭成员组，管理员也可访问。
 - 未知或无法识别风险的服务：默认管理员可见，管理员确认授权后再开放给其他角色。
 - 不存在隐式公开访问；访客权限需要显式启用。
@@ -297,7 +297,7 @@ HTTP API 使用 HttpOnly、Secure、SameSite Cookie 会话；WebSocket 通过同
 - [x] 服务级 admin/member/group 基础 ACL、per-user/shared 凭据存储及成员内部 URL 脱敏。
 - [ ] 收藏/播放历史等上游服务账号端到端隔离、访客权限与全量安全回归。
 - [ ] 直接访问上游端口、越权 API、WebSocket、图片代理和 SSRF 测试。
-- [ ] 390px、1440px、2560px UI 检查及 Docker/Dockge 部署验证。
+- [ ] 390px、1440px、2560px UI 检查及 Docker/Compose 管理界面 部署验证。
 
 ### 最终验收
 
