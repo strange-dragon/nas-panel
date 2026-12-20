@@ -235,10 +235,120 @@ _DATA_FIELDS = {
 }
 
 
+_WIDGET_SCHEMAS: dict[str, dict[str, Any]] = {
+    "status": {
+        "renderer": "status",
+        "data_fields": ["state", "status_code", "title"],
+        "allowed_sizes": ["1x1", "2x1"],
+        "refresh_policy": "service",
+        "states": ["loading", "ready", "empty", "stale", "unauthorized", "credential_required", "error"],
+    },
+    "open-link": {
+        "renderer": "link",
+        "data_fields": ["url"],
+        "allowed_sizes": ["1x1"],
+        "refresh_policy": "none",
+        "states": ["ready", "unauthorized", "error"],
+    },
+    "metrics": {
+        "renderer": "metrics",
+        "data_fields": ["server", "counts", "data"],
+        "allowed_sizes": ["2x1", "4x2"],
+        "refresh_policy": "service",
+        "states": ["loading", "ready", "empty", "stale", "error"],
+    },
+    "media-grid": {
+        "renderer": "poster-grid",
+        "data_fields": ["media", "recent"],
+        "allowed_sizes": ["2x2", "4x2"],
+        "refresh_policy": "service",
+        "states": ["loading", "ready", "empty", "stale", "unauthorized", "credential_required", "error"],
+    },
+    "continue-watching": {
+        "renderer": "poster-grid",
+        "data_fields": ["continue"],
+        "allowed_sizes": ["2x2", "4x2"],
+        "refresh_policy": "service",
+        "states": ["loading", "ready", "empty", "stale", "unauthorized", "credential_required", "error"],
+    },
+    "transfer-list": {
+        "renderer": "list",
+        "data_fields": ["recent", "counts"],
+        "allowed_sizes": ["2x2", "4x2"],
+        "refresh_policy": "service",
+        "states": ["loading", "ready", "empty", "stale", "unauthorized", "credential_required", "error"],
+    },
+    "now-playing": {
+        "renderer": "status",
+        "data_fields": ["now", "now_state"],
+        "allowed_sizes": ["2x1", "4x2"],
+        "refresh_policy": "service",
+        "states": ["loading", "ready", "empty", "stale", "unauthorized", "credential_required", "error"],
+    },
+    "album-grid": {
+        "renderer": "album-grid",
+        "data_fields": ["recent_albums", "albums_state"],
+        "allowed_sizes": ["2x2", "4x2"],
+        "refresh_policy": "service",
+        "states": ["loading", "ready", "empty", "partial", "stale", "unauthorized", "credential_required", "error"],
+    },
+    "container-list": {
+        "renderer": "list",
+        "data_fields": ["containers", "counts"],
+        "allowed_sizes": ["2x2", "4x2"],
+        "refresh_policy": "service",
+        "states": ["loading", "ready", "empty", "stale", "unauthorized", "error"],
+    },
+    "compose-stack-list": {
+        "renderer": "list",
+        "data_fields": ["compose_projects", "counts"],
+        "allowed_sizes": ["2x2", "4x2"],
+        "refresh_policy": "service",
+        "states": ["loading", "ready", "empty", "stale", "unauthorized", "error"],
+    },
+    "game-library": {
+        "renderer": "game-grid",
+        "data_fields": ["games", "counts"],
+        "allowed_sizes": ["2x2", "4x2"],
+        "refresh_policy": "service",
+        "states": ["loading", "ready", "empty", "partial", "stale", "unauthorized", "credential_required", "error"],
+    },
+}
+
+_CAPABILITY_WIDGETS: dict[str, tuple[str, ...]] = {
+    "health": ("status",),
+    "open": ("open-link",),
+    "rest-summary": ("metrics",),
+    "media-summary": ("media-grid", "continue-watching"),
+    "transfer-jobs": ("transfer-list",),
+    "music-summary": ("now-playing", "album-grid"),
+    "artwork-proxy": ("album-grid",),
+    "container-inventory": ("container-list", "compose-stack-list"),
+    "game-library": ("game-library",),
+}
+
+
+def _widget_definitions(widget_ids: list[str]) -> list[dict[str, Any]]:
+    definitions: list[dict[str, Any]] = []
+    for widget_id in widget_ids:
+        schema = _WIDGET_SCHEMAS.get(widget_id)
+        if schema is None:
+            continue
+        definitions.append({"id": widget_id, "schema_version": 1, **deepcopy(schema)})
+    return definitions
+
+
 def _public_manifest(item: dict[str, Any]) -> dict[str, Any]:
     result = deepcopy(item)
     result["schema_version"] = 1
     result["dashboard_view"] = {"media": "media", "games": "games", "music": "music", "downloads": "media"}.get(item["category"], "home")
+    widget_ids = [str(value) for value in result.get("default_widgets", []) if isinstance(value, str)]
+    result["widget_schema_version"] = 1
+    result["widget_definitions"] = _widget_definitions(widget_ids)
+    result["capability_widgets"] = {
+        capability: [widget_id for widget_id in _CAPABILITY_WIDGETS.get(capability, ()) if widget_id in widget_ids]
+        for capability in result.get("capabilities", [])
+    }
     result["credential_fields"] = deepcopy(_CREDENTIAL_FIELDS.get(item["id"], []))
     combinations = _CREDENTIAL_COMBINATIONS.get(item["id"])
     if combinations is not None:
