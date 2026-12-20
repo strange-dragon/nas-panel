@@ -35,6 +35,8 @@ services:
       net.ipv4.ip_unprivileged_port_start: '443'
 
   panel:
+    image: ${PANEL_IMAGE:-ghcr.io/strange-dragon/nas-panel:latest}
+    pull_policy: ${PANEL_PULL_POLICY:-missing}
     build:
       context: ../..
       dockerfile: deploy/isolated/Dockerfile

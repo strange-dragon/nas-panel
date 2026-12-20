@@ -271,6 +271,24 @@ docker compose -p nas-panel-r09 down
 
 更完整的原生 HAProxy/Authelia 校验、浏览器烟测和清理边界见 [隔离 Compose 说明](deploy/isolated/README.md)。该版本的真实 NAS、真实域名、生产证书、MFA 和 Docker/Dockge 集成仍需单独验收。
 
+## GitHub Container Registry 镜像
+
+每次推送到 `main` 会由 GitHub Actions 自动构建并发布：
+
+```text
+ghcr.io/strange-dragon/nas-panel:latest
+ghcr.io/strange-dragon/nas-panel:sha-<commit>
+```
+
+隔离 Compose 默认优先使用 GHCR 镜像；需要从本地源码重建时，保留 Compose 中的 `build` 配置并执行 `docker compose up -d --build`。更新已经运行的镜像时，在 Stack 目录执行：
+
+```bash
+docker compose pull panel
+docker compose up -d --no-deps panel
+docker compose ps panel
+```
+
+GHCR 镜像只包含 NAS Panel 和前端静态文件，不包含 Authelia、HAProxy、Docker Socket 或任何用户数据。首次部署仍须先完成上面的隔离配置、测试证书和 hosts 步骤；镜像发布不等于真实 NAS/生产认证已验收。
 ## 部署提示
 
 要在独立项目验证完整的启动配置，见 [Dockge 隔离 Compose](deploy/isolated/README.md)。该模板仅绑定测试主机的回环入口，不适用于直接覆盖生产。
