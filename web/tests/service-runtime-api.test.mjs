@@ -15,12 +15,13 @@ test('service detail clients validate summaries, bind cancellation and handle no
     assert.equal(path, '/api/services/abc/data?refresh=1');
     assert.equal(init.signal, controller.signal);
     return Response.json({ data: { state: 'healthy', recent: [{ id: '1', title: 'Fixture', progress: 12 }],
-      server: { version: '1.0', unused: [] }, compose_projects: [{ name: 'media', running: 1, total: 2 }] } });
+      server: { version: '1.0', unused: [] }, data: { cpu: 37, unused: [] }, compose_projects: [{ name: 'media', running: 1, total: 2 }] } });
   });
   const data = await getServiceSummary('abc', true, controller.signal);
   assert.equal(data.state, 'healthy');
   assert.equal(data.recent[0].title, 'Fixture');
   assert.deepEqual(data.server, { version: '1.0' });
+  assert.deepEqual(data.data, { cpu: 37 });
   assert.deepEqual(data.compose_projects, [{ name: 'media', running: 1, total: 2 }]);
   assert.equal(await checkServiceHealth('current', { id: 'abc', revision: 3 }), 'unhealthy');
 
