@@ -18,6 +18,7 @@ from ..sampling import Busy, coordinator
 from ..collectors import docker as docker_collector
 from . import detector
 from . import registry, store, subsonic_covers
+from .plugin_registry import RuntimeAdapterRegistry
 from .upstream import upstream_client
 from .owned_services import aria2_data, webmusic_data
 
@@ -665,24 +666,34 @@ async def _collect_rest_http(service: dict[str, Any], user_id: str, revision: in
         return {"adapter": "rest-http", "state": "unreachable"}
 
 
-_COLLECTOR_HANDLERS = {
-    "jellyfin": _collect_jellyfin,
-    "qbittorrent": _collect_qbittorrent,
-    "opensubsonic": _collect_opensubsonic,
-    "aria2": _collect_owned_service,
-    "webmusic": _collect_owned_service,
-    "es-de": _collect_esde,
-    "docker": _collect_docker,
-    "dockcg": _collect_dockcg,
-    "metax": _collect_metax,
-    "generic-http": _collect_generic_http,
-    "rest-http": _collect_rest_http,
-}
+_RUNTIME_ADAPTERS = RuntimeAdapterRegistry()
+
+
+def _register_builtin_runtime_adapters() -> None:
+    # This is the trusted application-owned registration point. Never derive
+    # handlers from a manifest or user-provided adapter settings.
+    _RUNTIME_ADAPTERS.register("jellyfin", _collect_jellyfin)
+    _RUNTIME_ADAPTERS.register("qbittorrent", _collect_qbittorrent)
+    _RUNTIME_ADAPTERS.register("opensubsonic", _collect_opensubsonic)
+    _RUNTIME_ADAPTERS.register("aria2", _collect_owned_service)
+    _RUNTIME_ADAPTERS.register("webmusic", _collect_owned_service)
+    _RUNTIME_ADAPTERS.register("es-de", _collect_esde)
+    _RUNTIME_ADAPTERS.register("docker", _collect_docker)
+    _RUNTIME_ADAPTERS.register("dockcg", _collect_dockcg)
+    _RUNTIME_ADAPTERS.register("metax", _collect_metax)
+    _RUNTIME_ADAPTERS.register("generic-http", _collect_generic_http)
+    _RUNTIME_ADAPTERS.register("rest-http", _collect_rest_http)
+
+
+_register_builtin_runtime_adapters()
+# Compatibility view for diagnostics and existing callers; dispatch uses the
+# trusted registry directly.
+_COLLECTOR_HANDLERS = _RUNTIME_ADAPTERS.as_mapping()
 
 
 async def _collect_uncached(service: dict[str, Any], user_id: str, revision: int) -> dict[str, Any]:
     adapter = service["adapter_id"]
-    collector = _COLLECTOR_HANDLERS.get(adapter)
+    collector = _RUNTIME_ADAPTERS.get(adapter)
     if collector is None:
         # A manifest without a runtime collector remains discoverable and can be
         # added without changing the request router.
