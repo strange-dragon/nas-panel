@@ -8,6 +8,7 @@ export type SummaryRow = {
   playcount?: string | number; progress?: string | number;
 };
 type Metrics = Record<string, string | number>;
+
 type ComposeProject = { name: string; running: number; total: number };
 export interface ServiceSummary {
   state: string; scope?: string; now_state?: string; albums_state?: string;
@@ -19,6 +20,7 @@ export interface ServiceSummary {
   account?: { name?: string };
   server?: Metrics;
   counts?: Metrics;
+  data?: Metrics;
   data?: Metrics;
 }
 
@@ -90,7 +92,7 @@ export async function getServiceSummary(
     compose_projects: projects(data.compose_projects),
     library: object(data.library) ? { media_items: scalar(data.library.media_items) } : undefined,
     account: object(data.account) ? { name: text(data.account.name) } : undefined,
-    server: metrics(data.server), counts: metrics(data.counts), data: metrics(data.data),
+    server: metrics(data.server), counts: metrics(data.counts), data: metrics(data.data), data: metrics(data.data),
   };
 }
 
