@@ -12,6 +12,7 @@ import os
 import re
 import stat
 import time
+from collections import deque
 from typing import Any
 
 import psutil
@@ -25,6 +26,16 @@ GB = 1024 ** 3
 HISTORY = 40
 _cpu_hist: list[int] = []
 _net_hist: list[float] = []
+
+# Long-range charts are served from a bounded in-process ring buffer. We retain
+# one point every 15 seconds for up to seven days, rather than fabricating
+# longer windows by stretching the short live series.
+_METRIC_INTERVAL = 15.0
+_METRIC_RETENTION = 7 * 24 * 60 * 60
+_metric_history: deque[tuple[float, int | None, float | None]] = deque(
+    maxlen=int(_METRIC_RETENTION / _METRIC_INTERVAL) + 1
+)
+_metric_last_tick = 0.0
 _prev_cpu: tuple[int, int] | None = None  # (idle, total) 累计节拍
 _prev_net: tuple[dict[str, tuple[int, int]], float] | None = None  # counters by NIC, monotonic time
 
@@ -225,6 +236,7 @@ def read_temp() -> float | None:
 
 
 def push_history(cpu: int | None, net: dict[str, float] | None) -> None:
+    global _metric_last_tick
     if cpu is not None:
         _cpu_hist.append(cpu)
         if len(_cpu_hist) > HISTORY:
@@ -233,6 +245,35 @@ def push_history(cpu: int | None, net: dict[str, float] | None) -> None:
         _net_hist.append(net["down"])
         if len(_net_hist) > HISTORY:
             _net_hist.pop(0)
+
+    now = time.time()
+    if now - _metric_last_tick >= _METRIC_INTERVAL:
+        _metric_history.append((now, cpu, net.get("down") if net else None))
+        _metric_last_tick = now
+
+
+def metric_history(window: str = "1H", limit: int = 180) -> dict[str, Any]:
+    """Return real bounded history for the requested window.
+
+    Missing samples remain missing instead of being converted to zero. The
+    endpoint is read-only and only exposes CPU/network series.
+    """
+    seconds = {"1H": 60 * 60, "24H": 24 * 60 * 60, "7D": 7 * 24 * 60 * 60}.get(window)
+    if seconds is None:
+        raise ValueError("unsupported metric window")
+    now = time.time()
+    rows = [row for row in _metric_history if now - row[0] <= seconds]
+    if len(rows) > limit:
+        step = (len(rows) - 1) / (limit - 1)
+        rows = [rows[round(index * step)] for index in range(limit)]
+    return {
+        "window": window,
+        "capturedAt": rows[-1][0] if rows else None,
+        "cpu": [row[1] for row in rows if row[1] is not None],
+        "net": [row[2] for row in rows if row[2] is not None],
+        "sampleCount": len(rows),
+        "state": "fresh" if rows else "unavailable",
+    }
 
 
 def cpu_history() -> list[int]:
