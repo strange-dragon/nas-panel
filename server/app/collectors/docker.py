@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from typing import Any
 import re
+from urllib.parse import urlsplit
 import httpx
 from .. import config
 from . import docker_snapshot
@@ -114,6 +115,43 @@ def read_docker() -> list[dict[str, Any]]:
     return read_docker_result()["containers"]
 
 
+
+def _safe_label_url(value: Any) -> str | None:
+    """Validate an operator-supplied browser URL without contacting it."""
+    if (not isinstance(value, str) or not value or len(value) > 2048
+            or "\\" in value
+            or any(ord(char) < 0x20 or ord(char) == 0x7F for char in value)):
+        return None
+    try:
+        parsed = urlsplit(value)
+        if (parsed.scheme not in ("http", "https") or not parsed.netloc
+                or parsed.username or parsed.password or parsed.fragment
+                or not parsed.hostname):
+            return None
+        # Accessing .port rejects malformed/out-of-range explicit ports.
+        _ = parsed.port
+    except ValueError:
+        return None
+    return parsed.geturl()
+
+
+def _docker_public_url(labels: dict[str, Any]) -> str | None:
+    """Read an optional explicit browser URL from trusted opt-in labels."""
+    if "nas-panel.url" in labels:
+        return _safe_label_url(labels.get("nas-panel.url"))
+    host = labels.get("nas-panel.host")
+    if not isinstance(host, str) or not host or host != host.strip() or any(
+            char in host for char in "/?#@\\"):
+        return None
+    scheme = labels.get("nas-panel.scheme", "http")
+    path = labels.get("nas-panel.path", "/")
+    if not isinstance(scheme, str) or scheme.lower() not in ("http", "https"):
+        return None
+    if not isinstance(path, str) or not path.startswith("/"):
+        return None
+    return _safe_label_url(f"{scheme.lower()}://{host}{path}")
+
+
 def _docker_service_candidate(container: dict[str, Any]) -> dict[str, Any] | None:
     """Only expose containers explicitly opted in by NAS Panel labels."""
     labels = container.get("Labels") or {}
@@ -147,12 +185,14 @@ def _docker_service_candidate(container: dict[str, Any]) -> dict[str, Any] | Non
     adapter_id = str(labels.get("nas-panel.adapter") or "generic-http")[:40]
     if not re.fullmatch(r"[a-z0-9-]{1,40}", adapter_id):
         adapter_id = "generic-http"
+    public_url = _docker_public_url(labels)
     host = f"[{address}]" if address.version == 6 else str(address)
     return {
         "container_id": str(container.get("Id") or "")[:12],
         "name": name,
         "adapter_id": adapter_id,
         "base_url": f"http://{host}:{port}",
+        "public_url": public_url,
         "port": port,
         "image": str(container.get("Image") or "")[:160],
         "networks": sorted(str(key)[:80] for key in networks.keys()),

@@ -156,7 +156,7 @@ class ServiceRouteContracts(unittest.IsolatedAsyncioTestCase):
                 "State": "running" if running else "exited",
                 "Labels": {"com.docker.compose.project": "media",
                            "com.docker.compose.service": "music",
-                           "ignored.label": "label-fixture"},
+                           "ignored.label": "label-fixture", "nas-panel.url": "https://music.example/"},
                 "Ports": [{"IP": "0.0.0.0", "PublicPort": 7654, "PrivatePort": 80, "Type": "tcp"},
                           {"IP": "192.0.2.10", "PublicPort": 8080, "PrivatePort": 80, "Type": "tcp"},
                           {"IP": "::1", "PublicPort": 9090, "PrivatePort": 90, "Type": "tcp"},
@@ -166,7 +166,7 @@ class ServiceRouteContracts(unittest.IsolatedAsyncioTestCase):
             }]
             write_snapshot(directory, make_snapshot(rows, when))
             raw = path.read_text()
-            for value in ("label-fixture", "image-fixture", "env-fixture", "net-fixture", "192.0.2.", "::1"):
+            for value in ("label-fixture", "nas-panel.url", "image-fixture", "env-fixture", "net-fixture", "192.0.2.", "::1"):
                 self.assertNotIn(value, raw)
 
         with patch.object(docker, "_client") as direct:

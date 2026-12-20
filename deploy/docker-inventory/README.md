@@ -46,3 +46,21 @@ services:
 源列表本身可能携带其他元数据，程序只在内存中过滤，不落盘或打印原始响应。Docker 组权限通常等同宿主 root：**采集程序和 unit 必须由可信管理员控制**；只读快照并不使 Docker socket 变成只读。清单仍包含内部服务名称和端口，不要公开目录。容器使用 user namespace remapping 时需要按本机映射提供等效只读权限，不要把目录改成所有人可读。
 
 要停用：先从 Dockge 的 panel 服务移除上述 `DOCKER_SNAPSHOT_FILE`、`group_add` 和挂载（保持 Docker socket 关闭）并重新部署；再运行 `sudo systemctl disable --now nas-panel-inventory.timer`。这不会停止 Docker 或其他服务；最后一份样本保留到重启。
+
+## 可选 WebUI 标签（仅直接 Socket 发现）
+
+如果启用了旧的 `DOCKER_SOCK` 直连模式，并且容器带有 `nas-panel.enable=true` 与 `nas-panel.port`，还可以显式声明浏览器入口。Panel 只把它显示为管理员注册表单中的**草稿**，不会自动探测、注册、保存或修改 Docker：
+
+```yaml
+services:
+  music:
+    labels:
+      nas-panel.enable: "true"
+      nas-panel.port: "7654"
+      nas-panel.adapter: "webmusic"
+      nas-panel.name: "webMusic"
+      nas-panel.url: "https://music.example/"
+      # 或拆开写：nas-panel.host / nas-panel.scheme / nas-panel.path
+```
+
+`nas-panel.url` 及组合标签只接受 `http://` 或 `https://`，拒绝用户名/密码、片段（`#...`）、控制字符和非法端口。快照采集器不会落盘或转发 Docker 标签，因此 `DOCKER_SNAPSHOT_FILE` 模式仍只显示项目/容器/端口；如果使用反向代理，建议使用显式 URL。标签属于管理员控制的 Compose 文件，启用前请先确认其浏览器可达性。

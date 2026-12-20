@@ -16,7 +16,7 @@ test('typed service endpoints handle member projection, registration, discovery,
   const discovery = { reachable: true, matched: true, requires_confirmation: false,
     adapter_id: 'webmusic', version: null, title: null };
   const docker = { available: true, services: [{container_id: 'ct', name: 'Music',
-    adapter_id: 'webmusic', base_url: 'http://music.internal.test'}] };
+    adapter_id: 'webmusic', base_url: 'http://music.internal.test', public_url: 'https://music.test'}] };
   const fetchMock = t.mock.method(globalThis, 'fetch', async (path, init) => {
     if (path === '/api/services' && !init.method) return Response.json({services: [publicFields]});
     if (path === '/api/services/discover' && init.method === 'POST') {
@@ -33,6 +33,8 @@ test('typed service endpoints handle member projection, registration, discovery,
   assert.deepEqual(await api.listRegisteredServices(), [publicFields]);
   assert.deepEqual(await api.discoverHttpService(draft.base_url, draft.adapter_id), discovery);
   assert.deepEqual((await api.discoverLocalDocker()).services, docker.services);
+  fetchMock.mock.mockImplementation(async () => Response.json({available: true, services: [{...docker.services[0], public_url: 42}]}));
+  await assert.rejects(api.discoverLocalDocker(), /服务接口返回的格式无效/);
   assert.equal((await api.saveRegisteredService('current', 's/v', draft)).base_url, draft.base_url);
 
   fetchMock.mock.mockImplementation(async () => Response.json({services: [{...publicFields, revision: '1'}]}));

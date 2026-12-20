@@ -40,7 +40,9 @@ export type DiscoveryResult = {
   title: string | null;
 };
 
-export type DockerCandidate = { container_id: string; name: string; adapter_id: string; base_url: string };
+export type DockerCandidate = {
+  container_id: string; name: string; adapter_id: string; base_url: string; public_url?: string | null;
+};
 
 export function object(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -74,7 +76,8 @@ export function isService(value: unknown): value is ServiceRecord {
 }
 function isDockerCandidate(value: unknown): value is DockerCandidate {
   return object(value) && typeof value.container_id === 'string' && typeof value.name === 'string'
-    && typeof value.adapter_id === 'string' && typeof value.base_url === 'string';
+    && typeof value.adapter_id === 'string' && typeof value.base_url === 'string'
+    && (value.public_url === undefined || value.public_url === null || typeof value.public_url === 'string');
 }
 function isDiscovery(value: unknown): value is DiscoveryResult {
   return object(value) && typeof value.reachable === 'boolean' && typeof value.requires_confirmation === 'boolean'

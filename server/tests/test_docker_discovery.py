@@ -60,9 +60,44 @@ class DockerDiscoveryTests(unittest.TestCase):
             "private.token": "must-not-leak",
         }))
         self.assertEqual(result["base_url"], "http://172.20.0.8:8096")
+        self.assertIsNone(result["public_url"])
         self.assertEqual(result["adapter_id"], "jellyfin")
         self.assertNotIn("private.token", str(result))
         self.assertNotIn("Labels", result)
+
+
+    def test_accepts_explicit_browser_url_labels_only_as_draft_metadata(self):
+        labels = {
+            "nas-panel.enable": "true", "nas-panel.port": "7654",
+            "nas-panel.url": "https://music.example/library?tab=recent",
+        }
+        result = _docker_service_candidate(self._container(labels))
+        self.assertEqual(result["public_url"], "https://music.example/library?tab=recent")
+
+        host_labels = {
+            "nas-panel.enable": "true", "nas-panel.port": "7654",
+            "nas-panel.host": "music.example", "nas-panel.scheme": "https",
+            "nas-panel.path": "/library",
+        }
+        result = _docker_service_candidate(self._container(host_labels))
+        self.assertEqual(result["public_url"], "https://music.example/library")
+
+    def test_rejects_unsafe_browser_url_labels_without_affecting_candidate(self):
+        for value in (
+            "javascript:alert(1)", "https://user:pass@music.example/",
+            "https://music.example/#fragment", "https://music.example/\\n",
+        ):
+            result = _docker_service_candidate(self._container({
+                "nas-panel.enable": "true", "nas-panel.port": "7654",
+                "nas-panel.url": value,
+            }))
+            self.assertIsNone(result["public_url"])
+        result = _docker_service_candidate(self._container({
+            "nas-panel.enable": "true", "nas-panel.port": "7654",
+            "nas-panel.host": "music.example", "nas-panel.scheme": "gopher",
+            "nas-panel.path": "/",
+        }))
+        self.assertIsNone(result["public_url"])
 
     def test_prefers_the_shared_proxy_network(self):
         container = self._container({"nas-panel.enable": "true", "nas-panel.port": "8096"})
