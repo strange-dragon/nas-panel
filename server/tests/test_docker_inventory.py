@@ -25,6 +25,7 @@ class DockerInventoryTests(unittest.TestCase):
         with patch.object(docker.config, "DOCKER_SOCK", ""), patch.object(docker, "_client") as client:
             self.assertEqual(docker.read_docker_inventory(),
                              {"state": "disabled", "containers": [], "truncated": False})
+            client.assert_not_called()
 
     def test_webui_template_is_validated_and_returned(self):
         with patch.object(docker.config, "DOCKER_SOCK", ""), patch.object(
@@ -36,8 +37,6 @@ class DockerInventoryTests(unittest.TestCase):
             docker.config, "DOCKER_WEBUI_HOST", "nas.local:8443/path"
         ), patch.object(docker.config, "DOCKER_WEBUI_SCHEME", "https"):
             self.assertNotIn("webui_defaults", docker.read_docker_inventory())
-
-            client.assert_not_called()
 
     def test_failure_and_empty_distinct(self):
         self.assertEqual(self.read({})["state"], "unreachable")
