@@ -44,7 +44,8 @@ def _cached(service_id: str, user_id: str, revision: int, *, max_age: float | No
     if failure_state:
         attempts = _FAILURES.get((service_id, user_id, value[1]), 1)
         ttl = min(_FAILURE_BACKOFF_LIMIT, _CACHE_TTL * (2 ** max(0, attempts - 1)))
-    if max_age is not None:
+    # Manual refresh may bypass the normal success TTL, but never the failure backoff.
+    if max_age is not None and not failure_state:
         ttl = min(ttl, max_age)
     if time.monotonic() - value[0] < ttl:
         _CACHE.move_to_end((service_id, user_id))
