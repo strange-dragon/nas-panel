@@ -73,10 +73,6 @@ services:
     restart: unless-stopped
     ports:
       - "${PANEL_PORT:-8788}:8788"
-    environment:
-      APP_ENV: ${APP_ENV:-development}
-      SESSION_SECRET: ${SESSION_SECRET:-local-development-session-secret-change-me-please-32-bytes}
-      SERVICE_ENCRYPTION_KEY: ${SERVICE_ENCRYPTION_KEY:-local-development-encryption-secret-change-me}
     volumes:
       - nas-panel-data:/app/server/data
     security_opt:
