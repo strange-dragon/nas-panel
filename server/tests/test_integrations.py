@@ -183,6 +183,26 @@ class ServiceStoreTests(unittest.TestCase):
             store.create_service({"name":"No Group","base_url":"https://nogroup.internal","public_url":"https://nogroup.example.com","visibility":"groups"},"admin-1")
 
 class RuntimeAdapterTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.database = Path(self.temp.name) / "auth.sqlite3"
+        self.patches = [
+            patch.object(store.config, "AUTH_DB_PATH", self.database),
+            patch.object(store.config, "SERVICE_ENCRYPTION_KEY", "a-service-encryption-key-with-more-than-32-bytes"),
+        ]
+        for item in self.patches:
+            item.start()
+        store.initialize_store()
+        store._COLLECTION_STATUS.clear()
+        store._COLLECTION_EVENTS.clear()
+        self.admin = {"id": "admin-1", "role": "admin", "groups": ["nas-admins"]}
+        self.member = {"id": "member-1", "role": "member", "groups": ["family"]}
+
+    def tearDown(self):
+        for item in reversed(self.patches):
+            item.stop()
+        self.temp.cleanup()
+
     def test_qbittorrent_summary_uses_only_display_safe_fields(self):
         result = _qbit_summary(
             {"dl_info_speed": 1000, "up_info_speed": 200, "free_space_on_disk": 4096},
