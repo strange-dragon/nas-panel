@@ -15,6 +15,7 @@ from .service_routes import router as service_router
 from .service_actions import router as service_actions_router
 from .service_runtime_routes import router as service_runtime_router
 from .snapshot import snapshot
+from .sampling import Busy, coordinator
 from .rate_limit import SlidingWindowLimiter
 from .integrations import store as service_store
 from .collectors import system as sysc
@@ -204,6 +205,19 @@ async def get_metrics(request: Request):
         return JSONResponse({"error": "unsupported_metric_range"}, status_code=400)
     return JSONResponse(data)
 
+async def _shared_snapshot(user: dict):
+    """Share one in-flight dashboard build among same-user tabs without retaining it."""
+    groups = tuple(sorted(str(group) for group in (user.get("groups") or ())))
+    key = ("dashboard", str(user.get("id") or ""), str(user.get("role") or ""), groups)
+    state = coordinator()
+    try:
+        task = state.flight(state.dashboard_jobs, key, lambda: snapshot(user=user), 8)
+    except Busy:
+        # Preserve availability when many distinct users already occupy the bounded flight pool.
+        return await snapshot(user=user)
+    return await asyncio.shield(task)
+
+
 @app.get("/api/panel")
 async def get_panel(request: Request):
     fresh = request.query_params.get("fresh") is not None
@@ -220,7 +234,7 @@ async def stream(request: Request):
             if (await request.is_disconnected() or
                     auth.session_user(request.cookies.get(auth.SESSION_COOKIE)) != request.state.user):
                 break
-            snap = await snapshot(user=request.state.user)
+            snap = await _shared_snapshot(request.state.user)
             if auth.session_user(request.cookies.get(auth.SESSION_COOKIE)) != request.state.user:
                 break
             for key, value in snap.items():
@@ -254,7 +268,7 @@ async def websocket_panel(ws: WebSocket):
             if auth.session_user(ws.cookies.get(auth.SESSION_COOKIE)) != user:
                 await ws.close(code=4401, reason="Session revoked or expired")
                 return
-            snap = await snapshot(user=user)
+            snap = await _shared_snapshot(user)
             if auth.session_user(ws.cookies.get(auth.SESSION_COOKIE)) != user:
                 await ws.close(code=4401, reason="Session revoked or expired")
                 return
