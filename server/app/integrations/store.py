@@ -262,7 +262,7 @@ def collection_activity(user: dict[str, Any], *, limit: int = 8,
             tone = "ok"
             title = f"{name} 已恢复" if previous and previous != "healthy" else f"{name} 采集正常"
             meta = "服务数据已更新"
-        elif state in {"unavailable", "unhealthy", "invalid_config", "invalid_response"}:
+        elif state in {"unreachable", "unavailable", "unhealthy", "invalid_config", "invalid_response"}:
             tone = "warn"
             title = f"{name} 采集异常"
             meta = "请检查服务连接或配置"
