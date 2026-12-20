@@ -72,6 +72,7 @@ WS 地址留空时按页面协议自动推导同源地址（https→wss）；也
 | `GET /api/stream` | SSE 推送（兼容旧前端） |
 | `GET/PUT /api/layout` | 布局读写，换设备不丢 |
 | `GET /api/health` | 健康检查 |
+| `GET /api/ready` | 容器就绪检查；依赖认证数据库结构，未就绪返回 503（不需要登录） |
 
 所有业务 API、SSE、WebSocket 和用户数据接口均要求同源 OIDC 会话 Cookie。浏览器不持有 Bearer Token。身份认证默认由 Authelia 通过 OIDC 提供，NAS Panel 后端负责授权码 + PKCE 回调、ID Token 验签和本地会话管理。静态 `PANEL_TOKEN` 已弃用，不再提供安全保护。
 
@@ -273,7 +274,7 @@ docker compose -p nas-panel-r09 down
 
 ## GitHub Container Registry 镜像
 
-每次推送到 `main` 会由 GitHub Actions 自动构建并发布：
+当 `main` 的镜像输入（`server/`、`web/` 或隔离 Dockerfile）发生变化时，GitHub Actions 会自动构建并发布；也可以在 Actions 中手动触发：
 
 ```text
 ghcr.io/strange-dragon/nas-panel:latest
@@ -286,6 +287,29 @@ ghcr.io/strange-dragon/nas-panel:sha-<commit>
 docker compose pull panel
 docker compose up -d --no-deps panel
 docker compose ps panel
+```
+
+如果拉取 GHCR 返回 `denied` 或 `unauthorized`，说明该包对当前账号不可见；先用具有 `read:packages` 权限的 GitHub PAT 登录（不要把 PAT 写进 Compose 或提交到仓库）：
+
+```bash
+echo "$CR_PAT" | docker login ghcr.io -u <github-user> --password-stdin
+```
+
+更新后用 `docker compose ps panel` 确认 `healthy`；`/api/ready` 只表示应用与认证数据库已就绪，不代表 OIDC、HAProxy 或上游服务已验证。
+
+精确回滚使用同一次构建产生的 `sha-<short-commit>` 标签，避免 `latest` 在回滚期间再次漂移：
+
+```bash
+PANEL_IMAGE=ghcr.io/strange-dragon/nas-panel:sha-<short-commit> \\
+PANEL_PULL_POLICY=missing docker compose up -d --no-deps panel
+
+docker compose ps panel
+```
+
+本地构建且完全不访问 GHCR 时显式指定 `PANEL_PULL_POLICY=build`：
+
+```bash
+PANEL_PULL_POLICY=build docker compose up -d --build panel
 ```
 
 GHCR 镜像只包含 NAS Panel 和前端静态文件，不包含 Authelia、HAProxy、Docker Socket 或任何用户数据。首次部署仍须先完成上面的隔离配置、测试证书和 hosts 步骤；镜像发布不等于真实 NAS/生产认证已验收。
