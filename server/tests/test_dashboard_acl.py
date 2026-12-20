@@ -46,6 +46,31 @@ class DashboardACLTests(unittest.TestCase):
         self.client.cookies.set(auth.SESSION_COOKIE, token)
         return token
 
+    def test_discovery_does_not_return_after_session_revocation(self):
+        token = self.login(self.admin)
+
+        def revoke_probe(*args, **kwargs):
+            auth.revoke_session(token)
+            return {"matched": True, "reachable": True, "health_state": "healthy"}
+
+        with patch.object(main.service_detector, "probe_service", side_effect=revoke_probe):
+            response = self.client.post(
+                "/api/services/discover",
+                headers={"origin": config.PANEL_PUBLIC_ORIGIN},
+                json={"url": "https://service.example.com", "adapter_id": "generic-http"},
+            )
+        self.assertEqual(response.status_code, 401)
+
+        token = self.login(self.admin)
+
+        def revoke_docker():
+            auth.revoke_session(token)
+            return {"available": True, "services": []}
+
+        with patch.object(main, "dockc_discover_web_services", side_effect=revoke_docker):
+            response = self.client.get("/api/services/discover/docker")
+        self.assertEqual(response.status_code, 401)
+
     def test_docker_card_is_admin_only_and_preserves_partial_sample(self):
         directory = Path(self.stack.enter_context(TemporaryDirectory()))
         path = directory / "inventory.json"
