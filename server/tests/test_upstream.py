@@ -278,6 +278,12 @@ class UpstreamTests(unittest.IsolatedAsyncioTestCase):
             with self.assertRaises(ValueError):
                 await upstream.upstream_client("https://nas.lan", timeout=httpx.Timeout(1))
 
+    async def test_malformed_upstream_allowlist_fails_closed(self):
+        with patch.object(config, "UPSTREAM_ALLOWED_CIDRS", ["not-a-network"]), \\
+             patch.object(upstream, "_resolve_and_check", return_value=["192.168.1.5"]):
+            with self.assertRaisesRegex(ValueError, "UPSTREAM_ALLOWED_CIDRS"):
+                await upstream.upstream_client("https://nas.lan", timeout=httpx.Timeout(1))
+
     async def test_plaintext_credentials_require_explicit_opt_in(self):
         with patch.object(config, "UPSTREAM_ALLOW_HTTP_CREDENTIALS", False):
             with self.assertRaises(ValueError):
