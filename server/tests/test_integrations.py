@@ -245,6 +245,35 @@ class DetectorSafetyTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "duplicate"):
             plugins.register(plugin)
 
+    def test_plugin_manifest_rejects_malformed_contract(self):
+        manifest = registry.get_manifest("generic-http")
+        for field, value in (
+            ("name", ""),
+            ("capabilities", []),
+            ("default_widgets", [""]),
+            ("credential_modes", ["unsupported"]),
+        ):
+            with self.subTest(field=field), self.assertRaises(ValueError):
+                IntegrationPlugin("bad-plugin", {**manifest, "id": "bad-plugin", field: value})
+
+    def test_plugin_manifest_normalizes_strings_and_validates_default_mode(self):
+        manifest = registry.get_manifest("generic-http")
+        plugin = IntegrationPlugin("custom-http", {
+            **manifest,
+            "id": "custom-http",
+            "name": "  Custom HTTP  ",
+            "credential_modes": ["per-user", "shared"],
+            "default_credential_mode": "shared",
+        })
+        self.assertEqual(plugin.public_manifest()["name"], "Custom HTTP")
+        self.assertEqual(plugin.public_manifest()["default_credential_mode"], "shared")
+        with self.assertRaisesRegex(ValueError, "default_credential_mode"):
+            IntegrationPlugin("invalid-mode", {
+                **manifest,
+                "id": "invalid-mode",
+                "default_credential_mode": "unsupported",
+            })
+
     def test_runtime_handlers_cover_registered_runtime_adapters(self):
         from app.integrations import runtime
         for adapter in ("jellyfin", "qbittorrent", "opensubsonic", "aria2", "webmusic", "es-de", "docker", "dockcg", "metax", "generic-http"):
