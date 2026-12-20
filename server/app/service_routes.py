@@ -43,8 +43,12 @@ async def list_integrations(request: Request):
 
 @router.post("/api/services/discover")
 async def discover_service(request: Request):
-    if not is_admin(request.state.user):
+    user = request.state.user
+    if not is_admin(user):
         return JSONResponse({"error": "admin_required"}, status_code=403)
+    session = request.cookies.get(auth.SESSION_COOKIE)
+    if auth.session_user(session) != user:
+        return JSONResponse({"error": "unauthorized"}, status_code=401)
     try:
         raw = await json_object(request, limit=4096, invalid_shape="url_required")
     except RequestBodyError as exc:
@@ -59,15 +63,27 @@ async def discover_service(request: Request):
         result = await service_detector.probe_service(data.url, data.adapter_id)
     except ValueError as exc:
         return JSONResponse({"error": "unsafe_or_invalid_service_url", "message": str(exc)}, status_code=400)
+    # Discovery can perform a network request; do not return its result after
+    # the browser session was revoked while the probe was running.
+    if auth.session_user(session) != user:
+        return JSONResponse({"error": "unauthorized"}, status_code=401)
     return JSONResponse(result)
 
 
 @router.get("/api/services/discover/docker")
 async def discover_docker_services(request: Request):
     """Admin-only, opt-in Docker label discovery. This endpoint never auto-registers services."""
-    if not is_admin(request.state.user):
+    user = request.state.user
+    if not is_admin(user):
         return JSONResponse({"error": "admin_required"}, status_code=403)
+    session = request.cookies.get(auth.SESSION_COOKIE)
+    if auth.session_user(session) != user:
+        return JSONResponse({"error": "unauthorized"}, status_code=401)
     result = await asyncio.to_thread(dockc_discover_web_services)
+    # The Docker read may block on the daemon; re-check before returning the
+    # candidate list so a revoked admin cannot receive stale discovery data.
+    if auth.session_user(session) != user:
+        return JSONResponse({"error": "unauthorized"}, status_code=401)
     return JSONResponse(result)
 
 
