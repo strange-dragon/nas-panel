@@ -20,7 +20,7 @@ class LimitResult:
 
 class SlidingWindowLimiter:
     def __init__(self, *, max_keys: int = 4096, window_seconds: int = 60) -> None:
-        self.max_keys = max(128, max_keys)
+        self.max_keys = max(1, max_keys)
         self.window_seconds = max(1, window_seconds)
         self._events: dict[Hashable, deque[float]] = {}
 
