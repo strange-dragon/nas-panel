@@ -16,7 +16,7 @@
 - **统一认证不等于万能 SSO**：应用真正支持 OIDC 或可信身份头时才能免二次登录；ForwardAuth 仅保护入口。Panel 的每用户凭据隔离也不能替上游创造多账号、片库隔离或独立播放状态。对能力不足的服务保留原生登录或显式共享，由用户确认，禁止宣称已经实现免登录。
 - **部署分步**：先解决权限、密钥、真实数据和端到端验证，再做自动代理写入。HAProxy 与 Authelia 保留静态人工部署作为可用降级。代理或认证故障宁可拒绝，也不自动放行。
 - **选型确认门槛**：已有技术栈内的修复可依台账逐项做；新增独立服务、第三方组件/镜像/关键库选型或更换技术栈，先提交候选方案、资源开销/性能、运维与安全代价，等用户明确同意后才实施。不默认加数据库/缓存/队列/其他代理/额外监控服务；未经确认的方案只能列“待确认”。现有服务的适配器不意味着部署新服务。
-- **交付状态**：当前属于可运行的工程基础 + 部分只读 Adapter + 配置预览原型。尚未证明真实 Authelia/HAProxy 多用户整链路，也未提供完整 NAS Panel + HAProxy 可部署镜像/Compose。不得把静态配置预览、原型 UI 或单元测试通过标为生产可用。
+- **交付状态**：当前属于可运行的工程基础 + 部分只读 Adapter + 配置预览原型。已提供 R09 隔离 Compose、非 root Panel Dockerfile 与 GHCR 多架构镜像；GHCR 发布流程已由 `73a45e2` 的 Actions run `50571218508` 成功验证，当前 `db55a368` 镜像 run `50573683327` 尚在执行。真实 NAS/Dockge、生产 HAProxy、Authelia MFA、多用户整链路及上游服务仍待环境验收。不得把隔离模板、镜像发布、静态配置预览或单元测试通过标为生产可用。
 
 ### 2. 复审验证基线
 
@@ -116,7 +116,7 @@
   原复审证据：当时文件树仅有 `deploy/authelia/compose.yml`，无 Panel Dockerfile、HAProxy 构建/Compose；`provisioning.py:60-64,124-141` 为片段，未生成完整 frontend/defaults/TLS/超时；无端口时上游 server 行缺省明确端口；缺完整 ForwardAuth Set-Cookie 处理与身份头安全验证；后端地址来自 Docker IP 时重建会变。
   改动：基于已确认 HAProxy/Authelia/Panel 提供适合 Dockge 的完整 Compose、持久化路径、健康/readiness、最小权限与启动顺序，按官方集成落实 HAProxy Lua 与依赖、TLS 校验/SNI、默认拒绝、转发头和 Cookie；只让实际支持的应用使用相应认证模式。具体 HAProxy 镜像、Lua 依赖来源及版本、证书签发/更新方式、网络/域名方案先确认，不能自行引入新服务。  
   验收：干净环境可构建运行，`docker compose config`、`haproxy -c`、Authelia config validate、实际浏览器登录/MFA、WebSocket、内外 IPv4/IPv6、证书错误与容器重启均测试；不要求真实业务凭据才能启动基础环境。不把示例配置默认暴露公网。
-  - [ ] R09.a：待环境验收。已提供回环限定的三服务 Compose、隔离 HAProxy 与非 root Panel 镜像定义，采用原生 OIDC；未加载 Lua、未提供 ForwardAuth、未挂 Docker socket。Compose v2.39.4 静态检查和实际渲染结构断言通过；镜像构建、HAProxy/Authelia 原生配置及浏览器联调未跑。
+  - [ ] R09.a：待环境验收。已提供回环限定的三服务 Compose、隔离 HAProxy 与非 root Panel 镜像定义，采用原生 OIDC；未加载 Lua、未提供 ForwardAuth、未挂 Docker socket。Compose 静态检查与结构断言通过；GHCR 多架构镜像发布流程已成功验证（`73a45e2` / run `50571218508`），当前 `db55a368` 的新镜像 run `50573683327` 尚在执行。真实镜像在 NAS/Dockge 的拉取、HAProxy/Authelia 原生配置及浏览器联调仍未验收。
     - [x] R09.a1（烟测接线）：仅 main 推送实际改动隔离部署输入时，既有 Authelia 任务才启动回环 HTTPS 合成栈，核对就绪、发现文档与登录跳转，随后清理。完成接线不等于容器、浏览器登录、MFA 或真实 NAS 已验收。
     - [x] R09.a2a：提交 `ac90574` 的既有 GitHub Actions #50465702035 在隔离三服务栈完成 Chromium 临时 CA、合成非管理员密码 + TOTP、OIDC 回调及普通成员会话，随后清理。真实账号、退出及 NAS 不在该次验收范围。
     - [x] R09.a2b：提交 `0044f94` 的既有 GitHub Actions #50467180871 在同一隔离栈用独立浏览器分别验证合成普通成员和管理员的可信 TLS、密码 + TOTP、OIDC、审计访问 403/200、Panel 本地退出、临时数据库会话撤销和清理。未涵盖 IdP 全局退出、TOTP 自助录入或真实 NAS。
@@ -811,3 +811,8 @@
 
 - 复现：首页→编辑面板→「下载入库」来源。旧处理器让 PgDn/PgUp 冒泡到全局快捷键，直接跳影视/设置。仅该选择器补齐两个键的冒泡保护，不阻止浏览器默认选项操作，不改变全局快捷键和九规格。
 - 使用实际选择器、输入分发和路由处理器做事件合成前后对照：修复后二键留在首页且未被 preventDefault，焦点在控件以外仍翻页。两个类型检查、构建及全套 77 项前端测试通过。离线浏览器用例已加至既有 runner，但本轮无本地浏览器二进制，未实跑；不代替真实键鼠、手柄、触屏或 NAS 验收。
+
+### R09 / GHCR：隔离 Compose 与镜像发布（2026-12-20）
+
+- 追加 `deploy/isolated/compose.yml` 的 `restart: unless-stopped`，并在 README 说明 `/api/ready`、GHCR 登录权限、本地构建与按 `sha-<short-commit>` 回滚；三服务仍只绑定回环 443，不接生产域名、Docker Socket 或真实业务。
+- `deploy/isolated/Dockerfile` 以非 root UID 10001 运行 Panel，包含容器 readiness；`.github/workflows/docker-publish.yml` 使用最小 `contents:read`/`packages:write` 权限，发布 `latest` 与 `sha-*` 多架构镜像。`73a45e2` 的 GHCR workflow run `50571218508` 已成功；`db55a368` 变更对应的 run `50573683327` 仍待结果。本段不代表真实 NAS、Dockge、HAProxy、Authelia MFA 或多用户登录已验收。
