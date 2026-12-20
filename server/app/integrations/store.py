@@ -1,6 +1,7 @@
 """SQLite-backed service instances, isolated credentials and access policies."""
 from __future__ import annotations
 import base64, hashlib, hmac, json, re, sqlite3, time, uuid
+from collections import deque
 from contextlib import closing
 from pathlib import Path
 from typing import Any
@@ -17,6 +18,7 @@ _CREDENTIAL_MODES = {"per-user", "shared"}
 HEALTH_STATES = frozenset({"healthy", "unhealthy", "auth_required", "redirect", "unknown"})
 _COLLECTION_STATUS: dict[str, dict[str, Any]] = {}
 _COLLECTION_STATUS_LIMIT = 256
+_COLLECTION_EVENTS: deque[dict[str, Any]] = deque(maxlen=512)
 _CLEAR_HEALTH = """health_state='unknown', health_status_code=NULL, health_checked_at=NULL,
                    health_last_success_at=NULL, health_error=NULL"""
 
@@ -217,6 +219,16 @@ def record_collection_status(service_id: str, revision: int, result: dict[str, A
     now = int(time.time())
     previous = _COLLECTION_STATUS.get(service_id)
     last_success = now if state == "healthy" else (previous or {}).get("last_success_at")
+    if (previous is None or previous.get("revision") != revision or previous.get("state") != state):
+        _COLLECTION_EVENTS.append({
+            "id": "collection-" + uuid.uuid4().hex,
+            "service_id": service_id,
+            "revision": revision,
+            "previous_state": previous.get("state") if previous else None,
+            "state": state,
+            "status_code": status,
+            "at": now,
+        })
     _COLLECTION_STATUS[service_id] = {
         "revision": revision, "state": state, "status_code": status,
         "checked_at": now, "last_success_at": last_success,
@@ -224,6 +236,50 @@ def record_collection_status(service_id: str, revision: int, result: dict[str, A
     }
     while len(_COLLECTION_STATUS) > _COLLECTION_STATUS_LIMIT:
         _COLLECTION_STATUS.pop(next(iter(_COLLECTION_STATUS)))
+
+
+def collection_activity(user: dict[str, Any], *, limit: int = 8,
+                       visible_services: list[dict[str, Any]] | None = None) -> list[dict[str, Any]]:
+    """Return bounded, ACL-filtered collection state transitions for the activity card.
+
+    Collection events are deliberately in-memory: they are a presentation aid, not
+    an audit log. Only services already visible to the caller are projected.
+    """
+    if type(limit) is not int or limit < 1:
+        return []
+    visible = visible_services if visible_services is not None else list_services(user)
+    names = {str(item.get("id")): str(item.get("name") or "服务")
+             for item in visible if isinstance(item, dict) and item.get("id")}
+    result: list[dict[str, Any]] = []
+    for event in reversed(_COLLECTION_EVENTS):
+        service_id = str(event.get("service_id") or "")
+        name = names.get(service_id)
+        if not name:
+            continue
+        state = event.get("state")
+        previous = event.get("previous_state")
+        if state == "healthy":
+            tone = "ok"
+            title = f"{name} 已恢复" if previous and previous != "healthy" else f"{name} 采集正常"
+            meta = "服务数据已更新"
+        elif state in {"unavailable", "unhealthy", "invalid_config", "invalid_response"}:
+            tone = "warn"
+            title = f"{name} 采集异常"
+            meta = "请检查服务连接或配置"
+        else:
+            tone = "info"
+            title = f"{name} 采集状态：{state or '未知'}"
+            meta = "服务状态已变化"
+        stamp = event.get("at")
+        try:
+            shown_time = time.strftime("%m-%d %H:%M", time.localtime(int(stamp)))
+        except (TypeError, ValueError, OverflowError):
+            shown_time = "刚刚"
+        result.append({"id": event["id"], "tone": tone, "title": title,
+                       "time": shown_time, "meta": meta})
+        if len(result) >= limit:
+            break
+    return result
 
 
 def _collection_view(service_id: str, revision: int) -> dict[str, Any] | None:
