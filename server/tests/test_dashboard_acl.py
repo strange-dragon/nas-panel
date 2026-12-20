@@ -53,7 +53,7 @@ class DashboardACLTests(unittest.TestCase):
             auth.revoke_session(token)
             return {"matched": True, "reachable": True, "health_state": "healthy"}
 
-        with patch.object(main.service_detector, "probe_service", side_effect=revoke_probe):
+        with patch("app.service_routes.service_detector.probe_service", side_effect=revoke_probe):
             response = self.client.post(
                 "/api/services/discover",
                 headers={"origin": config.PANEL_PUBLIC_ORIGIN},
@@ -67,7 +67,7 @@ class DashboardACLTests(unittest.TestCase):
             auth.revoke_session(token)
             return {"available": True, "services": []}
 
-        with patch.object(main, "dockc_discover_web_services", side_effect=revoke_docker):
+        with patch("app.service_routes.dockc_discover_web_services", side_effect=revoke_docker):
             response = self.client.get("/api/services/discover/docker")
         self.assertEqual(response.status_code, 401)
 
