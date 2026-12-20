@@ -66,7 +66,9 @@ export const ManifestWidgetRenderer = ({ instanceId, widgets, data }: ManifestWi
   const has = (name: string) => widgets.includes(name);
   const metricValues = { ...(data.server || {}), ...(data.counts || {}) };
   const metrics = Object.entries(metricValues).filter(([, value]) => ['string', 'number'].includes(typeof value));
-  const rows = data.games || data.media || data.recent_albums || data.recent || data.now || [];
+  // 空数组也是 truthy；仅按 || 选择会吞掉后续可展示的 recent/now 数据。
+  const rows = [data.games, data.media, data.recent_albums, data.recent, data.now]
+    .find((items): items is SummaryRow[] => Array.isArray(items) && items.length > 0) || [];
   const renderCollection = (items: SummaryRow[], title: string, style: 'list' | 'grid' | 'album') => items.length ? (
     <section className="space-y-2">
       <h3 className="text-[11px] font-medium text-slate-400">{title}</h3>

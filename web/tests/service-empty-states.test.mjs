@@ -31,3 +31,25 @@ test('service summary renders explicit empty states for healthy collection widge
   assert.match(html, /当前没有传输任务/);
   assert.match(html, /当前没有容器/);
 });
+
+test('generic service summaries do not hide non-empty rows behind an empty earlier array', async (t) => {
+  const server = await createServer({
+    server: { middlewareMode: true, hmr: false },
+    optimizeDeps: { noDiscovery: true, include: [] },
+    appType: 'custom',
+  });
+  t.after(() => server.close());
+  const { ManifestWidgetRenderer } = await server.ssrLoadModule('/src/services.tsx');
+  const html = renderToStaticMarkup(React.createElement(ManifestWidgetRenderer, {
+    instanceId: 'fallback-fixture',
+    widgets: [],
+    data: {
+      state: 'healthy',
+      games: [],
+      recent: [{ title: '可见内容' }],
+      counts: {},
+      server: {},
+    },
+  }));
+  assert.match(html, /可见内容/);
+});
