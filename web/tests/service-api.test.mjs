@@ -32,6 +32,15 @@ test('typed service endpoints handle member projection, registration, discovery,
   });
   assert.deepEqual(await api.listRegisteredServices(), [publicFields]);
   assert.deepEqual(await api.discoverHttpService(draft.base_url, draft.adapter_id), discovery);
+
+  const refreshController = new AbortController();
+  fetchMock.mock.mockImplementation(async (path, init) => {
+    assert.equal(path, '/api/services');
+    assert.equal(init.signal, refreshController.signal);
+    return Response.json({services: []});
+  });
+  assert.deepEqual(await api.listRegisteredServices(refreshController.signal), []);
+  refreshController.abort();
   assert.deepEqual((await api.discoverLocalDocker()).services, docker.services);
   fetchMock.mock.mockImplementation(async () => Response.json({available: true, services: [{...docker.services[0], public_url: 42}]}));
   await assert.rejects(api.discoverLocalDocker(), /服务接口返回的格式无效/);

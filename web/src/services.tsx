@@ -475,6 +475,7 @@ const ServiceCenterAccount = ({ user, registrationRequested, onRegistrationOpene
   const [step, setStep] = useState(0);
   const [formError, setFormError] = useState('');
   const loadVersion = useRef(0);
+  const loadRequest = useRef<AbortController | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [saving, setSaving] = useState(false);
@@ -510,7 +511,10 @@ const ServiceCenterAccount = ({ user, registrationRequested, onRegistrationOpene
   const detailsCloseRef = useRef<HTMLElement>(null);
   const credentialCloseRef = useRef<HTMLElement>(null);
   const detailRequest = useRef<AbortController | null>(null);
-  useEffect(() => () => detailRequest.current?.abort(), [user.id]);
+  useEffect(() => () => {
+    loadRequest.current?.abort();
+    detailRequest.current?.abort();
+  }, [user.id]);
   useLayoutEffect(() => {
     if (detailsService) queueMicrotask(() => detailsCloseRef.current?.focus({ preventScroll: true }));
   }, [detailsService]);
@@ -524,21 +528,28 @@ const ServiceCenterAccount = ({ user, registrationRequested, onRegistrationOpene
   const [provisionLoading, setProvisionLoading] = useState(false);
 
   const load = useCallback(async () => {
+    loadRequest.current?.abort();
+    const controller = new AbortController();
+    loadRequest.current = controller;
     const version = ++loadVersion.current;
     setLoading(true);
     setError('');
     try {
       const [serviceResult, integrationResult] = await Promise.all([
-        listRegisteredServices(),
-        api<{ integrations: Integration[] }>('/api/integrations'),
+        listRegisteredServices(controller.signal),
+        api<{ integrations: Integration[] }>('/api/integrations', { signal: controller.signal }),
       ]);
-      if (version !== loadVersion.current) return;
+      if (version !== loadVersion.current || controller.signal.aborted) return;
       setServices(serviceResult);
       setIntegrations(integrationResult.integrations || []);
     } catch (e) {
+      if (controller.signal.aborted) return;
       if (version === loadVersion.current) setError(e instanceof Error ? e.message : '读取服务列表失败');
     } finally {
-      if (version === loadVersion.current) setLoading(false);
+      if (loadRequest.current === controller) {
+        loadRequest.current = null;
+        if (version === loadVersion.current) setLoading(false);
+      }
     }
   }, []);
   useEffect(() => { void load(); }, [load]);
