@@ -346,3 +346,15 @@ GHCR 镜像只包含 NAS Panel 和前端静态文件，不包含 Authelia、HAPr
 ### 已有 metaX 后端监测
 
 在服务中心选择 metaX，填写已部署的后端基础地址（Docker 默认端口 18080，以实际部署为准）；只读取 `GET /` 的产品身份与版本。配置仅管理员可见，不提供浏览器入口、账号配置、数据查询或 HAProxy/Authelia 路由生成。此状态仅表明 API 入口可达，不证明上游数据源或 Jellyfin 插件正常；metaX-jellyfin 仍按原方式在 Jellyfin 中配置。metaX 后端没有应用级认证，部署中应限制其网络访问。真实环境待验收。
+
+
+### Docker WebUI 地址模板
+
+如需减少首次关联时的重复输入，可在 Panel 的环境文件中设置：
+
+```dotenv
+DOCKER_WEBUI_HOST=nas.local
+DOCKER_WEBUI_SCHEME=https
+```
+
+这只是管理员 Docker 清单中“用于关联”表单的预填模板，不会扫描端口、打开服务或自动注册；管理员仍需确认端口、检查地址并点击“继续关联”。留空即可逐个填写，IPv6 主机请使用 `[地址]` 形式。模板不包含路径或端口，非法值会被忽略。

@@ -69,6 +69,11 @@ SESSION_COOKIE_SECURE = (
 DOCKER_SNAPSHOT_FILE = os.getenv("DOCKER_SNAPSHOT_FILE", "").strip()
 _sock = os.getenv("DOCKER_SOCK", "").strip()
 DOCKER_SOCK = "" if _sock.lower() in ("", "none", "0") else _sock
+# Optional host/protocol template for Docker WebUI association. It only prefills
+# the admin form; it never probes or registers a service.
+DOCKER_WEBUI_HOST = os.getenv("DOCKER_WEBUI_HOST", "").strip()
+_docker_webui_scheme = os.getenv("DOCKER_WEBUI_SCHEME", "").strip().lower()
+DOCKER_WEBUI_SCHEME = _docker_webui_scheme if _docker_webui_scheme in ("http", "https") else ""
 
 NET_CAP = _float("NET_CAP", 125.0)
 NET_INTERFACES = tuple(dict.fromkeys(name.strip() for name in os.getenv("NET_INTERFACES", "").split(",") if name.strip()))

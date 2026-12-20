@@ -305,16 +305,47 @@ def discover_web_services() -> dict[str, Any]:
         return {"available": False, "services": [], "message": "无法读取 Docker 容器清单"}
 
 
+def _docker_webui_defaults() -> dict[str, str] | None:
+    """Return a validated, non-secret WebUI form template, if configured."""
+    host = str(getattr(config, "DOCKER_WEBUI_HOST", "") or "").strip()
+    scheme = str(getattr(config, "DOCKER_WEBUI_SCHEME", "") or "").strip().lower()
+    if not host or scheme not in ("http", "https"):
+        return None
+    candidate = _safe_label_url(f"{scheme}://{host}")
+    if not candidate:
+        return None
+    try:
+        parsed = urlsplit(candidate)
+        if parsed.path not in ("", "/") or parsed.query or parsed.fragment or parsed.port is not None:
+            return None
+        normalized = parsed.hostname or ""
+    except ValueError:
+        return None
+    if not normalized:
+        return None
+    # Keep the bracket form expected by the browser URL builder for IPv6.
+    display_host = f"[{normalized}]" if ":" in normalized else normalized
+    return {"host": display_host, "scheme": parsed.scheme}
+
+
 def read_docker_inventory() -> dict[str, Any]:
     """One bounded listing for admin setup; never contact a published service."""
     import ipaddress
     import json
 
     def empty(state: str) -> dict[str, Any]:
-        return {"state": state, "containers": [], "truncated": False}
+        result: dict[str, Any] = {"state": state, "containers": [], "truncated": False}
+        defaults = _docker_webui_defaults()
+        if defaults:
+            result["webui_defaults"] = defaults
+        return result
 
     if config.DOCKER_SNAPSHOT_FILE:
-        return docker_snapshot.inventory(config.DOCKER_SNAPSHOT_FILE)
+        result = docker_snapshot.inventory(config.DOCKER_SNAPSHOT_FILE)
+        defaults = _docker_webui_defaults()
+        if defaults and isinstance(result, dict):
+            result["webui_defaults"] = defaults
+        return result
     if not config.DOCKER_SOCK:
         return empty("disabled")
     client = _client()

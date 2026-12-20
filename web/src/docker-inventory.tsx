@@ -3,7 +3,8 @@ import { fetchJson, object } from './service-api';
 
 type Mapping = { host_port: number; container_port: number; protocol: 'tcp'; binding: 'any' | 'loopback' | 'specific' };
 type Container = { name: string; project: string | null; service: string | null; ports: Mapping[] };
-type Inventory = { state: 'disabled' | 'unreachable' | 'stale' | 'ready'; containers: Container[]; truncated: boolean };
+type WebUiDefaults = { host: string; scheme: 'http' | 'https' };
+type Inventory = { state: 'disabled' | 'unreachable' | 'stale' | 'ready'; containers: Container[]; truncated: boolean; webui_defaults?: WebUiDefaults };
 const validPort = (value: unknown): value is number =>
   typeof value === 'number' && Number.isInteger(value) && value >= 1 && value <= 65535;
 const nullableText = (value: unknown) => value === null || typeof value === 'string';
@@ -14,9 +15,13 @@ const container = (value: unknown): value is Container =>
   object(value) && typeof value.name === 'string' && nullableText(value.project) && nullableText(value.service) &&
   Array.isArray(value.ports) && value.ports.every(mapping);
 export function isDockerInventory(value: unknown): value is Inventory {
+  const defaults = object(value) && value.webui_defaults;
+  const validDefaults = defaults === undefined || (object(defaults)
+    && typeof defaults.host === 'string' && defaults.host.length > 0 && defaults.host.length <= 255
+    && (defaults.scheme === 'http' || defaults.scheme === 'https'));
   return object(value) && (value.state === 'disabled' || value.state === 'unreachable' || value.state === 'stale' || value.state === 'ready') &&
     typeof value.truncated === 'boolean' && Array.isArray(value.containers) && value.containers.every(container) &&
-    (value.state === 'ready' || value.containers.length === 0);
+    validDefaults && (value.state === 'ready' || value.containers.length === 0);
 }
 
 export function dockerWebUrl(host: string, scheme: 'http' | 'https', port: number): string | null {
@@ -54,6 +59,15 @@ export function DockerInventory({ userId, onLink }: { userId: string; onLink: (n
   const [scheme, setScheme] = useState<'' | 'http' | 'https'>('');
   function clearSelection() {
     setSelected(null); setHost(''); setScheme('');
+  }
+  function selectMapping(port: Mapping, event: React.MouseEvent<HTMLButtonElement>) {
+    trigger.current = event.currentTarget;
+    clearSelection();
+    setSelected(port);
+    if (data?.webui_defaults) {
+      setHost(data.webui_defaults.host);
+      setScheme(data.webui_defaults.scheme);
+    }
   }
   function load() {
     if (invalidated.current) return;
@@ -105,6 +119,7 @@ export function DockerInventory({ userId, onLink }: { userId: string; onLink: (n
     </div>
     {data?.state === 'ready' && data.containers.length > 0 && <>
       <p className="text-xs text-slate-400">只列 Docker 记录的 TCP 映射，不探测端口，也不判断是否为 WebUI。</p>
+      {data?.webui_defaults && <p className="text-xs text-slate-400">已按部署模板预填 NAS 主机和协议；仍需你确认后继续关联，手填可覆盖。</p>}
       <div className="flex flex-wrap items-center gap-2">
         <label className="text-xs text-slate-300">搜索 Docker 清单
           <input type="search" ref={searchInput} value={query} onChange={e => { setQuery(e.target.value); clearSelection(); }}
@@ -127,10 +142,7 @@ export function DockerInventory({ userId, onLink }: { userId: string; onLink: (n
                 <span>宿主端口 {port.host_port} → 容器 {port.container_port}/tcp</span>
                 {port.binding === 'loopback' ? <span className="text-slate-400">仅本机回环；请手动关联已有反代</span> :
                   <>{port.binding === 'specific' && <span className="text-slate-400">绑定特定地址</span>}
-                  <button type="button" className={control} aria-expanded={selected === port} onClick={event => {
-                    trigger.current = event.currentTarget;
-                    clearSelection(); setSelected(port);
-                  }}>用于关联 · {port.host_port}</button></>}
+                  <button type="button" className={control} aria-expanded={selected === port} onClick={event => selectMapping(port, event)}>用于关联 · {port.host_port}</button></>}
                 {selected === port && <form className="my-1 flex w-full flex-wrap items-end gap-2 rounded-lg border border-slate-800 p-2"
                   aria-label={'关联端口 ' + port.host_port} onSubmit={event => {
                     event.preventDefault();
