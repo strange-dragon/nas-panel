@@ -40,6 +40,8 @@ class Coordinator:
         self.host_jobs: dict[tuple, asyncio.Task] = {}
         self.personal_jobs: dict[tuple, asyncio.Task] = {}
         self.adapter_jobs: dict[tuple, asyncio.Task] = {}
+        # Coalesce concurrent dashboard builds (for multiple tabs/listeners) without retaining ACL-sensitive data.
+        self.dashboard_jobs: dict[tuple, asyncio.Task] = {}
         self.adapters = asyncio.Semaphore(3)
         self.http_slots = asyncio.Semaphore(config.UPSTREAM_CONCURRENCY)
         self.http_pacer = asyncio.Lock()
