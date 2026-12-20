@@ -154,7 +154,9 @@ def _docker_public_url(labels: dict[str, Any]) -> str | None:
 
 def _docker_service_candidate(container: dict[str, Any]) -> dict[str, Any] | None:
     """Only expose containers explicitly opted in by NAS Panel labels."""
-    labels = container.get("Labels") or {}
+    labels = container.get("Labels")
+    if not isinstance(labels, dict):
+        return None
     if str(labels.get("nas-panel.enable", "")).lower() not in ("1", "true", "yes"):
         return None
     try:
@@ -164,6 +166,8 @@ def _docker_service_candidate(container: dict[str, Any]) -> dict[str, Any] | Non
     if not 1 <= port <= 65535 or container.get("State") != "running":
         return None
     networks = ((container.get("NetworkSettings") or {}).get("Networks") or {})
+    if not isinstance(networks, dict):
+        return None
     import ipaddress
     ordered_networks = sorted(networks.items(), key=lambda pair: (pair[0] != "nas-panel-proxy", pair[0]))
     address = None

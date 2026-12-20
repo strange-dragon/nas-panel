@@ -108,6 +108,14 @@ class DockerDiscoveryTests(unittest.TestCase):
         result = _docker_service_candidate(container)
         self.assertEqual(result["base_url"], "http://172.20.0.8:8096")
 
+    def test_malformed_daemon_metadata_is_ignored(self):
+        malformed_labels = self._container()
+        malformed_labels["Labels"] = ["not", "a", "mapping"]
+        self.assertIsNone(_docker_service_candidate(malformed_labels))
+        malformed_networks = self._container({"nas-panel.enable": "true", "nas-panel.port": "7654"})
+        malformed_networks["NetworkSettings"]["Networks"] = []
+        self.assertIsNone(_docker_service_candidate(malformed_networks))
+
     def test_rejects_invalid_ports_and_non_running_containers(self):
         invalid = _docker_service_candidate(self._container({
             "nas-panel.enable": "true", "nas-panel.port": "70000",
