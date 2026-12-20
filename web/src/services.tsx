@@ -123,13 +123,21 @@ export const ManifestWidgetRenderer = ({ instanceId, widgets, data }: ManifestWi
           ))}
         </div>
       )}
-      {has('game-library') && Array.isArray(data.games) && renderCollection(data.games, '游戏库', 'grid')}
-      {has('media-grid') && Array.isArray(data.recent) && renderCollection(data.recent, '媒体库', 'grid')}
+      {has('game-library') && Array.isArray(data.games) && (
+        renderCollection(data.games, '游戏库', 'grid') || <p className="text-xs text-slate-400">当前游戏库没有内容。</p>
+      )}
+      {has('media-grid') && Array.isArray(data.recent) && (
+        renderCollection(data.recent, '媒体库', 'grid') || <p className="text-xs text-slate-400">当前媒体库没有内容。</p>
+      )}
       {data.scope === 'shared_instance' && <p className="text-xs text-slate-400">共享下载实例；任务不按 NAS 用户隔离。</p>}
       {has('now-playing') && (data.now_state === 'ready' ? renderCollection(data.now || [], '当前曲目', 'list') || <p className="text-xs text-slate-400">当前没有曲目。</p> : <p className="text-xs text-slate-400">播放状态不可用；请保持当前账号的 webMusic 页面在线。</p>)}
       {has('album-grid') && data.state === 'healthy' && renderAlbums()}
-      {has('continue-watching') && data.continue && renderCollection([data.continue], '继续观看', 'grid')}
-      {has('transfer-list') && Array.isArray(data.recent) && renderCollection(data.recent, '传输任务', 'list')}
+      {has('continue-watching') && (data.continue
+        ? renderCollection([data.continue], '继续观看', 'grid')
+        : data.state === 'healthy' && <p className="text-xs text-slate-400">暂无继续观看内容。</p>)}
+      {has('transfer-list') && Array.isArray(data.recent) && (
+        renderCollection(data.recent, '传输任务', 'list') || <p className="text-xs text-slate-400">当前没有传输任务。</p>
+      )}
       {data.scope === 'identity_only' && <p className="text-xs text-slate-400">仅检测 metaX 后端身份与版本，不代表插件或上游数据源健康。</p>}
       {data.scope === 'web_only' && <p className="text-xs text-slate-400">仅检测 Dockcg Web 入口，不代表 Docker daemon、登录会话或远端 Agent 健康。</p>}
       {has('compose-stack-list') && Array.isArray(data.compose_projects) && (
@@ -144,7 +152,9 @@ export const ManifestWidgetRenderer = ({ instanceId, widgets, data }: ManifestWi
           <p className="text-[10px] text-slate-500">按本机容器 Compose 标签统计，不包含 Dockcg 未部署堆栈或远端 Agent。</p>
         </section>
       )}
-      {has('container-list') && Array.isArray(data.containers) && renderCollection(data.containers, '容器', 'list')}
+      {has('container-list') && Array.isArray(data.containers) && (
+        renderCollection(data.containers, '容器', 'list') || <p className="text-xs text-slate-400">当前没有容器。</p>
+      )}
       {!['game-library', 'media-grid', 'album-grid', 'continue-watching', 'transfer-list', 'container-list', 'now-playing'].some(has)
         && rows.length > 0 && renderCollection(rows, '最近内容', 'list')}
       {data.server?.name && <div className="text-[11px] text-slate-500">{data.server.name} {data.server.version || ''}</div>}
@@ -460,8 +470,16 @@ const ServiceCenterAccount = ({ user, registrationRequested, onRegistrationOpene
   const [credentialError, setCredentialError] = useState('');
   const [detailsService, setDetailsService] = useState<ServiceRecord | null>(null);
   const [serviceData, setServiceData] = useState<ServiceSummary | null>(null);
+  const detailsCloseRef = useRef<HTMLElement>(null);
+  const credentialCloseRef = useRef<HTMLElement>(null);
   const detailRequest = useRef<AbortController | null>(null);
   useEffect(() => () => detailRequest.current?.abort(), [user.id]);
+  useLayoutEffect(() => {
+    if (detailsService) queueMicrotask(() => detailsCloseRef.current?.focus({ preventScroll: true }));
+  }, [detailsService]);
+  useLayoutEffect(() => {
+    if (credentialService) queueMicrotask(() => credentialCloseRef.current?.focus({ preventScroll: true }));
+  }, [credentialService]);
   const [loadingDetails, setLoadingDetails] = useState(false);
   const [detailsError, setDetailsError] = useState('');
   const [provisionMode, setProvisionMode] = useState<'forward_auth' | 'oidc' | 'trusted_proxy' | 'local'>('forward_auth');
@@ -860,8 +878,13 @@ const ServiceCenterAccount = ({ user, registrationRequested, onRegistrationOpene
 
       {detailsService && (
         <div className="fixed inset-0 z-[55] flex items-end justify-center bg-black/70 p-0 backdrop-blur-sm sm:items-center sm:p-4"
-          onMouseDown={(event) => { if (event.target === event.currentTarget) closeDetails(); }}>
-          <section role="dialog" aria-modal="true" aria-label="服务数据摘要"
+          onMouseDown={(event) => { if (event.target === event.currentTarget) closeDetails(); }}
+          onKeyDown={(event) => {
+            if (event.key !== 'Escape') return;
+            event.stopPropagation();
+            closeDetails();
+          }}>
+          <section ref={detailsCloseRef} tabIndex={-1} role="dialog" aria-modal="true" aria-label="服务数据摘要"
             className="flex max-h-[88vh] w-full max-w-2xl flex-col overflow-hidden rounded-t-2xl border border-slate-700 bg-slate-900 shadow-2xl sm:rounded-2xl">
             <header className="flex items-center gap-2 border-b border-slate-800 px-5 py-4">
               <Icon name="chart-no-axes-column" className="h-4 w-4 text-accent" />
@@ -927,8 +950,13 @@ const ServiceCenterAccount = ({ user, registrationRequested, onRegistrationOpene
       )}
       {credentialService && (user.role === 'admin' || credentialService.credential_mode === 'per-user') && (
         <div className="fixed inset-0 z-[60] flex items-end justify-center bg-black/70 p-0 backdrop-blur-sm sm:items-center sm:p-4"
-          onMouseDown={(event) => { if (event.target === event.currentTarget && !saving) closeCredentials(); }}>
-          <section role="dialog" aria-modal="true" aria-label="配置服务账号"
+          onMouseDown={(event) => { if (event.target === event.currentTarget && !saving) closeCredentials(); }}
+          onKeyDown={(event) => {
+            if (event.key !== 'Escape') return;
+            event.stopPropagation();
+            if (!saving) closeCredentials();
+          }}>
+          <section ref={credentialCloseRef} tabIndex={-1} role="dialog" aria-modal="true" aria-label="配置服务账号"
             className="flex max-h-[88vh] w-full max-w-xl flex-col overflow-hidden rounded-t-2xl border border-slate-700 bg-slate-900 shadow-2xl sm:rounded-2xl">
             <header className="flex items-center gap-2 border-b border-slate-800 px-5 py-4">
               <Icon name="key-round" className="h-4 w-4 text-accent" />
