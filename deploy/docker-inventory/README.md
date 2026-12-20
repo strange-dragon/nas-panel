@@ -18,7 +18,7 @@ sudo systemctl enable --now nas-panel-inventory.timer
 getent group nas-panel-inventory | cut -d: -f3
 ```
 
-2. 把上一步最后输出的数字填入 Dockge 堆栈环境变量 `NAS_PANEL_INVENTORY_GID`，把下面设置**合并进现有 panel 服务**（保留原有 environment 和 volumes），重新部署 Panel。只读挂**目录**，不要单独挂 JSON 文件；原子替换后 Panel 才能看到新样本。不要添加 Docker socket 挂载。
+2. 把上一步最后输出的数字填入 Compose 管理界面 堆栈环境变量 `NAS_PANEL_INVENTORY_GID`，把下面设置**合并进现有 panel 服务**（保留原有 environment 和 volumes），重新部署 Panel。只读挂**目录**，不要单独挂 JSON 文件；原子替换后 Panel 才能看到新样本。不要添加 Docker socket 挂载。
 
 ```yaml
 services:
@@ -27,7 +27,7 @@ services:
       DOCKER_SNAPSHOT_FILE: /run/nas-panel-inventory/inventory.json
       DOCKER_SOCK: 'none'
     group_add:
-      - "${NAS_PANEL_INVENTORY_GID:?set NAS_PANEL_INVENTORY_GID in Dockge}"
+      - "${NAS_PANEL_INVENTORY_GID:?set NAS_PANEL_INVENTORY_GID in Compose 管理界面}"
     volumes:
       - type: bind
         source: /run/nas-panel-inventory
@@ -45,7 +45,7 @@ services:
 
 源列表本身可能携带其他元数据，程序只在内存中过滤，不落盘或打印原始响应。Docker 组权限通常等同宿主 root：**采集程序和 unit 必须由可信管理员控制**；只读快照并不使 Docker socket 变成只读。清单仍包含内部服务名称和端口，不要公开目录。容器使用 user namespace remapping 时需要按本机映射提供等效只读权限，不要把目录改成所有人可读。
 
-要停用：先从 Dockge 的 panel 服务移除上述 `DOCKER_SNAPSHOT_FILE`、`group_add` 和挂载（保持 Docker socket 关闭）并重新部署；再运行 `sudo systemctl disable --now nas-panel-inventory.timer`。这不会停止 Docker 或其他服务；最后一份样本保留到重启。
+要停用：先从 Compose 管理界面 的 panel 服务移除上述 `DOCKER_SNAPSHOT_FILE`、`group_add` 和挂载（保持 Docker socket 关闭）并重新部署；再运行 `sudo systemctl disable --now nas-panel-inventory.timer`。这不会停止 Docker 或其他服务；最后一份样本保留到重启。
 
 ## 可选 WebUI 标签（仅直接 Socket 发现）
 
