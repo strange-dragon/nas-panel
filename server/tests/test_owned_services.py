@@ -137,3 +137,18 @@ class OwnedServiceTests(unittest.IsolatedAsyncioTestCase):
         with patch.object(runtime.store,"can_access", return_value=True), patch.object(runtime.store,"load_credentials",side_effect=AssertionError("no fallback")), patch.object(runtime,"webmusic_data",new_callable=AsyncMock,return_value={"account_state":"ready"}) as call:
             self.assertEqual(await runtime.verify_draft_credentials(MUSIC,user,{"token":"draft"}),"verified")
             call.assert_awaited_once_with(MUSIC,{"token":"draft"},verify_only=True)
+
+    async def test_webmusic_accepts_current_brand_identity(self):
+        def handler(req):
+            if req.method == "DELETE":
+                return httpx.Response(200)
+            body = json.loads(req.content)
+            if body["method"] == "initialize":
+                return rpc(body, {"protocolVersion": "2025-03-26",
+                                  "serverInfo": {"name": "webMusic", "version": "3.11.0-web"}},
+                           headers={"Mcp-Session-Id": "current"})
+            return httpx.Response(202)
+        with patch.object(owned, "upstream_client", new=AsyncMock(return_value=client(handler))):
+            result = await owned.webmusic_data(MUSIC, {"token": "draft"}, verify_only=True)
+        self.assertEqual(result["account_state"], "ready")
+
