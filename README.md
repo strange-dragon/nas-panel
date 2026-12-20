@@ -108,17 +108,17 @@ Compose 会自动读取同目录的 `.env` 作为变量覆盖；不需要修改 
 | 变量 | 默认值 | 使用场景 |
 |---|---|---|
 | `PANEL_PORT` | `8788` | 修改面板宿主机端口 |
-| `OIDC_ISSUER_URL` | 空 | 配置 OIDC 身份提供商 |
-| `OIDC_CLIENT_ID` | 空 | OIDC 客户端 ID |
-| `OIDC_CLIENT_SECRET` | 空 | OIDC 客户端密钥 |
-| `OIDC_REDIRECT_URI` | 空 | 生产登录回调地址 |
-| `PANEL_PUBLIC_ORIGIN` | 空 | 面板 HTTPS 公网地址 |
-| `SESSION_SECRET` | 内置开发密钥 | 生产环境必须替换为随机长密钥 |
-| `SERVICE_ENCRYPTION_KEY` | 内置开发密钥 | 保存服务凭据时使用，生产环境必须替换 |
-| `DOCKER_SNAPSHOT_FILE` | 空 | 启用只读 Docker 快照 |
-| `DOCKER_SOCK` | 空 | 明确启用 Docker Socket，不建议默认开启 |
-| `DOCKER_WEBUI_HOST` | 空 | Docker 端口关联时预填 NAS 主机 |
-| `DOCKER_WEBUI_SCHEME` | `https` | Docker 端口关联时预填协议 |
+| `OIDC_ISSUER_URL` | 空 | 首次登录必须设置 OIDC 身份提供商 |
+| `OIDC_CLIENT_ID` | 空 | 首次登录必须设置 OIDC 客户端 ID |
+| `OIDC_CLIENT_SECRET` | 空 | 首次登录必须设置 OIDC 客户端密钥 |
+| `OIDC_REDIRECT_URI` | 空 | 首次登录必须设置回调地址 |
+| `PANEL_PUBLIC_ORIGIN` | 空 | 生产 HTTPS 地址 |
+| `SESSION_SECRET` | 空 | 登录前必须设置随机长密钥 |
+| `SERVICE_ENCRYPTION_KEY` | 空 | 保存服务凭据前必须设置随机长密钥 |
+| `DOCKER_SNAPSHOT_FILE` | 空 | 高级扩展：需额外挂载快照目录 |
+| `DOCKER_SOCK` | 空 | 高级扩展：需额外挂载 Socket，不建议开启 |
+| `DOCKER_WEBUI_HOST` | 空 | 关联表单的部署默认值，可在面板中覆盖 |
+| `DOCKER_WEBUI_SCHEME` | `https` | 关联表单的部署默认值，可在面板中覆盖 |
 | `WEATHER_ENABLE` | `1` | 设置为 `0` 关闭天气 |
 | `UPDATES_ENABLE` | `1` | 设置为 `0` 关闭系统更新提示 |
 
