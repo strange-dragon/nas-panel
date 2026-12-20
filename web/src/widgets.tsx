@@ -87,9 +87,11 @@ const StatusBar = () => {
 
 const RESOURCE_RANGES = ['1H', '24H', '7D'];
 
+type MetricHistory = { cpu: number[]; net: number[]; sampleCount?: number; state?: string };
+
 const ResourcePanel = ({ group }) => {
   const [range, setRange] = useState('1H');
-  const [history, setHistory] = useState(null);
+  const [history, setHistory] = useState<MetricHistory | null>(null);
   const [historyState, setHistoryState] = useState('loading');
   const mode = useMode();
   const m = useLive(group?.dataKey || 'monitor') || { cpu: [], net: [] };
