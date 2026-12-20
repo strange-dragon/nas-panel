@@ -4,7 +4,7 @@ NAS Panel 的运行日志和 SQLite 服务审计是两回事。使用现有容�
 
 ## 运行日志
 
-**已有 Compose / Dockge 部署：** 如果 Panel 容器使用 Docker 的 `json-file`，可按现有 [Authelia 模板](../deploy/authelia/compose.yml) 将以下片段放进 **Panel 的现有服务定义**，与该服务的 `image` 或 `command` 同级。不要新增服务，也不用改 Docker 全局配置。
+**已有 Compose / Compose 管理界面 部署：** 如果 Panel 容器使用 Docker 的 `json-file`，可按现有 [Authelia 模板](../deploy/authelia/compose.yml) 将以下片段放进 **Panel 的现有服务定义**，与该服务的 `image` 或 `command` 同级。不要新增服务，也不用改 Docker 全局配置。
 
 ```yaml
 logging:
