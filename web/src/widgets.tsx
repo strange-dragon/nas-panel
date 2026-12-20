@@ -546,7 +546,7 @@ const ActivityPanel = () => <ActivityCard list={useLive('activity')} />;
 
 export const ActivityCard = ({ list }) => {
   if (!Array.isArray(list) || !list.length) {
-    return <div className="px-5 pb-5"><Empty icon="clock" title="尚未接入活动来源" desc="面板目前无法显示此账号的活动记录。" /></div>;
+    return <div className="px-5 pb-5"><Empty icon="clock" title="暂无活动记录" desc="连接支持活动记录的服务后，这里会显示最近变化。" /></div>;
   }
   return (
     <ol className="flex min-h-0 flex-1 flex-col px-5 pb-5">
