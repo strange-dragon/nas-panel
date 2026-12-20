@@ -69,7 +69,6 @@ OIDC 未配置时面板可以启动，但登录和受保护业务接口不会启
 services:
   nas-panel:
     image: ghcr.io/strange-dragon/nas-panel:latest
-    pull_policy: always
     restart: unless-stopped
     env_file:
       - path: .env
@@ -208,13 +207,13 @@ DOCKER_WEBUI_SCHEME=https
 
 ## 数据与备份
 
-SQLite 数据位于 `server/data` 或 Docker 命名卷中。请同时备份数据库、用户数据、环境变量和密钥。
+SQLite 数据位于 `server/data` 或 Docker 命名卷中。请同时备份数据库、用户数据、实际使用的环境变量文件和密钥。备份工具不会从当前进程自动导出变量；如果启动时使用 `export`，请先把相同内容保存为权限受限的环境变量文件，再传给 `--env-file`。
 
 ```bash
 python3 server/tools/panel_backup.py create \
   --db server/data/auth.sqlite3 \
   --data-dir server/data \
-  --env-file server/.env \
+  --env-file /path/to/panel.env \
   --output /path/to/backup
 
 python3 server/tools/panel_backup.py verify /path/to/backup
@@ -244,4 +243,4 @@ npm run build
 
 本项目当前未声明开源许可证。除非仓库另有明确授权，请不要将代码用于再发布或商业分发。
 
-> `/api/ready` 只检查进程存活；完成 OIDC 配置后可用 `/api/ready` 检查应用是否就绪。
+> `/api/health` 只检查进程存活，不需要登录或数据库；`/api/ready` 检查 OIDC 与数据库是否就绪。
