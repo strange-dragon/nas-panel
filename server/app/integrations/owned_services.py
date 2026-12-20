@@ -177,7 +177,12 @@ async def webmusic_data(service: dict, credentials: dict, *, verify_only: bool =
                 # Close even if the server identity or subsequent handshake is invalid.
                 headers.update({"Mcp-Session-Id": session, "MCP-Protocol-Version": version})
                 info = initialized.get("serverInfo")
-                if not isinstance(info, dict) or info.get("name") != "yesplaymusic" or not _text(info.get("version"), 80).endswith("-web"):
+                if not isinstance(info, dict):
+                    raise RpcError("unhealthy")
+                # Accept the current webMusic identity and the upstream legacy
+                # YesPlayMusic name; do not couple health to one branding string.
+                service_name = _text(info.get("name"), 80).strip().lower().replace("-", "").replace("_", "")
+                if service_name not in {"webmusic", "yesplaymusic"} or not _text(info.get("version"), 80).endswith("-web"):
                     raise RpcError("unhealthy")
                 initialized_response = await client.post(endpoint, headers=headers, json={
                     "jsonrpc": "2.0", "method": "notifications/initialized"})
