@@ -20,6 +20,12 @@ def valid_state(value: object) -> bool:
     return isinstance(value, str) and 0 < len(value) <= 64
 
 
+def same_service_revision(current: dict | None, expected: dict) -> bool:
+    """Ignore volatile in-memory collection status when checking configuration freshness."""
+    return bool(current and current.get("id") == expected.get("id")
+                and current.get("revision") == expected.get("revision"))
+
+
 def image_response(raw: bytes, kind: str) -> Response:
     return Response(raw, media_type=kind,
                     headers={"cache-control": "no-store", "x-content-type-options": "nosniff"})
@@ -94,7 +100,7 @@ async def service_data(service_id: str, request: Request):
     if auth.session_user(request.cookies.get(auth.SESSION_COOKIE)) != user:
         return JSONResponse({"error": "unauthorized"}, status_code=401)
     current = service_store.get_service(service_id)
-    if not current or current != service or not service_store.can_access(current, user):
+    if not current or not same_service_revision(current, service) or not service_store.can_access(current, user):
         return JSONResponse({"error": "service_not_found"}, status_code=404)
     if not isinstance(data, dict) or not valid_state(data.get("state")):
         return JSONResponse({"error": "invalid_service_data_response"}, status_code=502)
@@ -136,7 +142,7 @@ async def service_media(service_id: str, media_id: str, request: Request):
         if auth.session_user(token) != user:
             return Response(status_code=401)
         current = service_store.get_service(service_id)
-        if not image or current != service or not current or not service_store.can_access(current, user):
+        if not image or not same_service_revision(current, service) or not current or not service_store.can_access(current, user):
             return Response(status_code=404)
         raw, kind = image
         if not isinstance(raw, bytes) or not raw or kind not in {"image/jpeg", "image/png", "image/webp"}:
@@ -155,7 +161,7 @@ async def service_media(service_id: str, media_id: str, request: Request):
     if auth.session_user(request.cookies.get(auth.SESSION_COOKIE)) != user:
         return JSONResponse({"error": "unauthorized"}, status_code=401)
     current = service_store.get_service(service_id)
-    if not current or current != service or not service_store.can_access(current, user):
+    if not current or not same_service_revision(current, service) or not service_store.can_access(current, user):
         return Response(status_code=404)
     if not image_path:
         return Response(status_code=404)
@@ -172,7 +178,7 @@ async def service_media(service_id: str, media_id: str, request: Request):
     if auth.session_user(request.cookies.get(auth.SESSION_COOKIE)) != user:
         return JSONResponse({"error": "unauthorized"}, status_code=401)
     current = service_store.get_service(service_id)
-    if current != service or not service_store.can_access(current, user):
+    if not same_service_revision(current, service) or not service_store.can_access(current, user):
         return Response(status_code=404)
     return image_response(raw, media_type)
 
