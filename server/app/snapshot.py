@@ -212,7 +212,8 @@ async def snapshot(force: bool = False, *, user: dict[str, Any]) -> dict[str, An
     pools = result["storage"].get("pools") or []
     result.update({
         "docker": docker, "transfers": {"clients": clients},
-        "activity": store.collection_activity(user, visible_services=entries),\n        "alerts": _build_alerts(pools, docker, result["updates"]),
+        "activity": store.collection_activity(user, visible_services=entries),
+        "alerts": _build_alerts(pools, docker, result["updates"]),
         "media": {"instances": media_instances} if media_instances else None,
         "games": {"library": games[:100], "instances": game_instances},
         "music": {"instances": music_instances} if music_instances else None,
