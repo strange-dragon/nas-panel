@@ -648,6 +648,34 @@ class DashboardACLTests(unittest.TestCase):
                     ws.receive_json()
                 self.assertEqual(closed.exception.code, 4401)
 
+    def test_list_services_batches_credential_visibility_without_n_plus_one(self):
+        shared = store.create_service({
+            "name": "Shared downloads", "base_url": "http://shared-qbit.internal:8080",
+            "adapter_id": "qbittorrent", "credential_mode": "shared",
+        }, self.admin["id"])
+        self.assertTrue(store.save_credentials(
+            shared["id"], self.admin["id"], {"username": "u", "password": "p"},
+            self.admin["id"], expected_revision=shared["revision"],
+        ))
+        per_user = store.create_service({
+            "name": "Personal downloads", "base_url": "http://personal-qbit.internal:8080",
+            "adapter_id": "qbittorrent",
+        }, self.admin["id"])
+        self.assertTrue(store.save_credentials(
+            per_user["id"], self.admin["id"], {"username": "u", "password": "p"},
+            self.admin["id"], expected_revision=per_user["revision"],
+        ))
+
+        # list_services must use the single batch query, not one SQLite
+        # connection per service through the legacy helper.
+        with patch.object(store, "_has_credentials", side_effect=AssertionError("N+1 credential lookup")):
+            rows = store.list_services(self.admin)
+
+        configured = {row["name"]: row["credentials_configured"] for row in rows}
+        self.assertTrue(configured["Shared downloads"])
+        self.assertTrue(configured["Personal downloads"])
+
+
 
 if __name__ == "__main__":
     unittest.main()
