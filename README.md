@@ -63,9 +63,7 @@ OIDC 未配置时面板可以启动，但登录和受保护业务接口不会启
 
 ## Docker Compose 安装
 
-无需预先创建 `.env`。下面的 Compose 已提供本地开发默认值；如果同目录存在 `.env`，Compose 会自动读取它，用于覆盖默认值。生产环境请覆盖 OIDC 地址、客户端密钥和随机密钥。
-
-将下面内容保存为 `compose.yml`：
+下面的 Compose 可以直接复制运行，无需先创建 `.env`：
 
 ```yaml
 services:
@@ -77,22 +75,8 @@ services:
       - "${PANEL_PORT:-8788}:8788"
     environment:
       APP_ENV: ${APP_ENV:-development}
-      PORT: 8788
-      OIDC_ISSUER_URL: ${OIDC_ISSUER_URL:-http://127.0.0.1:9091}
-      OIDC_CLIENT_ID: ${OIDC_CLIENT_ID:-nas-panel}
-      OIDC_CLIENT_SECRET: ${OIDC_CLIENT_SECRET:-local-development-client-secret}
-      OIDC_REDIRECT_URI: ${OIDC_REDIRECT_URI:-http://127.0.0.1:8788/api/auth/callback}
-      PANEL_PUBLIC_ORIGIN: ${PANEL_PUBLIC_ORIGIN:-http://127.0.0.1:8788}
-      OIDC_ALLOW_INSECURE_HTTP: ${OIDC_ALLOW_INSECURE_HTTP:-1}
       SESSION_SECRET: ${SESSION_SECRET:-local-development-session-secret-change-me-please-32-bytes}
       SERVICE_ENCRYPTION_KEY: ${SERVICE_ENCRYPTION_KEY:-local-development-encryption-secret-change-me}
-      OIDC_ADMIN_GROUPS: ${OIDC_ADMIN_GROUPS:-nas-admins}
-      DOCKER_SOCK: ${DOCKER_SOCK:-}
-      DOCKER_SNAPSHOT_FILE: ${DOCKER_SNAPSHOT_FILE:-}
-      DOCKER_WEBUI_HOST: ${DOCKER_WEBUI_HOST:-}
-      DOCKER_WEBUI_SCHEME: ${DOCKER_WEBUI_SCHEME:-https}
-      WEATHER_ENABLE: ${WEATHER_ENABLE:-1}
-      UPDATES_ENABLE: ${UPDATES_ENABLE:-1}
     volumes:
       - nas-panel-data:/app/server/data
     security_opt:
@@ -104,10 +88,9 @@ volumes:
   nas-panel-data:
 ```
 
-启动或更新：
+启动：
 
 ```bash
-docker compose pull
 docker compose up -d
 docker compose ps
 ```
@@ -116,22 +99,52 @@ docker compose ps
 
 ```bash
 docker compose logs -f nas-panel
-curl http://127.0.0.1:8788/api/ready
+curl http://127.0.0.1:${PANEL_PORT:-8788}/api/ready
 ```
 
-生产环境至少覆盖以下变量：
+### 可选变量
+
+Compose 会自动读取同目录的 `.env` 作为变量覆盖；不需要修改 Compose 文件。
+
+| 变量 | 默认值 | 使用场景 |
+|---|---|---|
+| `PANEL_PORT` | `8788` | 修改面板宿主机端口 |
+| `APP_ENV` | `development` | 生产部署改为 `production` |
+| `OIDC_ISSUER_URL` | 空 | 配置 OIDC 身份提供商 |
+| `OIDC_CLIENT_ID` | 空 | OIDC 客户端 ID |
+| `OIDC_CLIENT_SECRET` | 空 | OIDC 客户端密钥 |
+| `OIDC_REDIRECT_URI` | 空 | 生产登录回调地址 |
+| `PANEL_PUBLIC_ORIGIN` | 空 | 面板 HTTPS 公网地址 |
+| `SESSION_SECRET` | 内置开发密钥 | 生产环境必须替换为随机长密钥 |
+| `SERVICE_ENCRYPTION_KEY` | 内置开发密钥 | 保存服务凭据时使用，生产环境必须替换 |
+| `DOCKER_SNAPSHOT_FILE` | 空 | 启用只读 Docker 快照 |
+| `DOCKER_SOCK` | 空 | 明确启用 Docker Socket，不建议默认开启 |
+| `DOCKER_WEBUI_HOST` | 空 | Docker 端口关联时预填 NAS 主机 |
+| `DOCKER_WEBUI_SCHEME` | `https` | Docker 端口关联时预填协议 |
+| `WEATHER_ENABLE` | `1` | 设置为 `0` 关闭天气 |
+| `UPDATES_ENABLE` | `1` | 设置为 `0` 关闭系统更新提示 |
+
+### 生产环境
+
+生产部署至少通过同目录 `.env` 覆盖 OIDC 和密钥：
+
+```dotenv
+APP_ENV=production
+OIDC_ISSUER_URL=https://auth.example.com
+OIDC_CLIENT_ID=nas-panel
+OIDC_CLIENT_SECRET=修改为你的客户端密钥
+OIDC_REDIRECT_URI=https://panel.example.com/api/auth/callback
+PANEL_PUBLIC_ORIGIN=https://panel.example.com
+SESSION_SECRET=随机生成的长密钥
+SERVICE_ENCRYPTION_KEY=随机生成的长密钥
+```
+
+然后执行：
 
 ```bash
-export OIDC_ISSUER_URL=https://auth.example.com
-export OIDC_CLIENT_SECRET='你的客户端密钥'
-export OIDC_REDIRECT_URI=https://panel.example.com/api/auth/callback
-export PANEL_PUBLIC_ORIGIN=https://panel.example.com
-export SESSION_SECRET='随机生成的长密钥'
-export SERVICE_ENCRYPTION_KEY='随机生成的长密钥'
+docker compose pull
 docker compose up -d
 ```
-
-也可以把这些变量写入同目录的 `.env`，Compose 会自动加载，不需要修改 `compose.yml`。
 
 更新到最新镜像：
 
