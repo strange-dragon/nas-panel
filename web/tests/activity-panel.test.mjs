@@ -19,7 +19,7 @@ after(async () => { await server?.close(); });
 test('a missing feed never claims there were no events', () => {
   for (const list of [undefined, null, [], {}]) {
     const html = renderToStaticMarkup(React.createElement(ActivityCard, { list }));
-    assert.match(html, /尚未接入活动来源/);
+    assert.match(html, /暂无活动记录/);
     assert.doesNotMatch(html, /还没有事件|备份、更新、登录|<ol/);
   }
 });
@@ -32,7 +32,7 @@ test('home and persisted activity layouts have no dead action or admin shortcut'
     const html = renderToStaticMarkup(React.createElement(PanelCtx.Provider, { value: { canManageServices: isAdmin } },
       React.createElement(Group, { group: legacy, index: 0, total: 1 })));
     assert.match(html, /最近活动/);
-    assert.match(html, /尚未接入活动来源/);
+    assert.match(html, /暂无活动记录/);
     assert.doesNotMatch(html, /全部|审计|href=|Hyper Backup/);
   }
 });
@@ -49,5 +49,5 @@ test('explicit sample entries still render in supplied order with the original r
     last = position;
   }
   for (const row of rows.slice(ACT_ROWS)) assert.ok(!html.includes(row.title));
-  assert.doesNotMatch(html, /尚未接入活动来源/);
+  assert.doesNotMatch(html, /暂无活动记录/);
 });
