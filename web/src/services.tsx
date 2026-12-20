@@ -128,7 +128,8 @@ const healthTone = (value: string) => ({
 type ManifestWidgetRendererProps = { instanceId: string; widgets: string[]; data: ServiceSummary; };
 export const ManifestWidgetRenderer = ({ instanceId, widgets, data }: ManifestWidgetRendererProps) => {
   const has = (name: string) => widgets.includes(name);
-  const metricValues = { ...(data.server || {}), ...(data.counts || {}) };
+  // REST mappings are normalized to scalar metrics by service-runtime-api; keep the same renderer allowlist.
+  const metricValues = { ...(data.server || {}), ...(data.counts || {}), ...(data.data || {}) };
   const metrics = Object.entries(metricValues).filter(([, value]) => ['string', 'number'].includes(typeof value));
   // 空数组也是 truthy；仅按 || 选择会吞掉后续可展示的 recent/now 数据。
   const rows = [data.games, data.media, data.recent_albums, data.recent, data.now]
