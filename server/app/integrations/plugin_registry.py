@@ -7,12 +7,66 @@ from __future__ import annotations
 
 from copy import deepcopy
 from dataclasses import dataclass
+import re
 from typing import Any, Iterable, Mapping
 
 
 _REQUIRED_MANIFEST_KEYS = frozenset({
     "id", "name", "version", "category", "capabilities", "default_widgets",
 })
+_ID_PATTERN = re.compile(r"^[a-z0-9][a-z0-9._-]{0,63}$")
+_ALLOWED_CREDENTIAL_MODES = frozenset({"per-user", "shared"})
+
+
+def _string_list(value: Any, field: str, *, allow_empty: bool = False) -> list[str]:
+    if not isinstance(value, list) or (not allow_empty and not value):
+        raise ValueError(f"plugin manifest {field} must be a non-empty list")
+    if any(not isinstance(item, str) or not item.strip() for item in value):
+        raise ValueError(f"plugin manifest {field} must contain non-empty strings")
+    return [item.strip() for item in value]
+
+
+def _validate_manifest(manifest: Mapping[str, Any]) -> dict[str, Any]:
+    if not isinstance(manifest, Mapping):
+        raise ValueError("plugin manifest must be a mapping")
+    missing = _REQUIRED_MANIFEST_KEYS.difference(manifest)
+    if missing:
+        raise ValueError(
+            "plugin manifest missing required fields: " + ", ".join(sorted(missing))
+        )
+    result = deepcopy(dict(manifest))
+    for field in ("id", "name", "version", "category"):
+        value = result.get(field)
+        if not isinstance(value, str) or not value.strip():
+            raise ValueError(f"plugin manifest {field} must be a non-empty string")
+        result[field] = value.strip()
+    if not _ID_PATTERN.fullmatch(result["id"]):
+        raise ValueError("plugin manifest id must use lowercase letters, digits, '.', '_' or '-'")
+    _string_list(result["capabilities"], "capabilities")
+    _string_list(result["default_widgets"], "default_widgets")
+    credential_modes = _string_list(
+        result.get("credential_modes", ["per-user"]), "credential_modes"
+    )
+    unknown_modes = set(credential_modes) - _ALLOWED_CREDENTIAL_MODES
+    if unknown_modes:
+        raise ValueError("plugin manifest credential_modes contains unsupported values")
+    default_mode = result.get("default_credential_mode", credential_modes[0])
+    if default_mode not in credential_modes:
+        raise ValueError("plugin manifest default_credential_mode must be declared")
+    result["credential_modes"] = credential_modes
+    result["default_credential_mode"] = default_mode
+    default_access = result.get("default_access_policy", {})
+    if not isinstance(default_access, Mapping):
+        raise ValueError("plugin manifest default_access_policy must be an object")
+    visibility = default_access.get("visibility", "admin")
+    if visibility not in {"admin", "members", "groups"}:
+        raise ValueError("plugin manifest default_access_policy.visibility is invalid")
+    allowed_groups = default_access.get("allowed_groups", [])
+    if not isinstance(allowed_groups, list) or any(
+        not isinstance(group, str) or not group.strip() for group in allowed_groups
+    ):
+        raise ValueError("plugin manifest default_access_policy.allowed_groups is invalid")
+    return result
 
 
 @dataclass(frozen=True)
@@ -23,16 +77,12 @@ class IntegrationPlugin:
     manifest: Mapping[str, Any]
 
     def __post_init__(self) -> None:
-        adapter_id = self.adapter_id.strip()
-        if not adapter_id or adapter_id != self.manifest.get("id"):
+        adapter_id = self.adapter_id.strip() if isinstance(self.adapter_id, str) else ""
+        normalized = _validate_manifest(self.manifest)
+        if not adapter_id or adapter_id != normalized["id"]:
             raise ValueError("plugin adapter_id must match manifest id")
-        missing = _REQUIRED_MANIFEST_KEYS.difference(self.manifest)
-        if missing:
-            raise ValueError(
-                "plugin manifest missing required fields: " + ", ".join(sorted(missing))
-            )
         object.__setattr__(self, "adapter_id", adapter_id)
-        object.__setattr__(self, "manifest", deepcopy(dict(self.manifest)))
+        object.__setattr__(self, "manifest", normalized)
 
     def public_manifest(self) -> dict[str, Any]:
         return deepcopy(dict(self.manifest))
@@ -47,6 +97,8 @@ class PluginRegistry:
             self.register(plugin)
 
     def register(self, plugin: IntegrationPlugin) -> IntegrationPlugin:
+        if not isinstance(plugin, IntegrationPlugin):
+            raise TypeError("plugin registry accepts IntegrationPlugin instances only")
         if plugin.adapter_id in self._plugins:
             raise ValueError(f"duplicate integration plugin: {plugin.adapter_id}")
         self._plugins[plugin.adapter_id] = plugin
