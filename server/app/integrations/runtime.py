@@ -16,7 +16,7 @@ import httpx
 from ..sampling import Busy, coordinator
 from ..collectors import docker as docker_collector
 from . import detector
-from . import store, subsonic_covers
+from . import registry, store, subsonic_covers
 from .upstream import upstream_client
 from .owned_services import aria2_data, webmusic_data
 
@@ -519,49 +519,99 @@ async def collect_service_data(service: dict[str, Any], user: dict[str, Any], re
     return dict(result)
 
 
-async def _collect_uncached(service: dict[str, Any], user_id: str, revision: int) -> dict[str, Any]:
-    service_id = service["id"]
-    adapter = service["adapter_id"]
-    if adapter == "jellyfin":
-        result = await _jellyfin(service, user_id)
-    elif adapter == "qbittorrent":
-        result = await _qbittorrent(service, user_id)
-    elif adapter == "opensubsonic":
-        result = await _opensubsonic(service, user_id)
-    elif adapter in {"aria2", "webmusic"}:
-        credentials = store.load_credentials(service_id, user_id, expected_revision=revision)
-        collector = aria2_data if adapter == "aria2" else webmusic_data
-        result = await collector(service, credentials)
-    elif adapter == "es-de":
-        from . import esde
-        result = await asyncio.to_thread(esde.read_library, service.get("settings") or {}, service_id)
-    elif adapter == "docker":
-        # This source is the local configured snapshot file or explicitly enabled socket; no instance credentials
-        # or private fields are projected until collect_service_data rechecks its ACL.
-        local = await coordinator().sample("local-docker", docker_collector.read_docker_result, 15,
-                                           {"state": "unavailable", "containers": []}, retain_slot=True)
-        result = {"adapter": "docker", **local}
-    elif adapter == "dockcg":
-        try:
-            probe = await detector.probe_service(service["base_url"], "dockcg", verify_selected=True)
-            result = {"adapter": "dockcg", "state": probe["health_state"] if probe["reachable"] else "unreachable",
-                      "status_code": probe.get("status_code"), "scope": "web_only"}
-        except (ValueError, httpx.HTTPError, TimeoutError):
-            result = {"adapter": "dockcg", "state": "unreachable", "scope": "web_only"}
-    elif adapter == "metax":
-        result = {"adapter": "metax", "state": "unreachable", "scope": "identity_only"}
-        try:
-            probe = await detector.probe_service(service["base_url"], "metax", verify_selected=True)
-            result.update(state=probe["health_state"] if probe["reachable"] else "unreachable",
-                          status_code=probe.get("status_code"))
-            if probe["matched"] and probe.get("version"):
-                result["server"] = {"version": probe["version"]}
-        except (ValueError, httpx.HTTPError, TimeoutError):
-            pass
-    elif adapter == "generic-http":
-        probe = await detector.probe_service(service["base_url"], "generic-http", verify_selected=True)
-        result = {"adapter": "generic-http", "state": probe["health_state"],
-                  "status_code": probe.get("status_code"), "title": probe.get("title")}
-    else:
-        result = {"adapter": adapter, "state": "manifest_only"}
+async def _collect_jellyfin(service: dict[str, Any], user_id: str, revision: int) -> dict[str, Any]:
+    return await _jellyfin(service, user_id)
+
+
+async def _collect_qbittorrent(service: dict[str, Any], user_id: str, revision: int) -> dict[str, Any]:
+    return await _qbittorrent(service, user_id)
+
+
+async def _collect_opensubsonic(service: dict[str, Any], user_id: str, revision: int) -> dict[str, Any]:
+    return await _opensubsonic(service, user_id)
+
+
+async def _collect_owned_service(service: dict[str, Any], user_id: str, revision: int) -> dict[str, Any]:
+    credentials = store.load_credentials(service["id"], user_id, expected_revision=revision)
+    collector = aria2_data if service["adapter_id"] == "aria2" else webmusic_data
+    return await collector(service, credentials)
+
+
+async def _collect_esde(service: dict[str, Any], user_id: str, revision: int) -> dict[str, Any]:
+    from . import esde
+    return await asyncio.to_thread(esde.read_library, service.get("settings") or {}, service["id"])
+
+
+async def _collect_docker(service: dict[str, Any], user_id: str, revision: int) -> dict[str, Any]:
+    # This source is the local configured snapshot file or explicitly enabled socket;
+    # no instance credentials or private fields are projected until ACL rechecks.
+    local = await coordinator().sample(
+        "local-docker", docker_collector.read_docker_result, 15,
+        {"state": "unavailable", "containers": []}, retain_slot=True,
+    )
+    return {"adapter": "docker", **local}
+
+
+async def _collect_dockcg(service: dict[str, Any], user_id: str, revision: int) -> dict[str, Any]:
+    try:
+        probe = await detector.probe_service(service["base_url"], "dockcg", verify_selected=True)
+        return {
+            "adapter": "dockcg",
+            "state": probe["health_state"] if probe["reachable"] else "unreachable",
+            "status_code": probe.get("status_code"),
+            "scope": "web_only",
+        }
+    except (ValueError, httpx.HTTPError, TimeoutError):
+        return {"adapter": "dockcg", "state": "unreachable", "scope": "web_only"}
+
+
+async def _collect_metax(service: dict[str, Any], user_id: str, revision: int) -> dict[str, Any]:
+    result: dict[str, Any] = {
+        "adapter": "metax", "state": "unreachable", "scope": "identity_only",
+    }
+    try:
+        probe = await detector.probe_service(service["base_url"], "metax", verify_selected=True)
+        result.update(
+            state=probe["health_state"] if probe["reachable"] else "unreachable",
+            status_code=probe.get("status_code"),
+        )
+        if probe["matched"] and probe.get("version"):
+            result["server"] = {"version": probe["version"]}
+    except (ValueError, httpx.HTTPError, TimeoutError):
+        pass
     return result
+
+
+async def _collect_generic_http(service: dict[str, Any], user_id: str, revision: int) -> dict[str, Any]:
+    probe = await detector.probe_service(service["base_url"], "generic-http", verify_selected=True)
+    return {
+        "adapter": "generic-http",
+        "state": probe["health_state"],
+        "status_code": probe.get("status_code"),
+        "title": probe.get("title"),
+    }
+
+
+_COLLECTOR_HANDLERS = {
+    "jellyfin": _collect_jellyfin,
+    "qbittorrent": _collect_qbittorrent,
+    "opensubsonic": _collect_opensubsonic,
+    "aria2": _collect_owned_service,
+    "webmusic": _collect_owned_service,
+    "es-de": _collect_esde,
+    "docker": _collect_docker,
+    "dockcg": _collect_dockcg,
+    "metax": _collect_metax,
+    "generic-http": _collect_generic_http,
+}
+
+
+async def _collect_uncached(service: dict[str, Any], user_id: str, revision: int) -> dict[str, Any]:
+    adapter = service["adapter_id"]
+    collector = _COLLECTOR_HANDLERS.get(adapter)
+    if collector is None:
+        # A manifest without a runtime collector remains discoverable and can be
+        # added without changing the request router.
+        state = "manifest_only" if registry.plugin_registry().get(adapter) else "unknown_adapter"
+        return {"adapter": adapter, "state": state}
+    return await collector(service, user_id, revision)
