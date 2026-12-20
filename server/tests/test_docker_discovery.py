@@ -184,6 +184,9 @@ class DockerDiscoveryTests(unittest.TestCase):
             "bridge": {"IPAddress": "172.17.0.2"},
             "nas-panel-proxy": {"IPAddress": "172.20.0.8"},
         }
+        container["Ports"] = [{
+            "IP": "0.0.0.0", "PublicPort": 8096, "PrivatePort": 8096, "Type": "tcp",
+        }]
         result = _docker_service_candidate(container)
         self.assertEqual(result["base_url"], "http://172.20.0.8:8096")
 

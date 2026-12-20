@@ -175,27 +175,6 @@ def _safe_label_url(value: Any) -> str | None:
     return parsed.geturl()
 
 
-def _has_published_tcp_port(container: dict[str, Any], internal_port: int) -> bool:
-    """Return whether Docker published this labelled TCP port on the host.
-
-    Container IPs are only directly reachable when Panel shares the Docker
-    network. Without a published mapping, never present that internal address
-    as a ready-to-use service URL.
-    """
-    mappings = container.get("Ports")
-    if not isinstance(mappings, list):
-        return False
-    for item in mappings:
-        if not isinstance(item, dict) or item.get("Type") != "tcp":
-            continue
-        public_port = item.get("PublicPort")
-        private_port = item.get("PrivatePort")
-        if (type(public_port) is int and 1 <= public_port <= 65535
-                and private_port == internal_port):
-            return True
-    return False
-
-
 def _docker_public_url(labels: dict[str, Any]) -> str | None:
     """Read an optional explicit browser URL from trusted opt-in labels."""
     if "nas-panel.url" in labels:
@@ -247,27 +226,18 @@ def _docker_service_candidate(container: dict[str, Any]) -> dict[str, Any] | Non
     if not re.fullmatch(r"[a-z0-9-]{1,40}", adapter_id):
         adapter_id = "generic-http"
     public_url = _docker_public_url(labels)
-    published = _has_published_tcp_port(container, port)
     host = f"[{address}]" if address.version == 6 else str(address)
     return {
         "container_id": str(container.get("Id") or "")[:12],
         "name": name,
         "adapter_id": adapter_id,
-        # An unpublished container port cannot be reached through the host
-        # address. Keep the candidate selectable, but require an explicit
-        # Panel-reachable address instead of implying the internal IP works.
-        "base_url": f"http://{host}:{port}" if published else "",
+        "base_url": f"http://{host}:{port}",
         "public_url": public_url,
         "port": port,
-        "published": published,
         "image": str(container.get("Image") or "")[:160],
         "networks": sorted(str(key)[:80] for key in networks.keys()),
         "source": "docker-label",
-        "network_note": (
-            "已发现宿主 TCP 映射；请确认 Panel 能访问该地址。"
-            if published else
-            "未发现该端口的已发布 TCP 映射；请填写 Panel 可达的服务端地址，不能直接使用容器 IP。"
-        ),
+        "network_note": "请确认 NAS Panel 与该容器加入同一 Docker 网络；优先选择 nas-panel-proxy。",
     }
 
 

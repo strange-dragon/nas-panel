@@ -42,8 +42,6 @@ export type DiscoveryResult = {
 
 export type DockerCandidate = {
   container_id: string; name: string; adapter_id: string; base_url: string; public_url?: string | null;
-  port?: number; published?: boolean; image?: string; networks?: string[];
-  source?: string; network_note?: string;
 };
 
 export function object(value: unknown): value is Record<string, unknown> {
@@ -79,13 +77,7 @@ export function isService(value: unknown): value is ServiceRecord {
 function isDockerCandidate(value: unknown): value is DockerCandidate {
   return object(value) && typeof value.container_id === 'string' && typeof value.name === 'string'
     && typeof value.adapter_id === 'string' && typeof value.base_url === 'string'
-    && (value.public_url === undefined || value.public_url === null || typeof value.public_url === 'string')
-    && (value.port === undefined || (typeof value.port === 'number' && Number.isInteger(value.port) && value.port >= 1 && value.port <= 65535))
-    && (value.published === undefined || typeof value.published === 'boolean')
-    && (value.image === undefined || typeof value.image === 'string')
-    && (value.networks === undefined || (Array.isArray(value.networks) && value.networks.every(item => typeof item === 'string')))
-    && (value.source === undefined || typeof value.source === 'string')
-    && (value.network_note === undefined || typeof value.network_note === 'string');
+    && (value.public_url === undefined || value.public_url === null || typeof value.public_url === 'string');
 }
 function isDiscovery(value: unknown): value is DiscoveryResult {
   return object(value) && typeof value.reachable === 'boolean' && typeof value.requires_confirmation === 'boolean'
@@ -120,16 +112,11 @@ export async function discoverHttpService(url: string, adapterId: string): Promi
   if (!isDiscovery(data)) return unexpected();
   return data;
 }
-export async function discoverLocalDocker(): Promise<{ available: boolean; services: DockerCandidate[]; message?: string; truncated?: boolean }> {
+export async function discoverLocalDocker(): Promise<{ available: boolean; services: DockerCandidate[]; message?: string }> {
   const data = await fetchJson(base + '/discover/docker');
   if (!object(data) || typeof data.available !== 'boolean' || !Array.isArray(data.services)
     || !data.services.every(isDockerCandidate) || (data.message !== undefined && typeof data.message !== 'string')) return unexpected();
-  return {
-    available: data.available,
-    services: data.services,
-    message: typeof data.message === 'string' ? data.message : undefined,
-    truncated: typeof data.truncated === 'boolean' ? data.truncated : undefined,
-  };
+  return { available: data.available, services: data.services, message: typeof data.message === 'string' ? data.message : undefined };
 }
 export async function saveRegisteredService(userId: string, serviceId: string | null, update: ServiceUpdate): Promise<ServiceRecord> {
   const path = serviceId ? base + '/' + encodeURIComponent(serviceId) : base;
