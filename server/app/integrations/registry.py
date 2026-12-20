@@ -27,6 +27,23 @@ _MANIFESTS: tuple[dict[str, Any], ...] = (
         "actions": [],
     },
     {
+        "id": "rest-http",
+        "name": "通用 REST 服务",
+        "version": "1.0.0",
+        "category": "general",
+        "description": "管理员配置的只读 JSON GET 连接器，仅允许固定路径和白名单字段映射。",
+        "implementation": "ready",
+        "detection": ["http-status"],
+        "health_check": {"method": "GET", "path": "/", "expected_status": [200, 204, 301, 302, 401, 403]},
+        "capabilities": ["health", "open", "rest-summary"],
+        "auth": {"modes": ["local", "forward_auth", "none"], "sso_guaranteed": False},
+        "default_widgets": ["status", "metrics", "open-link"],
+        "default_access_policy": {"visibility": "admin", "allowed_groups": []},
+        "credential_modes": ["per-user", "shared"],
+        "default_credential_mode": "per-user",
+        "actions": [],
+    },
+    {
         "id": "jellyfin",
         "name": "Jellyfin",
         "version": "1.0.0",
@@ -205,6 +222,7 @@ _CREDENTIAL_COMBINATIONS = {
 }
 _DATA_FIELDS = {
     "generic-http": ["state", "status_code", "title"],
+    "rest-http": ["state", "status_code", "data", "title"],
     "jellyfin": ["state", "server", "account_state", "account", "library", "recent", "continue"],
     "qbittorrent": ["state", "server", "counts", "recent"],
     "aria2": ["state", "server", "counts", "recent", "scope"],
