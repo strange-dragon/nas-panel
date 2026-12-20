@@ -11,6 +11,7 @@ import httpx
 
 from app import auth, config, main
 from app.integrations import store
+from app.integrations.adapter_settings import validate_settings
 
 
 class AdapterSettingTests(unittest.IsolatedAsyncioTestCase):
@@ -102,3 +103,27 @@ class AdapterSettingTests(unittest.IsolatedAsyncioTestCase):
                                                       "settings": {"library_subdir": ".", "theme": "dark"}})
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.json()["service"]["settings"], {"library_subdir": ".", "theme": "dark"})
+
+
+class RestConnectorSettingTests(unittest.TestCase):
+    def test_accepts_only_get_style_path_and_bounded_json_mapping(self):
+        self.assertEqual(
+            validate_settings("rest-http", {
+                "path": "/api/system",
+                "mapping": {"cpu": "$.cpu.percent", "name": "$.service.name"},
+            }),
+            {"path": "/api/system", "mapping": {"cpu": "$.cpu.percent", "name": "$.service.name"}},
+        )
+
+    def test_rejects_paths_and_expressions_that_could_escape_contract(self):
+        invalid = (
+            {"path": "https://other.example/api", "mapping": {}},
+            {"path": "/api", "mapping": {"x": "$[0].secret"}},
+            {"path": "/api", "mapping": {"x": "$.a.b.c.d.e.f.g.h.i"}},
+            {"path": "/api", "mapping": {str(i): "$.x" for i in range(17)}},
+            {"path": "/api", "mapping": {"bad.key": "$.x"}},
+        )
+        for settings in invalid:
+            with self.subTest(settings=settings):
+                with self.assertRaises(ValueError):
+                    validate_settings("rest-http", settings)
