@@ -112,3 +112,15 @@ test('Docker discovery explains an available but empty label scan and resets URL
   assert.equal(fallback.public_url, '');
   assert.equal(fallback.dockerWebUiUrl, withoutPublicUrl.base_url);
 });
+
+test('Docker inventory stays available to admins after services are registered', async (t) => {
+  const server = await createServer({
+    server: { middlewareMode: true, hmr: false },
+    optimizeDeps: { noDiscovery: true, include: [] },
+    appType: 'custom',
+  });
+  t.after(() => server.close());
+  const { shouldRenderDockerInventory } = await server.ssrLoadModule('/src/services.tsx');
+  assert.equal(shouldRenderDockerInventory(true), true);
+  assert.equal(shouldRenderDockerInventory(false), false);
+});
