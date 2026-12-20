@@ -766,11 +766,12 @@ const ServiceCenterAccount = ({ user, registrationRequested, onRegistrationOpene
         visibility: form.visibility,
         allowed_groups: form.visibility === 'groups'
           ? form.allowed_groups.split(',').map((item) => item.trim()).filter(Boolean) : [],
-        settings: { ...form.settings,
-          ...(form.adapter_id === 'rest-http' ? { path: typeof form.settings.path === 'string' ? form.settings.path : '/', mapping: restMapping } : {}),
-          ...(form.visibility === 'members' ? { authelia_groups: form.authelia_groups.split(',').map((item) => item.trim()).filter(Boolean) } : {}),
-          ...(form.adapter_id === 'es-de' ? { library_subdir: form.library_subdir.trim() || '.' } : {}),
-        },
+        settings: form.adapter_id === 'rest-http'
+          ? { path: typeof form.settings.path === 'string' ? form.settings.path : '/', mapping: restMapping }
+          : { ...form.settings,
+              ...(form.visibility === 'members' ? { authelia_groups: form.authelia_groups.split(',').map((item) => item.trim()).filter(Boolean) } : {}),
+              ...(form.adapter_id === 'es-de' ? { library_subdir: form.library_subdir.trim() || '.' } : {}),
+            },
         icon: 'box', credential_mode: form.credential_mode,
         ...(editingRecord ? { revision: editingRecord.revision, confirm_credentials_reset: reset } : {}),
       };
