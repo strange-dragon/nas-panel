@@ -357,7 +357,7 @@ const App = () => {
         <div className="mt-4 rounded-xl border border-amber-500/30 bg-amber-500/10 p-3">
           <div className="text-sm font-medium text-amber-200">尚未配置 OIDC 身份认证</div>
           <p className="mt-1 text-xs leading-5 text-amber-100/70">
-            管理员：用 Dockge 部署时，在 Panel 所在的 Compose 项目检查服务的环境变量或 env_file；源码运行则检查 server/.env。
+            管理员：使用 Compose 部署时，在 Panel 所在的项目检查环境变量或 env_file；源码运行则检查 server/.env。
             配齐 OIDC_ISSUER_URL、OIDC_CLIENT_ID、OIDC_CLIENT_SECRET、OIDC_REDIRECT_URI 和 SESSION_SECRET 后，重启 Panel，再点下方按钮。
           </p>
           {auth.configurationError && (
