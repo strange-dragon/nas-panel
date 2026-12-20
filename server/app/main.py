@@ -75,6 +75,10 @@ async def authentication_and_security(request: Request, call_next):
         response.headers["vary"] = "Cookie"
         response.headers["x-content-type-options"] = "nosniff"
         response.headers["referrer-policy"] = "same-origin"
+        response.headers["x-frame-options"] = "DENY"
+        response.headers["permissions-policy"] = "camera=(), microphone=(), geolocation=()"
+    if request.url.scheme == "https":
+        response.headers["strict-transport-security"] = "max-age=31536000; includeSubDomains"
     return response
 
 
