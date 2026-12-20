@@ -45,6 +45,14 @@ class AdapterSettingTests(unittest.IsolatedAsyncioTestCase):
             "properties": {"library_subdir": {"type": "string", "minLength": 1, "maxLength": 240,
                                                 "format": "relative-posix-directory", "default": "."}},
         })
+        self.assertEqual(integrations["rest-http"]["settings_schema"], {
+            "type": "object", "additionalProperties": False,
+            "properties": {
+                "path": {"type": "string", "pattern": r"^/[A-Za-z0-9._~/-]{0,255}$", "default": "/"},
+                "mapping": {"type": "object", "maxProperties": 16,
+                            "additionalProperties": {"type": "string", "pattern": r"^\\$\\.[A-Za-z0-9_-]+(?:\\.[A-Za-z0-9_-]+){0,7}$"}},
+            },
+        })
         self.assertNotIn("settings_schema", integrations["jellyfin"])
         for extra, expected in (
             ({}, {}),
