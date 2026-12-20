@@ -1086,7 +1086,11 @@ const ServiceCenterAccount = ({ user, registrationRequested, onRegistrationOpene
                       setDiscovery(null);
                     }}
                     className="flex w-full items-center justify-between gap-3 rounded-lg border border-slate-800 px-3 py-2 text-left hover:border-accent/40 hover:bg-slate-900">
-                    <span className="min-w-0"><span className="block truncate text-[11px] text-slate-200">{candidate.name}</span><span className="block truncate font-mono text-[9px] text-slate-500">{candidate.base_url}</span></span>
+                    <span className="min-w-0">
+                      <span className="block truncate text-[11px] text-slate-200">{candidate.name}</span>
+                      <span className="block truncate font-mono text-[9px] text-slate-500">{candidate.base_url || '需填写 Panel 可达的服务端地址'}</span>
+                      {candidate.network_note && <span className="block text-[10px] leading-4 text-amber-200/80">{candidate.network_note}</span>}
+                    </span>
                     <span className="shrink-0 text-[10px] text-accent">填入表单</span>
                   </button>
                 ))}
