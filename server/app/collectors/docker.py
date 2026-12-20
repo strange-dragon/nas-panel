@@ -118,13 +118,14 @@ def read_docker_result() -> dict[str, Any]:
                 cpu = mem = None
                 if container.get("State") == "running":
                     remaining = deadline - time.monotonic()
-                    if remaining <= 0.05:
-                        break
-                    stats = _bounded_json(
-                        client, f"http://docker/containers/{container_id}/stats",
-                        params={"stream": "false", "one-shot": "true"},
-                        timeout=max(0.05, remaining), limit=MAX_STATS_BYTES, deadline=deadline,
-                    )
+                    if remaining > 0.05:
+                        stats = _bounded_json(
+                            client, f"http://docker/containers/{container_id}/stats",
+                            params={"stream": "false", "one-shot": "true"},
+                            timeout=max(0.05, remaining), limit=MAX_STATS_BYTES, deadline=deadline,
+                        )
+                    else:
+                        stats = None
                     if isinstance(stats, dict):
                         try:
                             cpu_stats = stats.get("cpu_stats") or {}
