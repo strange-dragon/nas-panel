@@ -123,11 +123,26 @@ class DockerDiscoveryTests(unittest.TestCase):
             "nas-panel.name": "Family Jellyfin",
             "private.token": "must-not-leak",
         }))
-        self.assertEqual(result["base_url"], "http://172.20.0.8:8096")
+        self.assertEqual(result["base_url"], "")
+        self.assertFalse(result["published"])
+        self.assertIn("未发现", result["network_note"])
         self.assertIsNone(result["public_url"])
         self.assertEqual(result["adapter_id"], "jellyfin")
         self.assertNotIn("private.token", str(result))
         self.assertNotIn("Labels", result)
+
+    def test_published_labelled_port_keeps_network_candidate_address(self):
+        container = self._container({
+            "nas-panel.enable": "true",
+            "nas-panel.port": "8096",
+        })
+        container["Ports"] = [{
+            "IP": "0.0.0.0", "PublicPort": 8096, "PrivatePort": 8096, "Type": "tcp",
+        }]
+        result = _docker_service_candidate(container)
+        self.assertEqual(result["base_url"], "http://172.20.0.8:8096")
+        self.assertTrue(result["published"])
+        self.assertIn("宿主 TCP", result["network_note"])
 
 
     def test_accepts_explicit_browser_url_labels_only_as_draft_metadata(self):
