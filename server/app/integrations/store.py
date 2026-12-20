@@ -242,8 +242,10 @@ def _health_view(row: sqlite3.Row) -> dict[str, Any]:
     probe = {"state": state, "status_code": status if type(status) is int and 100 <= status <= 599 else None,
              "checked_at": row["health_checked_at"], "last_success_at": row["health_last_success_at"],
              "error": error}
-    return {**probe, "last_probe": dict(probe),
-            "last_collection": _collection_view(row["id"], row["revision"]) if "revision" in row.keys() else None}
+    collection = _collection_view(row["id"], row["revision"]) if "revision" in row.keys() else None
+    # Preserve the historical shape until a real collection has occurred; add the
+    # explicit split fields only when they carry useful runtime information.
+    return {**probe, **({"last_probe": dict(probe), "last_collection": collection} if collection else {})}
 
 
 def _row(row: sqlite3.Row) -> dict[str, Any]:
