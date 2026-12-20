@@ -961,7 +961,7 @@ export const CurrentMusicTrack = ({ track, instanceId }: {
 );
 
 const MusicPlayer = ({ group }) => {
-  const d = useBusinessData(group?.dataKey || 'music');
+  const { data: d, pinned } = useBoundWidgetData(group?.dataKey || 'music', group);
   const n = d && d.now;
   const out = (d && d.output) || { volume: 60 };
   const [playing, setPlaying] = useState(true);
@@ -974,7 +974,7 @@ const MusicPlayer = ({ group }) => {
 
   if (CONFIG.live.mode !== 'mock') return <div className="flex flex-1 flex-col justify-center gap-4 p-5">
     {n ? <CurrentMusicTrack track={n} instanceId={d.id} />
-      : <Empty title={businessEmpty(d, d?.now_state === 'unavailable' ? "当前账号的播放状态不可用" : "没有播放记录", d?.now_state === 'ready' ? 'ready' : undefined)} desc="仅展示能够确认属于此账号的会话。" hint={null} />}
+      : <Empty title={pinned && !d ? WIDGET_SOURCE_UNAVAILABLE : businessEmpty(d, d?.now_state === 'unavailable' ? "当前账号的播放状态不可用" : "没有播放记录", d?.now_state === 'ready' ? 'ready' : undefined)} desc="仅展示能够确认属于此账号的会话。" hint={null} />}
     {d?.url && <a href={d.url} target="_blank" rel="noopener noreferrer" className="focus-ring w-max rounded-xl bg-accent px-4 py-2 text-xs font-semibold text-slate-950">打开音乐服务</a>}
   </div>;
   if (!n) return <div className="p-5"><Empty title="没有正在播放" desc="接 YesPlayMusic 或 mpd 后，这里放当前曲目。" /></div>;
