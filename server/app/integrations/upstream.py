@@ -131,7 +131,12 @@ async def upstream_client(base: str, *, timeout: httpx.Timeout, limit: int = 2 *
         addresses = await asyncio.wait_for(asyncio.to_thread(_resolve_and_check, parsed.hostname or "", port), 5)
     except TimeoutError:
         raise ValueError("服务 DNS 解析超时") from None
-    networks = [ipaddress.ip_network(item, strict=False) for item in config.UPSTREAM_ALLOWED_CIDRS]
+    try:
+        networks = [ipaddress.ip_network(item, strict=False) for item in config.UPSTREAM_ALLOWED_CIDRS]
+    except ValueError:
+        # A malformed deployment allow-list must fail closed at the connector
+        # boundary, not escape as an internal 500 from an otherwise valid request.
+        raise ValueError("UPSTREAM_ALLOWED_CIDRS 包含无效网段") from None
     validated = []
     for raw in addresses:
         address = ipaddress.ip_address(raw)
