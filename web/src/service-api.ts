@@ -1,3 +1,13 @@
+export interface HealthStatus {
+  state: string;
+  status_code: number | null;
+  checked_at: number | null;
+  last_success_at?: number | null;
+  error: string | null;
+  last_probe?: HealthStatus;
+  last_collection?: HealthStatus | null;
+}
+
 export interface ServiceRecord {
   id: string;
   revision: number;
@@ -12,8 +22,7 @@ export interface ServiceRecord {
   allowed_groups?: string[];
   credential_mode: 'per-user' | 'shared';
   credentials_configured: boolean;
-  health: { state: string; status_code: number | null; checked_at: number | null;
-    last_success_at?: number | null; error: string | null };
+  health: HealthStatus;
   settings?: Record<string, unknown>;
 }
 
