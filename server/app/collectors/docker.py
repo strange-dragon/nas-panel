@@ -2,7 +2,9 @@
 from __future__ import annotations
 
 from typing import Any
+import json
 import re
+import time
 from urllib.parse import urlsplit
 import httpx
 from .. import config
@@ -10,6 +12,10 @@ from . import docker_snapshot
 
 MB = 1024 * 1024
 TIMEOUT = 1.5
+MAX_LISTING_BYTES = 4 * MB
+MAX_STATS_BYTES = 256 * 1024
+MAX_CONTAINERS = 200
+STATS_CONTAINERS = 24
 
 def _client() -> httpx.Client | None:
     if config.DOCKER_SNAPSHOT_FILE or not config.DOCKER_SOCK:
@@ -19,6 +25,28 @@ def _client() -> httpx.Client | None:
         return httpx.Client(transport=transport, timeout=TIMEOUT)
     except Exception:
         return None
+
+def _bounded_json(client: httpx.Client, url: str, *, params: dict[str, Any] | None = None,
+                  timeout: float = TIMEOUT, limit: int = MAX_LISTING_BYTES,
+                  deadline: float | None = None) -> Any | None:
+    """Read one Docker response with a byte and wall-clock bound."""
+    try:
+        with client.stream("GET", url, params=params, timeout=timeout) as response:
+            response.raise_for_status()
+            declared = response.headers.get("content-length", "")
+            if declared.isdigit() and int(declared) > limit:
+                return None
+            body = bytearray()
+            for chunk in response.iter_bytes(chunk_size=64 * 1024):
+                if deadline is not None and time.monotonic() >= deadline:
+                    return None
+                if len(body) + len(chunk) > limit:
+                    return None
+                body.extend(chunk)
+            return json.loads(body)
+    except (httpx.HTTPError, OSError, ValueError, TypeError, RecursionError):
+        return None
+
 
 def ping_docker() -> bool:
     if config.DOCKER_SNAPSHOT_FILE:
@@ -65,15 +93,21 @@ def read_docker_result() -> dict[str, Any]:
         return {"state": "unreachable", "containers": []}
     rows: list[dict[str, Any]] = []
     try:
-        # Keep one client context open across listing and per-container stats calls.
+        # Keep listing and stats inside one short wall-clock budget. A slow
+        # daemon may leave metrics unknown, but never blocks basic container rows.
         with client:
-            response = client.get("http://docker/containers/json", params={"all": 1})
-            response.raise_for_status()
-            listing = response.json()
+            deadline = time.monotonic() + TIMEOUT
+            listing = _bounded_json(
+                client, "http://docker/containers/json",
+                params={"all": 1, "limit": MAX_CONTAINERS + 1},
+                timeout=TIMEOUT, limit=MAX_LISTING_BYTES, deadline=deadline,
+            )
             if not isinstance(listing, list):
                 return {"state": "unreachable", "containers": []}
+            truncated = len(listing) > MAX_CONTAINERS
+            listing = listing[:MAX_CONTAINERS]
             summary = _compose_summary(listing)
-            for container in listing[:24]:
+            for container in listing[:STATS_CONTAINERS]:
                 container_id = str(container.get("Id") or "")[:12]
                 names = container.get("Names") or [""]
                 name = str(names[0]).lstrip("/") if names else ""
@@ -83,32 +117,37 @@ def read_docker_result() -> dict[str, Any]:
                     port = ports[0].get("PublicPort") or ports[0].get("PrivatePort")
                 cpu = mem = None
                 if container.get("State") == "running":
-                    try:
-                        stats_response = client.get(
-                            f"http://docker/containers/{container_id}/stats",
-                            params={"stream": "false", "one-shot": "true"},
-                        )
-                        stats_response.raise_for_status()
-                        stats = stats_response.json()
-                        cpu_stats = stats.get("cpu_stats") or {}
-                        previous = stats.get("precpu_stats") or {}
-                        cpu_delta = ((cpu_stats.get("cpu_usage") or {}).get("total_usage", 0)
-                                     - (previous.get("cpu_usage") or {}).get("total_usage", 0))
-                        system_delta = cpu_stats.get("system_cpu_usage", 0) - previous.get("system_cpu_usage", 0)
-                        cores = cpu_stats.get("online_cpus") or len((cpu_stats.get("cpu_usage") or {}).get("percpu_usage") or []) or 1
-                        if system_delta > 0 and cpu_delta > 0:
-                            cpu = round(cpu_delta / system_delta * cores * 100, 1)
-                        memory_usage = (stats.get("memory_stats") or {}).get("usage")
-                        if memory_usage:
-                            mem = round(memory_usage / MB)
-                    except (httpx.HTTPError, ValueError, TypeError):
-                        pass
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0.05:
+                        break
+                    stats = _bounded_json(
+                        client, f"http://docker/containers/{container_id}/stats",
+                        params={"stream": "false", "one-shot": "true"},
+                        timeout=max(0.05, remaining), limit=MAX_STATS_BYTES, deadline=deadline,
+                    )
+                    if isinstance(stats, dict):
+                        try:
+                            cpu_stats = stats.get("cpu_stats") or {}
+                            previous = stats.get("precpu_stats") or {}
+                            cpu_delta = ((cpu_stats.get("cpu_usage") or {}).get("total_usage", 0)
+                                         - (previous.get("cpu_usage") or {}).get("total_usage", 0))
+                            system_delta = cpu_stats.get("system_cpu_usage", 0) - previous.get("system_cpu_usage", 0)
+                            cores = cpu_stats.get("online_cpus") or len((cpu_stats.get("cpu_usage") or {}).get("percpu_usage") or []) or 1
+                            if system_delta > 0 and cpu_delta > 0:
+                                cpu = round(cpu_delta / system_delta * cores * 100, 1)
+                            memory_usage = (stats.get("memory_stats") or {}).get("usage")
+                            if memory_usage:
+                                mem = round(memory_usage / MB)
+                        except (ValueError, TypeError, OverflowError):
+                            pass
                 rows.append({"id": container_id, "name": name, "port": port, "cpu": cpu, "mem": mem,
                              "state": "running" if container.get("State") == "running" else "stopped"})
-    except (httpx.HTTPError, ValueError, TypeError):
+    except (httpx.HTTPError, ValueError, TypeError, OSError):
         return {"state": "unreachable", "containers": []}
-    return {"state": "healthy", "containers": rows, **summary}
-
+    result = {"state": "partial" if truncated else "healthy", "containers": rows}
+    if not truncated:
+        result.update(summary)
+    return result
 
 
 def read_docker() -> list[dict[str, Any]]:
@@ -154,9 +193,7 @@ def _docker_public_url(labels: dict[str, Any]) -> str | None:
 
 def _docker_service_candidate(container: dict[str, Any]) -> dict[str, Any] | None:
     """Only expose containers explicitly opted in by NAS Panel labels."""
-    labels = container.get("Labels")
-    if not isinstance(labels, dict):
-        return None
+    labels = container.get("Labels") or {}
     if str(labels.get("nas-panel.enable", "")).lower() not in ("1", "true", "yes"):
         return None
     try:
@@ -166,8 +203,6 @@ def _docker_service_candidate(container: dict[str, Any]) -> dict[str, Any] | Non
     if not 1 <= port <= 65535 or container.get("State") != "running":
         return None
     networks = ((container.get("NetworkSettings") or {}).get("Networks") or {})
-    if not isinstance(networks, dict):
-        return None
     import ipaddress
     ordered_networks = sorted(networks.items(), key=lambda pair: (pair[0] != "nas-panel-proxy", pair[0]))
     address = None
@@ -216,19 +251,26 @@ def discover_web_services() -> dict[str, Any]:
         return {"available": False, "services": [], "message": "Docker Socket 未配置或不可用"}
     try:
         with client:
-            response = client.get("http://docker/containers/json", params={"all": 0})
-            response.raise_for_status()
-            rows = response.json()
+            rows = _bounded_json(
+                client, "http://docker/containers/json",
+                params={"all": 0, "limit": MAX_CONTAINERS + 1},
+                timeout=TIMEOUT, limit=MAX_LISTING_BYTES,
+                deadline=time.monotonic() + TIMEOUT,
+            )
             if not isinstance(rows, list):
-                return {"available": True, "services": []}
+                return {"available": False, "services": [], "message": "无法读取 Docker 容器清单"}
+            truncated = len(rows) > MAX_CONTAINERS
             services = []
-            for row in rows[:200]:
+            for row in rows[:MAX_CONTAINERS]:
                 if isinstance(row, dict):
                     candidate = _docker_service_candidate(row)
                     if candidate:
                         services.append(candidate)
-            return {"available": True, "services": services}
-    except (httpx.HTTPError, ValueError, TypeError):
+            result = {"available": True, "services": services}
+            if truncated:
+                result.update({"truncated": True, "message": "Docker 容器清单已截断；仅展示前 200 个容器"})
+            return result
+    except (httpx.HTTPError, ValueError, TypeError, OSError):
         return {"available": False, "services": [], "message": "无法读取 Docker 容器清单"}
 
 

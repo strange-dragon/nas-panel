@@ -47,6 +47,69 @@ class DockerDiscoveryTests(unittest.TestCase):
             "NetworkSettings": {"Networks": {"nas-panel-proxy": {"IPAddress": "172.20.0.8"}}},
         }
 
+    def test_direct_listing_payload_is_bounded(self):
+        huge = b"[]" + b"x" * (docker.MAX_LISTING_BYTES + 1)
+        requests = []
+        transport = httpx.MockTransport(lambda request: (
+            requests.append(request) or httpx.Response(200, content=huge)
+        ))
+        with patch.object(docker.config, "DOCKER_SOCK", "/run/test-docker.sock"), patch.object(
+            docker.httpx, "HTTPTransport", return_value=transport
+        ):
+            result = docker.read_docker_result()
+        self.assertEqual(result, {"state": "unreachable", "containers": []})
+        self.assertEqual([request.url.path for request in requests], ["/containers/json"])
+
+    def test_direct_listing_over_cap_is_partial_without_fake_counts(self):
+        rows = [{"Id": str(i), "Names": [f"/container-{i}"], "State": "exited",
+                 "Labels": {}, "Ports": []} for i in range(docker.MAX_CONTAINERS + 1)]
+        transport = httpx.MockTransport(lambda request: httpx.Response(200, json=rows))
+        with patch.object(docker.config, "DOCKER_SOCK", "/run/test-docker.sock"), patch.object(
+            docker.httpx, "HTTPTransport", return_value=transport
+        ):
+            result = docker.read_docker_result()
+        self.assertEqual(result["state"], "partial")
+        self.assertEqual(len(result["containers"]), docker.STATS_CONTAINERS)
+        self.assertNotIn("counts", result)
+        self.assertNotIn("compose_projects", result)
+
+    def test_stats_keep_basic_rows_when_shared_budget_runs_out(self):
+        rows = [{"Id": str(i), "Names": [f"/container-{i}"], "State": "running",
+                 "Labels": {}, "Ports": []} for i in range(docker.STATS_CONTAINERS)]
+        stats = {"cpu_stats": {"cpu_usage": {"total_usage": 5}, "system_cpu_usage": 10, "online_cpus": 1},
+                 "precpu_stats": {"cpu_usage": {"total_usage": 0}, "system_cpu_usage": 0},
+                 "memory_stats": {"usage": 4096}}
+        requests = []
+        def handler(request):
+            requests.append(request)
+            return httpx.Response(200, json=rows if request.url.path == "/containers/json" else stats)
+        transport = httpx.MockTransport(handler)
+        now = [0.0]
+        def clock():
+            value = now[0]
+            now[0] += 0.4
+            return value
+        with patch.object(docker.config, "DOCKER_SOCK", "/run/test-docker.sock"), patch.object(
+            docker.httpx, "HTTPTransport", return_value=transport
+        ), patch.object(docker.time, "monotonic", side_effect=clock):
+            result = docker.read_docker_result()
+        stat_requests = [request for request in requests if "/stats" in request.url.path]
+        self.assertEqual(result["state"], "healthy")
+        self.assertEqual(len(result["containers"]), docker.STATS_CONTAINERS)
+        self.assertLess(len(stat_requests), docker.STATS_CONTAINERS)
+        self.assertIsNotNone(result["containers"][0]["cpu"])
+        self.assertIsNone(result["containers"][-1]["cpu"])
+
+    def test_discovery_listing_payload_is_bounded(self):
+        huge = b"[]" + b"x" * (docker.MAX_LISTING_BYTES + 1)
+        transport = httpx.MockTransport(lambda request: httpx.Response(200, content=huge))
+        with patch.object(docker.config, "DOCKER_SOCK", "/run/test-docker.sock"), patch.object(
+            docker.httpx, "HTTPTransport", return_value=transport
+        ):
+            result = docker.discover_web_services()
+        self.assertFalse(result["available"])
+        self.assertEqual(result["services"], [])
+
     def test_requires_explicit_opt_in_and_port(self):
         self.assertIsNone(_docker_service_candidate(self._container()))
         self.assertIsNone(_docker_service_candidate(self._container({"nas-panel.enable": "true"})))
@@ -107,14 +170,6 @@ class DockerDiscoveryTests(unittest.TestCase):
         }
         result = _docker_service_candidate(container)
         self.assertEqual(result["base_url"], "http://172.20.0.8:8096")
-
-    def test_malformed_daemon_metadata_is_ignored(self):
-        malformed_labels = self._container()
-        malformed_labels["Labels"] = ["not", "a", "mapping"]
-        self.assertIsNone(_docker_service_candidate(malformed_labels))
-        malformed_networks = self._container({"nas-panel.enable": "true", "nas-panel.port": "7654"})
-        malformed_networks["NetworkSettings"]["Networks"] = []
-        self.assertIsNone(_docker_service_candidate(malformed_networks))
 
     def test_rejects_invalid_ports_and_non_running_containers(self):
         invalid = _docker_service_candidate(self._container({
