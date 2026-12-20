@@ -21,6 +21,10 @@ type WidgetDefinition = {
   data_fields: string[]; allowed_sizes: string[];
   refresh_policy: string; states: string[];
 };
+type IntegrationSettingField = {
+  type: string; default?: unknown; pattern?: string; maxProperties?: number;
+  additionalProperties?: unknown;
+};
 type Integration = {
   id: string; name: string; category: string; description: string;
   implementation: 'ready' | 'manifest-only' | string;
@@ -30,6 +34,7 @@ type Integration = {
   widget_schema_version?: number;
   widget_definitions?: WidgetDefinition[];
   capability_widgets?: Record<string, string[]>;
+  settings_schema?: { type: string; properties?: Record<string, IntegrationSettingField> };
   auth: { modes: string[]; sso_guaranteed: boolean };
   credential_fields: CredentialField[];
   credential_combinations?: string[][];
@@ -553,6 +558,7 @@ const ServiceCenterAccount = ({ user, registrationRequested, onRegistrationOpene
   const [editingRecord, setEditingRecord] = useState<ServiceRecord | null>(null);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [form, setForm] = useState<ServiceForm>(emptyForm);
+  const [restMappingText, setRestMappingText] = useState('{}');
   const [discovery, setDiscovery] = useState<(DiscoveryResult & { requestedUrl: string }) | null>(null);
   const [discovering, setDiscovering] = useState(false);
   const [dockerCandidates, setDockerCandidates] = useState<DockerCandidate[]>([]);
@@ -650,7 +656,7 @@ const ServiceCenterAccount = ({ user, registrationRequested, onRegistrationOpene
     resetRegistrationProbes();
     setCreatedServiceId(previous => createdServiceNoticeAfterOpen(previous));
     setStep(0); setFormError('');
-    setEditingRecord(null); setEditingId(null); setForm({ ...emptyForm }); setFormOpen(true);
+    setEditingRecord(null); setEditingId(null); setForm({ ...emptyForm }); setRestMappingText('{}'); setFormOpen(true);
   }, [resetRegistrationProbes]);
   useEffect(() => {
     if (!registrationRequested) return;
@@ -659,7 +665,7 @@ const ServiceCenterAccount = ({ user, registrationRequested, onRegistrationOpene
   }, [isAdmin, onRegistrationOpened, openCreate, registrationRequested]);
   const openDockerLink = (name: string, base_url: string) => {
     openCreate();
-    setForm({ ...emptyForm, name, base_url, dockerWebUiUrl: base_url });
+    setForm({ ...emptyForm, name, base_url, dockerWebUiUrl: base_url }); setRestMappingText('{}');
   };
   const openEdit = (service: ServiceRecord) => {
     resetRegistrationProbes();
@@ -674,6 +680,9 @@ const ServiceCenterAccount = ({ user, registrationRequested, onRegistrationOpene
       library_subdir: typeof service.settings?.library_subdir === 'string' ? service.settings.library_subdir : '.',
       credential_mode: service.credential_mode || 'per-user', settings: service.settings || {},
     });
+    const savedMapping = service.settings?.mapping && typeof service.settings.mapping === 'object' && !Array.isArray(service.settings.mapping)
+      ? service.settings.mapping : {};
+    setRestMappingText(JSON.stringify(savedMapping, null, 2));
     setFormOpen(true);
   };
   const discover = async () => {
@@ -734,6 +743,17 @@ const ServiceCenterAccount = ({ user, registrationRequested, onRegistrationOpene
   const save = async () => {
     const problem = validateConnection() || validatePermissions();
     if (problem) { setFormError(problem); return; }
+    let restMapping: Record<string, unknown> = {};
+    if (form.adapter_id === 'rest-http') {
+      try {
+        const parsed: unknown = JSON.parse(restMappingText);
+        if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw new Error();
+        restMapping = parsed as Record<string, unknown>;
+      } catch {
+        setFormError('REST 字段映射必须是 JSON 对象，例如 {"cpu":"$.cpu"}。');
+        return;
+      }
+    }
 
     const reset = !!editingRecord && (form.base_url.trim() !== editingRecord.base_url
       || form.adapter_id !== editingRecord.adapter_id || form.credential_mode !== editingRecord.credential_mode);
@@ -747,6 +767,7 @@ const ServiceCenterAccount = ({ user, registrationRequested, onRegistrationOpene
         allowed_groups: form.visibility === 'groups'
           ? form.allowed_groups.split(',').map((item) => item.trim()).filter(Boolean) : [],
         settings: { ...form.settings,
+          ...(form.adapter_id === 'rest-http' ? { path: typeof form.settings.path === 'string' ? form.settings.path : '/', mapping: restMapping } : {}),
           ...(form.visibility === 'members' ? { authelia_groups: form.authelia_groups.split(',').map((item) => item.trim()).filter(Boolean) } : {}),
           ...(form.adapter_id === 'es-de' ? { library_subdir: form.library_subdir.trim() || '.' } : {}),
         },
@@ -1212,6 +1233,28 @@ const ServiceCenterAccount = ({ user, registrationRequested, onRegistrationOpene
                     placeholder="." className="h-10 w-full rounded-xl border border-slate-700 bg-slate-950/60 px-3 font-mono text-[12px] text-slate-100 outline-none focus:border-accent/60" />
                   <span className="mt-1 block text-[10px] leading-5 text-slate-600">只能使用 ESDE_ROOT 内的相对目录，不能填写绝对路径或 ..。</span>
                 </label>
+              )}
+              {form.adapter_id === 'rest-http' && (
+                <div className="space-y-3 rounded-xl border border-slate-800 bg-slate-950/40 p-3">
+                  <div className="text-[11px] text-slate-400">REST JSON 读取配置</div>
+                  <label className="block">
+                    <span className="mb-1.5 block text-[11px] text-slate-400">只读路径</span>
+                    <input value={typeof form.settings.path === 'string' ? form.settings.path : '/'}
+                      onChange={(e) => {
+                        setFormError('');
+                        setForm(current => ({ ...current, settings: { ...current.settings, path: e.target.value } }));
+                      }}
+                      placeholder="/api/status" className="h-10 w-full rounded-xl border border-slate-700 bg-slate-950/60 px-3 font-mono text-[12px] text-slate-100 outline-none focus:border-accent/60" />
+                    <span className="mt-1 block text-[10px] leading-5 text-slate-600">仅允许同一服务地址下的绝对路径，不跟随重定向。</span>
+                  </label>
+                  <label className="block">
+                    <span className="mb-1.5 block text-[11px] text-slate-400">字段映射（JSON）</span>
+                    <textarea value={restMappingText} onChange={(e) => { setFormError(''); setRestMappingText(e.target.value); }}
+                      rows={4} spellCheck={false} placeholder={'{"cpu":"$.cpu","memory":"$.memory.used"}'}
+                      className="w-full rounded-xl border border-slate-700 bg-slate-950/60 px-3 py-2 font-mono text-[11px] text-slate-100 outline-none focus:border-accent/60" />
+                    <span className="mt-1 block text-[10px] leading-5 text-slate-600">键名用于卡片标题；值使用受限 JSONPath，例如 $.cpu 或 $.memory.used。</span>
+                  </label>
+                </div>
               )}
               <label className="block">
                 <span className="mb-1.5 block text-[11px] text-slate-400">集成类型</span>
