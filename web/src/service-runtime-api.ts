@@ -9,6 +9,44 @@ export type SummaryRow = {
 };
 type Metrics = Record<string, string | number>;
 
+export type WidgetDefinition = {
+  id: string;
+  schema_version: number;
+  renderer: string;
+  data_fields: string[];
+  allowed_sizes: string[];
+  refresh_policy: string;
+  states: string[];
+};
+
+// The server may describe widgets, but it can never select arbitrary client code.
+// Only renderers implemented by this build are accepted at the boundary.
+const SAFE_WIDGET_RENDERERS = new Set(['status', 'link', 'metrics', 'poster-grid', 'list', 'album-grid', 'game-grid']);
+const SAFE_WIDGET_STATES = new Set(['loading', 'ready', 'empty', 'partial', 'stale', 'unauthorized', 'credential_required', 'error']);
+const SAFE_WIDGET_SIZES = new Set(['1x1', '2x1', '4x2', '2x2', '4x4']);
+
+export function isWidgetDefinition(value: unknown): value is WidgetDefinition {
+  if (!object(value) || value.schema_version !== 1 || typeof value.id !== 'string' || !value.id
+      || typeof value.renderer !== 'string' || !SAFE_WIDGET_RENDERERS.has(value.renderer)
+      || !Array.isArray(value.data_fields) || !value.data_fields.every((item) => typeof item === 'string')
+      || !Array.isArray(value.allowed_sizes) || !value.allowed_sizes.every((item) => typeof item === 'string' && SAFE_WIDGET_SIZES.has(item))
+      || typeof value.refresh_policy !== 'string'
+      || !Array.isArray(value.states) || !value.states.every((item) => typeof item === 'string' && SAFE_WIDGET_STATES.has(item))) {
+    return false;
+  }
+  return true;
+}
+
+export function safeWidgetDefinitions(value: unknown): WidgetDefinition[] {
+  if (!Array.isArray(value)) return [];
+  const seen = new Set<string>();
+  return value.filter(isWidgetDefinition).filter((item) => {
+    if (seen.has(item.id)) return false;
+    seen.add(item.id);
+    return true;
+  });
+}
+
 type ComposeProject = { name: string; running: number; total: number };
 export interface ServiceSummary {
   state: string; scope?: string; now_state?: string; albums_state?: string;
