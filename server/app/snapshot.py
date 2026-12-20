@@ -119,13 +119,16 @@ async def snapshot(force: bool = False, *, user: dict[str, Any]) -> dict[str, An
             return None
         adapter = service["adapter_id"]
         data = {}
-        if adapter in {"docker", "qbittorrent", "es-de", "jellyfin", "opensubsonic", "aria2", "webmusic", "dockcg", "metax"}:
-            try:
-                data = await asyncio.wait_for(runtime.collect_service_data(service, user, refresh=force),
-                                              config.PANEL_COLLECTION_BUDGET)
-            except Exception:
-                # A failed service must not break the dashboard or expose upstream error details.
-                data = {"state": "unavailable"}
+        # Dispatch every registered service through the runtime adapter registry.
+        # Unknown or manifest-only adapters are handled safely by runtime and never
+        # execute arbitrary code. Keeping dispatch here generic lets REST/generic HTTP
+        # integrations reach the dashboard without another snapshot allowlist edit.
+        try:
+            data = await asyncio.wait_for(runtime.collect_service_data(service, user, refresh=force),
+                                          config.PANEL_COLLECTION_BUDGET)
+        except Exception:
+            # A failed service must not break the dashboard or expose upstream error details.
+            data = {"state": "unavailable"}
         return sid, service, data
     result, rows = await asyncio.gather(_host_snapshot(user), asyncio.gather(*(collect(e) for e in entries)))
     collected = [item for item in rows if item is not None]
