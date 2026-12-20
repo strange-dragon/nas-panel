@@ -192,6 +192,10 @@ async def remove_service(service_id: str, request: Request):
     user = request.state.user
     if not is_admin(user):
         return JSONResponse({"error": "admin_required"}, status_code=403)
+    if request.headers.get("X-NAS-User-ID", user["id"]) != user["id"]:
+        return JSONResponse({"error": "service_user_mismatch"}, status_code=409)
+    if auth.session_user(request.cookies.get(auth.SESSION_COOKIE)) != user:
+        return JSONResponse({"error": "unauthorized"}, status_code=401)
     if not service_store.delete_service(service_id, user["id"]):
         return JSONResponse({"error": "service_not_found"}, status_code=404)
     integration_runtime.clear_service_cache(service_id)
