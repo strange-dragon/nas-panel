@@ -7,6 +7,7 @@ from dataclasses import replace
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import threading
+import time
 import unittest
 from unittest.mock import patch
 
@@ -184,6 +185,41 @@ class SamplingTests(unittest.IsolatedAsyncioTestCase):
             for _ in range(2):
                 await runtime.collect_service_data(self.service, self.users[0], refresh=True)
             self.assertEqual(c.await_count, 1)
+
+    async def test_failed_adapter_backoff_grows_and_success_resets(self):
+        runtime._CACHE.clear()
+        runtime._FAILURES.clear()
+        calls = 0
+
+        async def failed(*args):
+            nonlocal calls
+            calls += 1
+            return {"adapter": "webmusic", "state": "unreachable"}
+
+        with patch.object(runtime, "_collect_uncached", failed):
+            first = await runtime.collect_service_data(self.service, self.users[0])
+            second = await runtime.collect_service_data(self.service, self.users[0])
+            self.assertEqual(first["state"], "unreachable")
+            self.assertEqual(second["state"], "unreachable")
+            self.assertEqual(calls, 1)
+            failure_key = (self.service["id"], self.users[0]["id"], self.service["revision"])
+            self.assertEqual(runtime._FAILURES[failure_key], 1)
+
+            cache_key = (self.service["id"], self.users[0]["id"])
+            runtime._CACHE[cache_key] = (time.monotonic() - 9, self.service["revision"], first)
+            await runtime.collect_service_data(self.service, self.users[0])
+            self.assertEqual(calls, 2)
+            self.assertEqual(runtime._FAILURES[failure_key], 2)
+
+        async def healthy(*args):
+            return {"adapter": "webmusic", "state": "healthy"}
+
+        with patch.object(runtime, "_collect_uncached", healthy):
+            runtime._CACHE[cache_key] = (time.monotonic() - 17, self.service["revision"], first)
+            result = await runtime.collect_service_data(self.service, self.users[0])
+            self.assertEqual(result["state"], "healthy")
+            self.assertNotIn(failure_key, runtime._FAILURES)
+
 
     async def test_inflight_revision_is_not_reused_after_edit(self):
         started, finish = asyncio.Event(), asyncio.Event()
