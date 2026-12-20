@@ -25,6 +25,9 @@ _CACHE: OrderedDict[tuple[str, str], tuple[float, int, dict[str, Any]]] = Ordere
 _CACHE_LIMIT = 256
 _COLLECTION_LIMIT = 15.0
 _CACHE_TTL = 8.0
+_FAILURE_BACKOFF_LIMIT = 60.0
+_FAILURE_STATES = frozenset({"unreachable", "unhealthy", "unavailable", "invalid_credentials", "credentials_required"})
+_FAILURES: dict[tuple[str, str, int], int] = {}
 
 
 def _base(service: dict[str, Any]) -> str:
@@ -37,6 +40,10 @@ def _cached(service_id: str, user_id: str, revision: int, *, max_age: float | No
         return None
     data = value[2]
     ttl = 60 if data.get("adapter") in {"dockcg", "metax"} else 30 if data.get("adapter") == "webmusic" and data.get("now_state") == "unavailable" else _CACHE_TTL
+    failure_state = data.get("state") in _FAILURE_STATES or data.get("account_state") in _FAILURE_STATES
+    if failure_state:
+        attempts = _FAILURES.get((service_id, user_id, value[1]), 1)
+        ttl = min(_FAILURE_BACKOFF_LIMIT, _CACHE_TTL * (2 ** max(0, attempts - 1)))
     if max_age is not None:
         ttl = min(ttl, max_age)
     if time.monotonic() - value[0] < ttl:
@@ -46,10 +53,21 @@ def _cached(service_id: str, user_id: str, revision: int, *, max_age: float | No
 
 
 def _save_cache(service_id: str, user_id: str, revision: int, data: dict[str, Any]) -> dict[str, Any]:
-    _CACHE[(service_id, user_id)] = (time.monotonic(), revision, dict(data))
-    _CACHE.move_to_end((service_id, user_id))
+    key = (service_id, user_id)
+    snapshot = dict(data)
+    failure_state = snapshot.get("state") in _FAILURE_STATES or snapshot.get("account_state") in _FAILURE_STATES
+    failure_key = (service_id, user_id, revision)
+    if failure_state:
+        _FAILURES[failure_key] = _FAILURES.get(failure_key, 0) + 1
+    else:
+        # A successful collection immediately closes the circuit and restores the normal TTL.
+        _FAILURES.pop(failure_key, None)
+    _CACHE[key] = (time.monotonic(), revision, snapshot)
+    _CACHE.move_to_end(key)
     while len(_CACHE) > _CACHE_LIMIT:
-        _CACHE.popitem(last=False)
+        evicted, _ = _CACHE.popitem(last=False)
+        for stale_key in [item for item in _FAILURES if item[:2] == evicted]:
+            _FAILURES.pop(stale_key, None)
     return data
 
 
@@ -57,6 +75,8 @@ def clear_service_cache(service_id: str) -> None:
     subsonic_covers.clear_service(service_id)
     for key in [key for key in _CACHE if key[0] == service_id]:
         _CACHE.pop(key, None)
+    for key in [key for key in _FAILURES if key[0] == service_id]:
+        _FAILURES.pop(key, None)
 
 
 def _jellyfin_id(value: Any) -> str:
