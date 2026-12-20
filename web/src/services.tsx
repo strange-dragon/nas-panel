@@ -837,7 +837,7 @@ const ServiceCenterAccount = ({ user, registrationRequested, onRegistrationOpene
     } finally { setSaving(false); }
   };
   const remove = async (service: ServiceRecord) => {
-    if (!window.confirm('确定删除服务「' + service.name + '」？此操作不会删除服务本身。')) return;
+    if (!window.confirm('确定删除服务「' + service.name + '」？将删除服务记录、凭据和收藏，且无法撤销。')) return;
     setDeleting(service.id); setError('');
     try {
       await api('/api/services/' + encodeURIComponent(service.id), { method: 'DELETE' });
