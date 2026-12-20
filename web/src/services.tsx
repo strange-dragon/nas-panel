@@ -454,6 +454,8 @@ export function dockerCandidateDraft(
   };
 }
 
+export const shouldRenderDockerInventory = (isAdmin: boolean) => isAdmin;
+
 export const ServiceCenter = (props: ServiceCenterProps) =>
   <ServiceCenterAccount key={JSON.stringify([props.user.id, props.user.role])} {...props} />;
 
@@ -802,7 +804,7 @@ const ServiceCenterAccount = ({ user, registrationRequested, onRegistrationOpene
         </div>
       </header>
 
-      {isAdmin && services.length === 0 && <DockerInventory key="docker-inventory" userId={user.id} onLink={openDockerLink} />}
+      {shouldRenderDockerInventory(isAdmin) && <DockerInventory key="docker-inventory" userId={user.id} onLink={openDockerLink} />}
 
       {error && <div role="alert" className="rounded-xl border border-rose-500/25 bg-rose-500/10 px-4 py-3 text-[12px] text-rose-200">{error}</div>}
 
