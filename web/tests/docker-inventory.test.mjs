@@ -10,7 +10,8 @@ test('Docker inventory is linked only from the administrator service center and 
   const { ServiceCenter } = await server.ssrLoadModule('/src/services.tsx');
   const { isDockerInventory, dockerWebUrl } = await server.ssrLoadModule('/src/docker-inventory.tsx');
   const render = role => renderToStaticMarkup(React.createElement(ServiceCenter, { user: { id: role, role } }));
-  assert.match(render('admin'), /Docker 项目与端口/);
+  const adminMarkup = render('admin');
+  assert.equal((adminMarkup.match(/Docker 项目与端口/g) || []).length, 1);
   assert.doesNotMatch(render('member'), /Docker 项目与端口/);
   const port = { host_port: 7654, container_port: 80, protocol: 'tcp', binding: 'any' };
   const inventory = { state: 'ready', containers: [{ name: 'music', project: 'media', service: 'music', ports: [port] }], truncated: false };

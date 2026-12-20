@@ -911,7 +911,6 @@ const ServiceCenterAccount = ({ user, registrationRequested, onRegistrationOpene
       {isAdmin && <BatchProvisionPreview key={user.id} userId={user.id} services={services}
         allowedModes={service => routeModes(service.adapter_id, integrationMap.get(service.adapter_id)?.auth?.modes || [])}
         renderPreview={preview => <ProvisionFragments preview={preview} />} onRefresh={() => void load()} />}
-      {isAdmin && services.length > 0 && <DockerInventory key="docker-inventory" userId={user.id} onLink={openDockerLink} />}
 
       {detailsService && (
         <div className="fixed inset-0 z-[55] flex items-end justify-center bg-black/70 p-0 backdrop-blur-sm sm:items-center sm:p-4"
