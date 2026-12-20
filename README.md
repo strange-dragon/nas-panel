@@ -105,7 +105,6 @@ Compose 会自动读取同目录的 `.env` 作为变量覆盖；不需要修改 
 | 变量 | 默认值 | 使用场景 |
 |---|---|---|
 | `PANEL_PORT` | `8788` | 修改面板宿主机端口 |
-| `APP_ENV` | `development` | 生产部署改为 `production` |
 | `OIDC_ISSUER_URL` | 空 | 配置 OIDC 身份提供商 |
 | `OIDC_CLIENT_ID` | 空 | OIDC 客户端 ID |
 | `OIDC_CLIENT_SECRET` | 空 | OIDC 客户端密钥 |
@@ -125,7 +124,6 @@ Compose 会自动读取同目录的 `.env` 作为变量覆盖；不需要修改 
 生产部署至少通过同目录 `.env` 覆盖 OIDC 和密钥：
 
 ```dotenv
-APP_ENV=production
 OIDC_ISSUER_URL=https://auth.example.com
 OIDC_CLIENT_ID=nas-panel
 OIDC_CLIENT_SECRET=修改为你的客户端密钥
