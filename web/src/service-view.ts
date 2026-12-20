@@ -1,4 +1,4 @@
-import type { ServiceRecord } from './service-api';
+import type { HealthStatus, ServiceRecord } from './service-api';
 
 // Only operate on services already authorized by the backend.
 export const categoryLabels: Record<string, string> = {
@@ -61,6 +61,31 @@ const manualHealthLabels = new Map([
   ['healthy', '上次手动检查正常'], ['unhealthy', '上次手动检查异常'],
   ['auth_required', '上次手动检查需要认证'], ['redirect', '上次手动检查返回重定向'],
 ]);
+
+type CollectionHealth = Pick<HealthStatus, 'state' | 'checked_at' | 'last_success_at'>;
+
+const collectionHealthLabels: Record<string, string> = {
+  healthy: '最近采集正常',
+  partial: '最近采集部分成功',
+  empty: '最近采集为空',
+  unavailable: '最近采集不可用',
+  credential_required: '采集需要认证',
+  auth_required: '采集需要认证',
+  error: '最近采集失败',
+  unhealthy: '最近采集失败',
+  unknown: '最近采集状态未知',
+};
+
+export function serviceCollectionHealth(health: Pick<ServiceRecord['health'], 'last_collection'> | null | undefined) {
+  const collection = health?.last_collection as CollectionHealth | null | undefined;
+  const checkedAt = manualCheckDate(collection?.checked_at);
+  if (!collection || !checkedAt) return null;
+  return {
+    label: collectionHealthLabels[collection.state] || '最近采集状态未知',
+    checkedAt,
+    lastSuccessAt: manualCheckDate(collection.last_success_at),
+  };
+}
 
 export function serviceManualHealth(health: ManualHealth | null | undefined) {
   const checkedAt = manualCheckDate(health?.checked_at);
