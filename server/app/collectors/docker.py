@@ -119,7 +119,7 @@ def read_docker() -> list[dict[str, Any]]:
 def _safe_label_url(value: Any) -> str | None:
     """Validate an operator-supplied browser URL without contacting it."""
     if (not isinstance(value, str) or not value or len(value) > 2048
-            or "\\" in value
+            or "\\" in value or "#" in value
             or any(ord(char) < 0x20 or ord(char) == 0x7F for char in value)):
         return None
     try:

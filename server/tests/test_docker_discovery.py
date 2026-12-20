@@ -85,7 +85,7 @@ class DockerDiscoveryTests(unittest.TestCase):
     def test_rejects_unsafe_browser_url_labels_without_affecting_candidate(self):
         for value in (
             "javascript:alert(1)", "https://user:pass@music.example/",
-            "https://music.example/#fragment", "https://music.example/\\n",
+            "https://music.example/#fragment", "https://music.example/#", "https://music.example/\\n",
         ):
             result = _docker_service_candidate(self._container({
                 "nas-panel.enable": "true", "nas-panel.port": "7654",
