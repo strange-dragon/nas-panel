@@ -73,16 +73,20 @@ test('album and game-library cards bind only to a matching authorized instance, 
   const manifests = [tagged(a.id, 'album-grid'), tagged(w.id, 'now-playing'), tagged(e.id, 'game-library'), tagged(f.id, 'game-library')];
 
   const albumCard = { kind: 'widget', widget: 'albums', dataKey: 'music' };
+  const playerCard = { kind: 'widget', widget: 'musicPlayer', dataKey: 'music' };
   const gameCard = { kind: 'widget', widget: 'gameLibrary', dataKey: 'games' };
-  const mc = widgetServiceCapability(albumCard), gc = widgetServiceCapability(gameCard);
+  const mc = widgetServiceCapability(albumCard), gc = widgetServiceCapability(gameCard), pc = widgetServiceCapability(playerCard);
   assert.equal(mc, 'album-grid');
   assert.equal(gc, 'game-library');
+  assert.equal(pc, 'now-playing');
   assert.equal(widgetServiceCapability({ ...albumCard, dataKey: 'games' }), null);
   assert.equal(widgetServiceCapability({ ...gameCard, widget: 'constructor' }), null);
 
   const musicOptions = widgetServiceOptions([a, w], manifests, mc);
+  const playerOptions = widgetServiceOptions([a, w], manifests, pc);
   const gameOptions = widgetServiceOptions([e, f], manifests, gc);
   assert.deepEqual(musicOptions, [a]);
+  assert.deepEqual(playerOptions, [w]);
   assert.deepEqual(gameOptions, [e, f]);
   assert.equal(canSubmitWidgetBinding(w.id, mc, musicOptions), false);
   assert.equal(canSubmitWidgetBinding(a.id, mc, musicOptions), true);
