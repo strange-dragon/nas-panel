@@ -12,6 +12,7 @@ import { AlbumCover } from './album-cover';
 import { WIDGET_META } from './meta';
 import { usePanel } from './sort';
 import { dockcgEntry } from './service-view';
+import { fetchJson } from './service-api';
 import {
   Icon, Panel, Tile, GroupHead, Bar, Stat, Chip, Spark, Empty, fmtSpeed,
   DOCKER_ROWS, ACT_ROWS, STORAGE_POOLS,
@@ -85,121 +86,59 @@ const StatusBar = () => {
   );
 };
 
-const RESOURCE_RANGES = ['1H', '24H', '7D'];
-
-type MetricHistory = { cpu: number[]; net: number[]; sampleCount?: number; state?: string };
-
+const RESOURCE_RANGES = ['1H', '24H', '7D'] as const;
+type ResourceRange = typeof RESOURCE_RANGES[number];
+type MetricHistory = { window: ResourceRange; cpu: number[]; net: number[]; sampleCount: number; state: 'fresh' | 'unavailable' };
+const isMetricHistory = (value: unknown): value is MetricHistory => {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
+  const item = value as Record<string, unknown>;
+  return (RESOURCE_RANGES as readonly string[]).includes(item.window as string)
+    && (item.state === 'fresh' || item.state === 'unavailable')
+    && Array.isArray(item.cpu) && item.cpu.every((n) => typeof n === 'number' && Number.isFinite(n))
+    && Array.isArray(item.net) && item.net.every((n) => typeof n === 'number' && Number.isFinite(n))
+    && typeof item.sampleCount === 'number' && Number.isInteger(item.sampleCount) && item.sampleCount >= 0;
+};
+const ResourceRangeButtons = ({ range, setRange }: { range: ResourceRange; setRange: (value: ResourceRange) => void }) => (
+  <div className="flex items-center gap-1" role="group" aria-label="资源历史范围">
+    {RESOURCE_RANGES.map((r) => <button key={r} type="button" aria-pressed={range === r} onClick={() => setRange(r)}
+      className={'focus-ring rounded-md px-2 py-1 text-[11px] transition-colors ' + (range === r ? 'bg-accent/10 font-medium text-accent' : 'text-slate-500 hover:text-slate-300')}>{r}</button>)}
+  </div>
+);
 const ResourcePanel = ({ group }) => {
-  const [range, setRange] = useState('1H');
+  const [range, setRange] = useState<ResourceRange>('1H');
   const [history, setHistory] = useState<MetricHistory | null>(null);
-  const [historyState, setHistoryState] = useState('loading');
-  const mode = useMode();
+  const [historyState, setHistoryState] = useState<'loading' | 'ready' | 'empty' | 'error' | 'forbidden'>('loading');
+  const mock = CONFIG.live.mode === 'mock';
   const m = useLive(group?.dataKey || 'monitor') || { cpu: [], net: [] };
-
+  const sys = useLive('system') || {};
   useEffect(() => {
-    if (mode === 'mock') {
-      setHistory(null);
-      setHistoryState('fresh');
-      return;
-    }
-    const controller = new AbortController();
-    setHistoryState('loading');
-    fetch('/api/metrics?range=' + encodeURIComponent(range), {
-      credentials: 'same-origin',
-      cache: 'no-store',
-      headers: { Accept: 'application/json' },
-      signal: controller.signal,
-    }).then(async (response) => {
-      if (!response.ok) throw new Error('metrics_' + response.status);
-      const payload = await response.json();
-      if (!payload || !Array.isArray(payload.cpu) || !Array.isArray(payload.net)) throw new Error('metrics_invalid');
-      setHistory(payload);
-      setHistoryState(payload.state === 'fresh' ? 'fresh' : 'unavailable');
-    }).catch((error) => {
-      if (error?.name !== 'AbortError') {
-        setHistory(null);
-        setHistoryState('unavailable');
-      }
+    if (mock) { setHistoryState('ready'); return; }
+    const controller = new AbortController(); setHistory(null); setHistoryState('loading');
+    void fetchJson('/api/metrics?range=' + encodeURIComponent(range), { signal: controller.signal }).then((value) => {
+      if (!isMetricHistory(value)) throw new Error('invalid_metric_history');
+      setHistory(value); setHistoryState(value.state === 'fresh' ? 'ready' : 'empty');
+    }).catch((error: unknown) => {
+      if (controller.signal.aborted) return;
+      const message = error instanceof Error ? error.message : '';
+      setHistoryState(message === 'forbidden' || message === 'HTTP 403' ? 'forbidden' : 'error');
     });
     return () => controller.abort();
-  }, [mode, range]);
-
-  // 生产模式必须使用后端真实窗口；只有 mock 模式才使用本地模拟序列。
-  const cpu = mode === 'mock'
-    ? (m.cpu || []).slice(range === '1H' ? -40 : range === '24H' ? -28 : -16)
-    : (history?.cpu || []);
-  const net = mode === 'mock'
-    ? (m.net || []).slice(range === '1H' ? -40 : range === '24H' ? -28 : -16)
-    : (history?.net || []);
-  const avg = (a) => Math.round(a.reduce((x, y) => x + y, 0) / a.length);
-  const peak = (a) => Math.round(Math.max(...a));
-  // 卡宽到 3 轨以上时补一栏「内存 / 存储」，否则两条曲线会被拉成很长很平的线
-  const sys = useLive('system') || {};
-  const ram = sys.ram || {}, st = sys.storage || {};
+  }, [mock, range]);
   if (sys.restricted) return <div className="p-5"><Empty title="仅管理员可查看资源指标" desc={null} hint={null} /></div>;
-  const ramPct = ram.total ? Math.round((ram.used / ram.total) * 100) : 0;
-  const stPct = st.total ? Math.round((st.used / st.total) * 100) : 0;
-
-  return (
-    <div className="flex min-h-0 flex-1 flex-col px-5 pb-5">
-      <div className="mb-1 flex shrink-0 items-center justify-between gap-3">
-        <div className="flex items-center gap-1">
-          {RESOURCE_RANGES.map((r) => (
-            <button key={r} type="button" onClick={() => setRange(r)}
-              className={`focus-ring rounded-md px-2 py-1 text-[11px] transition-colors ${
-                range === r ? 'bg-accent/10 font-medium text-accent' : 'text-slate-500 hover:text-slate-300'}`}>
-              {r}
-            </button>
-          ))}
-        </div>
-        {mode !== 'mock' && (
-          <span className="font-mono text-[10px] text-slate-600">
-            {historyState === 'loading' ? '读取历史中…' : historyState === 'unavailable'
-              ? '暂无真实采样' : history?.sampleCount ? history.sampleCount + ' 个采样' : ''}
-          </span>
-        )}
-      </div>
-
-      <div className="nas-split nas-split-3 grid min-h-0 flex-1 grid-cols-1 gap-5 sm:grid-cols-2 sm:gap-0 sm:divide-x sm:divide-slate-800/70">
-        {[
-          { key: 'cpu', label: 'CPU 使用率', color: 'var(--accent)', data: cpu, suffix: '%' },
-          { key: 'net', label: '网络吞吐', color: '#34d399', data: net, suffix: ' MB/s' },
-        ].map((s, i) => (
-          <div key={s.key} className={`flex min-h-0 flex-col ${i === 0 ? 'sm:pr-5' : 'sm:pl-5'}`}>
-            <div className="flex shrink-0 items-baseline justify-between gap-3">
-              <span className="text-[13px] text-slate-300">{s.label}</span>
-              <span className="font-mono text-[10px] text-slate-500">
-                {s.data.length ? '均 ' + avg(s.data) + s.suffix + ' · 峰 ' + peak(s.data) + s.suffix : '暂无采样'}
-              </span>
-            </div>
-            {/* 曲线吃掉剩余高度：卡片锁高后不会被压成一条细线，也不会在底部留空 */}
-            <div className="-mx-1 mt-2 min-h-0 flex-1">
-              <Spark values={s.data} color={s.color} label={s.key} height="100%" />
-            </div>
-          </div>
-        ))}
-        <div className="nas-only-xl flex min-h-0 flex-col justify-center sm:pl-5">
-          <div className="flex items-baseline justify-between gap-3">
-            <span className="text-[13px] text-slate-300">内存 / 存储</span>
-            <span className="font-mono text-[10px] text-slate-500">{sys.cores || '--'} 核 · {sys.temp ?? '--'}°C</span>
-          </div>
-          <div className="mt-3 space-y-3">
-            {[
-              { k: 'RAM', p: ramPct, txt: `${ram.used ?? '--'} / ${ram.total ?? '--'} GB`, tone: 'accent' },
-              { k: '存储', p: stPct, txt: `${st.used ?? '--'} / ${st.total ?? '--'} TB`, tone: 'warn' },
-            ].map((x) => (
-              <div key={x.k}>
-                <div className="flex items-baseline justify-between font-mono text-[10px] text-slate-500">
-                  <span>{x.k}</span><span>{x.txt}</span>
-                </div>
-                <Bar value={x.p} tone={x.tone} className="mt-1.5 h-1" />
-              </div>
-            ))}
-          </div>
-        </div>
-      </div>
+  const ram = sys.ram || {}, st = sys.storage || {};
+  const cpu = mock ? (m.cpu || []) : (history?.cpu || []); const net = mock ? (m.net || []) : (history?.net || []);
+  const avg = (a: number[]) => a.length ? Math.round(a.reduce((x, y) => x + y, 0) / a.length) : 0;
+  const peak = (a: number[]) => a.length ? Math.round(Math.max(...a)) : 0;
+  const ramPct = ram.total ? Math.round((ram.used / ram.total) * 100) : 0; const stPct = st.total ? Math.round((st.used / st.total) * 100) : 0;
+  const historyMessage = historyState === 'loading' ? '正在读取资源历史…' : historyState === 'forbidden' ? '资源历史仅管理员可查看。' : historyState === 'error' ? '资源历史暂时不可用，请稍后重试。' : historyState === 'empty' ? '尚未积累该时间范围的采样。Panel 会在运行后自动记录。' : null;
+  return <div className="flex min-h-0 flex-1 flex-col px-5 pb-5">
+    <div className="mb-1 flex shrink-0 items-center justify-between gap-3"><ResourceRangeButtons range={range} setRange={setRange} />{!mock && <span aria-live="polite" className="text-[10px] text-slate-600">{history?.sampleCount ? history.sampleCount + ' 个采样' : ''}</span>}</div>
+    {historyMessage && <div role={historyState === 'error' ? 'alert' : 'status'} className="mb-3 rounded-lg border border-slate-800 bg-slate-950/30 px-3 py-2 text-[11px] text-slate-500">{historyMessage}</div>}
+    <div className="nas-split nas-split-3 grid min-h-0 flex-1 grid-cols-1 gap-5 sm:grid-cols-2 sm:gap-0 sm:divide-x sm:divide-slate-800/70">
+      {[{ key: 'cpu', label: 'CPU 使用率', color: 'var(--accent)', data: cpu, suffix: '%' }, { key: 'net', label: '网络吞吐', color: '#34d399', data: net, suffix: ' MB/s' }].map((s, i) => <div key={s.key} className={'flex min-h-0 flex-col ' + (i === 0 ? 'sm:pr-5' : 'sm:pl-5')}><div className="flex shrink-0 items-baseline justify-between gap-3"><span className="text-[13px] text-slate-300">{s.label}</span><span className="font-mono text-[10px] text-slate-500">{s.data.length ? '均 ' + avg(s.data) + s.suffix + ' · 峰 ' + peak(s.data) + s.suffix : '暂无采样'}</span></div><div className="-mx-1 mt-2 min-h-0 flex-1"><Spark values={s.data} color={s.color} label={s.key} height="100%" /></div></div>)}
+      <div className="nas-only-xl flex min-h-0 flex-col justify-center sm:pl-5"><div className="flex items-baseline justify-between gap-3"><span className="text-[13px] text-slate-300">内存 / 存储</span><span className="font-mono text-[10px] text-slate-500">{sys.cores || '--'} 核 · {sys.temp ?? '--'}°C</span></div><div className="mt-3 space-y-3">{[{ k: 'RAM', p: ramPct, txt: `${ram.used ?? '--'} / ${ram.total ?? '--'} GB`, tone: 'accent' }, { k: '存储', p: stPct, txt: `${st.used ?? '--'} / ${st.total ?? '--'} TB`, tone: 'warn' }].map((x) => <div key={x.k}><div className="flex items-baseline justify-between font-mono text-[10px] text-slate-500"><span>{x.k}</span><span>{x.txt}</span></div><Bar value={x.p} tone={x.tone} className="mt-1.5 h-1" /></div>)}</div></div>
     </div>
-  );
+  </div>;
 };
 
 const WeatherPanel = ({ group }: { group?: Group }) => {
