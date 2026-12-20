@@ -538,6 +538,7 @@ async def collect_service_data(service: dict[str, Any], user: dict[str, Any], re
     except (Busy, TimeoutError):
         result = {"adapter": service["adapter_id"], "state": "unavailable"}
     check_current()
+    store.record_collection_status(service_id, revision, result)
     return dict(result)
 
 
