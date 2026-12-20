@@ -320,6 +320,22 @@ class DetectorSafetyTests(unittest.TestCase):
             with self.subTest(adapter=adapter):
                 self.assertIn(adapter, runtime._COLLECTOR_HANDLERS)
 
+    def test_runtime_registry_is_explicit_and_manifest_independent(self):
+        from app.integrations.plugin_registry import RuntimeAdapterRegistry
+
+        adapters = RuntimeAdapterRegistry()
+
+        async def collector(service, user_id, revision):
+            return {"state": "ready"}
+
+        adapters.register("trusted-http", collector)
+        self.assertIs(adapters.get("trusted-http"), collector)
+        self.assertEqual(adapters.ids(), {"trusted-http"})
+        with self.assertRaisesRegex(ValueError, "duplicate"):
+            adapters.register("trusted-http", collector)
+        with self.assertRaisesRegex(TypeError, "callable"):
+            adapters.register("not-callable", object())
+
     def test_manifest_default_widgets_have_versioned_schema_and_capabilities_align(self):
         for manifest in registry.list_manifests():
             with self.subTest(adapter=manifest["id"]):
