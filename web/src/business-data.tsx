@@ -109,6 +109,32 @@ export function useBoundWidgetData(key: string, group?: Group) {
   return { data: resolveWidgetService(followed, options, pin), pinned: Boolean(pin) };
 }
 
+export const WIDGET_STATES = ['loading', 'ready', 'empty', 'stale', 'unauthorized', 'credential_required', 'error'] as const;
+export type WidgetState = typeof WIDGET_STATES[number];
+
+const WIDGET_STATE_ALIASES: Record<string, WidgetState> = {
+  credentials_required: 'credential_required',
+  invalid_credentials: 'unauthorized',
+  auth_required: 'unauthorized',
+  unreachable: 'error',
+  unhealthy: 'error',
+  unavailable: 'error',
+  redirect: 'error',
+  manifest_only: 'empty',
+  partial: 'stale',
+};
+
+export function resolveWidgetState(data: Instance | null, sectionState?: unknown): WidgetState {
+  const raw = typeof sectionState === 'string' && sectionState
+    ? sectionState
+    : data?.state;
+  if (raw === 'ready') return 'ready';
+  if (typeof raw === 'string' && WIDGET_STATE_ALIASES[raw]) return WIDGET_STATE_ALIASES[raw];
+  if (raw === 'empty') return 'empty';
+  if (!data) return 'unauthorized';
+  return 'error';
+}
+
 const stateLabels: Record<string, string> = {
   credentials_required: '尚未配置服务凭据', invalid_credentials: '服务凭据无效',
   unreachable: '服务无法连接', unhealthy: '服务响应异常', unavailable: '数据暂不可用',
