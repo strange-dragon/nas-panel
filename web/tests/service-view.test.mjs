@@ -55,6 +55,27 @@ test('service card does not infer an active login or credential status from miss
   });
 });
 
+test('collection health is shown separately from manual probe evidence', async (t) => {
+  const server = await createServer({ server: { middlewareMode: true, hmr: false },
+    optimizeDeps: { noDiscovery: true, include: [] }, appType: 'custom' });
+  t.after(() => server.close());
+  const { serviceCollectionHealth } = await server.ssrLoadModule('/src/service-view.ts');
+  const previous = 946684800;
+  const checked = previous + 60;
+  const healthy = serviceCollectionHealth({
+    last_collection: { state: 'healthy', status_code: 200, checked_at: checked, last_success_at: previous, error: null },
+  });
+  assert.equal(healthy.label, '最近采集正常');
+  assert.equal(healthy.checkedAt.getTime(), checked * 1000);
+  assert.equal(healthy.lastSuccessAt.getTime(), previous * 1000);
+  const failed = serviceCollectionHealth({
+    last_collection: { state: 'unavailable', status_code: null, checked_at: checked, last_success_at: previous, error: 'unavailable' },
+  });
+  assert.equal(failed.label, '最近采集不可用');
+  assert.equal(serviceCollectionHealth({ last_collection: null }), null);
+  assert.equal(serviceCollectionHealth({}), null);
+});
+
 test('manual service health reports historical evidence, not current availability', async (t) => {
   const server = await createServer({ server: { middlewareMode: true, hmr: false },
     optimizeDeps: { noDiscovery: true, include: [] }, appType: 'custom' });
