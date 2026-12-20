@@ -98,7 +98,7 @@ docker compose ps
 
 ```bash
 docker compose logs -f nas-panel
-curl http://127.0.0.1:${PANEL_PORT:-8788}/api/ready
+curl http://127.0.0.1:${PANEL_PORT:-8788}/api/health
 ```
 
 ### 可选变量
