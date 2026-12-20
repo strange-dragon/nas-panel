@@ -98,7 +98,7 @@ docker compose ps
 
 ```bash
 docker compose logs -f nas-panel
-curl http://127.0.0.1:${PANEL_PORT:-8788}/api/health
+curl http://127.0.0.1:${PANEL_PORT:-8788}/api/ready
 ```
 
 ### 可选变量
@@ -244,4 +244,4 @@ npm run build
 
 本项目当前未声明开源许可证。除非仓库另有明确授权，请不要将代码用于再发布或商业分发。
 
-> `/api/health` 只检查进程存活；完成 OIDC 配置后可用 `/api/ready` 检查应用是否就绪。
+> `/api/ready` 只检查进程存活；完成 OIDC 配置后可用 `/api/ready` 检查应用是否就绪。
