@@ -13,14 +13,9 @@ import { discoverHttpService, discoverLocalDocker, listRegisteredServices, saveR
 import type { DiscoveryResult, DockerCandidate, ServiceRecord, ServiceUpdate } from './service-api';
 import { previewServiceConfig, saveServiceCredentials, verifyServiceCredentials } from './service-actions-api';
 import type { ProvisionPreview } from './service-actions-api';
-import { checkServiceHealth, getServiceSummary } from './service-runtime-api';
-import type { ServiceSummary, SummaryRow } from './service-runtime-api';
+import { checkServiceHealth, getServiceSummary, safeWidgetDefinitions } from './service-runtime-api';
+import type { ServiceSummary, SummaryRow, WidgetDefinition } from './service-runtime-api';
 
-type WidgetDefinition = {
-  id: string; schema_version: number; renderer: string;
-  data_fields: string[]; allowed_sizes: string[];
-  refresh_policy: string; states: string[];
-};
 type IntegrationSettingField = {
   type: string; default?: unknown; pattern?: string; maxProperties?: number;
   additionalProperties?: unknown;
@@ -130,9 +125,13 @@ const healthTone = (value: string) => ({
 }[value] || 'border-slate-700 bg-slate-800/70 text-slate-400');
 
 
-type ManifestWidgetRendererProps = { instanceId: string; widgets: string[]; data: ServiceSummary; };
-export const ManifestWidgetRenderer = ({ instanceId, widgets, data }: ManifestWidgetRendererProps) => {
-  const has = (name: string) => widgets.includes(name);
+type ManifestWidgetRendererProps = { instanceId: string; widgets: string[]; definitions?: WidgetDefinition[]; data: ServiceSummary; };
+export const ManifestWidgetRenderer = ({ instanceId, widgets, definitions, data }: ManifestWidgetRendererProps) => {
+  // Prefer the server's versioned schema, but keep the legacy list as a compatibility fallback.
+  // safeWidgetDefinitions rejects unknown renderer IDs, so the server cannot execute or select client code.
+  const declared = safeWidgetDefinitions(definitions);
+  const effectiveWidgets = declared.length ? declared.map(({ id }) => id) : widgets;
+  const has = (name: string) => effectiveWidgets.includes(name);
   // REST mappings are normalized to scalar metrics by service-runtime-api; keep the same renderer allowlist.
   const metricValues = { ...(data.server || {}), ...(data.counts || {}), ...(data.data || {}) };
   const metrics = Object.entries(metricValues).filter(([, value]) => ['string', 'number'].includes(typeof value));
@@ -1068,7 +1067,7 @@ const ServiceCenterAccount = ({ user, registrationRequested, onRegistrationOpene
                     <span className="text-[10px] text-slate-600">{integrationMap.get(detailsService.adapter_id)?.name || detailsService.adapter_id}</span>
                   </div>
                   <ServiceDiagnosticHint state={serviceData.state} mode={detailsService.credential_mode} isAdmin={isAdmin} />
-                  <ManifestWidgetRenderer instanceId={detailsService.id} widgets={integrationMap.get(detailsService.adapter_id)?.default_widgets || []} data={serviceData} />
+                  <ManifestWidgetRenderer instanceId={detailsService.id} widgets={integrationMap.get(detailsService.adapter_id)?.default_widgets || []} definitions={integrationMap.get(detailsService.adapter_id)?.widget_definitions} data={serviceData} />
                   {isAdmin && !['docker', 'es-de', 'aria2', 'dockcg', 'metax'].includes(detailsService.adapter_id) && (
                     <section className="space-y-3 rounded-xl border border-slate-800 bg-slate-950/40 p-3">
                       <div className="flex flex-wrap items-center gap-2">
