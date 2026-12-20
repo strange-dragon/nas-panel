@@ -221,6 +221,24 @@ class SamplingTests(unittest.IsolatedAsyncioTestCase):
             self.assertNotIn(failure_key, runtime._FAILURES)
 
 
+    async def test_collection_status_is_separate_from_probe_health(self):
+        runtime._CACHE.clear()
+        runtime._FAILURES.clear()
+        store._COLLECTION_STATUS.clear()
+
+        async def collector(*args):
+            return {"adapter": "webmusic", "state": "healthy", "now": [{"title": "ready"}]}
+
+        with patch.object(runtime, "_collect_uncached", collector):
+            await runtime.collect_service_data(self.service, self.users[0])
+        service = store.get_service(self.service["id"])
+        self.assertEqual(service["health"]["state"], "unknown")
+        self.assertIsNone(service["health"]["checked_at"])
+        self.assertEqual(service["health"]["last_collection"]["state"], "healthy")
+        self.assertIsNotNone(service["health"]["last_collection"]["checked_at"])
+        self.assertEqual(store.list_services(self.users[0])[0]["health"]["last_collection"]["state"], "healthy")
+
+
     async def test_inflight_revision_is_not_reused_after_edit(self):
         started, finish = asyncio.Event(), asyncio.Event()
         old_rev = self.service["revision"]
