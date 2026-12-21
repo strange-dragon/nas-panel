@@ -45,7 +45,8 @@ test('real Service Center can preview, confirm and display Docker links through 
     browserProcess?.kill();
     if (browserExit) await browserExit;
     await vite?.close();
-    await rm(profile, { recursive: true, force: true });
+    // Chromium helpers may still release or write profile files after the browser exits.
+    await rm(profile, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   });
 
   // Fixture boundary: only localhost HTTP. The real FastAPI registration and
@@ -153,7 +154,7 @@ test('real Service Center can preview, confirm and display Docker links through 
     '--user-data-dir=' + profile, url + '#services',
   ], { stdio: ['ignore', 'ignore', 'pipe'] });
   browserProcess.stderr.on('data', chunk => { browserLog = (browserLog + chunk).slice(-1500); });
-  browserExit = once(browserProcess, 'exit').catch(() => []);
+  browserExit = once(browserProcess, 'close').catch(() => []);
   const deadline = setTimeout(() => complete('browser did not report completion'), 45000);
   const result = await Promise.race([browserResult, browserExit]).finally(() => clearTimeout(deadline));
   assert.deepEqual(parseErrors, []);

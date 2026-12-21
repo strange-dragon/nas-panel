@@ -68,7 +68,8 @@ test('live music page switches states and sources without stale track, queue, ly
     child?.kill();
     if (exited) await exited;
     await vite?.close();
-    await rm(profile, { recursive: true, force: true });
+    // Chromium helpers may still release or write profile files after the browser exits.
+    await rm(profile, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   });
   const middleware = {
     name: 'local-music-state-fixture',
@@ -122,7 +123,7 @@ test('live music page switches states and sources without stale track, queue, ly
     '--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1', '--window-size=1200,900',
     '--user-data-dir=' + profile, url], { stdio: ['ignore', 'ignore', 'pipe'] });
   child.stderr.on('data', chunk => { diagnostics = (diagnostics + chunk).slice(-2000); });
-  exited = once(child, 'exit').catch(() => []);
+  exited = once(child, 'close').catch(() => []);
   const timer = setTimeout(() => settle('browser did not report'), 62000);
   const actual = await Promise.race([result, exited]).finally(() => clearTimeout(timer));
   assert.equal(actual, 'passed', String(actual) + '\n' + diagnostics);
