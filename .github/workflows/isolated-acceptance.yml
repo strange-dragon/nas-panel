@@ -1,0 +1,32 @@
+name: Isolated NAS Panel acceptance
+
+on:
+  workflow_dispatch:
+    inputs:
+      confirm_free_budget:
+        description: "I verified this run will stay within the included GitHub Actions allowance."
+        type: boolean
+        required: true
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: nas-panel-isolated-acceptance
+  cancel-in-progress: false
+
+jobs:
+  isolated-browser:
+    if: ${{ github.ref == 'refs/heads/main' && inputs.confirm_free_budget }}
+    runs-on: ubuntu-26.04
+    timeout-minutes: 20
+    steps:
+      - name: Check out the selected main revision without saving credentials
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Run isolated browser harness tests
+        run: python3 -m unittest discover -s deploy/isolated -p test_smoke_browser.py -v
+      - name: Run disposable Docker, HAProxy and Authelia browser acceptance
+        run: bash deploy/isolated/smoke.sh --browser-login
