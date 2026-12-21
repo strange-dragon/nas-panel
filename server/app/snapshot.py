@@ -266,12 +266,15 @@ async def snapshot(force: bool = False, *, user: dict[str, Any]) -> dict[str, An
                 now_state = "ready"
             elif not isinstance(now_state, str) or not now_state:
                 now_state = "unavailable"
-            queue_state = data.get("queue_state")
-            if not isinstance(queue_state, str) or not queue_state:
-                queue_state = "unavailable"
-            lyrics_state = data.get("lyrics_state")
-            if not isinstance(lyrics_state, str) or not lyrics_state:
-                lyrics_state = "unavailable"
+            if adapter == "webmusic":
+                queue_state = data.get("queue_state")
+                if not isinstance(queue_state, str) or not queue_state:
+                    queue_state = "unavailable"
+                lyrics_state = data.get("lyrics_state")
+                if not isinstance(lyrics_state, str) or not lyrics_state:
+                    lyrics_state = "unavailable"
+            else:
+                queue_state = lyrics_state = "manifest_only"
             now = raw_now[0] if now_state == "ready" and isinstance(raw_now, list) and raw_now else None
             raw_queue = data.get("queue")
             queue = list(raw_queue) if queue_state == "ready" and isinstance(raw_queue, list) else []
