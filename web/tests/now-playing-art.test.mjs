@@ -21,3 +21,21 @@ test('live playing card reuses only its own local cover and preserves text when 
     for (const text of ['Fixture song', 'Fixture artist', '已暂停']) assert.ok(html.includes(text));
   }
 });
+
+
+test('live playing card renders explicitly supplied remote webMusic artwork', async (t) => {
+  const server = await createServer({ server: { middlewareMode: true, hmr: false },
+    optimizeDeps: { noDiscovery: true, include: [] }, appType: 'custom' });
+  t.after(() => server.close());
+  const { CurrentMusicTrack } = await server.ssrLoadModule('/src/widgets.tsx');
+  const html = renderToStaticMarkup(React.createElement(CurrentMusicTrack, {
+    instanceId: 'a'.repeat(32),
+    track: {
+      image_url: 'https://music.example.test/api/img?u=https%3A%2F%2Fcdn.example.test%2Fcover.jpg',
+      title: 'WebMusic song',
+      artist: 'WebMusic artist',
+      playing: true,
+    },
+  }));
+  assert.match(html, /<img [^>]*src="https:\/\/music\.example\.test\/api\/img/);
+});
