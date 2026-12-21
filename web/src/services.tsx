@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { transferStatusLabel } from './transfer-data';
 import { Icon } from './primitives';
 import { AlbumCover } from './album-cover';
 import { dockerBrowserReuse, serviceBrowserTarget } from './first-use';
@@ -153,7 +154,7 @@ export const ManifestWidgetRenderer = ({ instanceId, widgets, definitions, data 
             <div className={style !== 'list' ? "p-2" : "min-w-0"}>
               <div className="truncate text-[12px] text-slate-200">{item.title || item.name || '—'}</div>
               <div className="mt-1 truncate text-[10px] text-slate-500">
-                {[item.system, item.artist, ({active: '活动', waiting: '等待', queued: '排队', queuedDL: '排队', queuedUP: '排队', paused: '暂停', pausedDL: '暂停', pausedUP: '暂停', error: '失败', missingFiles: '缺少文件', checkingDL: '检查中', checkingUP: '检查中', checkingResumeData: '检查中', allocating: '分配中', moving: '移动中', uploading: '做种', forcedUP: '强制做种', stalledUP: '做种停滞', complete: '完成', removed: '移除'} as Record<string, string>)[item.status || ''], item.playcount !== undefined ? item.playcount + ' 次游玩' : ''].filter(Boolean).join(' · ')}
+                {[item.system, item.artist, transferStatusLabel(item.status), item.playcount !== undefined ? item.playcount + ' 次游玩' : ''].filter(Boolean).join(' · ')}
               </div>
             </div>
             {style === 'list' && item.progress !== undefined && <span className="shrink-0 text-[11px] tabular-nums text-accent">{item.progress}%</span>}

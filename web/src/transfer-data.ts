@@ -47,6 +47,7 @@ export const transferStatusLabel = (status?: string) => ({
   stalledDL: '下载停滞', forcedMetaDL: '准备中', uploading: '做种中', forcedUP: '强制做种',
   stalledUP: '做种停滞', waiting: '等待中', queued: '排队中', queuedDL: '排队中', queuedUP: '排队中',
   paused: '已暂停', pausedDL: '已暂停', pausedUP: '已暂停', error: '错误', missingFiles: '缺少文件',
+  stoppedDL: '已停止下载', stoppedUP: '已停止做种',
   checkingDL: '检查中', checkingUP: '检查中', checkingResumeData: '检查中', allocating: '分配中',
   moving: '移动中', unknown: '未知状态', complete: '已完成', removed: '已移除',
 } as Record<string, string>)[status || ''] || '';

@@ -652,9 +652,42 @@ export function DockerCard({ sample, services, editing = false, mock = false }: 
   );
 }
 
-const TransferPanel = ({ group }) => {
-  const { clients, state, active, download, credentialsMissing } = summarizeTransfers(
-    useLive(group?.dataKey || 'transfers'), useLive('services'), CONFIG.live.mode === 'mock', widgetServicePin(group));
+function TransferHistory({ client }) {
+  const renderRow = (task) => {
+    const label = transferStatusLabel(task.status);
+    return <li key={task.id}>
+      <div className="flex items-baseline justify-between gap-2">
+        <span className="min-w-0 truncate text-[12px] text-slate-300" title={task.name}>{task.name}</span>
+        <span className="flex shrink-0 items-center gap-2 font-mono text-[10px] text-slate-500">
+          {label && <span>{label}</span>}<span>{Math.round(task.progress)}%</span>
+        </span>
+      </div>
+      <Bar value={task.progress} tone={client.tone === 'ok' ? 'ok' : 'info'} className="mt-2 h-1" />
+      <div className="mt-1.5 flex justify-between font-mono text-[10px] text-slate-600">
+        <span>{fmtSpeed(task.speed)}</span><span>{task.size}</span>
+      </div>
+    </li>;
+  };
+  const rows = client.items;
+  if (!rows.length) return <p className="text-xs text-slate-500">没有任务明细</p>;
+  return <>
+    <ul>{renderRow(rows[0])}</ul>
+    {rows.length > 1 && <details className="group/history mt-2">
+      <summary className="focus-ring cursor-pointer rounded py-1 text-xs text-accent">
+        <span className="group-open/history:hidden">查看全部 {rows.length} 条</span>
+        <span className="hidden group-open/history:inline">收起列表</span>
+      </summary>
+      <ul className="space-y-4 py-2">{rows.slice(1).map(renderRow)}</ul>
+    </details>}
+  </>;
+}
+
+const TransferPanel = ({ group }) => <TransferCard
+  sample={useLive(group?.dataKey || 'transfers')} services={useLive('services')}
+  mock={CONFIG.live.mode === 'mock'} pin={widgetServicePin(group)} />;
+
+export function TransferCard({ sample, services, mock = false, pin = '' }) {
+  const { clients, state, active, download, credentialsMissing } = summarizeTransfers(sample, services, mock, pin);
   const hasRows = hasTransferRows(clients);
   if (!active && !hasRows) {
     const title = state === 'empty' ? '当前没有活动传输任务'
@@ -676,9 +709,9 @@ const TransferPanel = ({ group }) => {
         <span>{state === 'partial' ? '已采集 ' : ''}{active ?? 0} 进行中{hasRows ? ` · ${clients.reduce((n, c) => n + c.items.length, 0)} 条记录` : ''}</span>
         {download !== null && <span>↓ {fmtSpeed(download)}</span>}
       </div>
-      <div className={`nas-split grid min-h-0 flex-1 grid-cols-1 gap-5 ${clients.length > 1 ? "sm:grid-cols-2 sm:gap-0 sm:divide-x sm:divide-slate-800/70" : ""}`}>
+      <div className={`nas-split grid min-h-0 flex-1 auto-rows-max grid-cols-1 gap-5 overflow-y-auto overscroll-contain scroll-thin ${clients.length > 1 ? "sm:grid-cols-2 sm:gap-0 sm:divide-x sm:divide-slate-800/70" : ""}`}>
         {clients.map((c, i) => (
-          <div key={c.id} className={`flex min-h-0 flex-col justify-center ${clients.length > 1 ? (i === 0 ? 'sm:pr-5' : 'sm:pl-5') : ''}`}>
+          <div key={c.id} className={`flex min-h-0 min-w-0 flex-col ${clients.length > 1 ? (i === 0 ? 'sm:pr-5' : 'sm:pl-5') : ''}`}>
             <div className="mb-3 flex items-center justify-between">
               <span className="flex items-center gap-2 text-[12px] font-medium text-slate-300">
                 <span className={`h-1.5 w-1.5 rounded-full ${c.tone === 'ok' ? 'bg-emerald-400' : 'bg-sky-400'}`} />
@@ -686,30 +719,13 @@ const TransferPanel = ({ group }) => {
               </span>
               <span className="font-mono text-[10px] text-slate-500">{activeTransferCount(c)}</span>
             </div>
-            {/* 条与条 16 > 行与行 8：进度条收尾之后要能读出「这是下一条」，不能贴成一段 */}
-            <div className="space-y-4">
-              {c.items.slice(0, 2).map((t, i) => (
-                <div key={t.id} className={i ? 'nas-only-md' : ''}>
-                  <div className="flex items-baseline justify-between gap-2">
-                    <span className="min-w-0 truncate text-[12px] text-slate-300">{t.name}</span>
-                    <span className="flex shrink-0 items-center gap-2 font-mono text-[10px] text-slate-500">
-                      {transferStatusLabel(t.status) && <span>{transferStatusLabel(t.status)}</span>}
-                      <span>{Math.round(t.progress)}%</span>
-                    </span>
-                  </div>
-                  <Bar value={t.progress} tone={c.tone === 'ok' ? 'ok' : 'info'} className="mt-2 h-1" />
-                  <div className="mt-1.5 flex justify-between font-mono text-[10px] text-slate-600">
-                    <span>{fmtSpeed(t.speed)}</span><span>{t.size}</span>
-                  </div>
-                </div>
-              ))}
-            </div>
+            <TransferHistory client={c} />
           </div>
         ))}
       </div>
     </div>
   );
-};
+}
 
 const ServiceGrid = ({ group }) => {
   const panel = usePanel();
