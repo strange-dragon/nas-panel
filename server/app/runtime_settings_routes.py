@@ -1,0 +1,59 @@
+"""Administrator-only API for safe, non-bootstrap runtime settings."""
+from __future__ import annotations
+
+from fastapi import APIRouter, Request
+from fastapi.responses import JSONResponse
+
+from . import runtime_settings
+from .contracts import RequestBodyError, json_object
+from .sampling import coordinator
+
+router = APIRouter()
+
+
+def _invalidate(changed: set[str]) -> None:
+    """Drop affected observations so a saved setting is visible immediately."""
+    try:
+        state = coordinator()
+    except RuntimeError:
+        return
+    if changed.intersection({"WEATHER_ENABLE", "WEATHER_LAT", "WEATHER_LON", "WEATHER_CITY"}):
+        state.observed_samples.pop("weather", None)
+        state.observed_retries.pop("weather", None)
+    if "UPDATES_ENABLE" in changed:
+        state.observed_samples.pop("admin-updates", None)
+        state.observed_retries.pop("admin-updates", None)
+
+
+@router.get("/api/runtime-settings")
+async def get_runtime_settings(request: Request):
+    user = getattr(request.state, "user", None)
+    if not isinstance(user, dict) or user.get("role") != "admin":
+        return JSONResponse({"error": "forbidden"}, status_code=403)
+    return JSONResponse(runtime_settings.public_settings())
+
+
+@router.put("/api/runtime-settings")
+async def put_runtime_settings(request: Request):
+    user = getattr(request.state, "user", None)
+    if not isinstance(user, dict) or user.get("role") != "admin":
+        return JSONResponse({"error": "forbidden"}, status_code=403)
+    try:
+        body = await json_object(
+            request, limit=8192, invalid_shape="settings_object_required"
+        )
+        values = body.get("settings")
+        if not isinstance(values, dict):
+            raise RequestBodyError("settings_object_required")
+        updated = runtime_settings.update_settings(values, str(user.get("id") or ""))
+    except RequestBodyError as error:
+        return error.response()
+    except runtime_settings.RuntimeSettingsError as error:
+        return JSONResponse(
+            {"error": "invalid_runtime_settings", "message": str(error)},
+            status_code=400,
+        )
+    _invalidate(set(values))
+    result = runtime_settings.public_settings()
+    result["settings"] = updated
+    return JSONResponse(result)

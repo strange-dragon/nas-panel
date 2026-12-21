@@ -7,7 +7,7 @@ from typing import Any
 
 import psutil
 
-from . import config
+from . import config, runtime_settings
 from .sampling import Observation, coordinator
 from .collectors import system as sysc
 from .collectors import ziwei as zwc
@@ -95,7 +95,7 @@ async def _host_snapshot(user: dict[str, Any]) -> dict[str, Any]:
         return await state.sample("ziwei", lambda: zwc.read_ziwei(user["id"]), 0,
                                   ("unavailable", None), user_id=user["id"])
 
-    calls = [state.observe("weather", wxc.read_weather, 600, stale_for=1800, enabled=config.WEATHER_ENABLE),
+    calls = [state.observe("weather", wxc.read_weather, 600, stale_for=1800, enabled=runtime_settings.get_bool("WEATHER_ENABLE", config.WEATHER_ENABLE)),
              own_ziwei()]
     if user.get("role") != "admin":
         weather, (ziwei_state, ziwei), public_host = await asyncio.gather(
@@ -109,7 +109,7 @@ async def _host_snapshot(user: dict[str, Any]) -> dict[str, Any]:
     weather, (ziwei_state, ziwei), fast, storage, updates = await asyncio.gather(
         *calls, state.observe("admin-fast", _fast_host, 3, stale_for=30),
         state.observe("admin-storage", sysc.read_storage, 60, stale_for=300),
-        state.observe("admin-updates", updc.read_updates, 1800, stale_for=1800, enabled=config.UPDATES_ENABLE))
+        state.observe("admin-updates", updc.read_updates, 1800, stale_for=1800, enabled=runtime_settings.get_bool("UPDATES_ENABLE", config.UPDATES_ENABLE)))
     # Copy top-level values before enriching them; expired measurements never appear as live values.
     fast_data = fast.data or {}
     system = dict(fast_data.get("system") or {})

@@ -12,7 +12,7 @@ from typing import Any
 
 import httpx
 
-from .. import config
+from .. import config, runtime_settings
 
 # WMO weather code → 中文
 _WMO = {
@@ -35,9 +35,11 @@ def _cond(code: int | None) -> str:
 
 
 def read_weather() -> dict[str, Any] | None:
-    if not config.WEATHER_ENABLE:
+    if not runtime_settings.get_bool("WEATHER_ENABLE", config.WEATHER_ENABLE):
         return None
-    lat, lon = config.WEATHER_LAT, config.WEATHER_LON
+    lat = runtime_settings.get_float("WEATHER_LAT", config.WEATHER_LAT)
+    lon = runtime_settings.get_float("WEATHER_LON", config.WEATHER_LON)
+    city = runtime_settings.get_text("WEATHER_CITY", config.WEATHER_CITY)
     try:
         with httpx.Client(timeout=8.0) as client:
             r = client.get(
@@ -92,7 +94,7 @@ def read_weather() -> dict[str, Any] | None:
         pass
 
     return {
-        "city": config.WEATHER_CITY,
+        "city": city,
         "temp": round(cur.get("temperature_2m", 0)) if cur.get("temperature_2m") is not None else None,
         "cond": _cond(cur.get("weather_code")),
         "high": round(hi_arr[0]) if hi_arr and hi_arr[0] is not None else (forecast[0]["hi"] if forecast else None),

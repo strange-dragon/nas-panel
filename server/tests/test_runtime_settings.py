@@ -1,0 +1,61 @@
+"""Tests for safe administrator runtime settings persistence."""
+from __future__ import annotations
+
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+from app import auth, runtime_settings
+
+
+class RuntimeSettingsTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.database = Path(self.temp.name) / "auth.sqlite3"
+        self.patch = patch.object(auth.config, "AUTH_DB_PATH", self.database)
+        self.patch.start()
+        runtime_settings._CACHE = None
+        auth.initialize_store()
+        runtime_settings.initialize_store()
+
+    def tearDown(self):
+        runtime_settings._CACHE = None
+        self.patch.stop()
+        self.temp.cleanup()
+
+    def test_defaults_are_safe_and_bootstrap_values_are_not_editable(self):
+        payload = runtime_settings.public_settings()
+        self.assertEqual(payload["settings"]["WEATHER_ENABLE"], auth.config.WEATHER_ENABLE)
+        self.assertIn("WEATHER_LAT", {item["key"] for item in payload["editable"]})
+        self.assertNotIn("SESSION_SECRET", payload["settings"])
+        self.assertNotIn("SESSION_SECRET", {item["key"] for item in payload["editable"]})
+
+    def test_update_is_validated_and_survives_reload(self):
+        runtime_settings.update_settings(
+            {
+                "WEATHER_ENABLE": False,
+                "WEATHER_LAT": 1.25,
+                "WEATHER_LON": 103.82,
+                "WEATHER_CITY": "Singapore",
+                "UPDATES_ENABLE": False,
+            },
+            "admin-id",
+        )
+        self.assertFalse(runtime_settings.get_bool("WEATHER_ENABLE", True))
+        self.assertEqual(runtime_settings.get_text("WEATHER_CITY", ""), "Singapore")
+        runtime_settings._CACHE = None
+        runtime_settings.initialize_store()
+        self.assertEqual(runtime_settings.public_settings()["settings"]["WEATHER_LON"], 103.82)
+
+    def test_unknown_secrets_and_invalid_values_are_rejected(self):
+        with self.assertRaises(runtime_settings.RuntimeSettingsError):
+            runtime_settings.update_settings({"SESSION_SECRET": "nope"}, "admin-id")
+        with self.assertRaises(runtime_settings.RuntimeSettingsError):
+            runtime_settings.update_settings({"WEATHER_LAT": 91}, "admin-id")
+        with self.assertRaises(runtime_settings.RuntimeSettingsError):
+            runtime_settings.update_settings({"WEATHER_ENABLE": 1}, "admin-id")
+
+
+if __name__ == "__main__":
+    unittest.main()

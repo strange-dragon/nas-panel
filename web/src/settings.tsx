@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import type { PanelUser } from './auth';
 import { AdminAudit } from './admin-audit';
 import { Icon } from './primitives';
@@ -37,6 +37,94 @@ type Props = LayoutStatusProps & {
 };
 const card = 'rounded-2xl border border-slate-800 bg-slate-900/55 p-5';
 const action = 'focus-ring rounded-xl border border-slate-700 px-3 py-2 text-xs text-slate-300 hover:bg-slate-800 disabled:opacity-40';
+
+type RuntimeValues = {
+  WEATHER_ENABLE: boolean;
+  WEATHER_LAT: number;
+  WEATHER_LON: number;
+  WEATHER_CITY: string;
+  UPDATES_ENABLE: boolean;
+};
+
+const DEFAULT_RUNTIME_VALUES: RuntimeValues = {
+  WEATHER_ENABLE: true, WEATHER_LAT: 22.54, WEATHER_LON: 114.06,
+  WEATHER_CITY: 'Shenzhen, CN', UPDATES_ENABLE: true,
+};
+
+function runtimeValues(raw: unknown): RuntimeValues {
+  const value = raw && typeof raw === 'object' ? raw as Partial<RuntimeValues> : {};
+  return {
+    WEATHER_ENABLE: typeof value.WEATHER_ENABLE === 'boolean' ? value.WEATHER_ENABLE : DEFAULT_RUNTIME_VALUES.WEATHER_ENABLE,
+    WEATHER_LAT: typeof value.WEATHER_LAT === 'number' && Number.isFinite(value.WEATHER_LAT) ? value.WEATHER_LAT : DEFAULT_RUNTIME_VALUES.WEATHER_LAT,
+    WEATHER_LON: typeof value.WEATHER_LON === 'number' && Number.isFinite(value.WEATHER_LON) ? value.WEATHER_LON : DEFAULT_RUNTIME_VALUES.WEATHER_LON,
+    WEATHER_CITY: typeof value.WEATHER_CITY === 'string' ? value.WEATHER_CITY : DEFAULT_RUNTIME_VALUES.WEATHER_CITY,
+    UPDATES_ENABLE: typeof value.UPDATES_ENABLE === 'boolean' ? value.UPDATES_ENABLE : DEFAULT_RUNTIME_VALUES.UPDATES_ENABLE,
+  };
+}
+
+function RuntimeSettingsCard() {
+  const [values, setValues] = useState<RuntimeValues>(DEFAULT_RUNTIME_VALUES);
+  const [loading, setLoading] = useState(true);
+  const [saving, setSaving] = useState(false);
+  const [message, setMessage] = useState('');
+  const [error, setError] = useState('');
+
+  useEffect(() => {
+    const controller = new AbortController();
+    void fetch('/api/runtime-settings', { credentials: 'same-origin', signal: controller.signal })
+      .then(async response => {
+        const payload = await response.json() as { settings?: unknown; message?: string };
+        if (!response.ok) throw new Error(payload.message || '读取运行时设置失败');
+        setValues(runtimeValues(payload.settings));
+      })
+      .catch(reason => {
+        if (reason instanceof DOMException && reason.name === 'AbortError') return;
+        setError(reason instanceof Error ? reason.message : '读取运行时设置失败');
+      })
+      .finally(() => setLoading(false));
+    return () => controller.abort();
+  }, []);
+
+  const save = async () => {
+    setSaving(true); setMessage(''); setError('');
+    try {
+      const response = await fetch('/api/runtime-settings', {
+        method: 'PUT', credentials: 'same-origin',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ settings: values }),
+      });
+      const payload = await response.json() as { settings?: unknown; message?: string };
+      if (!response.ok) throw new Error(payload.message || '保存运行时设置失败');
+      setValues(runtimeValues(payload.settings));
+      setMessage('已保存，天气和更新提示会在下一次采集时使用新设置。');
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : '保存运行时设置失败');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return <article className={card + ' lg:col-span-2'}>
+    <div className="flex flex-wrap items-start justify-between gap-3">
+      <div><h2 className="text-sm font-semibold text-slate-100">运行时设置</h2>
+        <p className="mt-2 text-xs leading-5 text-slate-400">只保存天气与系统更新提示等非敏感选项，保存后无需重启。OIDC 地址、会话密钥和加密密钥仍由部署环境管理。</p>
+      </div>
+      <button type="button" className={action} disabled={loading || saving} onClick={() => void save()}>{saving ? '保存中…' : '保存设置'}</button>
+    </div>
+    {error && <p role="alert" className="mt-3 rounded-lg bg-rose-500/10 p-2 text-xs text-rose-200">{error}</p>}
+    {message && <p role="status" className="mt-3 rounded-lg bg-emerald-500/10 p-2 text-xs text-emerald-200">{message}</p>}
+    <div className="mt-4 grid gap-4 md:grid-cols-2">
+      <label className="flex items-center gap-2 text-xs text-slate-200"><input type="checkbox" checked={values.WEATHER_ENABLE} disabled={loading || saving} onChange={event => setValues(current => ({ ...current, WEATHER_ENABLE: event.target.checked }))} />启用天气采集</label>
+      <label className="flex items-center gap-2 text-xs text-slate-200"><input type="checkbox" checked={values.UPDATES_ENABLE} disabled={loading || saving} onChange={event => setValues(current => ({ ...current, UPDATES_ENABLE: event.target.checked }))} />显示系统更新提示</label>
+      <label className="text-xs text-slate-400">城市显示名<input className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950/70 px-3 py-2 text-sm text-slate-100" maxLength={120} value={values.WEATHER_CITY} disabled={loading || saving} onChange={event => setValues(current => ({ ...current, WEATHER_CITY: event.target.value }))} /></label>
+      <div className="grid grid-cols-2 gap-3">
+        <label className="text-xs text-slate-400">纬度<input className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950/70 px-3 py-2 text-sm text-slate-100" type="number" min="-90" max="90" step="0.0001" value={values.WEATHER_LAT} disabled={loading || saving} onChange={event => setValues(current => ({ ...current, WEATHER_LAT: Number(event.target.value) }))} /></label>
+        <label className="text-xs text-slate-400">经度<input className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950/70 px-3 py-2 text-sm text-slate-100" type="number" min="-180" max="180" step="0.0001" value={values.WEATHER_LON} disabled={loading || saving} onChange={event => setValues(current => ({ ...current, WEATHER_LON: Number(event.target.value) }))} /></label>
+      </div>
+    </div>
+  </article>;
+}
+
 export function SettingsPage({ user, onServices, onLogout, onExport, onReset, isDefault, sync, retrySync, loadServerLayout }: Props) {
   const { mode, phase, lastUpdated } = useLiveStatus();
   const [error, setError] = useState('');
@@ -93,6 +181,7 @@ export function SettingsPage({ user, onServices, onLogout, onExport, onReset, is
         {user.role === 'admin' && <p className="mt-4 text-xs leading-5 text-slate-500">认证与代理配置须在部署端修改；此页面不会自动改写配置。</p>}
       </article>
     </div>
+    {user.role === 'admin' && <RuntimeSettingsCard />}
     <AdminAudit user={user} />
   </section>;
 }

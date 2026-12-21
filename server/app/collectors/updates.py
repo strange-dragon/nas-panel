@@ -11,7 +11,7 @@ import subprocess
 import time
 from typing import Any
 
-from .. import config
+from .. import config, runtime_settings
 
 _cache: dict[str, Any] = {}
 _cache_at = 0.0
@@ -118,7 +118,7 @@ def _pacman_result(now: float) -> dict[str, Any] | None:
 
 def read_updates() -> dict[str, Any] | None:
     global _cache, _cache_at
-    if not config.UPDATES_ENABLE or platform.system() != "Linux":
+    if not runtime_settings.get_bool("UPDATES_ENABLE", config.UPDATES_ENABLE) or platform.system() != "Linux":
         return None
     provider = _provider()
     if provider is None:

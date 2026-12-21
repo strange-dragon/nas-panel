@@ -7,13 +7,14 @@ import sqlite3
 from fastapi import FastAPI, Request, Response, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse, JSONResponse, RedirectResponse, StreamingResponse
 
-from . import auth, config
+from . import auth, config, runtime_settings
 from .audit_routes import AUDIT_PATH, audit_unavailable, router as audit_router
 from .health import PROBE_PATHS, ReadinessProbe, router as health_router
 from .user_routes import router as user_router
 from .service_routes import router as service_router
 from .service_actions import router as service_actions_router
 from .service_runtime_routes import router as service_runtime_router
+from .runtime_settings_routes import router as runtime_settings_router
 from .snapshot import snapshot
 from .sampling import Busy, coordinator
 from .rate_limit import SlidingWindowLimiter
@@ -27,6 +28,7 @@ app.include_router(user_router)
 app.include_router(service_router)
 app.include_router(service_actions_router)
 app.include_router(service_runtime_router)
+app.include_router(runtime_settings_router)
 
 _REQUEST_LIMITER = SlidingWindowLimiter()
 _RATE_LIMITS = {
@@ -63,6 +65,7 @@ async def startup() -> None:
     app.state.readiness = None
     auth.initialize_store()
     service_store.initialize_store()
+    runtime_settings.initialize_store()
     app.state.readiness = ReadinessProbe(config.AUTH_DB_PATH)
 
 

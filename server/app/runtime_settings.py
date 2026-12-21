@@ -1,0 +1,234 @@
+"""Safe administrator-editable runtime settings.
+
+Deployment/bootstrap secrets deliberately stay outside this store.  Only small,
+non-secret presentation and collector switches are persisted in the panel
+database, and values are validated before they can affect a collector.
+"""
+from __future__ import annotations
+
+import json
+import math
+import sqlite3
+import threading
+import time
+from typing import Any
+
+from . import auth, config
+
+
+class RuntimeSettingsError(ValueError):
+    """A submitted setting is not part of the safe runtime contract."""
+
+
+_SETTING_DEFS: dict[str, dict[str, Any]] = {
+    "WEATHER_ENABLE": {
+        "kind": "bool",
+        "default": "WEATHER_ENABLE",
+        "label": "天气采集",
+        "description": "显示首页天气与空气质量。关闭后不会请求天气服务。",
+    },
+    "WEATHER_LAT": {
+        "kind": "float",
+        "default": "WEATHER_LAT",
+        "minimum": -90.0,
+        "maximum": 90.0,
+        "label": "天气纬度",
+        "description": "Open-Meteo 查询纬度，范围 -90 到 90。",
+    },
+    "WEATHER_LON": {
+        "kind": "float",
+        "default": "WEATHER_LON",
+        "minimum": -180.0,
+        "maximum": 180.0,
+        "label": "天气经度",
+        "description": "Open-Meteo 查询经度，范围 -180 到 180。",
+    },
+    "WEATHER_CITY": {
+        "kind": "text",
+        "default": "WEATHER_CITY",
+        "maximum": 120,
+        "label": "天气城市",
+        "description": "仅用于首页显示，不会参与地理编码。",
+    },
+    "UPDATES_ENABLE": {
+        "kind": "bool",
+        "default": "UPDATES_ENABLE",
+        "label": "系统更新提示",
+        "description": "读取本机已安装包索引并显示更新提示。",
+    },
+}
+_SAFE_NAMES = tuple(_SETTING_DEFS)
+_CACHE: dict[str, Any] | None = None
+_LOCK = threading.RLock()
+
+
+def _defaults() -> dict[str, Any]:
+    return {
+        name: getattr(config, definition["default"])
+        for name, definition in _SETTING_DEFS.items()
+    }
+
+
+def _normalise(name: str, value: Any) -> Any:
+    definition = _SETTING_DEFS.get(name)
+    if definition is None:
+        raise RuntimeSettingsError(f"不可修改配置项：{name}")
+    kind = definition["kind"]
+    if kind == "bool":
+        if not isinstance(value, bool):
+            raise RuntimeSettingsError(f"{name} 必须是布尔值")
+        return value
+    if kind == "float":
+        if isinstance(value, bool) or not isinstance(value, (int, float)):
+            raise RuntimeSettingsError(f"{name} 必须是数字")
+        result = float(value)
+        if not math.isfinite(result):
+            raise RuntimeSettingsError(f"{name} 必须是有限数字")
+        if not definition["minimum"] <= result <= definition["maximum"]:
+            raise RuntimeSettingsError(
+                f"{name} 必须在 {definition['minimum']} 到 {definition['maximum']} 之间"
+            )
+        return result
+    if kind == "text":
+        if not isinstance(value, str):
+            raise RuntimeSettingsError(f"{name} 必须是文本")
+        result = value.strip()
+        if len(result) > definition["maximum"]:
+            raise RuntimeSettingsError(f"{name} 不能超过 {definition['maximum']} 个字符")
+        if any(ord(char) < 0x20 and char not in "\t" for char in result):
+            raise RuntimeSettingsError(f"{name} 包含不可用控制字符")
+        return result
+    raise RuntimeSettingsError(f"{name} 的类型定义无效")
+
+
+def _ensure_loaded() -> None:
+    global _CACHE
+    with _LOCK:
+        if _CACHE is not None:
+            return
+        try:
+            initialize_store()
+        except (OSError, sqlite3.Error):
+            # Collectors still work with deployment defaults if the database is
+            # temporarily unavailable.  The API reports the database error on write.
+            _CACHE = _defaults()
+
+
+def initialize_store() -> None:
+    """Create the tiny settings table and load only validated values."""
+    global _CACHE
+    defaults = _defaults()
+    with auth._db() as db:
+        db.execute(
+            """CREATE TABLE IF NOT EXISTS panel_runtime_settings (
+                key TEXT PRIMARY KEY,
+                value_json TEXT NOT NULL,
+                updated_at INTEGER NOT NULL,
+                updated_by TEXT NOT NULL
+            )"""
+        )
+        rows = db.execute(
+            "SELECT key, value_json FROM panel_runtime_settings"
+        ).fetchall()
+    loaded = dict(defaults)
+    for row in rows:
+        name = str(row["key"])
+        if name not in _SETTING_DEFS:
+            continue
+        try:
+            value = _normalise(name, json.loads(row["value_json"]))
+        except (RuntimeSettingsError, TypeError, ValueError, json.JSONDecodeError):
+            continue
+        loaded[name] = value
+    with _LOCK:
+        _CACHE = loaded
+
+
+def get_value(name: str) -> Any:
+    """Return an effective value, falling back to deployment configuration."""
+    if name not in _SETTING_DEFS:
+        raise RuntimeSettingsError(f"未知配置项：{name}")
+    _ensure_loaded()
+    with _LOCK:
+        assert _CACHE is not None
+        return _CACHE[name]
+
+
+def get_bool(name: str, fallback: bool) -> bool:
+    value = get_value(name)
+    return value if isinstance(value, bool) else fallback
+
+
+def get_float(name: str, fallback: float) -> float:
+    value = get_value(name)
+    return value if isinstance(value, (int, float)) and not isinstance(value, bool) else fallback
+
+
+def get_text(name: str, fallback: str) -> str:
+    value = get_value(name)
+    return value if isinstance(value, str) else fallback
+
+
+def public_settings() -> dict[str, Any]:
+    """Return only safe fields intended for the administrator settings UI."""
+    _ensure_loaded()
+    with _LOCK:
+        assert _CACHE is not None
+        values = dict(_CACHE)
+    defaults = _defaults()
+    return {
+        "settings": values,
+        "defaults": defaults,
+        "editable": [
+            {
+                "key": name,
+                "label": _SETTING_DEFS[name]["label"],
+                "description": _SETTING_DEFS[name]["description"],
+                "type": _SETTING_DEFS[name]["kind"],
+            }
+            for name in _SAFE_NAMES
+        ],
+        "restart_required": [],
+        "bootstrap_managed": [
+            "OIDC_ISSUER_URL",
+            "OIDC_CLIENT_ID",
+            "OIDC_CLIENT_SECRET",
+            "OIDC_REDIRECT_URI",
+            "PANEL_PUBLIC_ORIGIN",
+            "SESSION_SECRET",
+            "SERVICE_ENCRYPTION_KEY",
+        ],
+    }
+
+
+def update_settings(values: dict[str, Any], updated_by: str) -> dict[str, Any]:
+    """Validate and atomically persist safe runtime values."""
+    if not isinstance(values, dict) or not values:
+        raise RuntimeSettingsError("settings 必须是非空对象")
+    changes = {name: _normalise(name, value) for name, value in values.items()}
+    _ensure_loaded()
+    actor = str(updated_by or "unknown").strip()[:128] or "unknown"
+    now = int(time.time())
+    with _LOCK:
+        with auth._db() as db:
+            db.execute(
+                """CREATE TABLE IF NOT EXISTS panel_runtime_settings (
+                    key TEXT PRIMARY KEY,
+                    value_json TEXT NOT NULL,
+                    updated_at INTEGER NOT NULL,
+                    updated_by TEXT NOT NULL
+                )"""
+            )
+            for name, value in changes.items():
+                db.execute(
+                    """INSERT INTO panel_runtime_settings(key, value_json, updated_at, updated_by)
+                       VALUES (?, ?, ?, ?)
+                       ON CONFLICT(key) DO UPDATE SET
+                         value_json=excluded.value_json,
+                         updated_at=excluded.updated_at,
+                         updated_by=excluded.updated_by""",
+                    (name, json.dumps(value, ensure_ascii=False, allow_nan=False), now, actor),
+                )
+        assert _CACHE is not None
+        _CACHE.update(changes)
+        return dict(_CACHE)
