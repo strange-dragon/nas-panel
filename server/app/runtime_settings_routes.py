@@ -42,6 +42,34 @@ async def get_runtime_settings(request: Request):
     return JSONResponse(runtime_settings.public_settings())
 
 
+@router.post("/api/runtime-settings/reset")
+async def reset_runtime_settings(request: Request):
+    user = getattr(request.state, "user", None)
+    if not isinstance(user, dict) or user.get("role") != "admin":
+        return JSONResponse({"error": "forbidden"}, status_code=403)
+    try:
+        body = await json_object(request, limit=4096, invalid_shape="keys_object_required")
+        keys = body.get("keys")
+        if keys is None:
+            names = list(runtime_settings.editable_names())
+        elif isinstance(keys, list) and keys and all(isinstance(item, str) for item in keys):
+            names = keys
+        else:
+            raise runtime_settings.RuntimeSettingsError("keys 必须是非空配置项列表")
+        updated = runtime_settings.reset_settings(names, str(user.get("id") or ""))
+    except RequestBodyError as error:
+        return error.response()
+    except runtime_settings.RuntimeSettingsError as error:
+        return JSONResponse(
+            {"error": "invalid_runtime_settings", "message": str(error)},
+            status_code=400,
+        )
+    _invalidate(set(names))
+    result = runtime_settings.public_settings()
+    result["settings"] = updated
+    return JSONResponse(result)
+
+
 @router.put("/api/runtime-settings")
 async def put_runtime_settings(request: Request):
     user = getattr(request.state, "user", None)

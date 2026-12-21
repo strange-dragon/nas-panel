@@ -62,6 +62,16 @@ class RuntimeSettingsTests(unittest.TestCase):
         runtime_settings.initialize_store()
         self.assertEqual(runtime_settings.public_settings()["settings"]["WEATHER_LON"], 103.82)
 
+    def test_reset_restores_deployment_defaults(self):
+        with patch.object(auth.config, "WEATHER_CITY", "Deployment City"):
+            runtime_settings.update_settings({"WEATHER_CITY": "Panel City"}, "admin-id")
+            self.assertEqual(runtime_settings.get_text("WEATHER_CITY", ""), "Panel City")
+            self.assertTrue(runtime_settings.has_override("WEATHER_CITY"))
+            runtime_settings.reset_settings(["WEATHER_CITY"], "admin-id")
+            self.assertEqual(runtime_settings.get_text("WEATHER_CITY", ""), "Deployment City")
+            self.assertFalse(runtime_settings.has_override("WEATHER_CITY"))
+            self.assertEqual(runtime_settings.public_settings()["settings"]["WEATHER_CITY"], "Deployment City")
+
     def test_unknown_secrets_and_invalid_values_are_rejected(self):
         with self.assertRaises(runtime_settings.RuntimeSettingsError):
             runtime_settings.update_settings({"SESSION_SECRET": "nope"}, "admin-id")

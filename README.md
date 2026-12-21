@@ -62,6 +62,17 @@ export SERVICE_ENCRYPTION_KEY='用于凭据加密的随机值'
 
 OIDC 未配置时面板可以启动，但登录和受保护业务接口不会启用。生产环境建议使用 Authelia 或其他兼容 OIDC 的身份提供商。
 
+### 首次启动检查
+
+首次启动不需要先创建 `.env`，但这只代表进程可以启动，并不代表面板已经可登录。打开页面会显示“面板尚未完成配置”，在第一次登录前必须设置：
+
+- `OIDC_ISSUER_URL`、`OIDC_CLIENT_ID`、`OIDC_CLIENT_SECRET`
+- `OIDC_REDIRECT_URI` 与 `PANEL_PUBLIC_ORIGIN`，两者必须使用相同的 HTTPS 主机
+- `SESSION_SECRET`（至少 32 字节随机值）
+
+登录成功后，天气、ES-DE 根目录、Docker 只读快照等非敏感选项可直接在“系统设置”修改，不需要重启。保存服务账号或 Token 前，还必须设置 `SERVICE_ENCRYPTION_KEY`。该密钥和会话密钥不会在面板中显示或修改。
+
+
 ## Docker Compose 安装
 
 下面的 Compose 可以直接复制运行，无需先创建 `.env`：
@@ -112,7 +123,7 @@ Compose 会自动读取同目录的 `.env` 作为变量覆盖；不需要修改 
 | `OIDC_CLIENT_ID` | 空 | 首次登录必须设置 OIDC 客户端 ID |
 | `OIDC_CLIENT_SECRET` | 空 | 首次登录必须设置 OIDC 客户端密钥 |
 | `OIDC_REDIRECT_URI` | 空 | 首次登录必须设置回调地址 |
-| `PANEL_PUBLIC_ORIGIN` | 空 | 生产 HTTPS 地址 |
+| `PANEL_PUBLIC_ORIGIN` | 空 | 首次登录必须与 `OIDC_REDIRECT_URI` 使用相同 HTTPS 主机 |
 | `SESSION_SECRET` | 空 | 登录前必须设置随机长密钥 |
 | `SERVICE_ENCRYPTION_KEY` | 空 | 保存服务凭据前必须设置随机长密钥 |
 | `DOCKER_SNAPSHOT_FILE` | 空 | 可选部署默认值；也可在管理员设置页填写只读快照路径 |
@@ -251,6 +262,11 @@ ES-DE 是可选集成。管理员登录后在“系统设置”填写面板容�
 - Docker：容器状态和已发布端口
 
 服务凭据默认按用户隔离保存；只有明确选择共享模式时才使用共享账号。面板不会把上游密码、Token 或 Cookie 返回给浏览器。
+
+
+## 恢复运行时设置
+
+在“系统设置 → 运行时设置”中点击“恢复部署默认值”，可以清除面板数据库中保存的天气、ES-DE 和 Docker 快照覆盖，回到环境变量默认值；不会删除服务、布局或账号。
 
 ## 数据与备份
 

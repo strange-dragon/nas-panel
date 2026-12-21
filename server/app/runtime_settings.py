@@ -212,6 +212,11 @@ def get_value(name: str) -> Any:
         return _CACHE[name] if name in _OVERRIDES else _defaults()[name]
 
 
+def editable_names() -> tuple[str, ...]:
+    """Return the safe keys that may be changed by an administrator."""
+    return _SAFE_NAMES
+
+
 def has_override(name: str) -> bool:
     """Whether an administrator explicitly persisted this key."""
     if name not in _SETTING_DEFS:
@@ -239,10 +244,13 @@ def get_text(name: str, fallback: str) -> str:
 def public_settings() -> dict[str, Any]:
     """Return only safe fields intended for the administrator settings UI."""
     _ensure_loaded()
+    defaults = _defaults()
     with _LOCK:
         assert _CACHE is not None
-        values = dict(_CACHE)
-    defaults = _defaults()
+        values = {
+            name: _CACHE[name] if name in _OVERRIDES else defaults[name]
+            for name in _SETTING_DEFS
+        }
     return {
         "settings": values,
         "defaults": defaults,
@@ -273,6 +281,31 @@ def public_settings() -> dict[str, Any]:
             "SERVICE_ENCRYPTION_KEY",
         ],
     }
+
+
+def reset_settings(names: list[str] | tuple[str, ...] | set[str], updated_by: str) -> dict[str, Any]:
+    """Remove persisted overrides and restore deployment defaults atomically."""
+    if not isinstance(names, (list, tuple, set)) or not names:
+        raise RuntimeSettingsError("keys 必须是非空配置项列表")
+    ordered = list(dict.fromkeys(names))
+    if any(not isinstance(name, str) or name not in _SETTING_DEFS for name in ordered):
+        raise RuntimeSettingsError("keys 包含不可恢复的配置项")
+    _ensure_loaded()
+    global _CACHE
+    with _LOCK:
+        with auth._db() as db:
+            placeholders = ",".join("?" for _ in ordered)
+            db.execute(
+                f"DELETE FROM panel_runtime_settings WHERE key IN ({placeholders})",
+                ordered,
+            )
+        defaults = _defaults()
+        if _CACHE is None:
+            _CACHE = dict(defaults)
+        for name in ordered:
+            _CACHE[name] = defaults[name]
+            _OVERRIDES.discard(name)
+        return dict(_CACHE)
 
 
 def update_settings(values: dict[str, Any], updated_by: str) -> dict[str, Any]:
