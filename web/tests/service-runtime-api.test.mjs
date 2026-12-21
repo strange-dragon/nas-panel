@@ -15,11 +15,18 @@ test('service detail clients validate summaries, bind cancellation and handle no
     assert.equal(path, '/api/services/abc/data?refresh=1');
     assert.equal(init.signal, controller.signal);
     return Response.json({ data: { state: 'healthy', recent: [{ id: '1', title: 'Fixture', progress: 12 }],
+      now: [{ title: 'Current', artist: 'Artist', album: 'Album' }],
+      queue_state: 'ready', queue: [{ title: 'Next', artist: 'Artist', current: true, duration: 180000 }],
+      lyrics_state: 'ready', lyrics: [{ text: '第一句', translation: 'First line', startMs: 1000 }],
       server: { version: '1.0', unused: [] }, data: { cpu: 37, unused: [] }, compose_projects: [{ name: 'media', running: 1, total: 2 }] } });
   });
   const data = await getServiceSummary('abc', true, controller.signal);
   assert.equal(data.state, 'healthy');
   assert.equal(data.recent[0].title, 'Fixture');
+  assert.equal(data.queue_state, 'ready');
+  assert.equal(data.queue[0].duration, 180000);
+  assert.equal(data.lyrics_state, 'ready');
+  assert.equal(data.lyrics[0].translation, 'First line');
   assert.deepEqual(data.server, { version: '1.0' });
   assert.deepEqual(data.data, { cpu: 37 });
   assert.deepEqual(data.compose_projects, [{ name: 'media', running: 1, total: 2 }]);
