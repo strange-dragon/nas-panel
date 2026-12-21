@@ -129,3 +129,32 @@ test('Docker inventory stays available to admins after services are registered',
   assert.equal(wrappedFocusIndex(3, 2, false), 0);
   assert.equal(wrappedFocusIndex(0, 0, false), null);
 });
+
+
+test('service transfer details label queued paused checking and error states', async (t) => {
+  const server = await createServer({
+    server: { middlewareMode: true, hmr: false },
+    optimizeDeps: { noDiscovery: true, include: [] },
+    appType: 'custom',
+  });
+  t.after(() => server.close());
+  const { ManifestWidgetRenderer } = await server.ssrLoadModule('/src/services.tsx');
+  const html = renderToStaticMarkup(React.createElement(ManifestWidgetRenderer, {
+    instanceId: 'transfer-state-fixture',
+    widgets: ['transfer-list'],
+    data: {
+      state: 'healthy',
+      recent: [
+        { id: 'queued', name: 'queued', status: 'queuedDL', progress: 1 },
+        { id: 'paused', name: 'paused', status: 'pausedDL', progress: 2 },
+        { id: 'checking', name: 'checking', status: 'checkingDL', progress: 3 },
+        { id: 'missing', name: 'missing', status: 'missingFiles', progress: 4 },
+        { id: 'uploading', name: 'uploading', status: 'uploading', progress: 100 },
+        { id: 'error', name: 'error', status: 'error', progress: 5 },
+      ],
+      counts: {},
+      server: {},
+    },
+  }));
+  for (const label of ['排队', '暂停', '检查中', '缺少文件', '做种', '失败']) assert.match(html, new RegExp(label));
+});
