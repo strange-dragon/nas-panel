@@ -57,7 +57,7 @@ export interface Layout {
 export interface PanelData {
   system: Record<string, any>;
   monitor: { cpu: number[]; net: number[] };
-  sourceStatus?: Partial<Record<'system' | 'storage' | 'updates' | 'weather', PanelSourceMeta>>;
+  sourceStatus?: Partial<Record<'system' | 'storage' | 'network' | 'updates' | 'weather', PanelSourceMeta>>;
   weather: Record<string, any>;
   ziwei: Record<string, any>;
   alerts: any[];
