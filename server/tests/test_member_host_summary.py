@@ -48,10 +48,7 @@ class MemberHostSummaryTests(unittest.TestCase):
                  patch.object(snapshot.zwc, "is_configured", return_value=False), \
                  patch.object(snapshot.sysc, "read_cpu", return_value=19), \
                  patch.object(snapshot.sysc, "read_mem", return_value={"used": 1.0, "total": 4.0}), \
-                 patch.object(snapshot.sysc, "read_storage", return_value={"pools": [
-                     {"id": "/secret/media", "name": "/secret/media", "used": 3.0, "total": 10.0},
-                     {"id": "/secret/archive", "name": "/secret/archive", "used": 2.0, "total": 10.0},
-                 ]}), \
+                 patch.object(snapshot.sysc, "read_storage_summary", return_value={"used_percent": 25.0}), \
                  patch.object(snapshot.sysc, "read_net", return_value={"down": 4.5, "up": 1.2}), \
                  patch.object(snapshot.sysc, "host_name", return_value="nas-family"), \
                  patch.object(snapshot.sysc, "uptime_str", return_value="6h"):
@@ -65,8 +62,8 @@ class MemberHostSummaryTests(unittest.TestCase):
             self.assertEqual(body["system"]["network_summary"], {
                 "state": "ready", "down_mb_s": 4.5, "up_mb_s": 1.2,
             })
-            self.assertEqual(body["sourceStatus"]["storage"]["state"], "fresh")
-            self.assertEqual(body["sourceStatus"]["network"]["state"], "fresh")
+            self.assertEqual(body["sourceStatus"]["storage"]["state"], "restricted")
+            self.assertEqual(body["sourceStatus"]["network"]["state"], "restricted")
             self.assertIsNone(body["updates"])
             self.assertNotIn("docker", body)
             self.assertNotIn("paths", str(body))
