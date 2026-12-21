@@ -149,7 +149,10 @@ function RuntimeSettingsCard() {
       <div><h2 className="text-sm font-semibold text-slate-100">运行时设置</h2>
         <p className="mt-2 text-xs leading-5 text-slate-400">只保存天气、ES-DE 和 Docker 清单等非敏感选项，保存后无需重启。OIDC 地址、会话密钥和凭据加密密钥仍由部署环境管理。</p>
       </div>
-      <button type="button" className={action} disabled={loading || saving} onClick={() => void save()}>{saving ? '保存中…' : '保存设置'}</button>
+      <div className="flex flex-wrap gap-2">
+        <button type="button" className={action} disabled={loading || saving} onClick={() => void save()}>{saving ? '保存中…' : '保存设置'}</button>
+        <button type="button" className={action} disabled={loading || saving} onClick={() => void reset()}>恢复部署默认值</button>
+      </div>
     </div>
     {error && <p role="alert" className="mt-3 rounded-lg bg-rose-500/10 p-2 text-xs text-rose-200">{error}</p>}
     {message && <p role="status" className="mt-3 rounded-lg bg-emerald-500/10 p-2 text-xs text-emerald-200">{message}</p>}
