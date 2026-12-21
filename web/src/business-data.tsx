@@ -155,3 +155,13 @@ export function businessEmpty(data: Instance | null, fallback: string, sectionSt
   }
   return Object.prototype.hasOwnProperty.call(stateLabels, data.state) ? stateLabels[data.state] : fallback;
 }
+const AUTH_SERVICE_STATES = new Set(['credentials_required', 'invalid_credentials', 'auth_required']);
+
+export function serviceStatusLabel(status: unknown, dataState: unknown): string {
+  if (status === 'auth' || AUTH_SERVICE_STATES.has(String(dataState || ''))) {
+    return dataState === 'invalid_credentials' ? '凭据无效' : '需要凭据';
+  }
+  if (status === 'down') return '离线';
+  if (status === 'up') return '正常';
+  return '状态待确认';
+}

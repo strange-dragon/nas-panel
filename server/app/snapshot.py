@@ -224,15 +224,20 @@ async def snapshot(force: bool = False, *, user: dict[str, Any]) -> dict[str, An
         state = data.get("state") or (entry.get("health") or {}).get("state")
         manifest = registry.get_manifest(adapter) or {}
         view = manifest.get("dashboard_view", "home")
+        account_state = data.get("account_state")
+        # Reachability and account authorization are separate dimensions. A
+        # reachable Jellyfin server can still have a missing or invalid token;
+        # expose that explicitly instead of presenting the card as usable.
+        auth_state = account_state in {"credentials_required", "invalid_credentials", "auth_required"}
         services.append({
             "id": sid, "name": entry["name"], "icon": entry["icon"],
             "url": entry.get("url") or "", "adapter_id": adapter,
             "group": view if view != "home" else "apps",
             "widgets": manifest.get("default_widgets", []),
             "favorite": sid in favorites,
-            "data_state": data.get("account_state") or state or "unknown",
+            "data_state": account_state or state or "unknown",
             **({"scope": "web_only"} if adapter == "dockcg" else {"scope": "identity_only"} if adapter == "metax" else {}),
-            "status": {"healthy": "up", "unhealthy": "down", "unreachable": "down"}.get(state, "unknown"),
+            "status": "auth" if auth_state else {"healthy": "up", "unhealthy": "down", "unreachable": "down"}.get(state, "unknown"),
         })
         # Instances contain only collector-whitelisted fields; never return registry secrets.
         summary = {"id": sid, "name": entry["name"], "url": entry.get("url") or "",

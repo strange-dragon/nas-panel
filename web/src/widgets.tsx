@@ -7,7 +7,7 @@ import { formatWeatherMetric, readWeatherCard } from './weather-data';
 import { activeTransferCount, hasTransferRows, summarizeTransfers, transferStatusLabel } from './transfer-data';
 import { isBirthGender, isBirthSchool, loadBirthProfile, saveBirthProfile } from './profile-api';
 import type { BirthFields } from './profile-api';
-import { widgetServicePin, businessEmpty, WIDGET_SOURCE_UNAVAILABLE, useBusinessData, useBoundWidgetData } from './business-data';
+import { widgetServicePin, businessEmpty, serviceStatusLabel, WIDGET_SOURCE_UNAVAILABLE, useBusinessData, useBoundWidgetData } from './business-data';
 import { CONFIG } from './config';
 import { AlbumCover } from './album-cover';
 import { WIDGET_META } from './meta';
@@ -728,13 +728,13 @@ const ServiceGrid = ({ group }) => {
           <div key={s.id} className="relative min-w-0">
             <Tile href={s.url || "#services"} label={s.name} inert={editing}>
               <span className={`grid h-8 w-8 shrink-0 place-items-center rounded-xl ${
-                s.status === 'down' ? 'bg-rose-500/10 text-rose-300' : 'bg-slate-800/80 text-slate-300'}`}>
+                s.status === 'down' ? 'bg-rose-500/10 text-rose-300' : s.status === 'auth' ? 'bg-amber-500/10 text-amber-300' : 'bg-slate-800/80 text-slate-300'}`}>
                 <Icon name={s.icon} className="h-4 w-4" strokeWidth={1.8} />
               </span>
               <span className="min-w-0 flex-1">
                 <span className="block truncate text-[12px] leading-tight text-slate-200">{s.favorite ? "★ " : ""}{s.name}</span>
-                <span className={`mt-0.5 block truncate text-[10px] leading-tight ${s.status === 'down' ? 'text-rose-400' : 'text-slate-500'}`}>
-                  {s.status === 'down' ? '离线' : s.status === 'up' ? '正常' : '状态待确认'}
+                <span className={`mt-0.5 block truncate text-[10px] leading-tight ${s.status === 'down' ? 'text-rose-400' : s.status === 'auth' ? 'text-amber-300' : 'text-slate-500'}`}>
+                  {serviceStatusLabel(s.status, s.data_state)}
                 </span>
               </span>
             </Tile>
