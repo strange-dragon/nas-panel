@@ -162,16 +162,56 @@ test('service transfer details label queued paused checking and error states', a
 });
 
 
-test('media cards expose partial library state without hiding available items', async (t) => {
+test('Jellyfin cards retain available rows and show only the relevant partial or empty state', async (t) => {
+  // Replace only the live snapshot source. The production bindings, widgets,
+  // conditional rendering, service instance selection and text stay unchanged.
+  const fixtureId = '\0nas-panel:fixture-store';
   const server = await createServer({
+    plugins: [{
+      name: 'fixture-live-snapshot',
+      enforce: 'pre',
+      resolveId(id) { return id === './store' || id === '/fixture-live-snapshot' ? fixtureId : null; },
+      load(id) {
+        if (id !== fixtureId) return null;
+        return `export * from '/src/store.ts';
+          let snapshot = {};
+          export function setSnapshot(value) { snapshot = value; }
+          export function useLive(key) { return snapshot[key]; }`;
+      },
+    }],
     server: { middlewareMode: true, hmr: false },
-    optimizeDeps: { noDiscovery: true, include: [] },
-    appType: 'custom',
+    optimizeDeps: { noDiscovery: true, include: [] }, appType: 'custom',
   });
   t.after(() => server.close());
-  const { MediaPartialNotice } = await server.ssrLoadModule('/src/widgets.tsx');
-  const partial = renderToStaticMarkup(React.createElement(MediaPartialNotice, { state: 'partial' }));
-  assert.match(partial, /role="status"/);
-  assert.match(partial, /部分媒体库数据无法读取/);
-  assert.equal(renderToStaticMarkup(React.createElement(MediaPartialNotice, { state: 'ready' })), '');
+  const { setSnapshot } = await server.ssrLoadModule('/fixture-live-snapshot');
+  const { WIDGETS } = await server.ssrLoadModule('/src/widgets.tsx');
+  const featured = { id: 'recent', title: '入库样片' };
+  const watching = { title: '观看样片', progress: 22 };
+  function fixture(patch) {
+    setSnapshot({ media: { instances: [{
+      id: 'fixture', name: 'Jellyfin', url: 'https://media.example.test', state: 'partial',
+      featured: [featured], recent: [featured], continue: watching, ...patch,
+    }] } });
+  }
+  const render = widget => renderToStaticMarkup(React.createElement(WIDGETS[widget], {
+    group: { kind: 'widget', widget, dataKey: 'media' },
+  }));
+  fixture({ recent_state: 'partial', continue_state: 'ready' });
+  for (const widget of ['carousel', 'posters']) {
+    const html = render(widget);
+    assert.match(html, /入库样片/);
+    assert.match(html, /部分媒体库数据无法读取/);
+  }
+  const ready = render('continue');
+  assert.match(ready, /观看样片/);
+  assert.doesNotMatch(ready, /部分媒体库数据无法读取/);
+
+  fixture({ recent_state: 'ready', continue_state: 'auth_required', continue: null });
+  assert.match(render('continue'), /服务需要认证/);
+  assert.doesNotMatch(render('posters'), /部分媒体库数据无法读取/);
+
+  fixture({ recent_state: 'ready', recent: [], featured: [], continue_state: 'partial' });
+  assert.match(render('posters'), /没有最近入库内容/);
+  assert.match(render('carousel'), /还没有片库数据/);
+  assert.match(render('continue'), /部分媒体库数据无法读取/);
 });
