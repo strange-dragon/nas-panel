@@ -5,12 +5,21 @@ import json
 import os
 from pathlib import Path
 import re
+import runpy
 import signal
 import socket
 import subprocess
 import sys
 import tempfile
 from datetime import datetime, timezone
+
+# The installed helper sits beside collect.py. In a source checkout use the
+# exact same stdlib-only module as the Panel; never load a file from a snapshot.
+helper = Path(__file__).resolve().with_name("docker_hints.py")
+if not helper.is_file() and tuple(helper.parent.parts[-2:]) == ("deploy", "docker-inventory"):
+    helper = helper.parents[2] / "server/app/collectors/docker_hints.py"
+_rules = runpy.run_path(str(helper))
+infer_hint, valid_hint = _rules["infer_hint"], _rules["valid_hint"]
 
 DIRECTORY = Path("/run/nas-panel-inventory")
 SOCKET = "/run/docker.sock"
@@ -110,7 +119,9 @@ def make_snapshot(rows, sampled_at):
             "ports": [{"host_port": h, "container_port": c, "protocol": "tcp", "binding": s}
                       for h, c, s in sorted(ports)],
         }
-    return {"schema_version": 1, "sampled_at": sampled_at, "truncated": truncated,
+        hint = infer_hint(row)
+        records[cname]["hint"] = hint if valid_hint(hint, records[cname]["ports"]) else None
+    return {"schema_version": 2, "sampled_at": sampled_at, "truncated": truncated,
             "containers": [records[n] for n in sorted(records)]}
 
 

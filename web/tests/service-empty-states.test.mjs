@@ -86,7 +86,7 @@ test('Docker discovery explains an available but empty label scan and resets URL
   const { dockerDiscoveryMessage, dockerCandidateDraft } = await server.ssrLoadModule('/src/services.tsx');
   assert.equal(
     dockerDiscoveryMessage('ready', 0),
-    '未发现带 nas-panel.enable=true 且带 nas-panel.port 的运行中容器。',
+    '未发现可关联的运行中服务。可以手动填写服务地址。',
   );
   assert.equal(dockerDiscoveryMessage('ready', 1), null);
   assert.equal(dockerDiscoveryMessage('unavailable', 0), null);

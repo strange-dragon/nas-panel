@@ -817,3 +817,7 @@
 
 - 追加 `deploy/isolated/compose.yml` 的 `restart: unless-stopped`，并在 README 说明 `/api/ready`、GHCR 登录权限、本地构建与按 `sha-<short-commit>` 回滚；三服务仍只绑定回环 443，不接生产域名、Docker Socket 或真实业务。
 - `deploy/isolated/Dockerfile` 以非 root UID 10001 运行 Panel，包含容器 readiness；`.github/workflows/docker-publish.yml` 使用最小 `contents:read`/`packages:write` 权限，发布 `latest` 与 `sha-*` 多架构镜像。`73a45e2` 的 GHCR workflow run `50571218508` 已成功；`db55a368` 变更对应的 run `50573683327` 仍待结果。本段不代表真实 NAS、Dockge、HAProxy、Authelia MFA 或多用户登录已验收。
+
+### R13 · 未标记容器关联建议
+
+管理员可从直连 Docker 或 v2 只读清单获取运行中 Jellyfin、qBittorrent、webMusic 的已知镜像 + 应用 TCP 映射建议；v1 清单仍可手动关联。未标记项不探测、不自动选择/创建；未知镜像和有显式 Panel 标签的容器不作推断。隔离合成回归：Docker/快照 35 项、服务路由 11 项、宿主采集器 4 项通过（含只读快照到 SQLite 注册，拒绝未经授权或未经确认的写入、重复关联以及过期草稿）。这些不等同实际 NAS/OIDC 验收。

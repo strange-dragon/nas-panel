@@ -79,7 +79,7 @@ class DockerSnapshotTests(unittest.TestCase):
             self.assertEqual(docker.read_docker_inventory()["state"], "unreachable")
 
     def test_invalid_versions_do_not_open_socket_and_empty_setting_preserves_legacy(self):
-        self.document(schema_version=2)
+        self.document(schema_version=3)
         self.assertEqual(docker.read_docker_result()["state"], "unreachable")
         with patch.object(docker.config, "DOCKER_SNAPSHOT_FILE", ""), patch.object(docker.config, "DOCKER_SOCK", ""):
             self.assertEqual(docker.read_docker_result()["state"], "disabled")

@@ -561,7 +561,7 @@ function ServiceDiagnosticHint({ state, mode, isAdmin }: { state: string; mode: 
 
 export function dockerDiscoveryMessage(state: string, candidateCount: number): string | null {
   return state === 'ready' && candidateCount === 0
-    ? '未发现带 nas-panel.enable=true 且带 nas-panel.port 的运行中容器。'
+    ? '未发现可关联的运行中服务。可以手动填写服务地址。'
     : null;
 }
 
@@ -1248,10 +1248,10 @@ const ServiceCenterAccount = ({ user, registrationRequested, onRegistrationOpene
                   <div className="text-[11px] text-slate-400">Docker 自动发现</div>
                   <button type="button" onClick={() => void discoverDocker()} disabled={discoveringDocker}
                     className="focus-ring rounded-lg border border-slate-700 px-3 py-1.5 text-[10px] text-slate-300 hover:bg-slate-800 disabled:opacity-40">
-                    {discoveringDocker ? '扫描中…' : '发现已标记容器'}
+                    {discoveringDocker ? '扫描中…' : '发现可关联容器'}
                   </button>
                 </div>
-                <p className="text-[10px] leading-5 text-slate-600">只列出带有 nas-panel.enable=true 和 nas-panel.port 标签的运行中容器；不会自动创建服务。</p>
+                <p className="text-[10px] leading-5 text-slate-600">显示显式标签或已知镜像与已发布应用端口的匹配建议；不会自动创建服务。</p>
                 {dockerDiscoveryMessage(dockerDiscoveryState, dockerCandidates.length) && (
                   <p role="status" className="text-xs text-slate-400">{dockerDiscoveryMessage(dockerDiscoveryState, dockerCandidates.length)}</p>
                 )}

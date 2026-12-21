@@ -80,7 +80,7 @@ async def discover_service(request: Request):
 
 @router.get("/api/services/discover/docker")
 async def discover_docker_services(request: Request):
-    """Admin-only, opt-in Docker label discovery. This endpoint never auto-registers services."""
+    """Admin-only, read-only Docker discovery. This endpoint never auto-registers services."""
     user = request.state.user
     if not is_admin(user):
         return JSONResponse({"error": "admin_required"}, status_code=403)

@@ -17,9 +17,10 @@ async function run() {
   const progress = async () => (await fetch('/__docker_test_state')).json();
 
   await waitFor(panel, 'real Service Center with Docker association did not mount');
-  await waitFor(() => reads('只读取带 nas-panel.enable=true 标签'), 'missing opt-in label guidance');
-  control('读取已标记服务').click();
+  await waitFor(() => reads('根据已知镜像与已发布的应用端口'), 'missing opt-in label guidance');
+  control('查找可关联服务').click();
   await waitFor(() => choice('Fixture missing'), 'three Docker candidates were not shown');
+  assert(reads('镜像与端口匹配 · webmusic'), 'no source badge for inferred service');
   assert(control('生成关联草稿').disabled, 'preview allowed without selection');
   choice('Fixture missing').click();
   control('生成关联草稿').click();
@@ -60,7 +61,7 @@ async function run() {
   assert((await progress()).services === 2, 'duplicate or missing-address records were created');
 
   const previousChoice = choice('Fixture music');
-  control('读取已标记服务').click();
+  control('查找可关联服务').click();
   const refreshedChoice = await waitFor(() => {
     const next = choice('Fixture music');
     return next && next !== previousChoice && !next.disabled && next;
@@ -75,11 +76,11 @@ async function run() {
   await waitFor(() => row('Fixture music')?.textContent.includes('已匹配'), 'registered candidate not matched on repeat');
   assert(control('确认创建未关联服务').disabled, 'repeat registration allowed');
 
-  control('读取已标记服务').click();
+  control('查找可关联服务').click();
   await waitFor(() => reads('Docker fixture unavailable'), 'failed scan status missing');
   assert(!choice('Fixture music') && !control('生成关联草稿'), 'stale candidates were actionable after failure');
-  control('读取已标记服务').click();
-  await waitFor(() => reads('没有找到带 nas-panel.enable=true 标签'), 'successful empty scan looked unstarted');
+  control('查找可关联服务').click();
+  await waitFor(() => reads('没有找到可关联的运行中服务'), 'successful empty scan looked unstarted');
   assert(!panel().querySelector('[role="alert"]'), 'empty scan shown as error');
 
   location.hash = '#home';

@@ -115,6 +115,21 @@ class DockerDiscoveryTests(unittest.TestCase):
         self.assertIsNone(_docker_service_candidate(self._container()))
         self.assertIsNone(_docker_service_candidate(self._container({"nas-panel.enable": "true"})))
 
+    def test_untagged_suggestions_are_exact_positive_evidence(self):
+        row = self._container()
+        mapping = {"Type": "tcp", "PrivatePort": 8096, "PublicPort": 29096, "IP": "0.0.0.0"}
+        row["Ports"] = [mapping]
+        with patch.object(docker.config, "DOCKER_WEBUI_HOST", "192.0.2.9"), patch.object(docker.config, "DOCKER_WEBUI_SCHEME", "http"):
+            self.assertEqual(_docker_service_candidate(row)["base_url"], "http://192.0.2.9:29096")
+            for patch_row in ({"Image": "random/jellyfin"}, {"Image": "foo.io/jellyfin/jellyfin"},
+                              {"Image": "jellyfin/jellyfin-extra"}, {"Labels": {"nas-panel.enable": "false"}},
+                              {"Labels": {"nas-panel.port": "8096"}}, {"State": "exited"},
+                              {"Ports": [dict(mapping, Type="udp")]}, {"Ports": [dict(mapping, PrivatePort=443)]}):
+                self.assertIsNone(_docker_service_candidate({**row, **patch_row}))
+            for mappings in ([dict(mapping, IP="::")], [dict(mapping, IP="127.0.0.1")],
+                             [mapping, dict(mapping, PublicPort=19096)]):
+                self.assertEqual(_docker_service_candidate({**row, "Ports": mappings})["base_url"], "")
+
     def test_returns_only_labelled_running_service_fields(self):
         result = _docker_service_candidate(self._container({
             "nas-panel.enable": "true",

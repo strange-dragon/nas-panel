@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from typing import Any
+import hashlib
 import ipaddress
 import json
 import re
@@ -9,7 +10,7 @@ import time
 from urllib.parse import urlsplit
 import httpx
 from .. import config, runtime_settings
-from . import docker_snapshot
+from . import docker_hints, docker_snapshot
 
 MB = 1024 * 1024
 TIMEOUT = 1.5
@@ -245,9 +246,35 @@ def _docker_public_url(labels: dict[str, Any]) -> str | None:
     return _safe_label_url(f"{scheme.lower()}://{host}{path}")
 
 
+def _suggested_candidate(name, project, service, hint):
+    # The selection key changes when the inferred endpoint changes so a stale
+    # confirmation cannot register a different host port after a service rebuild.
+    if not hint or not isinstance(name, str) or not docker_snapshot.NAME.fullmatch(name):
+        return None
+    project = project if isinstance(project, str) and docker_snapshot.NAME.fullmatch(project) else None
+    service = service if project and isinstance(service, str) and docker_snapshot.NAME.fullmatch(service) else None
+    adapter = hint["adapter"]
+    defaults = _docker_webui_defaults()
+    host_port = docker_hints.address_port(hint, defaults["host"]) if defaults else None
+    base = f"{defaults['scheme']}://{defaults['host']}:{host_port}" if host_port else ""
+    identity = json.dumps([project, service, name, adapter, base, hint], sort_keys=True)
+    return {"container_id": "hint-" + hashlib.sha256(identity.encode()).hexdigest()[:32],
+            "name": name, "adapter_id": adapter, "port": docker_hints.PORTS[adapter],
+            "base_url": base, "public_url": None, "published": True,
+            "compose_project": project, "compose_service": service, "source": "docker-image",
+            "network_note": "根据已知镜像和已发布的应用 TCP 端口建议；尚未测试连通性。"}
+
+
 def _docker_service_candidate(container: dict[str, Any]) -> dict[str, Any] | None:
-    """Only expose containers explicitly opted in by NAS Panel labels."""
+    """Prefer explicit labels; for unlabelled services expose only high-confidence hints."""
     labels = container.get("Labels") or {}
+    if not isinstance(labels, dict):
+        return None
+    if "nas-panel.enable" not in labels:
+        names = container.get("Names")
+        name = names[0].removeprefix("/") if isinstance(names, list) and names and isinstance(names[0], str) else None
+        return _suggested_candidate(name, labels.get("com.docker.compose.project"),
+                                    labels.get("com.docker.compose.service"), docker_hints.infer_hint(container))
     if str(labels.get("nas-panel.enable", "")).lower() not in ("1", "true", "yes"):
         return None
     try:
@@ -310,9 +337,23 @@ def _docker_service_candidate(container: dict[str, Any]) -> dict[str, Any] | Non
 
 
 def discover_web_services() -> dict[str, Any]:
-    """Return explicitly labelled, running web containers; never creates services."""
-    if _snapshot_file():
-        return {"available": False, "services": [], "message": "已选择只读清单。请在 Docker 项目与端口中关联 WebUI；清单不包含标签发现数据。"}
+    """Return admin-reviewable candidates without probing or creating services."""
+    snapshot_path = _snapshot_file()
+    if snapshot_path:
+        state, doc = docker_snapshot.read(snapshot_path)
+        if not doc:
+            return {"available": False, "services": [], "message":
+                    "Docker 只读清单已过期。" if state == "stale" else "无法读取 Docker 只读清单。"}
+        if doc["schema_version"] == 1:
+            return {"available": False, "services": [], "message":
+                    "当前只读采集器不提供关联建议。可升级至 v2，或在 Docker 项目与端口中手动关联。"}
+        services = []
+        for row in doc["containers"]:
+            if row["state"] == "running":
+                candidate = _suggested_candidate(row["name"], row["project"], row["service"], row["hint"])
+                if candidate:
+                    services.append(candidate)
+        return {"available": True, "services": services, "truncated": doc["truncated"]}
     if not config.DOCKER_SOCK:
         return {"available": False, "services": [], "message": "Docker 状态采集未启用"}
     client = _client()

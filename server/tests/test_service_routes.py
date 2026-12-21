@@ -124,6 +124,47 @@ class ServiceRouteContracts(unittest.IsolatedAsyncioTestCase):
         r = await self.client.post("/api/services", headers=self.headers[0], content=b" " * (64 * 1024 + 1))
         self.assertEqual((r.status_code, r.json()["error"]), (413, "request_body_too_large"))
 
+    async def test_untagged_discovery_snapshot_to_registry_without_socket(self):
+        import json
+        writer = runpy.run_path(str(Path(__file__).resolve().parents[2] / "deploy/docker-inventory/collect.py"))
+        rows = [{"Names": ["/family-player"], "State": "running", "Id": "a"*64,
+                 "Image": "ghcr.io/strange-dragon/webmusic:latest",
+                 "Labels": {"com.docker.compose.project": "media", "com.docker.compose.service": "player"},
+                 "Ports": [{"Type": "tcp", "PrivatePort": 7654, "PublicPort": 17654, "IP": "0.0.0.0"}]}]
+        rows.extend([{**rows[0], "Names": ["/opted-out"], "Labels": {"nas-panel.enable": "false"}},
+                     {**rows[0], "Names": ["/lookalike"], "Image": "example.invalid/strange-dragon/webmusic"}])
+        stamp = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
+        make_snapshot, write_snapshot = writer["make_snapshot"], writer["write_snapshot"]
+        sample = make_snapshot(rows, stamp)
+        self.assertNotIn("ghcr.io", json.dumps(sample))
+        base = "/api/services/discover/docker"
+        with TemporaryDirectory() as folder, patch.object(docker, "_client", side_effect=AssertionError("socket")), patch.multiple(
+                config, DOCKER_WEBUI_HOST="nas.local", DOCKER_WEBUI_SCHEME="http"):
+            write_snapshot(Path(folder), sample)
+            with patch.object(docker, "_snapshot_file", return_value=str(Path(folder) / "inventory.json")):
+                self.assertEqual((await self.client.get(base, headers=self.headers[1])).status_code, 403)
+                result = await self.client.get(base, headers=self.headers[0])
+                self.assertEqual(result.status_code, 200)
+                [candidate] = result.json()["services"]
+                self.assertEqual(candidate["source"], "docker-image")
+                self.assertEqual(candidate["base_url"], "http://nas.local:17654")
+                self.assertEqual(docker._docker_service_candidate(rows[0]), candidate)
+                selection = {"container_ids": [candidate["container_id"]]}
+                preview = await self.client.post(base + "/plan", headers=self.headers[0], json=selection)
+                self.assertFalse(preview.json()["applied"])
+                self.assertEqual((await self.client.get("/api/services", headers=self.headers[0])).json()["services"], [])
+                unconfirmed = await self.client.post(base + "/register", headers=self.headers[0], json=selection)
+                self.assertEqual(unconfirmed.status_code, 400)
+                for outcome in ("created", "already_registered"):
+                    registered = await self.client.post(base + "/register", headers=self.headers[0],
+                                                        json={**selection, "confirm": True})
+                    self.assertEqual(registered.json()["plans"][0]["result"], outcome)
+                rows[0]["Ports"][0]["PublicPort"] = 27654
+                write_snapshot(Path(folder), make_snapshot(rows, stamp))
+                stale = await self.client.post(base + "/register", headers=self.headers[0],
+                                               json={**selection, "confirm": True})
+                self.assertEqual(stale.status_code, 409)
+
     async def test_docker_association_preview_requires_admin_and_registration_confirmation(self):
         candidate = {
             "container_id": "abc123",

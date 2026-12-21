@@ -98,7 +98,7 @@ export function DockerAssociationPanel({ userId, onChanged }: { userId: string; 
         <h2 className="text-sm font-semibold text-slate-100">Docker 服务关联</h2>
         <p className="mt-1 text-xs text-slate-400">先生成只读草稿，再由管理员确认创建；不修改 Docker，不探测端口，不填写账号密码。</p>
       </div>
-      <button type="button" className={control} disabled={busy} onClick={() => void discover()}>{busy ? '读取中…' : '读取已标记服务'}</button>
+      <button type="button" className={control} disabled={busy} onClick={() => void discover()}>{busy ? '读取中…' : '查找可关联服务'}</button>
     </div>
     {error && <p role="alert" className="text-xs text-rose-300">{error}</p>}
     {candidates.length > 0 && <div className="space-y-2">
@@ -112,6 +112,7 @@ export function DockerAssociationPanel({ userId, onChanged }: { userId: string; 
               setPlans(null);
             }} />
           <span className="min-w-0 flex-1 truncate">{candidate.name}</span></label>
+          {candidate.source === 'docker-image' && <span className="shrink-0 text-sky-300">镜像与端口匹配 · {candidate.adapter_id}</span>}
           <span className="shrink-0 font-mono text-[10px] text-slate-500">{candidate.base_url || '需填写地址'}</span>
           {!candidate.base_url && <input
             aria-label={candidate.name + '：服务端地址'}
@@ -134,7 +135,7 @@ export function DockerAssociationPanel({ userId, onChanged }: { userId: string; 
     </div>}
     {scan?.truncated && <p role="status" className="text-xs text-amber-300">Docker 候选达到显示上限，部分容器未列出。</p>}
     {candidates.length === 0 && !busy && !error && <p role="status" className="text-xs text-slate-500">
-      {scan ? '没有找到带 nas-panel.enable=true 标签的运行中容器。' : '只读取带 nas-panel.enable=true 标签的运行中容器。'}
+      {scan ? '没有找到可关联的运行中服务。未识别的服务仍可手动添加。' : '可读取显式标签，或根据已知镜像与已发布的应用端口给出建议。'}
     </p>}
     {plans && <DockerAssociationRows response={{ kind: 'preview', rows: plans }} />}
     {results && <DockerAssociationRows response={{ kind: 'results', rows: results }} />}

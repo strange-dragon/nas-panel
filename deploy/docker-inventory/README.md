@@ -1,6 +1,6 @@
 # 自动读取宿主机 Docker 清单（可选）
 
-适用：使用 systemd 的 Linux（含 CachyOS）、系统级 Docker（`docker.service`、`/run/docker.sock`）、已含 v1 清单读取器的 Panel。不支持 rootless / 远程 Engine。默认不安装、不采集。启用后不需要逐项目填写 Compose 路径或手工导入文件。
+适用：使用 systemd 的 Linux（含 CachyOS）、系统级 Docker（`docker.service`、`/run/docker.sock`）、已含 v2 清单读取器的 Panel（先升级 Panel，再升级采集器）。不支持 rootless / 远程 Engine。默认不安装、不采集。启用后不需要逐项目填写 Compose 路径或手工导入文件。
 
 ### 一次设置
 
@@ -10,6 +10,7 @@
 getent group nas-panel-inventory >/dev/null || sudo groupadd --system nas-panel-inventory
 id nas-panel-inventory >/dev/null 2>&1 || sudo useradd --system --no-create-home --home-dir /nonexistent --shell /usr/bin/nologin --gid nas-panel-inventory nas-panel-inventory
 sudo install -D -m 0644 deploy/docker-inventory/collect.py /usr/local/lib/nas-panel-inventory/collect.py
+sudo install -m 0644 server/app/collectors/docker_hints.py /usr/local/lib/nas-panel-inventory/docker_hints.py
 sudo install -m 0644 deploy/docker-inventory/nas-panel-inventory.service deploy/docker-inventory/nas-panel-inventory.timer /etc/systemd/system/
 sudo install -D -m 0644 deploy/docker-inventory/nas-panel-inventory.conf /etc/tmpfiles.d/nas-panel-inventory.conf
 sudo systemd-tmpfiles --create /etc/tmpfiles.d/nas-panel-inventory.conf
@@ -41,7 +42,7 @@ services:
 
 ### 读取范围
 
-每次只向本机 Unix socket 发一个容器列表 GET，请求最多 201 条以判断是否截断；不发 inspect、stats、管理或互联网请求。响应和输出均限 4 MiB，进程限时。输出只有 UTC 时间、版本、截断标记以及最多 200 个容器的名称、Compose 项目/服务名、简化运行状态（非 running 一律记 stopped），以及每个容器最多 128 个去重的已发布 TCP 端口映射（宿主端口、容器端口、绑定范围）。不保存 IP、ID、命令、镜像、路径、环境变量或其他标签。UDP 或未发布端口不会变成 WebUI；端口记录本身不证明它是网页或能从浏览器访问。
+每次只向本机 Unix socket 发一个容器列表 GET，请求最多 201 条以判断是否截断；不发 inspect、stats、管理或互联网请求。响应和输出均限 4 MiB，进程限时。输出只有 UTC 时间、版本、截断标记以及最多 200 个容器的名称、Compose 项目/服务名、简化运行状态（非 running 一律记 stopped），以及每个容器最多 128 个去重的已发布 TCP 端口映射（宿主端口、容器端口、绑定范围）。v2 额外导出已识别 WebUI 的适配器代号及唯一通配宿主端口（或 null）。不保存 IP、ID、命令、镜像、路径、环境变量或其他标签。UDP 或未发布端口不会变成 WebUI；端口记录本身不证明它是网页或能从浏览器访问。
 
 源列表本身可能携带其他元数据，程序只在内存中过滤，不落盘或打印原始响应。Docker 组权限通常等同宿主 root：**采集程序和 unit 必须由可信管理员控制**；只读快照并不使 Docker socket 变成只读。清单仍包含内部服务名称和端口，不要公开目录。容器使用 user namespace remapping 时需要按本机映射提供等效只读权限，不要把目录改成所有人可读。
 
@@ -63,4 +64,4 @@ services:
       # 或拆开写：nas-panel.host / nas-panel.scheme / nas-panel.path
 ```
 
-`nas-panel.url` 及组合标签只接受 `http://` 或 `https://`，拒绝用户名/密码、片段（`#...`）、控制字符和非法端口。快照采集器不会落盘或转发 Docker 标签，因此 `DOCKER_SNAPSHOT_FILE` 模式仍只显示项目/容器/端口；如果使用反向代理，建议使用显式 URL。标签属于管理员控制的 Compose 文件，启用前请先确认其浏览器可达性。
+`nas-panel.url` 及组合标签只接受 `http://` 或 `https://`，拒绝用户名/密码、片段（`#...`）、控制字符和非法端口。快照采集器不会落盘或转发 Docker 标签，v2 仅为无显式 Panel 标签、命中已知镜像和已发布应用 TCP 端口的运行容器生成建议；如果使用反向代理，建议使用显式 URL。标签属于管理员控制的 Compose 文件，启用前请先确认其浏览器可达性。

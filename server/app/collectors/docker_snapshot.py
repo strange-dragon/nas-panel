@@ -8,6 +8,8 @@ import re
 import stat
 from typing import Any
 
+from .docker_hints import valid_hint
+
 MAX_BYTES = 4 * 1024 * 1024
 NAME = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9_.-]{0,127}")
 STAMP = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]{1,6})?Z")
@@ -27,7 +29,7 @@ def _object(pairs):
 
 def _validate(doc: Any, now: datetime) -> str:
     _fields(doc, {"schema_version", "sampled_at", "truncated", "containers"})
-    if type(doc["schema_version"]) is not int or doc["schema_version"] != 1 or type(doc["truncated"]) is not bool:
+    if type(doc["schema_version"]) is not int or doc["schema_version"] not in (1, 2) or type(doc["truncated"]) is not bool:
         raise ValueError("unsupported snapshot")
     stamp = doc["sampled_at"]
     if not isinstance(stamp, str) or not STAMP.fullmatch(stamp):
@@ -40,7 +42,7 @@ def _validate(doc: Any, now: datetime) -> str:
         raise ValueError("invalid containers")
     seen = set()
     for row in rows:
-        _fields(row, {"name", "project", "service", "state", "ports"})
+        _fields(row, {"name", "project", "service", "state", "ports"} | ({"hint"} if doc["schema_version"] == 2 else set()))
         for k in ("name", "project", "service"):
             value = row[k]
             if k != "name" and value is None:
@@ -62,6 +64,8 @@ def _validate(doc: Any, now: datetime) -> str:
             if key in ports:
                 raise ValueError("duplicate mapping")
             ports.add(key)
+        if not valid_hint(row.get("hint"), row["ports"]):
+            raise ValueError("invalid service hint")
     return "stale" if age > 180 else "ready"
 
 

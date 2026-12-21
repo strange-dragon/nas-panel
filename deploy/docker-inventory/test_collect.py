@@ -57,10 +57,10 @@ class CollectorTest(unittest.TestCase):
             file = directory / "inventory.json"
             self.assertEqual(stat.S_IMODE(file.stat().st_mode), 0o640)
             self.assertEqual(json.loads(file.read_text()), {
-                "schema_version": 1, "sampled_at": NOW, "truncated": False,
+                "schema_version": 2, "sampled_at": NOW, "truncated": False,
                 "containers": [{"name":"db", "project": None, "service": None,
-                                "state": "stopped", "ports":[]},
-                    {"name":"music","project":"stack","service":"web","state":"running","ports":[
+                                "state": "stopped", "hint": None, "ports":[]},
+                    {"name":"music","project":"stack","service":"web","state":"running","hint":None,"ports":[
                         {"host_port":7654,"container_port":80,"protocol":"tcp","binding":"any"},
                         {"host_port":7655,"container_port":80,"protocol":"tcp","binding":"loopback"},
                         {"host_port":7656,"container_port":80,"protocol":"tcp","binding":"specific"}]}]})

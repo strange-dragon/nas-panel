@@ -17,7 +17,7 @@ const root = '/api/services/discover/docker';
 const candidates = [
   { container_id: 'old', name: 'Fixture existing', adapter_id: 'generic-http', base_url: 'http://nas.example.test:8000' },
   { container_id: 'missing', name: 'Fixture missing', adapter_id: 'generic-http', base_url: '' },
-  { container_id: 'music', name: 'Fixture music', adapter_id: 'webmusic', base_url: 'http://nas.example.test:7654' },
+  { container_id: 'music', name: 'Fixture music', source: 'docker-image', adapter_id: 'webmusic', base_url: 'http://nas.example.test:7654' },
 ];
 function record(candidate) {
   return { id: candidate.container_id, revision: 1, name: candidate.name, icon: 'box', adapter_id: candidate.adapter_id,
