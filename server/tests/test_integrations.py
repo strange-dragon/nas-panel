@@ -316,7 +316,7 @@ class DetectorSafetyTests(unittest.TestCase):
 
     def test_runtime_handlers_cover_registered_runtime_adapters(self):
         from app.integrations import runtime
-        for adapter in ("jellyfin", "qbittorrent", "opensubsonic", "aria2", "webmusic", "es-de", "docker", "dockcg", "metax", "generic-http"):
+        for adapter in ("jellyfin", "qbittorrent", "opensubsonic", "aria2", "webmusic", "es-de", "docker", "dockcg", "metax", "generic-http", "rest-http"):
             with self.subTest(adapter=adapter):
                 self.assertIn(adapter, runtime._COLLECTOR_HANDLERS)
 
