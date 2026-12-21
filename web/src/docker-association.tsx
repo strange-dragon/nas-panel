@@ -8,6 +8,9 @@ export function DockerAssociationPanel({ userId, onChanged }: { userId: string; 
   const [candidates, setCandidates] = useState<DockerCandidate[]>([]);
   const [selected, setSelected] = useState<string[]>([]);
   const [plans, setPlans] = useState<DockerAssociationPlan[] | null>(null);
+  // Only non-empty values are sent as explicit draft overrides. The server
+  // still re-reads the Docker candidate before preview and registration.
+  const [addressOverrides, setAddressOverrides] = useState<Record<string, string>>({});
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
   const request = useRef<AbortController | null>(null);
@@ -16,7 +19,7 @@ export function DockerAssociationPanel({ userId, onChanged }: { userId: string; 
 
   async function discover() {
     request.current?.abort();
-    setBusy(true); setError(''); setPlans(null); setSelected([]);
+    setBusy(true); setError(''); setPlans(null); setSelected([]); setAddressOverrides({});
     try {
       const result = await discoverLocalDocker();
       setCandidates(result.services || []);
@@ -25,17 +28,22 @@ export function DockerAssociationPanel({ userId, onChanged }: { userId: string; 
       setError(err instanceof Error ? err.message : 'Docker 自动发现失败');
     } finally { setBusy(false); }
   }
+  function overrides() {
+    return Object.fromEntries(Object.entries(addressOverrides)
+      .filter(([, value]) => value.trim())
+      .map(([id, value]) => [id, { base_url: value.trim() }]));
+  }
   async function preview() {
     if (!selected.length || selected.length > 20) return;
     setBusy(true); setError('');
-    try { setPlans(await previewDockerAssociations(userId, selected)); }
+    try { setPlans(await previewDockerAssociations(userId, selected, overrides())); }
     catch (err) { setError(err instanceof Error ? err.message : '生成关联预览失败'); }
     finally { setBusy(false); }
   }
   async function apply() {
     if (!plans?.length || !window.confirm('已核对候选服务地址、适配器和首页分组。确认创建未关联的服务吗？不会保存或猜测任何凭据。')) return;
     setBusy(true); setError('');
-    try { setPlans(await registerDockerAssociations(userId, selected)); onChanged(); }
+    try { setPlans(await registerDockerAssociations(userId, selected, overrides())); onChanged(); }
     catch (err) { setError(err instanceof Error ? err.message : '批量关联失败'); }
     finally { setBusy(false); }
   }
@@ -57,6 +65,17 @@ export function DockerAssociationPanel({ userId, onChanged }: { userId: string; 
               ? [...previous, candidate.container_id] : previous.filter(id => id !== candidate.container_id))} />
           <span className="min-w-0 flex-1 truncate">{candidate.name}</span>
           <span className="shrink-0 font-mono text-[10px] text-slate-500">{candidate.base_url || '需填写地址'}</span>
+          {!candidate.base_url && <input
+            aria-label={candidate.name + '：服务端地址'}
+            value={addressOverrides[candidate.container_id] || ''}
+            onChange={event => {
+              const value = event.target.value;
+              setAddressOverrides(previous => ({ ...previous, [candidate.container_id]: value }));
+              setPlans(null);
+            }}
+            placeholder="http://NAS主机:端口"
+            className={control + ' min-w-[180px] bg-slate-950'}
+          />}
         </label>)}
       </div>
       <div className="flex flex-wrap gap-2">

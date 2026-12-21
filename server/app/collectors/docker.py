@@ -237,23 +237,12 @@ def _docker_service_candidate(container: dict[str, Any]) -> dict[str, Any] | Non
         return None
     if not 1 <= port <= 65535 or container.get("State") != "running":
         return None
+    # NetworkSettings is intentionally not required. A container can use
+    # host networking or expose a valid NAS address via labels/defaults; never
+    # infer or publish its internal container IP.
     networks = ((container.get("NetworkSettings") or {}).get("Networks") or {})
-    import ipaddress
-    ordered_networks = sorted(networks.items(), key=lambda pair: (pair[0] != "nas-panel-proxy", pair[0]))
-    address = None
-    for _, network in ordered_networks:
-        if not isinstance(network, dict) or not network.get("IPAddress"):
-            continue
-        try:
-            candidate = ipaddress.ip_address(str(network["IPAddress"]).strip())
-        except ValueError:
-            continue
-        if candidate.is_loopback or candidate.is_link_local or candidate.is_multicast or candidate.is_unspecified or candidate.is_reserved:
-            continue
-        address = candidate
-        break
-    if address is None:
-        return None
+    if not isinstance(networks, dict):
+        networks = {}
     names = container.get("Names") or []
     name = str(labels.get("nas-panel.name") or (names[0].lstrip("/") if names else container.get("Id", "")[:12]))[:100]
     adapter_id = str(labels.get("nas-panel.adapter") or "generic-http")[:40]

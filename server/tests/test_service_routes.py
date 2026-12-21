@@ -124,6 +124,47 @@ class ServiceRouteContracts(unittest.IsolatedAsyncioTestCase):
         r = await self.client.post("/api/services", headers=self.headers[0], content=b" " * (64 * 1024 + 1))
         self.assertEqual((r.status_code, r.json()["error"]), (413, "request_body_too_large"))
 
+    async def test_docker_association_preview_requires_admin_and_registration_confirmation(self):
+        candidate = {
+            "container_id": "abc123",
+            "name": "webMusic",
+            "adapter_id": "webmusic",
+            "base_url": "http://nas.local:7654",
+            "public_url": None,
+        }
+        plan_url = "/api/services/discover/docker/plan"
+        register_url = "/api/services/discover/docker/register"
+        with patch.object(service_routes, "dockc_discover_web_services",
+                          return_value={"available": True, "services": [candidate]}) as source:
+            denied = await self.client.post(plan_url, headers=self.headers[1],
+                                            json={"container_ids": ["abc123"]})
+            self.assertEqual((denied.status_code, denied.json()["error"]), (403, "admin_required"))
+            preview = await self.client.post(plan_url, headers=self.headers[0],
+                                             json={"container_ids": ["abc123"]})
+            self.assertEqual(preview.status_code, 200, preview.text)
+            payload = preview.json()
+            self.assertFalse(payload["applied"])
+            self.assertTrue(payload["requires_confirmation"])
+            self.assertEqual(payload["plans"][0]["state"], "ready")
+            self.assertNotIn("credentials", payload["plans"][0]["draft"])
+
+            missing = await self.client.post(register_url, headers=self.headers[0],
+                                             json={"container_ids": ["abc123"]})
+            self.assertEqual((missing.status_code, missing.json()["error"]), (400, "confirmation_required"))
+            created = await self.client.post(register_url, headers=self.headers[0],
+                                             json={"container_ids": ["abc123"], "confirm": True})
+            self.assertEqual(created.status_code, 200, created.text)
+            created_payload = created.json()
+            self.assertTrue(created_payload["applied"])
+            self.assertEqual(created_payload["plans"][0]["result"], "created")
+            self.assertFalse(created_payload["plans"][0]["service"]["credentials_configured"])
+            repeated = await self.client.post(register_url, headers=self.headers[0],
+                                              json={"container_ids": ["abc123"], "confirm": True})
+            self.assertEqual(repeated.status_code, 200, repeated.text)
+            self.assertEqual(repeated.json()["plans"][0]["result"], "already_registered")
+            source.assert_called()
+        self.assertEqual(len((await self.client.get("/api/services", headers=self.headers[0])).json()["services"]), 1)
+
     async def test_docker_inventory_is_admin_only(self):
         url = "/api/services/discover/docker/inventory"
         payload = {"state": "ready", "containers": [], "truncated": False}
