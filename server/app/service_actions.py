@@ -524,11 +524,20 @@ def _bundle_candidates(bundle: dict[str, Any], previews: list[dict[str, Any]]) -
                     "deployment_runtime_file_missing",
                     f"缺少 HAProxy 运行时文件：{relative}",
                 ))
-            elif runtime_path is not None and runtime_path.stat().st_size == 0:
-                errors.append(_bundle_error(
-                    "deployment_runtime_file_empty",
-                    f"HAProxy 运行时文件不能为空：{relative}",
-                ))
+            elif runtime_path is not None:
+                try:
+                    empty = runtime_path.stat().st_size == 0
+                except OSError:
+                    errors.append(_bundle_error(
+                        "deployment_runtime_file_missing",
+                        f"缺少 HAProxy 运行时文件：{relative}",
+                    ))
+                    empty = False
+                if empty:
+                    errors.append(_bundle_error(
+                        "deployment_runtime_file_empty",
+                        f"HAProxy 运行时文件不能为空：{relative}",
+                    ))
         haproxy_targets = [
             path for kind, path in bundle["targets"].items()
             if kind in {"haproxy_frontend", "haproxy_backends"}

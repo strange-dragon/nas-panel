@@ -201,6 +201,20 @@ class ServiceActionContracts(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("preview", admin.json())
         self.assertNotIn("second.internal.test", admin.text)
 
+    async def test_malformed_issuer_rejects_preview_without_500(self):
+        service = store.create_service({
+            "adapter_id": "jellyfin", "name": "Malformed issuer",
+            "base_url": "https://media.internal.test",
+            "public_url": "https://media.panel.test", "visibility": "admin",
+        }, self.users[0]["id"])
+        with patch.object(config, "OIDC_ISSUER_URL", "https://["):
+            response = await self.client.post(
+                f"/api/services/{service['id']}/provision/preview",
+                headers=self.headers[0],
+            )
+        self.assertEqual(response.status_code, 400, response.text)
+        self.assertEqual(response.json()["error"], "provisioning_preview_invalid")
+
     async def test_preview_rejects_panel_and_authelia_hosts_to_avoid_auth_loops(self):
         for public_url in ("https://panel.test", "https://auth.panel.test"):
             service = store.create_service({

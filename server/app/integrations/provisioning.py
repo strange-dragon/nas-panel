@@ -20,6 +20,14 @@ from .detector import normalize_service_url
 _AUTH_MODES = {"oidc", "trusted_proxy", "forward_auth", "local"}
 
 
+def _safe_hostname(value: str) -> str:
+    try:
+        return (urlsplit(str(value or "")).hostname or "").lower()
+    except ValueError:
+        # Configuration errors must become a rejected preview, not a 500.
+        return ""
+
+
 def _host_label(url: str) -> tuple[str, str]:
     normalized = normalize_service_url(url)
     parsed = urlsplit(normalized)
@@ -114,8 +122,8 @@ def build_preview(service: dict[str, Any], auth_mode: str = "forward_auth", *,
     site, host = _host_label(public_url)
     protected_hosts = {
         parsed_host for parsed_host in (
-            urlsplit(config.PANEL_PUBLIC_ORIGIN).hostname if config.PANEL_PUBLIC_ORIGIN else None,
-            urlsplit(config.OIDC_ISSUER_URL).hostname if config.OIDC_ISSUER_URL else None,
+            _safe_hostname(config.PANEL_PUBLIC_ORIGIN),
+            _safe_hostname(config.OIDC_ISSUER_URL),
         ) if parsed_host
     }
     if host in protected_hosts:
@@ -133,7 +141,7 @@ def build_preview(service: dict[str, Any], auth_mode: str = "forward_auth", *,
             raise ValueError("其他已注册服务使用相同的代理公开域名，请先为服务分配独立域名")
     if auth_mode != "oidc":
         domain = config.AUTHELIA_COOKIE_DOMAIN
-        issuer_host = urlsplit(config.OIDC_ISSUER_URL).hostname or ""
+        issuer_host = _safe_hostname(config.OIDC_ISSUER_URL)
         if not domain or not issuer_host or not all(h == domain or h.endswith("." + domain) for h in (host, issuer_host)):
             raise ValueError("请先配置与 Authelia 及服务域名匹配的 AUTHELIA_COOKIE_DOMAIN")
     slug = str(service.get("slug") or service.get("id") or "service")
