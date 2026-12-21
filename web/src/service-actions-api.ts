@@ -14,12 +14,25 @@ const previewFields = [
   'haproxy_authelia_backend', 'authelia_access_control', 'authelia_oidc_client',
 ] as const;
 type ProvisionMode = 'oidc' | 'trusted_proxy' | 'forward_auth' | 'local';
+type RuntimeFile = {
+  path: string; kind: string; required: boolean; repository_owned: boolean; purpose: string;
+};
+type RuntimeMount = {
+  source: string; target: string; read_only: boolean; owner_action: string;
+};
+type RequiredRuntime = {
+  applied: false; managed_by: string; required_files: RuntimeFile[]; mounts: RuntimeMount[];
+  haproxy: { minimum_version: string; required_features: string[] };
+  authelia: { required: boolean; forward_auth_endpoint: string | null; config_managed_externally: boolean };
+  reload: { manual_only: boolean; validate: string; reload: string; note: string };
+};
 export type ProvisionPreview = Record<(typeof previewFields)[number], string> & {
   auth_mode: ProvisionMode;
   service_id: string;
   warnings: string[];
   requires_manual_merge: true;
   applied: false;
+  required_runtime: RequiredRuntime;
 };
 
 function invalidResponse(): never {
@@ -70,6 +83,18 @@ export function isReviewOnlyPreview(value: unknown): value is ProvisionPreview {
   return object(value) && isMode(value.auth_mode) && typeof value.service_id === 'string'
     && value.requires_manual_merge === true && value.applied === false
     && Array.isArray(value.warnings) && value.warnings.every((item: unknown) => typeof item === 'string')
+    && object(value.required_runtime)
+    && value.required_runtime.applied === false
+    && typeof value.required_runtime.managed_by === 'string'
+    && Array.isArray(value.required_runtime.required_files)
+    && Array.isArray(value.required_runtime.mounts)
+    && object(value.required_runtime.haproxy)
+    && Array.isArray(value.required_runtime.haproxy.required_features)
+    && object(value.required_runtime.authelia)
+    && object(value.required_runtime.reload)
+    && value.required_runtime.reload.manual_only === true
+    && typeof value.required_runtime.reload.validate === 'string'
+    && typeof value.required_runtime.reload.reload === 'string'
     && previewFields.every(field => typeof value[field] === 'string');
 }
 
