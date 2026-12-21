@@ -1,0 +1,136 @@
+/** Runtime contract for the music section of /api/panel.
+ *
+ * The dashboard receives this object from either polling or WebSocket. Keep the
+ * parser here so malformed/partial provider payloads cannot reach widgets as
+ * apparently live queue or lyrics data.
+ */
+export type MusicPanelRow = {
+  id?: string | number;
+  title?: string;
+  name?: string;
+  album?: string;
+  artist?: string;
+  image_url?: string;
+  img?: string;
+  current?: boolean;
+  playing?: boolean;
+  duration?: string | number;
+  text?: string;
+  translation?: string;
+  startMs?: number;
+};
+
+export type MusicPanelInstance = {
+  id: string;
+  name: string;
+  url: string;
+  state: string;
+  now_state: string;
+  now: MusicPanelRow | null;
+  queue_state: string;
+  queue: MusicPanelRow[];
+  lyrics_state: string;
+  lyrics: MusicPanelRow[];
+  albums_state: string;
+  albums: MusicPanelRow[];
+};
+
+export type MusicPanelData = { instances: MusicPanelInstance[] };
+
+const MAX_TEXT = 4_096;
+const MAX_ROWS = 300;
+
+function object(value: unknown): value is Record<string, unknown> {
+  return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
+}
+
+function text(value: unknown, max = MAX_TEXT): string | undefined {
+  return typeof value === 'string' && value.length <= max ? value : undefined;
+}
+
+function scalar(value: unknown): string | number | undefined {
+  if (typeof value === 'string' && value.length <= MAX_TEXT) return value;
+  return typeof value === 'number' && Number.isFinite(value) ? value : undefined;
+}
+
+function bool(value: unknown): boolean | undefined {
+  return typeof value === 'boolean' ? value : undefined;
+}
+
+function nonNegativeInteger(value: unknown): number | undefined {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : undefined;
+}
+
+function row(value: unknown): MusicPanelRow | null {
+  if (!object(value)) return null;
+  const result: MusicPanelRow = {};
+  const id = scalar(value.id);
+  const title = text(value.title, 512);
+  const name = text(value.name, 512);
+  const album = text(value.album, 512);
+  const artist = text(value.artist, 512);
+  const imageUrl = text(value.image_url, 2_048);
+  const img = text(value.img, 2_048);
+  const duration = scalar(value.duration);
+  const lyricText = text(value.text);
+  const translation = text(value.translation);
+  if (id !== undefined) result.id = id;
+  if (title !== undefined) result.title = title;
+  if (name !== undefined) result.name = name;
+  if (album !== undefined) result.album = album;
+  if (artist !== undefined) result.artist = artist;
+  if (imageUrl !== undefined) result.image_url = imageUrl;
+  if (img !== undefined) result.img = img;
+  if (bool(value.current) !== undefined) result.current = value.current as boolean;
+  if (bool(value.playing) !== undefined) result.playing = value.playing as boolean;
+  if (duration !== undefined) result.duration = duration;
+  if (lyricText !== undefined) result.text = lyricText;
+  if (translation !== undefined) result.translation = translation;
+  const startMs = nonNegativeInteger(value.startMs);
+  if (startMs !== undefined && startMs <= 86_400_000) result.startMs = startMs;
+  return Object.keys(result).length ? result : null;
+}
+
+function state(value: unknown): string {
+  return typeof value === 'string' && value.length > 0 && value.length <= 64 ? value : 'unavailable';
+}
+
+function rows(value: unknown, sectionState: string): MusicPanelRow[] {
+  if (sectionState !== 'ready' || !Array.isArray(value)) return [];
+  return value.slice(0, MAX_ROWS).map(row).filter((item): item is MusicPanelRow => item !== null);
+}
+
+function instance(value: unknown): MusicPanelInstance | null {
+  if (!object(value)) return null;
+  const id = text(value.id, 256);
+  const name = text(value.name, 256);
+  const url = text(value.url, 2_048);
+  const overallState = state(value.state);
+  if (!id || !name) return null;
+  const nowState = state(value.now_state);
+  const queueState = state(value.queue_state);
+  const lyricsState = state(value.lyrics_state);
+  const albumsState = state(value.albums_state);
+  const rawNow = nowState === 'ready' ? row(value.now) : null;
+  return {
+    id,
+    name,
+    url: url || '',
+    state: overallState,
+    now_state: nowState,
+    now: rawNow,
+    queue_state: queueState,
+    queue: rows(value.queue, queueState),
+    lyrics_state: lyricsState,
+    lyrics: rows(value.lyrics, lyricsState),
+    albums_state: albumsState,
+    albums: rows(value.albums, albumsState),
+  };
+}
+
+/** Return a safe live panel value, or null when the top-level contract is invalid. */
+export function normalizeMusicPanel(value: unknown): MusicPanelData | null {
+  if (!object(value) || !Array.isArray(value.instances)) return null;
+  const instances = value.instances.map(instance).filter((item): item is MusicPanelInstance => item !== null);
+  return { instances };
+}
