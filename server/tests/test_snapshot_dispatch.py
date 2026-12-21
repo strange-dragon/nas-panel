@@ -96,7 +96,7 @@ class SnapshotDispatchTests(IsolatedAsyncioTestCase):
             "now_state": "ready",
             "now": [{"title": "Current", "artist": "Artist", "album": "Album", "playing": True}],
             "queue_state": "ready",
-            "queue": [{"title": "Current", "artist": "Artist", "current": True, "duration": 180000}],
+            "queue": [{"title": "Current", "artist": "Artist", "current": True, "duration": 180}],
             "lyrics_state": "ready",
             "lyrics": [{"text": "第一句", "translation": "First line", "startMs": 0}],
         }
@@ -139,3 +139,19 @@ class SnapshotDispatchTests(IsolatedAsyncioTestCase):
             unavailable_instance = unavailable["music"]["instances"][0]
             self.assertEqual(unavailable_instance["now_state"], "unavailable")
             self.assertIsNone(unavailable_instance["now"])
+
+            # OpenSubsonic reports a track and individual albums, not queue/lyrics.
+            service.update(adapter_id="opensubsonic", name="OpenSubsonic")
+            manifests["default_widgets"] = ["now-playing", "album-grid"]
+            collected.update(adapter="opensubsonic", now_state="ready",
+                             now=[{"title": "Observed track"}],
+                             albums_state="partial", recent_albums=[{"title": "Good album"}],
+                             queue_state="ready", lyrics_state="ready")
+            subsonic = (await snapshot.snapshot(user=user))["music"]["instances"][0]
+            self.assertEqual(subsonic["now"], {"title": "Observed track"})
+            self.assertEqual(subsonic["albums_state"], "partial")
+            self.assertEqual(subsonic["albums"], [{"title": "Good album", "id": "music:0"}])
+            self.assertEqual(subsonic["queue_state"], "manifest_only")
+            self.assertEqual(subsonic["lyrics_state"], "manifest_only")
+            self.assertEqual(subsonic["queue"], [])
+            self.assertEqual(subsonic["lyrics"], [])
