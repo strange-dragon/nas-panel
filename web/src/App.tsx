@@ -358,7 +358,7 @@ const App = () => {
           <div className="text-sm font-medium text-amber-200">尚未配置 OIDC 身份认证</div>
           <p className="mt-1 text-xs leading-5 text-amber-100/70">
             管理员：使用 Compose 部署时，在 Panel 所在的项目检查环境变量或 env_file；源码运行则检查 server/.env。
-            配齐 OIDC_ISSUER_URL、OIDC_CLIENT_ID、OIDC_CLIENT_SECRET、OIDC_REDIRECT_URI 和 SESSION_SECRET 后，重启 Panel，再点下方按钮。
+            配齐 OIDC_ISSUER_URL、OIDC_CLIENT_ID、OIDC_CLIENT_SECRET、OIDC_REDIRECT_URI、PANEL_PUBLIC_ORIGIN 和 SESSION_SECRET 后，重启 Panel，再点下方按钮。保存服务账号或 Token 前，还需要配置 SERVICE_ENCRYPTION_KEY。
           </p>
           {auth.configurationError && (
             <p className="mt-2 break-words font-mono text-[10px] leading-5 text-amber-100/60">

@@ -69,12 +69,23 @@ function runtimeValues(raw: unknown): RuntimeValues {
   };
 }
 
+type RuntimeReadOnly = { storage_mounts: string[]; network_interfaces: string[] };
+
+function runtimeReadOnly(raw: unknown): RuntimeReadOnly {
+  const value = raw && typeof raw === 'object' ? raw as Partial<RuntimeReadOnly> : {};
+  return {
+    storage_mounts: Array.isArray(value.storage_mounts) ? value.storage_mounts.filter((item): item is string => typeof item === 'string') : [],
+    network_interfaces: Array.isArray(value.network_interfaces) ? value.network_interfaces.filter((item): item is string => typeof item === 'string') : [],
+  };
+}
+
 function RuntimeSettingsCard() {
   const [values, setValues] = useState<RuntimeValues>(DEFAULT_RUNTIME_VALUES);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [message, setMessage] = useState('');
   const [error, setError] = useState('');
+  const [readOnly, setReadOnly] = useState<RuntimeReadOnly>({ storage_mounts: [], network_interfaces: [] });
 
   useEffect(() => {
     const controller = new AbortController();
@@ -83,6 +94,7 @@ function RuntimeSettingsCard() {
         const payload = await response.json() as { settings?: unknown; read_only?: unknown; message?: string };
         if (!response.ok) throw new Error(payload.message || '读取运行时设置失败');
         setValues(runtimeValues(payload.settings));
+        setReadOnly(runtimeReadOnly(payload.read_only));
       })
       .catch(reason => {
         if (reason instanceof DOMException && reason.name === 'AbortError') return;
@@ -111,10 +123,31 @@ function RuntimeSettingsCard() {
     }
   };
 
+  const reset = async () => {
+    if (!window.confirm('恢复部署默认值？当前页面保存的天气、ES-DE 和 Docker 快照覆盖会被清除。')) return;
+    setSaving(true); setMessage(''); setError('');
+    try {
+      const response = await fetch('/api/runtime-settings/reset', {
+        method: 'POST', credentials: 'same-origin',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({}),
+      });
+      const payload = await response.json() as { settings?: unknown; read_only?: unknown; message?: string };
+      if (!response.ok) throw new Error(payload.message || '恢复部署默认值失败');
+      setValues(runtimeValues(payload.settings));
+      setReadOnly(runtimeReadOnly(payload.read_only));
+      setMessage('已恢复部署默认值。');
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : '恢复部署默认值失败');
+    } finally {
+      setSaving(false);
+    }
+  };
+
   return <article className={card + ' lg:col-span-2'}>
     <div className="flex flex-wrap items-start justify-between gap-3">
       <div><h2 className="text-sm font-semibold text-slate-100">运行时设置</h2>
-        <p className="mt-2 text-xs leading-5 text-slate-400">只保存天气与系统更新提示等非敏感选项，保存后无需重启。OIDC 地址、会话密钥和加密密钥仍由部署环境管理。</p>
+        <p className="mt-2 text-xs leading-5 text-slate-400">只保存天气、ES-DE 和 Docker 清单等非敏感选项，保存后无需重启。OIDC 地址、会话密钥和凭据加密密钥仍由部署环境管理。</p>
       </div>
       <button type="button" className={action} disabled={loading || saving} onClick={() => void save()}>{saving ? '保存中…' : '保存设置'}</button>
     </div>
@@ -136,7 +169,17 @@ function RuntimeSettingsCard() {
         <label className="text-xs text-slate-400">经度<input className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950/70 px-3 py-2 text-sm text-slate-100" type="number" min="-180" max="180" step="0.0001" value={values.WEATHER_LON} disabled={loading || saving} onChange={event => setValues(current => ({ ...current, WEATHER_LON: Number(event.target.value) }))} /></label>
       </div>
     </div>
-    <p className="mt-4 text-[11px] leading-5 text-slate-500">路径只允许绝对路径；面板只读扫描，不会写入游戏库或 Docker。存储挂载和网络接口仍由部署环境决定。</p>
+    <div className="mt-4 rounded-xl border border-slate-800 bg-slate-950/30 p-3 text-[11px]">
+      <div className="font-medium text-slate-300">部署采集边界（只读）</div>
+      <dl className="mt-2 grid gap-2 sm:grid-cols-[auto_minmax(0,1fr)]">
+        <dt className="text-slate-500">存储挂载</dt>
+        <dd className="break-all text-slate-400">{readOnly.storage_mounts.length ? readOnly.storage_mounts.join('、') : '自动检测'}</dd>
+        <dt className="text-slate-500">网络接口</dt>
+        <dd className="break-all text-slate-400">{readOnly.network_interfaces.length ? readOnly.network_interfaces.join('、') : '自动检测非回环接口'}</dd>
+      </dl>
+      <p className="mt-2 leading-5 text-slate-500">挂载和网络边界必须在 Compose 或系统环境中设置，面板不会自动扩大读取范围。</p>
+    </div>
+    <p className="mt-4 text-[11px] leading-5 text-slate-500">路径只允许绝对路径；面板只读扫描，不会写入游戏库或 Docker。</p>
   </article>;
 }
 
