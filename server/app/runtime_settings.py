@@ -290,7 +290,8 @@ def reset_settings(names: list[str] | tuple[str, ...] | set[str], updated_by: st
     ordered = list(dict.fromkeys(names))
     if any(not isinstance(name, str) or name not in _SETTING_DEFS for name in ordered):
         raise RuntimeSettingsError("keys 包含不可恢复的配置项")
-    actor = str(updated_by or "unknown").strip()[:128] or "unknown"
+    _ensure_loaded()
+    global _CACHE
     with _LOCK:
         with auth._db() as db:
             placeholders = ",".join("?" for _ in ordered)
