@@ -262,3 +262,41 @@ class OwnedServiceTests(unittest.IsolatedAsyncioTestCase):
         with patch.object(owned, "upstream_client", new=AsyncMock(return_value=client(handler))):
             result = await owned.webmusic_data(MUSIC, {"token": "draft"}, verify_only=True)
         self.assertEqual(result["account_state"], "ready")
+
+
+    def test_download_state_matrix_is_projected_without_real_transfers(self):
+        qbit_rows = [
+            {"name": "downloading", "state": "downloading", "progress": 0.5, "dlspeed": 2 * 1024 * 1024, "size": 1000},
+            {"name": "queued", "state": "queuedDL", "progress": 0.2, "dlspeed": 0, "size": 1000},
+            {"name": "paused", "state": "pausedDL", "progress": 0.4, "dlspeed": 0, "size": 1000},
+            {"name": "error", "state": "error", "progress": 0.1, "dlspeed": 0, "size": 1000},
+            {"name": "complete", "state": "uploading", "progress": 1, "dlspeed": 0, "size": 1000},
+        ]
+        qbit = runtime._qbit_summary({"dl_info_speed": 2 * 1024 * 1024,
+                                      "up_info_speed": 0, "free_space_on_disk": 100}, qbit_rows)
+        self.assertEqual(qbit["state"], "healthy")
+        self.assertEqual(qbit["visible_transfer"]["active_count"], 2)
+        self.assertEqual(qbit["counts"]["completed"], 1)
+        self.assertEqual(
+            [row["status"] for row in qbit["recent"]],
+            ["downloading", "queuedDL", "pausedDL", "error", "uploading"],
+        )
+        self.assertEqual([row["active"] for row in qbit["recent"]], [True, False, False, False, True])
+
+        aria_rows = [
+            {"gid": "a" * 16, "status": "active", "totalLength": "1000", "completedLength": "100",
+             "downloadSpeed": "1048576", "files": [{"path": "/tmp/downloading"}]},
+            {"gid": "b" * 16, "status": "waiting", "totalLength": "1000", "completedLength": "0",
+             "downloadSpeed": "0", "files": [{"path": "/tmp/queued"}]},
+            {"gid": "c" * 16, "status": "paused", "totalLength": "1000", "completedLength": "400",
+             "downloadSpeed": "0", "files": [{"path": "/tmp/paused"}]},
+            {"gid": "d" * 16, "status": "error", "totalLength": "1000", "completedLength": "100",
+             "downloadSpeed": "0", "files": [{"path": "/tmp/error"}]},
+            {"gid": "e" * 16, "status": "complete", "totalLength": "1000", "completedLength": "1000",
+             "downloadSpeed": "0", "files": [{"path": "/tmp/complete"}]},
+        ]
+        projected = [owned._task(row) for row in aria_rows]
+        self.assertEqual([row["status"] for row in projected],
+                         ["active", "waiting", "paused", "error", "complete"])
+        self.assertEqual([row["active"] for row in projected], [True, False, False, False, False])
+        self.assertEqual([row["progress"] for row in projected], [10, 0, 40, 10, 100])
