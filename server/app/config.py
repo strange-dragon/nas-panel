@@ -67,6 +67,13 @@ SESSION_COOKIE_SECURE = (
 )
 
 DOCKER_SNAPSHOT_FILE = os.getenv("DOCKER_SNAPSHOT_FILE", "").strip()
+_snapshot_enable_raw = os.getenv("DOCKER_SNAPSHOT_ENABLE", "").strip().lower()
+DOCKER_SNAPSHOT_ENABLE_EXPLICIT = bool(_snapshot_enable_raw)
+DOCKER_SNAPSHOT_ENABLE = (
+    _snapshot_enable_raw not in ("0", "false", "no")
+    if DOCKER_SNAPSHOT_ENABLE_EXPLICIT
+    else bool(DOCKER_SNAPSHOT_FILE)
+)
 _sock = os.getenv("DOCKER_SOCK", "").strip()
 DOCKER_SOCK = "" if _sock.lower() in ("", "none", "0") else _sock
 # Optional host/protocol template for Docker WebUI association. It only prefills

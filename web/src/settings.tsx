@@ -44,11 +44,15 @@ type RuntimeValues = {
   WEATHER_LON: number;
   WEATHER_CITY: string;
   UPDATES_ENABLE: boolean;
+  ESDE_ROOT: string;
+  DOCKER_SNAPSHOT_ENABLE: boolean;
+  DOCKER_SNAPSHOT_FILE: string;
 };
 
 const DEFAULT_RUNTIME_VALUES: RuntimeValues = {
   WEATHER_ENABLE: true, WEATHER_LAT: 22.54, WEATHER_LON: 114.06,
   WEATHER_CITY: 'Shenzhen, CN', UPDATES_ENABLE: true,
+  ESDE_ROOT: '', DOCKER_SNAPSHOT_ENABLE: false, DOCKER_SNAPSHOT_FILE: '',
 };
 
 function runtimeValues(raw: unknown): RuntimeValues {
@@ -59,6 +63,9 @@ function runtimeValues(raw: unknown): RuntimeValues {
     WEATHER_LON: typeof value.WEATHER_LON === 'number' && Number.isFinite(value.WEATHER_LON) ? value.WEATHER_LON : DEFAULT_RUNTIME_VALUES.WEATHER_LON,
     WEATHER_CITY: typeof value.WEATHER_CITY === 'string' ? value.WEATHER_CITY : DEFAULT_RUNTIME_VALUES.WEATHER_CITY,
     UPDATES_ENABLE: typeof value.UPDATES_ENABLE === 'boolean' ? value.UPDATES_ENABLE : DEFAULT_RUNTIME_VALUES.UPDATES_ENABLE,
+    ESDE_ROOT: typeof value.ESDE_ROOT === 'string' ? value.ESDE_ROOT : DEFAULT_RUNTIME_VALUES.ESDE_ROOT,
+    DOCKER_SNAPSHOT_ENABLE: typeof value.DOCKER_SNAPSHOT_ENABLE === 'boolean' ? value.DOCKER_SNAPSHOT_ENABLE : DEFAULT_RUNTIME_VALUES.DOCKER_SNAPSHOT_ENABLE,
+    DOCKER_SNAPSHOT_FILE: typeof value.DOCKER_SNAPSHOT_FILE === 'string' ? value.DOCKER_SNAPSHOT_FILE : DEFAULT_RUNTIME_VALUES.DOCKER_SNAPSHOT_FILE,
   };
 }
 
@@ -73,7 +80,7 @@ function RuntimeSettingsCard() {
     const controller = new AbortController();
     void fetch('/api/runtime-settings', { credentials: 'same-origin', signal: controller.signal })
       .then(async response => {
-        const payload = await response.json() as { settings?: unknown; message?: string };
+        const payload = await response.json() as { settings?: unknown; read_only?: unknown; message?: string };
         if (!response.ok) throw new Error(payload.message || '读取运行时设置失败');
         setValues(runtimeValues(payload.settings));
       })
@@ -93,10 +100,10 @@ function RuntimeSettingsCard() {
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify({ settings: values }),
       });
-      const payload = await response.json() as { settings?: unknown; message?: string };
+      const payload = await response.json() as { settings?: unknown; read_only?: unknown; message?: string };
       if (!response.ok) throw new Error(payload.message || '保存运行时设置失败');
       setValues(runtimeValues(payload.settings));
-      setMessage('已保存，天气和更新提示会在下一次采集时使用新设置。');
+      setMessage('已保存，天气、ES-DE 和 Docker 清单会在下一次采集时使用新设置。');
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : '保存运行时设置失败');
     } finally {
@@ -117,11 +124,19 @@ function RuntimeSettingsCard() {
       <label className="flex items-center gap-2 text-xs text-slate-200"><input type="checkbox" checked={values.WEATHER_ENABLE} disabled={loading || saving} onChange={event => setValues(current => ({ ...current, WEATHER_ENABLE: event.target.checked }))} />启用天气采集</label>
       <label className="flex items-center gap-2 text-xs text-slate-200"><input type="checkbox" checked={values.UPDATES_ENABLE} disabled={loading || saving} onChange={event => setValues(current => ({ ...current, UPDATES_ENABLE: event.target.checked }))} />显示系统更新提示</label>
       <label className="text-xs text-slate-400">城市显示名<input className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950/70 px-3 py-2 text-sm text-slate-100" maxLength={120} value={values.WEATHER_CITY} disabled={loading || saving} onChange={event => setValues(current => ({ ...current, WEATHER_CITY: event.target.value }))} /></label>
+      <label className="text-xs text-slate-400 md:col-span-2">ES-DE 根目录（留空关闭）
+        <input className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950/70 px-3 py-2 text-sm text-slate-100" maxLength={512} placeholder="/opt/ES-DE" value={values.ESDE_ROOT} disabled={loading || saving} onChange={event => setValues(current => ({ ...current, ESDE_ROOT: event.target.value }))} />
+      </label>
+      <label className="flex items-center gap-2 text-xs text-slate-200"><input type="checkbox" checked={values.DOCKER_SNAPSHOT_ENABLE} disabled={loading || saving} onChange={event => setValues(current => ({ ...current, DOCKER_SNAPSHOT_ENABLE: event.target.checked }))} />启用 Docker 只读快照</label>
+      <label className="text-xs text-slate-400">Docker 快照文件（留空关闭）
+        <input className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950/70 px-3 py-2 text-sm text-slate-100" maxLength={512} placeholder="/var/lib/nas-panel/inventory.json" value={values.DOCKER_SNAPSHOT_FILE} disabled={loading || saving} onChange={event => setValues(current => ({ ...current, DOCKER_SNAPSHOT_FILE: event.target.value }))} />
+      </label>
       <div className="grid grid-cols-2 gap-3">
         <label className="text-xs text-slate-400">纬度<input className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950/70 px-3 py-2 text-sm text-slate-100" type="number" min="-90" max="90" step="0.0001" value={values.WEATHER_LAT} disabled={loading || saving} onChange={event => setValues(current => ({ ...current, WEATHER_LAT: Number(event.target.value) }))} /></label>
         <label className="text-xs text-slate-400">经度<input className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950/70 px-3 py-2 text-sm text-slate-100" type="number" min="-180" max="180" step="0.0001" value={values.WEATHER_LON} disabled={loading || saving} onChange={event => setValues(current => ({ ...current, WEATHER_LON: Number(event.target.value) }))} /></label>
       </div>
     </div>
+    <p className="mt-4 text-[11px] leading-5 text-slate-500">路径只允许绝对路径；面板只读扫描，不会写入游戏库或 Docker。存储挂载和网络接口仍由部署环境决定。</p>
   </article>;
 }
 

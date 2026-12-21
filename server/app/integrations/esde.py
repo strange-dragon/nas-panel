@@ -18,7 +18,7 @@ import xml.etree.ElementTree as ET
 from pathlib import Path
 from typing import Any
 
-from .. import config
+from .. import config, runtime_settings
 
 _ALLOWED_IMAGE_TYPES = {".jpg", ".jpeg", ".png", ".webp", ".gif"}
 _MAX_XML_BYTES = 8 * 1024 * 1024
@@ -37,7 +37,7 @@ _INDEX_TTL = 10.0
 
 
 def _roots(settings: dict[str, Any] | None = None) -> tuple[Path, Path]:
-    configured = str(config.ESDE_ROOT or "").strip()
+    configured = runtime_settings.get_text("ESDE_ROOT", config.ESDE_ROOT).strip()
     if not configured:
         raise ValueError("ESDE_ROOT 未配置")
     try:

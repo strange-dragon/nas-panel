@@ -8,6 +8,7 @@ NAS Panel 是面向家庭 NAS 的统一服务门户，提供统一登录、服�
 - Jellyfin 影视、qBittorrent/Aria2 下载、ES-DE 游戏库、OpenSubsonic/webMusic 音乐摘要
 - 服务中心：发现、登记、健康检查、权限管理和凭据配置
 - Docker 项目、容器和已发布 TCP 端口的只读清单
+- 管理员设置页可热应用天气、ES-DE 游戏目录和 Docker 快照选项；认证密钥仍由部署环境管理
 - Docker WebUI 地址预填，减少首次关联输入
 - OIDC 登录、多用户隔离、管理员与成员权限
 - WebSocket 实时更新，断线自动降级为轮询
@@ -114,7 +115,9 @@ Compose 会自动读取同目录的 `.env` 作为变量覆盖；不需要修改 
 | `PANEL_PUBLIC_ORIGIN` | 空 | 生产 HTTPS 地址 |
 | `SESSION_SECRET` | 空 | 登录前必须设置随机长密钥 |
 | `SERVICE_ENCRYPTION_KEY` | 空 | 保存服务凭据前必须设置随机长密钥 |
-| `DOCKER_SNAPSHOT_FILE` | 空 | 高级扩展：需额外挂载只读快照目录 |
+| `DOCKER_SNAPSHOT_FILE` | 空 | 可选部署默认值；也可在管理员设置页填写只读快照路径 |
+| `DOCKER_SNAPSHOT_ENABLE` | 跟随快照路径 | 可选部署默认开关；设置页可随时关闭 |
+| `ESDE_ROOT` | 空 | 可选部署默认值；也可在管理员设置页填写 ES-DE 根目录 |
 | `DOCKER_SOCK` | 空 | 高级扩展：需额外挂载 Socket，不建议开启 |
 | `DOCKER_WEBUI_HOST` | 空 | 关联表单的部署默认值，可在面板中覆盖 |
 | `DOCKER_WEBUI_SCHEME` | `https` | 关联表单的部署默认值，可在面板中覆盖 |
@@ -204,9 +207,12 @@ SSO_APPLY_ENABLED=1
 
 ## Docker 只读清单
 
-Docker 清单默认关闭。需要关联已有 Docker 项目时，可以配置快照文件：
+Docker 清单默认关闭。首次部署无需创建 `.env`：管理员登录后在“系统设置”中打开“Docker 只读快照”并填写面板容器内的绝对路径即可。快照文件所在目录必须以只读方式挂载；面板只读取有限大小、有限容器数的快照，不会写 Docker。
+
+也可以用环境变量提供部署默认值：
 
 ```dotenv
+DOCKER_SNAPSHOT_ENABLE=1
 DOCKER_SNAPSHOT_FILE=/path/to/docker-snapshot.json
 ```
 
@@ -224,6 +230,11 @@ DOCKER_WEBUI_SCHEME=https
 ```
 
 选择已发布端口后，面板会预填主机和协议；管理员仍需检查地址并手动确认关联。IPv6 主机请使用 `[fd00::2]` 格式。模板不包含端口或路径。
+
+
+## ES-DE 游戏库
+
+ES-DE 是可选集成。管理员登录后在“系统设置”填写面板容器内的 ES-DE 根目录（绝对路径），保存后下一次采集会使用新路径。目录只读扫描 `gamelists` 和封面，不会修改游戏文件。
 
 ## 服务接入
 

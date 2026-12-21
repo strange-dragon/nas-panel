@@ -9,6 +9,7 @@ from __future__ import annotations
 import json
 import math
 import sqlite3
+from pathlib import Path
 import threading
 import time
 from typing import Any
@@ -56,6 +57,26 @@ _SETTING_DEFS: dict[str, dict[str, Any]] = {
         "label": "系统更新提示",
         "description": "读取本机已安装包索引并显示更新提示。",
     },
+    "ESDE_ROOT": {
+        "kind": "path",
+        "default": "ESDE_ROOT",
+        "maximum": 512,
+        "label": "ES-DE 游戏目录",
+        "description": "ES-DE 根目录；只读扫描游戏列表与封面，留空表示不启用。",
+    },
+    "DOCKER_SNAPSHOT_ENABLE": {
+        "kind": "bool",
+        "default": "DOCKER_SNAPSHOT_ENABLE",
+        "label": "Docker 只读清单",
+        "description": "启用导出的 Docker 快照；不会连接 Docker Socket 或修改容器。",
+    },
+    "DOCKER_SNAPSHOT_FILE": {
+        "kind": "path",
+        "default": "DOCKER_SNAPSHOT_FILE",
+        "maximum": 512,
+        "label": "Docker 快照文件",
+        "description": "容器清单快照的绝对路径；文件应以只读方式挂载到面板。",
+    },
 }
 _SAFE_NAMES = tuple(_SETTING_DEFS)
 _CACHE: dict[str, Any] | None = None
@@ -69,6 +90,9 @@ _FALLBACKS: dict[str, Any] = {
     "WEATHER_LON": 114.06,
     "WEATHER_CITY": "Shenzhen, CN",
     "UPDATES_ENABLE": True,
+    "ESDE_ROOT": "",
+    "DOCKER_SNAPSHOT_ENABLE": False,
+    "DOCKER_SNAPSHOT_FILE": "",
 }
 
 
@@ -103,6 +127,20 @@ def _normalise(name: str, value: Any) -> Any:
                 f"{name} 必须在 {definition['minimum']} 到 {definition['maximum']} 之间"
             )
         return result
+    if kind == "path":
+        if not isinstance(value, str):
+            raise RuntimeSettingsError(f"{name} 必须是路径")
+        result = value.strip()
+        if len(result) > definition["maximum"]:
+            raise RuntimeSettingsError(f"{name} 不能超过 {definition['maximum']} 个字符")
+        if any(ord(char) < 0x20 for char in result):
+            raise RuntimeSettingsError(f"{name} 包含不可用控制字符")
+        if not result:
+            return ""
+        candidate = Path(result).expanduser()
+        if not candidate.is_absolute():
+            raise RuntimeSettingsError(f"{name} 必须是绝对路径，或留空")
+        return str(candidate)
     if kind == "text":
         if not isinstance(value, str):
             raise RuntimeSettingsError(f"{name} 必须是文本")
@@ -174,6 +212,15 @@ def get_value(name: str) -> Any:
         return _CACHE[name] if name in _OVERRIDES else _defaults()[name]
 
 
+def has_override(name: str) -> bool:
+    """Whether an administrator explicitly persisted this key."""
+    if name not in _SETTING_DEFS:
+        raise RuntimeSettingsError(f"未知配置项：{name}")
+    _ensure_loaded()
+    with _LOCK:
+        return name in _OVERRIDES
+
+
 def get_bool(name: str, fallback: bool) -> bool:
     value = get_value(name)
     return value if isinstance(value, bool) else fallback
@@ -209,6 +256,13 @@ def public_settings() -> dict[str, Any]:
             for name in _SAFE_NAMES
         ],
         "restart_required": [],
+        "read_only": {
+            # These are deployment boundaries, not editable settings. They are
+            # intentionally shown as an admin-only summary so an operator can
+            # understand what the collectors will inspect without changing mounts.
+            "storage_mounts": list(getattr(config, "STORAGE_MOUNTS", ())),
+            "network_interfaces": list(getattr(config, "NET_INTERFACES", ())),
+        },
         "bootstrap_managed": [
             "OIDC_ISSUER_URL",
             "OIDC_CLIENT_ID",

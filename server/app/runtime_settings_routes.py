@@ -23,6 +23,15 @@ def _invalidate(changed: set[str]) -> None:
     if "UPDATES_ENABLE" in changed:
         state.observed_samples.pop("admin-updates", None)
         state.observed_retries.pop("admin-updates", None)
+    if "ESDE_ROOT" in changed:
+        # A path change must not serve the previous library index for up to its
+        # normal TTL. The collector remains read-only and will rebuild lazily.
+        try:
+            from .integrations import esde
+            with esde._INDEX_LOCK:
+                esde._INDEX.clear()
+        except (ImportError, AttributeError, RuntimeError):
+            pass
 
 
 @router.get("/api/runtime-settings")

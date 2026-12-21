@@ -7,7 +7,7 @@ import re
 import time
 from urllib.parse import urlsplit
 import httpx
-from .. import config
+from .. import config, runtime_settings
 from . import docker_snapshot
 
 MB = 1024 * 1024
@@ -17,8 +17,21 @@ MAX_STATS_BYTES = 256 * 1024
 MAX_CONTAINERS = 200
 STATS_CONTAINERS = 24
 
+def _snapshot_file() -> str:
+    """Return the effective snapshot path without ever enabling the Socket."""
+    path = runtime_settings.get_text("DOCKER_SNAPSHOT_FILE", config.DOCKER_SNAPSHOT_FILE).strip()
+    if not path:
+        return ""
+    enabled = runtime_settings.get_bool("DOCKER_SNAPSHOT_ENABLE", bool(path))
+    # Preserve the legacy env contract: an absent toggle defaults to the path.
+    if (not runtime_settings.has_override("DOCKER_SNAPSHOT_ENABLE")
+            and not getattr(config, "DOCKER_SNAPSHOT_ENABLE_EXPLICIT", False)):
+        enabled = bool(path)
+    return path if enabled else ""
+
+
 def _client() -> httpx.Client | None:
-    if config.DOCKER_SNAPSHOT_FILE or not config.DOCKER_SOCK:
+    if _snapshot_file() or not config.DOCKER_SOCK:
         return None
     try:
         transport = httpx.HTTPTransport(uds=config.DOCKER_SOCK)
@@ -49,8 +62,8 @@ def _bounded_json(client: httpx.Client, url: str, *, params: dict[str, Any] | No
 
 
 def ping_docker() -> bool:
-    if config.DOCKER_SNAPSHOT_FILE:
-        return docker_snapshot.read(config.DOCKER_SNAPSHOT_FILE)[0] == "ready"
+    if _snapshot_file():
+        return docker_snapshot.read(_snapshot_file())[0] == "ready"
     client = _client()
     if client is None:
         return False
@@ -84,8 +97,8 @@ def _compose_summary(listing: list[dict[str, Any]]) -> dict[str, Any]:
 
 
 def read_docker_result() -> dict[str, Any]:
-    if config.DOCKER_SNAPSHOT_FILE:
-        return docker_snapshot.summary(config.DOCKER_SNAPSHOT_FILE)
+    if _snapshot_file():
+        return docker_snapshot.summary(_snapshot_file())
     if not config.DOCKER_SOCK:
         return {"state": "disabled", "containers": []}
     client = _client()
@@ -287,7 +300,7 @@ def _docker_service_candidate(container: dict[str, Any]) -> dict[str, Any] | Non
 
 def discover_web_services() -> dict[str, Any]:
     """Return explicitly labelled, running web containers; never creates services."""
-    if config.DOCKER_SNAPSHOT_FILE:
+    if _snapshot_file():
         return {"available": False, "services": [], "message": "已选择只读清单。请在 Docker 项目与端口中关联 WebUI；清单不包含标签发现数据。"}
     if not config.DOCKER_SOCK:
         return {"available": False, "services": [], "message": "Docker 状态采集未启用"}
@@ -354,8 +367,8 @@ def read_docker_inventory() -> dict[str, Any]:
             result["webui_defaults"] = defaults
         return result
 
-    if config.DOCKER_SNAPSHOT_FILE:
-        result = docker_snapshot.inventory(config.DOCKER_SNAPSHOT_FILE)
+    if _snapshot_file():
+        result = docker_snapshot.inventory(_snapshot_file())
         defaults = _docker_webui_defaults()
         if defaults and isinstance(result, dict):
             result["webui_defaults"] = defaults
