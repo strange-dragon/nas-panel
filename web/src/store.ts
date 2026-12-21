@@ -1,5 +1,6 @@
 import { createContext, useCallback, useContext, useEffect, useState, useSyncExternalStore } from 'react';
 import { CONFIG, MOCK } from './config';
+import { normalizeMusicPanel } from './music-panel';
 import type { LiveConfig } from './types';
 
 type LiveOptions = Pick<LiveConfig, 'mode'> &
@@ -70,9 +71,15 @@ function createLiveStore(cfg: LiveOptions, random = Math.random) {
   // coalesce 内的多次推送合并成一次提交
   function push(key: string, data: any, merge = false) {
     const prev = pending.has(key) ? pending.get(key) : state.get(key);
-    const next = merge && prev && typeof prev === 'object' && !Array.isArray(prev)
+    const candidate = merge && prev && typeof prev === 'object' && !Array.isArray(prev)
       ? { ...prev, ...data }
       : data;
+    // Mock data intentionally keeps its legacy flat shape.  Live music data is
+    // normalized at this boundary for both polling and WebSocket updates, so
+    // queue/lyrics widgets never consume an untrusted or stale-shaped payload.
+    const next = cfg.mode !== 'mock' && key === 'music'
+      ? normalizeMusicPanel(candidate)
+      : candidate;
     pending.set(key, next);
     if (visible && flushTimer === null) flushTimer = setTimeout(flush, cfg.coalesce || 180);
   }
