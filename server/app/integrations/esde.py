@@ -21,6 +21,7 @@ from typing import Any
 from .. import config, runtime_settings
 
 _ALLOWED_IMAGE_TYPES = {".jpg", ".jpeg", ".png", ".webp", ".gif"}
+_COVER_SUFFIXES = (".png", ".jpg", ".webp", ".jpeg", ".gif")
 _MAX_XML_BYTES = 8 * 1024 * 1024
 _MAX_IMAGE_BYTES = 12 * 1024 * 1024
 _MAX_GAMES = 50000
@@ -74,6 +75,32 @@ def _image_path(root: Path, gamelist_dir: Path, raw: str) -> Path | None:
     return None
 
 
+def _default_cover_root(library: Path, system: str) -> Path | None:
+    try:
+        covers = (library / "downloaded_media" / system / "covers").resolve(strict=True)
+        if covers.is_relative_to(library) and covers.is_dir():
+            return covers
+    except (OSError, RuntimeError):
+        pass
+    return None
+
+
+def _default_cover(covers: Path | None, rom: str) -> Path | None:
+    """ES-DE matches covers by the ROM's system-relative path, not its title."""
+    if covers is None or not rom or "\x00" in rom:
+        return None
+    relative = Path(rom)
+    # An absolute ROM path does not identify the configured system root. Do
+    # not guess from its basename or open the ROM itself.
+    if relative.is_absolute() or ".." in relative.parts or not relative.name:
+        return None
+    for suffix in _COVER_SUFFIXES:
+        cover = _image_path(covers, covers, str(relative.parent / (relative.stem + suffix)))
+        if cover is not None:
+            return cover
+    return None
+
+
 def _iter_games(library: Path, scan: _Scan):
     count = 0
     for xml_path in sorted(library.glob("gamelists/*/gamelist.xml")):
@@ -89,7 +116,9 @@ def _iter_games(library: Path, scan: _Scan):
         except (OSError, ET.ParseError, ValueError, LookupError):
             scan.incomplete = True
             continue
-        system = xml_path.parent.name[:80]
+        system_directory = xml_path.parent.name
+        system = system_directory[:80]
+        covers = _default_cover_root(library, system_directory)
         for game in tree.getroot().findall("game"):
             count += 1
             if count > _MAX_GAMES:
@@ -100,7 +129,7 @@ def _iter_games(library: Path, scan: _Scan):
                 continue
             rom = (game.findtext("path") or "").strip()
             game_id = hashlib.sha256((system + "\0" + (rom or title)).encode("utf-8")).hexdigest()[:32]
-            image = _image_path(library, xml_path.parent, game.findtext("image") or "")
+            image = _image_path(library, xml_path.parent, game.findtext("image") or "") or _default_cover(covers, rom)
             try:
                 playcount = max(0, int(game.findtext("playcount") or 0))
             except (TypeError, ValueError):
