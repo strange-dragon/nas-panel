@@ -179,6 +179,29 @@ https://panel.example.com/api/auth/callback
 
 请先提供并挂载部署环境依赖，替换占位符并完成 HAProxy/Authelia 配置审查，再由部署管理员手动校验和重载。OIDC 模式仍要求按应用文档填写回调地址与 Authelia Secret Hash。面板不会把不存在于仓库的 Lua 路径当作已经安装的文件。
 
+### 管理员显式部署 bundle（可选）
+
+默认仍是 dry-run。若希望由管理员在面板中写入**已明确挂载**的配置目录，必须同时设置：
+
+```dotenv
+SSO_DEPLOYMENT_ROOT=/etc/nas-panel/sso-bundle
+SSO_APPLY_ENABLED=1
+```
+
+挂载目录必须由部署者预先创建，并包含内容为 `NAS_PANEL_SSO_BUNDLE_V1` 的
+`.nas-panel-deployment-bundle`、`version: 1` 的 `bundle.json`，以及三个目标类型：
+`haproxy_frontend`、`haproxy_backends`、`authelia`。目标文件需包含各自唯一的一对固定标记：
+
+- `# NAS_PANEL_MANAGED_HAPROXY_FRONTEND_BEGIN/END`
+- `# NAS_PANEL_MANAGED_HAPROXY_BACKENDS_BEGIN/END`
+- `# NAS_PANEL_MANAGED_AUTHELIA_BEGIN/END`
+
+面板只会在这些标记之间生成候选内容；路径必须位于挂载根目录内、不是符号链接或全局可写文件，
+并在写入前完成结构检查和 SHA-256 竞态检查。管理员先调用 preflight（默认只读），确认返回的
+`ready` 后，再显式调用 apply 并提交 `confirm=APPLY`。apply 会在根目录的
+`.nas-panel-backups/` 生成备份；任何写入失败都会尽力回滚。面板不会写 Docker Socket、
+创建 OIDC/Authelia 账号、下载 Lua 文件或执行 reload，成功后仍需按返回的固定命令人工校验和重载。
+
 ## Docker 只读清单
 
 Docker 清单默认关闭。需要关联已有 Docker 项目时，可以配置快照文件：
