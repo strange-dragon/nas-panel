@@ -166,8 +166,14 @@ def _now_summary(resource: Any) -> tuple[list[dict], int]:
     track = body.get("track")
     if not isinstance(track, dict) or not _text(track.get("title"), 120):
         raise RpcError("unhealthy")
-    rows = [{"title": _text(track["title"], 120), "artist": _text(track.get("artist"), 100),
-             "album": _text(track.get("album"), 120), "playing": body["playing"]}]
+    row = {"title": _text(track["title"], 120), "artist": _text(track.get("artist"), 100),
+            "album": _text(track.get("album"), 120), "playing": body["playing"]}
+    # webMusic serializes artwork as a bounded source URL. Keep it optional so
+    # providers without covers still render the now-playing text.
+    artwork = _text(track.get("image_url"), 2_048) or _text(track.get("cover"), 2_048)
+    if artwork:
+        row["image_url"] = artwork
+    rows = [row]
     return rows, count
 
 
