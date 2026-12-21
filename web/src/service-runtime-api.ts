@@ -6,6 +6,7 @@ export type SummaryRow = {
   title?: string; name?: string; image_url?: string; img?: string;
   system?: string; artist?: string; status?: string;
   playcount?: string | number; progress?: string | number;
+  current?: boolean; duration?: string | number; text?: string; translation?: string; startMs?: number;
 };
 type Metrics = Record<string, string | number>;
 
@@ -50,8 +51,9 @@ export function safeWidgetDefinitions(value: unknown): WidgetDefinition[] {
 type ComposeProject = { name: string; running: number; total: number };
 export interface ServiceSummary {
   state: string; scope?: string; now_state?: string; albums_state?: string;
+  queue_state?: string; lyrics_state?: string;
   games?: SummaryRow[]; media?: SummaryRow[]; recent_albums?: SummaryRow[];
-  recent?: SummaryRow[]; now?: SummaryRow[]; containers?: SummaryRow[];
+  recent?: SummaryRow[]; now?: SummaryRow[]; queue?: SummaryRow[]; lyrics?: SummaryRow[]; containers?: SummaryRow[];
   continue?: SummaryRow;
   compose_projects?: ComposeProject[];
   library?: { media_items?: string | number };
@@ -94,6 +96,9 @@ function row(value: unknown): SummaryRow {
     id: scalar(value.id), title: text(value.title), name: text(value.name), image_url: text(value.image_url),
     img: text(value.img), system: text(value.system), artist: text(value.artist), status: text(value.status),
     playcount: scalar(value.playcount), progress: scalar(value.progress),
+    current: typeof value.current === 'boolean' ? value.current : undefined,
+    duration: scalar(value.duration), text: text(value.text), translation: text(value.translation),
+    startMs: integer(value.startMs) ? value.startMs : undefined,
   };
 }
 function rows(value: unknown): SummaryRow[] | undefined {
@@ -123,8 +128,9 @@ export async function getServiceSummary(
   if (!state(currentState)) return invalid();
   return {
     state: currentState, scope: text(data.scope), now_state: text(data.now_state), albums_state: text(data.albums_state),
+    queue_state: text(data.queue_state), lyrics_state: text(data.lyrics_state),
     games: rows(data.games), media: rows(data.media), recent_albums: rows(data.recent_albums),
-    recent: rows(data.recent), now: rows(data.now), containers: rows(data.containers),
+    recent: rows(data.recent), now: rows(data.now), queue: rows(data.queue), lyrics: rows(data.lyrics), containers: rows(data.containers),
     continue: data.continue == null ? undefined : row(data.continue),
     compose_projects: projects(data.compose_projects),
     library: object(data.library) ? { media_items: scalar(data.library.media_items) } : undefined,
