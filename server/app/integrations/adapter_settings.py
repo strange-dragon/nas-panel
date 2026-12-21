@@ -4,6 +4,7 @@ from __future__ import annotations
 from pathlib import PurePosixPath, PureWindowsPath
 from typing import Any
 import re
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 _LIBRARY_KEY = "library_subdir"
 _LIBRARY_MAX = 240
@@ -31,6 +32,13 @@ def settings_schema(adapter_id: str) -> dict | None:
                 "format": "relative-posix-directory",
                 "default": ".",
             },
+            "timezone": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 64,
+                "default": "system",
+                "description": "每日推荐使用的 IANA 时区；默认跟随容器系统时区",
+            },
         },
         # Older clients can retain their settings extensions when editing this field.
         "additionalProperties": True,
@@ -40,18 +48,28 @@ def settings_schema(adapter_id: str) -> dict | None:
 def validate_settings(adapter_id: str, settings: dict[str, Any]) -> dict[str, Any]:
     if adapter_id == "rest-http":
         return _validate_rest_settings(settings)
-    if adapter_id != "es-de" or _LIBRARY_KEY not in settings:
+    if adapter_id != "es-de":
         return settings
-    value = settings[_LIBRARY_KEY]
-    error = f"ES-DE library_subdir 必须是 1 至 {_LIBRARY_MAX} 字符的相对目录（无首尾空白）；根目录使用 ."
-    if (not isinstance(value, str) or not 1 <= len(value) <= _LIBRARY_MAX
-            or any(ord(char) < 32 or ord(char) == 127 for char in value)):
-        raise ValueError(error)
+    if _LIBRARY_KEY in settings:
+        value = settings[_LIBRARY_KEY]
+        error = f"ES-DE library_subdir 必须是 1 至 {_LIBRARY_MAX} 字符的相对目录（无首尾空白）；根目录使用 ."
+        if (not isinstance(value, str) or not 1 <= len(value) <= _LIBRARY_MAX
+                or any(ord(char) < 32 or ord(char) == 127 for char in value)):
+            raise ValueError(error)
 
-    relative = PurePosixPath(value)
-    if (value != value.strip() or relative.is_absolute() or ".." in relative.parts
-            or "\\" in value or PureWindowsPath(value).drive):
-        raise ValueError(error)
+        relative = PurePosixPath(value)
+        if (value != value.strip() or relative.is_absolute() or ".." in relative.parts
+                or "\\" in value or PureWindowsPath(value).drive):
+            raise ValueError(error)
+    timezone = settings.get("timezone", "system")
+    if (not isinstance(timezone, str) or not 1 <= len(timezone.strip()) <= 64):
+        raise ValueError("ES-DE timezone 必须是 system 或有效的 IANA 时区")
+    timezone = timezone.strip()
+    if timezone.lower() != "system":
+        try:
+            ZoneInfo(timezone)
+        except (ZoneInfoNotFoundError, ValueError):
+            raise ValueError("ES-DE timezone 必须是 system 或有效的 IANA 时区") from None
     # No disk lookup at registration; runtime still resolves paths within ESDE_ROOT.
     return settings
 
