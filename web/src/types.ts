@@ -1,5 +1,6 @@
 import type React from 'react';
 import type { PanelSourceMeta } from './source-status';
+import type { MusicPanelData } from './music-panel';
 
 export interface LiveConfig {
   mode: 'mock' | 'ws' | 'poll';
@@ -67,7 +68,7 @@ export interface PanelData {
   transfers: Record<string, any>;
   media: Record<string, any>;
   games: Record<string, any>;
-  music: Record<string, any>;
+  music: MusicPanelData | null;
   services: any[];
   [key: string]: any;
 }
