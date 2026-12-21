@@ -677,9 +677,9 @@ class DashboardACLTests(unittest.TestCase):
 
 
     def test_member_host_projection_is_safe_and_usable(self):
-        with patch.object(snapshot.sysc, "host_name", return_value="nas"), \\
-                patch.object(snapshot.sysc, "uptime_str", return_value="2d"), \\
-                patch.object(snapshot.sysc, "read_cpu", return_value=17), \\
+        with patch.object(snapshot.sysc, "host_name", return_value="nas"), \
+                patch.object(snapshot.sysc, "uptime_str", return_value="2d"), \
+                patch.object(snapshot.sysc, "read_cpu", return_value=17), \
                 patch.object(snapshot.sysc, "read_mem", return_value={"used": 4, "total": 16}):
             public = snapshot._public_host()
         system = public["system"]
