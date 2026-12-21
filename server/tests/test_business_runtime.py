@@ -239,3 +239,32 @@ class BusinessRuntimeTests(unittest.IsolatedAsyncioTestCase):
             result = await runtime._opensubsonic(SERVICE, "user")
         self.assertEqual(result["now_state"], "unavailable")
         self.assertNotIn("getNowPlaying.view", seen)
+
+
+    async def test_rest_http_maps_only_declared_json_scalars(self):
+        seen = []
+        def handler(req):
+            seen.append(req)
+            self.assertEqual(req.method, "GET")
+            self.assertEqual(req.url.path, "/api/status")
+            self.assertEqual(req.headers["Accept"], "application/json")
+            return httpx.Response(200, json={
+                "title": "NAS status", "cpu": 42, "memory": {"used": 3},
+                "secret": {"token": "must-not-leak"},
+            })
+
+        async def client(*args, **kwargs):
+            return httpx.AsyncClient(transport=httpx.MockTransport(handler))
+
+        service = {**SERVICE, "id": SID, "adapter_id": "rest-http",
+                   "settings": {"path": "/api/status", "mapping": {
+                       "cpu": "$.cpu", "memory_used": "$.memory.used",
+                       "missing": "$.not_present", "secret": "$.secret",
+                   }}}
+        with patch.object(runtime, "upstream_client", side_effect=client):
+            result = await runtime._collect_rest_http(service, USER, 1)
+        self.assertEqual(result["state"], "ready")
+        self.assertEqual(result["title"], "NAS status")
+        self.assertEqual(result["data"], {"cpu": 42, "memory_used": 3, "missing": None, "secret": None})
+        self.assertNotIn("must-not-leak", str(result))
+        self.assertEqual(len(seen), 1)
