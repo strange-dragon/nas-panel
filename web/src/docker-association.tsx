@@ -39,6 +39,7 @@ export function DockerAssociationRows({ response }: { response:
 
 export function DockerAssociationPanel({ userId, onChanged }: { userId: string; onChanged: () => void }) {
   const [candidates, setCandidates] = useState<DockerCandidate[]>([]);
+  const [scan, setScan] = useState<{ truncated: boolean } | null>(null);
   const [selected, setSelected] = useState<string[]>([]);
   const [plans, setPlans] = useState<DockerAssociationPlan[] | null>(null);
   const [results, setResults] = useState<DockerAssociationResult[] | null>(null);
@@ -54,10 +55,15 @@ export function DockerAssociationPanel({ userId, onChanged }: { userId: string; 
   async function discover() {
     request.current?.abort();
     setBusy(true); setError(''); setPlans(null); setResults(null); setSelected([]); setAddressOverrides({});
+    setCandidates([]); setScan(null);
     try {
       const result = await discoverLocalDocker();
-      setCandidates(result.services || []);
-      if (!result.available) setError(result.message || 'Docker 自动发现不可用');
+      if (!result.available) {
+        setError(result.message || 'Docker 自动发现不可用');
+        return;
+      }
+      setCandidates(result.services);
+      setScan({ truncated: result.truncated === true });
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Docker 自动发现失败');
     } finally { setBusy(false); }
@@ -98,14 +104,14 @@ export function DockerAssociationPanel({ userId, onChanged }: { userId: string; 
     {candidates.length > 0 && <div className="space-y-2">
       <p className="text-xs text-slate-400">选择要处理的容器（最多 20 个）</p>
       <div className="max-h-56 space-y-1 overflow-auto">
-        {candidates.map(candidate => <label key={candidate.container_id} className="flex items-center gap-2 rounded-lg border border-slate-800 px-2 py-2 text-xs text-slate-300">
-          <input type="checkbox" checked={selected.includes(candidate.container_id)} disabled={busy || (!selected.includes(candidate.container_id) && selected.length >= 20)}
+        {candidates.map(candidate => <div key={candidate.container_id} className="flex flex-wrap items-center gap-2 rounded-lg border border-slate-800 px-2 py-2 text-xs text-slate-300">
+          <label className="flex min-w-0 flex-1 items-center gap-2"><input type="checkbox" checked={selected.includes(candidate.container_id)} disabled={busy || (!selected.includes(candidate.container_id) && selected.length >= 20)}
             onChange={event => {
               const checked = event.target.checked;
               setSelected(previous => checked ? [...previous, candidate.container_id] : previous.filter(id => id !== candidate.container_id));
               setPlans(null);
             }} />
-          <span className="min-w-0 flex-1 truncate">{candidate.name}</span>
+          <span className="min-w-0 flex-1 truncate">{candidate.name}</span></label>
           <span className="shrink-0 font-mono text-[10px] text-slate-500">{candidate.base_url || '需填写地址'}</span>
           {!candidate.base_url && <input
             aria-label={candidate.name + '：服务端地址'}
@@ -119,14 +125,17 @@ export function DockerAssociationPanel({ userId, onChanged }: { userId: string; 
             placeholder="http://NAS主机:端口"
             className={control + ' min-w-[180px] bg-slate-950'}
           />}
-        </label>)}
+        </div>)}
       </div>
       <div className="flex flex-wrap gap-2">
         <button type="button" className={control} disabled={busy || !selected.length} onClick={() => void preview()}>生成关联草稿</button>
         {plans && <button type="button" className="focus-ring rounded-lg bg-accent px-3 py-1.5 text-xs font-semibold text-slate-950 disabled:opacity-50" disabled={busy || !plans.some(plan => plan.can_register)} onClick={() => void apply()}>确认创建未关联服务</button>}
       </div>
     </div>}
-    {candidates.length === 0 && !busy && <p className="text-xs text-slate-500">尚未读取带 nas-panel.enable=true 标签的运行中容器。</p>}
+    {scan?.truncated && <p role="status" className="text-xs text-amber-300">Docker 候选达到显示上限，部分容器未列出。</p>}
+    {candidates.length === 0 && !busy && !error && <p role="status" className="text-xs text-slate-500">
+      {scan ? '没有找到带 nas-panel.enable=true 标签的运行中容器。' : '只读取带 nas-panel.enable=true 标签的运行中容器。'}
+    </p>}
     {plans && <DockerAssociationRows response={{ kind: 'preview', rows: plans }} />}
     {results && <DockerAssociationRows response={{ kind: 'results', rows: results }} />}
   </section>;
