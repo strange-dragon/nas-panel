@@ -70,22 +70,44 @@ class OwnedServiceTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(req.headers["Mcp-Session-Id"], "session-1")
                 if method == "notifications/initialized":
                     return httpx.Response(202)
-                self.assertEqual(method, "resources/read")
-                self.assertEqual(body["params"], {"uri":"ypm://now-playing"})
                 if offline:
+                    self.assertEqual(method, "resources/read")
+                    self.assertEqual(body["params"], {"uri":"ypm://now-playing"})
                     return httpx.Response(504)
-                result = {"hasQueue":True,"playing":False,"queueLength":2,"track":{"title":"Mine","artist":"Artist","album":"Album","private":"secret"}}
-                return rpc(body, {"contents":[{"uri":"ypm://now-playing","mimeType":"application/json","text":json.dumps(result)}]})
+                if method == "resources/read" and body["params"] == {"uri":"ypm://now-playing"}:
+                    result = {"hasQueue":True,"playing":False,"queueLength":2,"track":{"title":"Mine","artist":"Artist","album":"Album","private":"secret"}}
+                    return rpc(body, {"contents":[{"uri":"ypm://now-playing","mimeType":"application/json","text":json.dumps(result)}]})
+                if method == "resources/read" and body["params"] == {"uri":"ypm://queue"}:
+                    result = {"total":2,"tracks":[
+                        {"title":"Mine","artist":"Artist","album":"Album","current":True,"duration":180000},
+                        {"title":"Next","artist":"Artist","album":"Album","private":"secret"},
+                    ]}
+                    return rpc(body, {"contents":[{"uri":"ypm://queue","mimeType":"application/json","text":json.dumps(result)}]})
+                if method == "tools/call":
+                    self.assertEqual(body["params"], {"name":"get_lyrics","arguments":{"format":"lines"}})
+                    result = {"lines":[{"text":"first","translation":"第一","startMs":1000},{"text":"", "translation":"ignored", "startMs":-1}]}
+                    return rpc(body, {"content":[{"type":"text","text":json.dumps(result)}]})
+                raise AssertionError(f"unexpected webMusic method: {method} {body.get('params')}")
             with patch.object(owned, "upstream_client", new=AsyncMock(return_value=client(handler))):
                 result = await owned.webmusic_data(MUSIC, {"token":"user-token"})
             self.assertEqual(result["account_state"], "ready")
             self.assertEqual(result["now_state"], "unavailable" if offline else "ready")
-            self.assertEqual(seen, ["initialize","notifications/initialized","resources/read","delete"])
-            if not offline:
-                self.assertEqual(result["now"], [{"title":"Mine","artist":"Artist","album":"Album","playing":False}])
-                self.assertNotIn("secret", str(result))
-            else:
+            if offline:
+                self.assertEqual(seen, ["initialize","notifications/initialized","resources/read","delete"])
                 self.assertNotIn("now", result)
+                self.assertNotIn("queue", result)
+                self.assertNotIn("lyrics", result)
+            else:
+                self.assertEqual(seen, ["initialize","notifications/initialized","resources/read","resources/read","tools/call","delete"])
+                self.assertEqual(result["now"], [{"title":"Mine","artist":"Artist","album":"Album","playing":False}])
+                self.assertEqual(result["queue_state"], "ready")
+                self.assertEqual(result["queue"], [
+                    {"title":"Mine","artist":"Artist","album":"Album","current":True,"duration":180000},
+                    {"title":"Next","artist":"Artist","album":"Album"},
+                ])
+                self.assertEqual(result["lyrics_state"], "ready")
+                self.assertEqual(result["lyrics"], [{"text":"first","translation":"第一","startMs":1000}])
+                self.assertNotIn("secret", str(result))
 
     async def test_webmusic_verify_without_browser_and_no_shared_token(self):
         seen = []
@@ -151,4 +173,3 @@ class OwnedServiceTests(unittest.IsolatedAsyncioTestCase):
         with patch.object(owned, "upstream_client", new=AsyncMock(return_value=client(handler))):
             result = await owned.webmusic_data(MUSIC, {"token": "draft"}, verify_only=True)
         self.assertEqual(result["account_state"], "ready")
-
