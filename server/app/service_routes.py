@@ -164,13 +164,16 @@ async def register_docker_associations(request: Request):
     missing = sorted(set(data.container_ids) - {item.get("container_id") for item in candidates})
     if missing:
         return JSONResponse({"error": "docker_candidate_missing", "container_ids": missing}, status_code=409)
-    plans = build_docker_association_plan(
-        candidates, service_store.list_services(user),
-        overrides={key: value.model_dump(exclude_none=True) for key, value in data.overrides.items()},
-    )
-    applied: list[dict[str, Any]] = []
     existing = service_store.list_services(user)
+    overrides = {key: value.model_dump(exclude_none=True) for key, value in data.overrides.items()}
+    plans = build_docker_association_plan(candidates, existing, overrides=overrides)
+    by_id = {item["container_id"]: item for item in candidates}
+    applied: list[dict[str, Any]] = []
+    created: list[dict[str, Any]] = []
     for plan in plans:
+        if plan["can_register"] and created:
+            # Earlier rows in this batch are now existing services too.
+            plan = build_docker_association_plan([by_id[plan["container_id"]]], created, overrides=overrides)[0]
         if plan["matched_service_id"]:
             applied.append({**plan, "result": "already_registered"})
             continue
@@ -182,7 +185,7 @@ async def register_docker_associations(request: Request):
         except ValueError as exc:
             applied.append({**plan, "result": "error", "message": str(exc)})
             continue
-        existing.append(service)
+        created.append(service)
         applied.append({**plan, "result": "created", "service_id": service["id"], "service": service})
     return JSONResponse({"applied": True, "requires_confirmation": False, "plans": applied})
 

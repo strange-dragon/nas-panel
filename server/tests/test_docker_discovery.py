@@ -167,15 +167,54 @@ class DockerDiscoveryTests(unittest.TestCase):
             "nas-panel.enable": "true", "nas-panel.port": "7654",
         })
         container["Ports"] = [{
-            "IP": "0.0.0.0", "PublicPort": 7654, "PrivatePort": 7654, "Type": "tcp",
+            "IP": "0.0.0.0", "PublicPort": 17654, "PrivatePort": 7654, "Type": "tcp",
+        }, {
+            "IP": "::", "PublicPort": 17654, "PrivatePort": 7654, "Type": "tcp",
+        }, {
+            "IP": "0.0.0.0", "PublicPort": 9000, "PrivatePort": 9000, "Type": "tcp",
+        }, {
+            "IP": "0.0.0.0", "PublicPort": 27654, "PrivatePort": 7654, "Type": "udp",
         }]
         with patch.object(docker.config, "DOCKER_WEBUI_HOST", "nas.example"), patch.object(
             docker.config, "DOCKER_WEBUI_SCHEME", "https"
         ):
             result = _docker_service_candidate(container)
-        self.assertEqual(result["base_url"], "https://nas.example:7654")
+        self.assertEqual(result["base_url"], "https://nas.example:17654")
+        self.assertEqual(result["port"], 7654)
+        self.assertTrue(result["published"])
         self.assertIn("部署时配置", result["network_note"])
 
+    def test_default_host_does_not_guess_loopback_specific_or_ambiguous_ports(self):
+        container = self._container({"nas-panel.enable": "true", "nas-panel.port": "7654"})
+
+        def mapping(bind, host_port):
+            return {"IP": bind, "PublicPort": host_port, "PrivatePort": 7654, "Type": "tcp"}
+
+        with patch.multiple(docker.config, DOCKER_WEBUI_HOST="nas.example", DOCKER_WEBUI_SCHEME="https"):
+            for mappings in (
+                [mapping("127.0.0.1", 17654), mapping("::1", 17654)],
+                [mapping("192.0.2.20", 17654)],
+                [mapping("0.0.0.0", 17654), mapping("::", 27654)],
+            ):
+                with self.subTest(mappings=mappings):
+                    container["Ports"] = mappings
+                    result = _docker_service_candidate(container)
+                    self.assertTrue(result["published"])
+                    self.assertEqual(result["base_url"], "")
+            container["Labels"]["nas-panel.base_url"] = "http://music.example:4567/service"
+            result = _docker_service_candidate(container)
+            self.assertEqual(result["base_url"], "http://music.example:4567/service")
+            self.assertIn("nas-panel.base_url", result["network_note"])
+
+    def test_matching_specific_bind_is_supported_for_configured_nas_ip(self):
+        container = self._container({"nas-panel.enable": "true", "nas-panel.port": "7654"})
+        container["Ports"] = [
+            {"IP": "192.0.2.20", "PublicPort": 17654, "PrivatePort": 7654, "Type": "tcp"},
+            {"IP": "192.0.2.30", "PublicPort": 27654, "PrivatePort": 7654, "Type": "tcp"},
+        ]
+        with patch.multiple(docker.config, DOCKER_WEBUI_HOST="192.0.2.20", DOCKER_WEBUI_SCHEME="http"):
+            result = _docker_service_candidate(container)
+        self.assertEqual(result["base_url"], "http://192.0.2.20:17654")
 
     def test_accepts_explicit_browser_url_labels_only_as_draft_metadata(self):
         labels = {

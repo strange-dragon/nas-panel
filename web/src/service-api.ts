@@ -60,6 +60,10 @@ export type DockerAssociationPlan = {
   matched_service_id?: string | null; match_reason?: string | null; state: 'matched' | 'ready' | 'needs_address';
   can_register: boolean; draft: ServiceUpdate; layout: { category: string; view: string; recommendation: string };
 };
+export type DockerAssociationResult = DockerAssociationPlan & {
+  result: 'created' | 'already_registered' | 'needs_address' | 'error';
+  message?: string;
+};
 
 export function object(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -158,19 +162,37 @@ export async function saveRegisteredService(userId: string, serviceId: string | 
   return data.service;
 }
 
+function isDockerAssociationPlan(value: unknown): value is DockerAssociationPlan {
+  return object(value) && typeof value.container_id === 'string' && typeof value.container_name === 'string'
+    && typeof value.adapter_id === 'string' && typeof value.base_url === 'string'
+    && (value.state === 'matched' || value.state === 'ready' || value.state === 'needs_address')
+    && typeof value.can_register === 'boolean' && (value.match_reason === undefined || stringOrNull(value.match_reason))
+    && object(value.draft) && object(value.layout) && typeof value.layout.category === 'string'
+    && typeof value.layout.view === 'string' && typeof value.layout.recommendation === 'string';
+}
+function isDockerAssociationResult(value: unknown): value is DockerAssociationResult {
+  return object(value)
+    && (value.result === 'created' || value.result === 'already_registered'
+      || value.result === 'needs_address' || value.result === 'error')
+    && (value.message === undefined || typeof value.message === 'string')
+    && isDockerAssociationPlan(value);
+}
+
 export async function previewDockerAssociations(userId: string, containerIds: string[], overrides: Record<string, Partial<DockerCandidate>> = {}): Promise<DockerAssociationPlan[]> {
   const data = await fetchJson(base + '/discover/docker/plan', {
     method: 'POST', headers: { 'X-NAS-User-ID': userId },
     body: JSON.stringify({ container_ids: containerIds, overrides }),
   });
-  if (!object(data) || data.applied !== false || data.requires_confirmation !== true || !Array.isArray(data.plans)) return unexpected();
-  return data.plans as DockerAssociationPlan[];
+  if (!object(data) || data.applied !== false || data.requires_confirmation !== true
+      || !Array.isArray(data.plans) || !data.plans.every(isDockerAssociationPlan)) return unexpected();
+  return data.plans;
 }
-export async function registerDockerAssociations(userId: string, containerIds: string[], overrides: Record<string, Partial<DockerCandidate>> = {}): Promise<DockerAssociationPlan[]> {
+export async function registerDockerAssociations(userId: string, containerIds: string[], overrides: Record<string, Partial<DockerCandidate>> = {}): Promise<DockerAssociationResult[]> {
   const data = await fetchJson(base + '/discover/docker/register', {
     method: 'POST', headers: { 'X-NAS-User-ID': userId },
     body: JSON.stringify({ container_ids: containerIds, overrides, confirm: true }),
   });
-  if (!object(data) || data.applied !== true || data.requires_confirmation !== false || !Array.isArray(data.plans)) return unexpected();
-  return data.plans as DockerAssociationPlan[];
+  if (!object(data) || data.applied !== true || data.requires_confirmation !== false
+      || !Array.isArray(data.plans) || !data.plans.every(isDockerAssociationResult)) return unexpected();
+  return data.plans;
 }

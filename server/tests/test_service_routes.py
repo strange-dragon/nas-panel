@@ -165,6 +165,28 @@ class ServiceRouteContracts(unittest.IsolatedAsyncioTestCase):
             source.assert_called()
         self.assertEqual(len((await self.client.get("/api/services", headers=self.headers[0])).json()["services"]), 1)
 
+    async def test_docker_association_deduplicates_one_batch_and_skips_missing_addresses(self):
+        first = {"container_id": "first", "name": "Music", "adapter_id": "webmusic",
+                 "base_url": "http://nas.local:17654"}
+        second = {"container_id": "second", "name": "Music 2", "adapter_id": "webmusic",
+                  "base_url": ""}
+        third = {"container_id": "third", "name": "No address", "adapter_id": "generic-http",
+                 "base_url": ""}
+        with patch.object(service_routes, "dockc_discover_web_services", return_value={
+            "available": True, "services": [third, second, first],
+        }):
+            result = await self.client.post("/api/services/discover/docker/register", headers=self.headers[0], json={
+                "container_ids": ["third", "second", "first"], "confirm": True,
+                "overrides": {"second": {"base_url": "http://NAS.local:17654/"}},
+            })
+            self.assertEqual(result.status_code, 200, result.text)
+            rows = {row["container_id"]: row for row in result.json()["plans"]}
+            self.assertEqual(rows["first"]["result"], "created")
+            self.assertEqual(rows["second"]["result"], "already_registered")
+            self.assertEqual(rows["second"]["matched_service_id"], rows["first"]["service_id"])
+            self.assertEqual(rows["third"]["result"], "needs_address")
+        self.assertEqual(len((await self.client.get("/api/services", headers=self.headers[0])).json()["services"]), 1)
+
     async def test_docker_inventory_is_admin_only(self):
         url = "/api/services/discover/docker/inventory"
         payload = {"state": "ready", "containers": [], "truncated": False}

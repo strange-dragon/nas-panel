@@ -85,8 +85,9 @@ def build_docker_association_plan(
         name = _text(override.get("name") or candidate.get("name") or candidate_id, 100)
         service_id = None
         match_reason = ""
+        match_target = {**candidate, "base_url": base_url, "public_url": public_url}
         for service in existing:
-            matched, reason = _match(candidate, service)
+            matched, reason = _match(match_target, service)
             if matched:
                 service_id = str(service.get("id") or "") or None
                 match_reason = reason
