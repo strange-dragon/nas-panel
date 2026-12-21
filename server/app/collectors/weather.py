@@ -25,7 +25,7 @@ _WMO = {
     71: "小雪", 73: "中雪", 75: "大雪", 77: "雪粒",
     80: "小阵雨", 81: "阵雨", 82: "强阵雨",
     85: "小阵雪", 86: "大阵雪",
-    95: "雷阵雨", 96: "雷暴伴冰雹", 99: "强雷暴伴冰雹",
+    95: "雷阵雨", 96: "雷暴伴冰雹", 99: "强雷暴",
 }
 _WEEK = ["周一", "周二", "周三", "周四", "周五", "周六", "周日"]
 
@@ -85,9 +85,9 @@ def read_weather() -> dict[str, Any] | None:
             )
             ar.raise_for_status()
             ad = ar.json()
-            vals = (ad.get("current") or {}).get("us_aqi") or {}
-            if isinstance(vals, dict) and vals.get("us_aqi") is not None:
-                aqi = round(vals["us_aqi"])
+            raw_aqi = (ad.get("current") or {}).get("us_aqi")
+            if isinstance(raw_aqi, (int, float)) and not isinstance(raw_aqi, bool):
+                aqi = round(raw_aqi)
     except Exception:
         pass
 
