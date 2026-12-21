@@ -65,6 +65,27 @@ def _fast_host() -> dict[str, Any]:
     }
 
 
+def _public_host() -> dict[str, Any]:
+    """Return a deliberately small host summary safe for household members."""
+    cpu = sysc.read_cpu()
+    memory = sysc.read_mem()
+    ram_percent = None
+    if memory and memory.get("total"):
+        ram_percent = round(memory["used"] * 100 / memory["total"])
+    return {
+        "system": {
+            "host": sysc.host_name(),
+            "uptime": sysc.uptime_str(),
+            "online": True,
+            "cpu": cpu,
+            "ram": {"percent": ram_percent},
+            "restricted": True,
+            "public_summary": True,
+        },
+        "monitor": {"cpu": [], "net": []},
+    }
+
+
 async def _host_snapshot(user: dict[str, Any]) -> dict[str, Any]:
     # Status metadata is projected alongside values, never a shared assembled view.
     state = coordinator()
@@ -77,12 +98,14 @@ async def _host_snapshot(user: dict[str, Any]) -> dict[str, Any]:
     calls = [state.observe("weather", wxc.read_weather, 600, stale_for=1800, enabled=config.WEATHER_ENABLE),
              own_ziwei()]
     if user.get("role") != "admin":
-        weather, (ziwei_state, ziwei) = await asyncio.gather(*calls)
+        weather, (ziwei_state, ziwei), public_host = await asyncio.gather(
+            *calls, state.observe("member-host", _public_host, 15, stale_for=60))
         restricted = Observation("restricted").metadata()
-        return {"system": {"restricted": True}, "monitor": {"cpu": [], "net": []},
+        return {**(public_host.data or {"system": {"restricted": True}, "monitor": {"cpu": [], "net": []}}),
                 "storage": {"pools": []}, "updates": None, "weather": weather.data, "ziwei": ziwei,
                 "sourceStatus": {"system": restricted, "storage": restricted, "updates": restricted,
                                  "weather": weather.metadata(), "ziwei": Observation(ziwei_state).metadata()}}
+
     weather, (ziwei_state, ziwei), fast, storage, updates = await asyncio.gather(
         *calls, state.observe("admin-fast", _fast_host, 3, stale_for=30),
         state.observe("admin-storage", sysc.read_storage, 60, stale_for=300),
