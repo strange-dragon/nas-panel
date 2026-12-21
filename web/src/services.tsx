@@ -975,7 +975,7 @@ const ServiceCenterAccount = ({ user, registrationRequested, onRegistrationOpene
       {shouldRenderDockerInventory(isAdmin) && <>
         <DockerInventory key="docker-inventory" userId={user.id} onLink={openDockerLink} />
         <DockerAssociationPanel userId={user.id} onChanged={() => void load()} />
-      </>
+      </>}
 
       {error && <div role="alert" className="rounded-xl border border-rose-500/25 bg-rose-500/10 px-4 py-3 text-[12px] text-rose-200">{error}</div>}
 
