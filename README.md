@@ -199,8 +199,10 @@ SSO_APPLY_ENABLED=1
 - `# NAS_PANEL_MANAGED_HAPROXY_BACKENDS_BEGIN/END`
 - `# NAS_PANEL_MANAGED_AUTHELIA_BEGIN/END`
 
-面板只会在这些标记之间生成候选内容；路径必须位于挂载根目录内、不是符号链接或全局可写文件，
-并在写入前完成结构检查和 SHA-256 竞态检查。管理员先调用 preflight（默认只读），确认返回的
+面板只会在这些标记之间生成候选内容；路径必须位于挂载根目录内、不是符号链接或全局可写文件。
+选择 `forward_auth`、`trusted_proxy` 或 `local` 时，还必须在根目录下提供非空的
+`haproxy-lua/http.lua` 和 `haproxy-lua/auth-request.lua`，并在 HAProxy 配置中显式加载它们；
+面板不会下载或生成这些第三方运行时文件。并在写入前完成结构检查和 SHA-256 竞态检查。管理员先调用 preflight（默认只读），确认返回的
 `ready` 后，再显式调用 apply 并提交 `confirm=APPLY`。apply 会在根目录的
 `.nas-panel-backups/` 生成备份；任何写入失败都会尽力回滚。面板不会写 Docker Socket、
 创建 OIDC/Authelia 账号、下载 Lua 文件或执行 reload，成功后仍需按返回的固定命令人工校验和重载。
