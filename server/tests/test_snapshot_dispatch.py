@@ -132,3 +132,10 @@ class SnapshotDispatchTests(IsolatedAsyncioTestCase):
             self.assertEqual(degraded_instance["queue"], [])
             self.assertEqual(degraded_instance["lyrics_state"], "error")
             self.assertEqual(degraded_instance["lyrics"], [])
+
+            # A stale current-track list is hidden when its state is no longer ready.
+            collected.update(now_state="unavailable", now=[{"title": "stale"}])
+            unavailable = await snapshot.snapshot(user=user)
+            unavailable_instance = unavailable["music"]["instances"][0]
+            self.assertEqual(unavailable_instance["now_state"], "unavailable")
+            self.assertIsNone(unavailable_instance["now"])
