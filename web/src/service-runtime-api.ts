@@ -3,7 +3,7 @@ import type { ServiceRecord } from './service-api';
 
 export type SummaryRow = {
   id?: string | number;
-  title?: string; name?: string; image_url?: string; img?: string;
+  title?: string; name?: string; album?: string; image_url?: string; img?: string;
   system?: string; artist?: string; status?: string;
   playcount?: string | number; progress?: string | number;
   current?: boolean; duration?: string | number; text?: string; translation?: string; startMs?: number;
@@ -93,7 +93,7 @@ function metrics(value: unknown): Metrics | undefined {
 function row(value: unknown): SummaryRow {
   if (!object(value)) return invalid();
   return {
-    id: scalar(value.id), title: text(value.title), name: text(value.name), image_url: text(value.image_url),
+    id: scalar(value.id), title: text(value.title), name: text(value.name), album: text(value.album), image_url: text(value.image_url),
     img: text(value.img), system: text(value.system), artist: text(value.artist), status: text(value.status),
     playcount: scalar(value.playcount), progress: scalar(value.progress),
     current: typeof value.current === 'boolean' ? value.current : undefined,
