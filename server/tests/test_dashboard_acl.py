@@ -10,7 +10,7 @@ from unittest.mock import AsyncMock, patch
 from fastapi.testclient import TestClient
 from starlette.websockets import WebSocketDisconnect
 
-from app import auth, config, main
+from app import auth, config, main, snapshot
 from app.collectors import docker_snapshot
 from app.integrations import store, runtime
 
@@ -674,6 +674,22 @@ class DashboardACLTests(unittest.TestCase):
         configured = {row["name"]: row["credentials_configured"] for row in rows}
         self.assertTrue(configured["Shared downloads"])
         self.assertTrue(configured["Personal downloads"])
+
+
+    def test_member_host_projection_is_safe_and_usable(self):
+        with patch.object(snapshot.sysc, "host_name", return_value="nas"), \\
+                patch.object(snapshot.sysc, "uptime_str", return_value="2d"), \\
+                patch.object(snapshot.sysc, "read_cpu", return_value=17), \\
+                patch.object(snapshot.sysc, "read_mem", return_value={"used": 4, "total": 16}):
+            public = snapshot._public_host()
+        system = public["system"]
+        self.assertTrue(system["public_summary"])
+        self.assertTrue(system["restricted"])
+        self.assertEqual(system["cpu"], 17)
+        self.assertEqual(system["ram"], {"percent": 25})
+        self.assertEqual(system["uptime"], "2d")
+        self.assertNotIn("/", str(system))
+        self.assertNotIn("path", str(system).lower())
 
 
 
