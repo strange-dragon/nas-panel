@@ -152,6 +152,16 @@ class DockerDiscoveryTests(unittest.TestCase):
         self.assertEqual(result["base_url"], "http://nas.example:8096")
         self.assertIn("nas-panel.base_url", result["network_note"])
 
+    def test_explicit_base_url_candidate_does_not_require_network_settings(self):
+        container = self._container({
+            "nas-panel.enable": "true", "nas-panel.port": "8096",
+            "nas-panel.base_url": "http://nas.example:8096",
+        })
+        container.pop("NetworkSettings")
+        result = _docker_service_candidate(container)
+        self.assertIsNotNone(result)
+        self.assertEqual(result["base_url"], "http://nas.example:8096")
+
     def test_deployment_webui_defaults_build_base_url_from_published_port(self):
         container = self._container({
             "nas-panel.enable": "true", "nas-panel.port": "7654",
