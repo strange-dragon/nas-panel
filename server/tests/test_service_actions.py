@@ -217,6 +217,17 @@ class ServiceActionContracts(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(result["auth_mode"], "forward_auth")
             self.assertTrue(result["requires_manual_merge"])
             self.assertFalse(result["applied"])
+            runtime = result["required_runtime"]
+            self.assertFalse(runtime["applied"])
+            self.assertEqual(runtime["managed_by"], "deployment_operator")
+            self.assertEqual(len(runtime["required_files"]), 2)
+            self.assertTrue(all(not item["repository_owned"] for item in runtime["required_files"]))
+            self.assertTrue(all(item["path"].startswith("<deployment>/") for item in runtime["required_files"]))
+            self.assertEqual(runtime["mounts"][0]["target"], "<haproxy-lua-dir>")
+            self.assertIn("lua", runtime["haproxy"]["required_features"])
+            self.assertIn("systemctl reload haproxy", runtime["reload"]["reload"])
+            self.assertNotIn("/usr/local/etc/haproxy/auth-request.lua", result["haproxy_global"])
+            self.assertIn("Lua 文件不在 NAS Panel 仓库中", " ".join(result["warnings"]))
             self.assertIn("HAProxy", result["warnings"][0])
             preview.assert_called_once()
 
@@ -271,6 +282,12 @@ class ServiceActionContracts(unittest.IsolatedAsyncioTestCase):
             self.assertIs(preview["requires_manual_merge"], True)
             self.assertTrue("REPLACE_WITH_APPLICATION_CALLBACK_URI" in preview["authelia_oidc_client"])
             self.assertTrue("REPLACE_WITH_AUTHELIA_CLI_HASH" in preview["authelia_oidc_client"])
+            runtime = preview["required_runtime"]
+            self.assertFalse(runtime["applied"])
+            self.assertEqual(runtime["required_files"], [])
+            self.assertEqual(runtime["mounts"], [])
+            self.assertEqual(runtime["haproxy"]["required_features"], ["http"])
+            self.assertNotIn("lua-load", preview["haproxy_global"])
             frontend = preview["haproxy_frontend"].splitlines()
             self.assertEqual(len(frontend), 2)
             acl, mapping = frontend
