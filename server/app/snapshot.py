@@ -139,7 +139,7 @@ async def _host_snapshot(user: dict[str, Any]) -> dict[str, Any]:
         weather, (ziwei_state, ziwei), public_host, member_storage, member_network = await asyncio.gather(
             *calls,
             state.observe("member-host", _public_host, 15, stale_for=60),
-            state.observe("member-storage-summary", sysc.read_storage, 60, stale_for=300),
+            state.observe("member-storage-summary", sysc.read_storage_summary, 60, stale_for=300),
             state.observe("member-network-summary", sysc.read_net, 15, stale_for=60))
         restricted = Observation("restricted").metadata()
         public_data = public_host.data or {"system": {"restricted": True}, "monitor": {"cpu": [], "net": []}}
@@ -149,8 +149,8 @@ async def _host_snapshot(user: dict[str, Any]) -> dict[str, Any]:
         public_data = {**public_data, "system": public_system}
         return {**public_data,
                 "storage": {"pools": []}, "updates": None, "weather": weather.data, "ziwei": ziwei,
-                "sourceStatus": {"system": restricted, "storage": member_storage.metadata(),
-                                 "network": member_network.metadata(), "updates": restricted,
+                "sourceStatus": {"system": restricted, "storage": restricted,
+                                 "network": restricted, "updates": restricted,
                                  "weather": weather.metadata(), "ziwei": Observation(ziwei_state).metadata()}}
 
     weather, (ziwei_state, ziwei), fast, storage, updates = await asyncio.gather(
