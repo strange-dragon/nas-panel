@@ -84,6 +84,40 @@ class SnapshotDispatchTests(IsolatedAsyncioTestCase):
         self.assertTrue(all(len(client["items"]) == 2 for client in result["transfers"]["clients"]))
         self.assertTrue(all(not row["active"] for client in result["transfers"]["clients"] for row in client["items"]))
 
+    async def test_partial_esde_keeps_bounded_rows_in_top_level_library(self):
+        user = {"id": "u" * 64, "role": "admin", "groups": []}
+        entries = [{"id": "esde", "name": "Games", "favorite": False}]
+        service = {
+            "id": "esde", "revision": 1, "name": "Games", "icon": "",
+            "url": "", "adapter_id": "es-de",
+        }
+        game = {
+            "id": "rom-1", "title": "Example", "system": "snes",
+            "desc": "snes · 已游玩 1 次", "playcount": 1, "lastplayed": "",
+        }
+
+        async def collect(current_service, current_user, **kwargs):
+            self.assertEqual(current_service["id"], "esde")
+            self.assertEqual(current_user["id"], user["id"])
+            return {
+                "adapter": "es-de", "state": "partial",
+                "games": [game], "last_played": game, "daily_pick": game,
+            }
+
+        with patch.object(snapshot.store, "list_services", return_value=entries), \
+             patch.object(snapshot.store, "get_service", return_value=service), \
+             patch.object(snapshot.store, "can_access", return_value=True), \
+             patch.object(snapshot.store, "for_user", side_effect=lambda item, current_user: item), \
+             patch.object(snapshot.registry, "get_manifest", return_value={
+                 "dashboard_view": "games", "default_widgets": ["game-library"],
+             }), \
+             patch.object(snapshot, "_host_snapshot", new=AsyncMock(return_value=HOST)), \
+             patch.object(snapshot.runtime, "collect_service_data", new=AsyncMock(side_effect=collect)):
+            result = await snapshot.snapshot(user=user)
+
+        self.assertEqual(result["games"]["library"][0]["title"], "Example")
+        self.assertEqual(result["games"]["instances"][0]["library"][0]["desc"], game["desc"])
+
     async def test_webmusic_queue_and_lyrics_are_projected_to_main_music(self):
         user = {"id": "u" * 64, "role": "admin", "groups": []}
         entries = [{"id": "music", "favorite": False}]
