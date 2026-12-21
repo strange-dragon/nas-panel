@@ -829,3 +829,7 @@
 ### R09 / R18 · 不依赖 FreeP 的手动隔离验收入口
 
 新增仅手动触发且只接受 `main` 的隔离工作流，复用现有 Docker/HAProxy/Authelia 浏览器验收，无镜像发布、外部服务或公网端口。运行前须明确确认 Actions 额度；该确认不会读取账单。未运行部署烟测，真实 FreeP 与 NAS 验收仍未完成。
+
+### R13 / R28 · Docker 建议注册到首页数据回归
+
+扩充 FastAPI 集成测试：从合成 v2 Docker 清单发现未标记 webMusic，确认注册后使用同一实例 ID 进入 `/api/panel` 服务入口和播放数据；重复关联不增实例，未授权成员不触发采集，删除后入口和播放数据消失。使用临时 SQLite 和模拟采集回包，不连接 Docker Socket 或真实 webMusic。服务路由 11 项本地通过；FreeP 真实登录/服务/浏览器仍待验收。

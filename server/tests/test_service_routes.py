@@ -9,6 +9,7 @@ from unittest.mock import AsyncMock, patch
 import httpx
 
 from app import auth, config, main, service_routes
+from app import snapshot as dashboard
 from app.collectors import docker
 
 
@@ -164,6 +165,41 @@ class ServiceRouteContracts(unittest.IsolatedAsyncioTestCase):
                 stale = await self.client.post(base + "/register", headers=self.headers[0],
                                                json={**selection, "confirm": True})
                 self.assertEqual(stale.status_code, 409)
+
+                # Carry the actual registered ID through the dashboard API, but
+                # never open a Docker socket or contact a real media server.
+                [record] = (await self.client.get("/api/services", headers=self.headers[0])).json()["services"]
+                service_id = record["id"]
+                track = {"title": "Synthetic linked track"}
+                upstream = AsyncMock(return_value={"state": "healthy", "now_state": "ready", "now": [track]})
+                with patch.object(dashboard, "_host_snapshot", new=AsyncMock(return_value={"storage": {}, "updates": None})), patch.object(
+                        dashboard.runtime, "collect_service_data", new=upstream):
+                    member = await self.client.get("/api/panel?fresh=1", headers=self.headers[1])
+                    self.assertEqual(member.status_code, 200, member.text)
+                    self.assertEqual(member.json()["services"], [])
+                    self.assertIsNone(member.json()["music"])
+                    upstream.assert_not_awaited()
+
+                    panel = await self.client.get("/api/panel?fresh=1", headers=self.headers[0])
+                    self.assertEqual(panel.status_code, 200, panel.text)
+                    [shortcut] = panel.json()["services"]
+                    [instance] = panel.json()["music"]["instances"]
+                    self.assertEqual((shortcut["id"], shortcut["group"], shortcut["status"]),
+                                     (service_id, "music", "up"))
+                    self.assertEqual((instance["id"], instance["now_state"], instance["now"]),
+                                     (service_id, "ready", track))
+                    upstream.assert_awaited_once()
+                    args = upstream.await_args.args
+                    self.assertEqual((args[0]["id"], args[0]["base_url"], args[1]["id"]),
+                                     (service_id, "http://nas.local:17654", self.users[0]["id"]))
+
+                    deleted = await self.client.delete("/api/services/" + service_id, headers=self.headers[0])
+                    self.assertEqual(deleted.status_code, 200, deleted.text)
+                    refreshed = await self.client.get("/api/panel?fresh=1", headers=self.headers[0])
+                    self.assertEqual(refreshed.status_code, 200, refreshed.text)
+                    self.assertEqual(refreshed.json()["services"], [])
+                    self.assertIsNone(refreshed.json()["music"])
+                    upstream.assert_awaited_once()
 
     async def test_docker_association_preview_requires_admin_and_registration_confirmation(self):
         candidate = {
