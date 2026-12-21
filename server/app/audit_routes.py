@@ -22,6 +22,7 @@ _SERVICE = re.compile(r"[0-9a-f]{32}")
 _ACTIONS = frozenset({
     "service.create", "service.update", "service.delete",
     "service.credentials.user", "service.credentials.shared",
+    "provision.bundle.preflight", "provision.bundle.apply",
 })
 # Do not select details_json or join the service/user tables. Bound text even
 # if an older record contains malformed fields.
