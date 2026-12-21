@@ -278,6 +278,8 @@ _SSO_BUNDLE_MARKERS = {
 }
 _SSO_BUNDLE_MAX_FILE_BYTES = 2 * 1024 * 1024
 _SSO_BUNDLE_MAX_MANIFEST_BYTES = 64 * 1024
+_SSO_RUNTIME_FILE_MAX_BYTES = 256 * 1024
+_SSO_RUNTIME_FILES = ("haproxy-lua/http.lua", "haproxy-lua/auth-request.lua")
 _SSO_APPLY_LOCK = threading.Lock()
 
 
@@ -504,6 +506,41 @@ def _bundle_candidates(bundle: dict[str, Any], previews: list[dict[str, Any]]) -
             errors.append(_bundle_error("generated_config_invalid", "配置文件包含 NUL 字节"))
         if len(candidate.encode("utf-8")) > _SSO_BUNDLE_MAX_FILE_BYTES:
             errors.append(_bundle_error("generated_config_too_large", "生成配置超过大小限制"))
+    needs_lua = any(
+        isinstance(item.get("required_runtime"), dict)
+        and bool(item["required_runtime"].get("required_files"))
+        for item in previews
+    )
+    if needs_lua:
+        # ForwardAuth/trusted-proxy/local templates call the external Lua
+        # helper.  Never report an apply-ready plan when the operator-mounted
+        # runtime is absent or when HAProxy does not load it.
+        for relative in _SSO_RUNTIME_FILES:
+            runtime_path, failure = _safe_bundle_path(
+                bundle["root"], relative, max_bytes=_SSO_RUNTIME_FILE_MAX_BYTES,
+            )
+            if failure:
+                errors.append(_bundle_error(
+                    "deployment_runtime_file_missing",
+                    f"缺少 HAProxy 运行时文件：{relative}",
+                ))
+            elif runtime_path is not None and runtime_path.stat().st_size == 0:
+                errors.append(_bundle_error(
+                    "deployment_runtime_file_empty",
+                    f"HAProxy 运行时文件不能为空：{relative}",
+                ))
+        haproxy_targets = [
+            path for kind, path in bundle["targets"].items()
+            if kind in {"haproxy_frontend", "haproxy_backends"}
+        ]
+        haproxy_text = "\n".join(candidates.get(path, "") for path in haproxy_targets)
+        if ("lua-prepend-path" not in haproxy_text
+                or "lua-load" not in haproxy_text
+                or "auth-request.lua" not in haproxy_text):
+            errors.append(_bundle_error(
+                "haproxy_lua_not_loaded",
+                "HAProxy 配置必须显式加载 haproxy-lua/http.lua 和 auth-request.lua",
+            ))
     if not errors:
         # Structural checks are intentionally conservative. External binaries
         # are never executed from the web request; the operator can run the
