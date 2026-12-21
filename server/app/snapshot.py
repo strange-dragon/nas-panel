@@ -86,6 +86,44 @@ def _public_host() -> dict[str, Any]:
     }
 
 
+def _public_storage_summary(observation: Observation) -> dict[str, Any]:
+    """Project storage to an aggregate percentage without mount names or paths."""
+    if observation.state != "fresh":
+        return {"state": observation.state}
+    raw = observation.data
+    pools = raw.get("pools") if isinstance(raw, dict) else None
+    if not isinstance(pools, list):
+        return {"state": "unavailable"}
+    total = 0.0
+    used = 0.0
+    for pool in pools:
+        if not isinstance(pool, dict):
+            continue
+        pool_total, pool_used = pool.get("total"), pool.get("used")
+        valid_number = lambda value: isinstance(value, (int, float)) and not isinstance(value, bool) and value == value
+        if not valid_number(pool_total) or not valid_number(pool_used) or pool_total <= 0 or pool_used < 0 or pool_used > pool_total:
+            return {"state": "unavailable"}
+        total += float(pool_total)
+        used += float(pool_used)
+    if total <= 0 or used < 0 or used > total:
+        return {"state": "unavailable"}
+    return {"state": "ready", "used_percent": max(0, min(100, round(used * 100 / total)))}
+
+
+def _public_network_summary(observation: Observation) -> dict[str, Any]:
+    """Project throughput only; never expose interface names, addresses, or counters."""
+    if observation.state != "fresh":
+        return {"state": observation.state}
+    raw = observation.data
+    if not isinstance(raw, dict):
+        return {"state": "unavailable"}
+    values = {"down_mb_s": raw.get("down"), "up_mb_s": raw.get("up")}
+    for value in values.values():
+        if not isinstance(value, (int, float)) or isinstance(value, bool) or value != value or value < 0:
+            return {"state": "unavailable"}
+    return {"state": "ready", **{key: round(float(value), 1) for key, value in values.items()}}
+
+
 async def _host_snapshot(user: dict[str, Any]) -> dict[str, Any]:
     # Status metadata is projected alongside values, never a shared assembled view.
     state = coordinator()
@@ -98,12 +136,21 @@ async def _host_snapshot(user: dict[str, Any]) -> dict[str, Any]:
     calls = [state.observe("weather", wxc.read_weather, 600, stale_for=1800, enabled=runtime_settings.get_bool("WEATHER_ENABLE", config.WEATHER_ENABLE)),
              own_ziwei()]
     if user.get("role") != "admin":
-        weather, (ziwei_state, ziwei), public_host = await asyncio.gather(
-            *calls, state.observe("member-host", _public_host, 15, stale_for=60))
+        weather, (ziwei_state, ziwei), public_host, member_storage, member_network = await asyncio.gather(
+            *calls,
+            state.observe("member-host", _public_host, 15, stale_for=60),
+            state.observe("member-storage-summary", sysc.read_storage, 60, stale_for=300),
+            state.observe("member-network-summary", sysc.read_net, 15, stale_for=60))
         restricted = Observation("restricted").metadata()
-        return {**(public_host.data or {"system": {"restricted": True}, "monitor": {"cpu": [], "net": []}}),
+        public_data = public_host.data or {"system": {"restricted": True}, "monitor": {"cpu": [], "net": []}}
+        public_system = dict(public_data.get("system") or {})
+        public_system["storage_summary"] = _public_storage_summary(member_storage)
+        public_system["network_summary"] = _public_network_summary(member_network)
+        public_data = {**public_data, "system": public_system}
+        return {**public_data,
                 "storage": {"pools": []}, "updates": None, "weather": weather.data, "ziwei": ziwei,
-                "sourceStatus": {"system": restricted, "storage": restricted, "updates": restricted,
+                "sourceStatus": {"system": restricted, "storage": member_storage.metadata(),
+                                 "network": member_network.metadata(), "updates": restricted,
                                  "weather": weather.metadata(), "ziwei": Observation(ziwei_state).metadata()}}
 
     weather, (ziwei_state, ziwei), fast, storage, updates = await asyncio.gather(
