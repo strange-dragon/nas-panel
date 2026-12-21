@@ -253,8 +253,13 @@ async def snapshot(force: bool = False, *, user: dict[str, Any]) -> dict[str, An
             # Optional webMusic sections are a strict read-only contract.  A
             # provider may fail one section without invalidating the authenticated
             # service, but only an explicitly ready, list-shaped section is exposed.
+            raw_now = data.get("now")
             now_state = data.get("now_state")
-            if not isinstance(now_state, str) or not now_state:
+            # Older read-only adapters only returned a sanitized now list. Keep
+            # that contract compatible, while an explicit non-ready state wins.
+            if "now_state" not in data and isinstance(raw_now, list):
+                now_state = "ready"
+            elif not isinstance(now_state, str) or not now_state:
                 now_state = "unavailable"
             queue_state = data.get("queue_state")
             if not isinstance(queue_state, str) or not queue_state:
@@ -262,7 +267,6 @@ async def snapshot(force: bool = False, *, user: dict[str, Any]) -> dict[str, An
             lyrics_state = data.get("lyrics_state")
             if not isinstance(lyrics_state, str) or not lyrics_state:
                 lyrics_state = "unavailable"
-            raw_now = data.get("now")
             now = raw_now[0] if now_state == "ready" and isinstance(raw_now, list) and raw_now else None
             raw_queue = data.get("queue")
             queue = list(raw_queue) if queue_state == "ready" and isinstance(raw_queue, list) else []
