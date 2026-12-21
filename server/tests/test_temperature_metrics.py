@@ -98,7 +98,14 @@ class TemperatureMetricsTests(unittest.TestCase):
                 self.assertEqual(response.status_code, 200)
                 host = response.json()["system"]
                 if role == "member":
-                    self.assertEqual(host, {"restricted": True})
+                    self.assertTrue(host["restricted"])
+                    self.assertTrue(host["public_summary"])
+                    self.assertTrue(host["online"])
+                    self.assertEqual(host["host"], "fixture")
+                    self.assertEqual(host["uptime"], "0m")
+                    self.assertEqual(host["ram"], {"percent": None})
+                    self.assertNotIn("temp", host)
+                    self.assertNotIn("net", host)
                     read_temp.assert_not_called()
                 else:
                     self.assertEqual(host["temp"], 0.0)
