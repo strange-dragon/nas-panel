@@ -31,7 +31,11 @@ const isActiveTransfer = (row: TransferRow) =>
 export const activeTransferCount = (client: TransferClient) => {
   const count = client.active_count;
   if (typeof count === 'number' && Number.isFinite(count) && count >= 0) return Math.floor(count);
-  return client.items.filter(isActiveTransfer).length;
+  const rows = Array.isArray(client.items) ? client.items : [];
+  // Legacy/mock rows predate the status field. Preserve their old summary while
+  // using explicit state/active flags whenever a real adapter supplies them.
+  const hasState = rows.some(row => row.active !== undefined || typeof row.status === 'string');
+  return hasState ? rows.filter(isActiveTransfer).length : rows.length;
 };
 
 export const hasTransferRows = (clients: readonly TransferClient[]) =>
@@ -68,7 +72,12 @@ export function summarizeTransfers(
   const active = clients.reduce((total, client) => total + activeTransferCount(client), 0);
   const download = clients.reduce((total, client) => total + (client.download_speed != null
     ? client.download_speed / (1024 * 1024)
-    : client.items.filter(isActiveTransfer).reduce((sum, row) => sum + (Number.isFinite(row.speed) ? row.speed : 0), 0)), 0);
+    : (() => {
+      const rows = Array.isArray(client.items) ? client.items : [];
+      const hasState = rows.some(row => row.active !== undefined || typeof row.status === 'string');
+      return rows.filter(row => !hasState || isActiveTransfer(row))
+        .reduce((sum, row) => sum + (Number.isFinite(row.speed) ? row.speed : 0), 0);
+    })()), 0);
   const partial = !mock && selected.some(source => !measured.has(source.id));
   return { state: partial ? 'partial' : active ? 'ready' : 'empty', clients, active, download, credentialsMissing };
 }
