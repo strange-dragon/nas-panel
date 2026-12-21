@@ -193,8 +193,17 @@ async def snapshot(force: bool = False, *, user: dict[str, Any]) -> dict[str, An
         elif adapter in {"opensubsonic", "webmusic"}:
             supports_albums = "album-grid" in manifest.get("default_widgets", [])
             albums = (data.get("recent_albums") or []) if supports_albums else []
+            # The main music page consumes the same read-only, per-user data as the
+            # service detail page.  Project optional sections only when their collector
+            # explicitly reports ready; never replay a stale/error payload as live data.
+            queue_state = data.get("queue_state", "unavailable")
+            lyrics_state = data.get("lyrics_state", "unavailable")
             music_instances.append({**summary, "now_state": data.get("now_state", "unavailable"),
                                     "now": (data.get("now") or [None])[0],
+                                    "queue_state": queue_state,
+                                    "queue": list(data.get("queue") or []) if queue_state == "ready" else [],
+                                    "lyrics_state": lyrics_state,
+                                    "lyrics": list(data.get("lyrics") or []) if lyrics_state == "ready" else [],
                                     "albums_state": data.get("albums_state") if supports_albums else "manifest_only",
                                     "albums": [{**album, "id": f"{sid}:{i}"}
                                                for i, album in enumerate(albums)]})
