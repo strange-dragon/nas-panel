@@ -1050,10 +1050,25 @@ const MusicPlayer = ({ group }) => {
 
 const MusicQueue = ({ group }) => {
   const d = useBusinessData(group?.dataKey || 'music');
-  const songs = (d && d.queue) || [];
-  const lyrics = (d && d.lyrics) || [];
+  const live = CONFIG.live.mode !== 'mock';
+  const songs = Array.isArray(d?.queue) ? d.queue : [];
+  const lyrics = Array.isArray(d?.lyrics) ? d.lyrics : [];
   const [tab, setTab] = useState('queue');
-  if (CONFIG.live.mode !== 'mock') return <div className="p-5"><Empty title="当前集成不提供播放队列或歌词" desc="请在音乐服务中查看。" hint={null} /></div>;
+  const sectionState = tab === 'queue' ? d?.queue_state : d?.lyrics_state;
+  const ready = !live || sectionState === 'ready';
+
+  if (live && !d) return <div className="p-5"><Empty title="没有已授权或已配置的音乐服务"
+    desc="请在服务中心关联一个音乐服务。" hint={null} /></div>;
+
+  const formatDuration = (value) => {
+    if (typeof value === 'number' && Number.isFinite(value)) {
+      const seconds = Math.max(0, Math.round(value > 1000 ? value / 1000 : value));
+      return `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`;
+    }
+    return typeof value === 'string' ? value : '';
+  };
+  const lyricText = (line) => typeof line === 'string' ? line : line && typeof line.text === 'string' ? line.text : '';
+  const lyricTranslation = (line) => line && typeof line === 'object' && typeof line.translation === 'string' ? line.translation : '';
 
   return (
     <div className="flex min-h-[320px] flex-1 flex-col p-5 lg:min-h-0">
@@ -1068,44 +1083,67 @@ const MusicQueue = ({ group }) => {
           ))}
         </div>
         <span className="ml-auto font-mono text-[10px] text-slate-500">
-          {tab === 'queue' ? `${songs.length} 首` : `${lyrics.length} 行`}
+          {!ready ? '不可用' : tab === 'queue' ? `${songs.length} 首` : `${lyrics.length} 行`}
         </span>
       </div>
 
       <div className="min-h-0 flex-1 overflow-y-auto scroll-thin">
-        {tab === 'queue' ? (
-          <ul className="space-y-1">
-            {songs.map((s, i) => (
-              <li key={s.id}>
-                <button type="button"
-                  className={`focus-ring flex w-full items-center gap-3 rounded-xl px-3 py-2.5 text-left transition-colors ${
-                    i === 0 ? 'bg-accent/10 text-slate-100' : 'text-slate-400 hover:bg-slate-800/50 hover:text-slate-200'}`}>
-                  <span className={`w-4 shrink-0 font-mono text-[10px] ${i === 0 ? 'text-accent' : 'text-slate-600'}`}>
-                    {String(i + 1).padStart(2, '0')}
-                  </span>
-                  <span className="min-w-0 flex-1">
-                    <span className="block truncate text-[12px] font-medium">{s.title}</span>
-                    <span className="mt-0.5 block truncate text-[10px] opacity-70">{s.artist}</span>
-                  </span>
-                  <span className="shrink-0 font-mono text-[10px] opacity-50">{s.dur}</span>
-                </button>
-              </li>
-            ))}
-          </ul>
-        ) : (
+        {!ready ? (
+          <div className="p-2">
+            <Empty title={businessEmpty(d, tab === 'queue' ? '暂无播放队列' : '暂无歌词', sectionState)}
+              desc={tab === 'queue' ? '当前账号的播放队列暂不可用。' : '当前曲目的歌词暂不可用。'} hint={null} />
+          </div>
+        ) : tab === 'queue' ? (
+          songs.length ? (
+            <ul className="space-y-1">
+              {songs.map((s, i) => {
+                const current = s.current === true || (!live && i === 0);
+                const duration = formatDuration(s.duration ?? s.dur);
+                return (
+                  <li key={`${s.id ?? 'queue'}-${i}`}
+                    className={`flex w-full items-center gap-3 rounded-xl px-3 py-2.5 text-left ${
+                      current ? 'bg-accent/10 text-slate-100' : 'text-slate-400'}`}>
+                    <span className={`w-4 shrink-0 font-mono text-[10px] ${current ? 'text-accent' : 'text-slate-600'}`}>
+                      {String(i + 1).padStart(2, '0')}
+                    </span>
+                    <span className="min-w-0 flex-1">
+                      <span className="block truncate text-[12px] font-medium">{s.title || '未知曲目'}</span>
+                      <span className="mt-0.5 block truncate text-[10px] opacity-70">{s.artist || '未知艺术家'}</span>
+                    </span>
+                    {duration && <span className="shrink-0 font-mono text-[10px] opacity-50">{duration}</span>}
+                  </li>
+                );
+              })}
+            </ul>
+          ) : (
+            <div className="p-2">
+              <Empty title="暂无播放队列" desc="当前服务没有可显示的队列。" hint={null} />
+            </div>
+          )
+        ) : lyrics.length ? (
           <div className="space-y-2 px-1">
-            {lyrics.map((l, i) => (
-              <p key={i} className={`text-[12px] leading-relaxed transition-colors ${
-                i === 3 ? 'font-medium text-accent' : 'text-slate-500'}`}>{l}</p>
-            ))}
-            <p className="pt-2 font-mono text-[10px] text-slate-600">— {d.now.artist} · {d.now.title}</p>
+            {lyrics.map((line, i) => {
+              const text = lyricText(line);
+              if (!text) return null;
+              const translation = lyricTranslation(line);
+              return (
+                <div key={i} className={`text-[12px] leading-relaxed ${!live && i === 3 ? 'font-medium text-accent' : 'text-slate-500'}`}>
+                  <p>{text}</p>
+                  {translation && <p className="mt-0.5 text-[11px] text-slate-600">{translation}</p>}
+                </div>
+              );
+            })}
+            {d?.now && <p className="pt-2 font-mono text-[10px] text-slate-600">— {d.now.artist || ''} · {d.now.title || ''}</p>}
+          </div>
+        ) : (
+          <div className="p-2">
+            <Empty title="暂无歌词" desc="当前曲目没有可显示的歌词。" hint={null} />
           </div>
         )}
       </div>
     </div>
   );
 };
-
 const MusicOutput = ({ group }) => {
   const d = useBusinessData(group?.dataKey || 'music');
   const o = (d && d.output) || null;
