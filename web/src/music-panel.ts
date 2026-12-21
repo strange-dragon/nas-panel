@@ -95,8 +95,8 @@ function state(value: unknown): string {
   return typeof value === 'string' && value.length > 0 && value.length <= 64 ? value : 'unavailable';
 }
 
-function rows(value: unknown, sectionState: string): MusicPanelRow[] {
-  if (sectionState !== 'ready' || !Array.isArray(value)) return [];
+function rows(value: unknown, sectionState: string, allowPartial = false): MusicPanelRow[] {
+  if (!(sectionState === 'ready' || (allowPartial && sectionState === 'partial')) || !Array.isArray(value)) return [];
   return value.slice(0, MAX_ROWS).map(row).filter((item): item is MusicPanelRow => item !== null);
 }
 
@@ -124,7 +124,8 @@ function instance(value: unknown): MusicPanelInstance | null {
     lyrics_state: lyricsState,
     lyrics: rows(value.lyrics, lyricsState),
     albums_state: albumsState,
-    albums: rows(value.albums, albumsState),
+    // OpenSubsonic validates each album independently and marks a mixed result partial.
+    albums: rows(value.albums, albumsState, true),
   };
 }
 
