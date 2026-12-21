@@ -58,7 +58,7 @@ const StatusBar = () => {
       pct: transfers.active === null || transfers.state === 'partial' ? 0 : Math.min(100, transfers.active * 20) },
   ];
 
-  const notice = sourceMessage(metricsState, '');
+  // Public member summaries are intentionally safe, so do not label the whole system restricted.\n  const notice = publicSummary ? null : sourceMessage(metricsState, '');
   const badge = notice || (sys.online === true ? 'Online' : sys.online === false ? 'Offline' : '暂无采样');
   const tone = notice ? (metricsState?.state === 'stale' ? 'warn' : 'neutral')
     : sys.online === true ? 'ok' : sys.online === false ? 'danger' : 'neutral';
