@@ -11,6 +11,11 @@ test('batch preview sends only explicit scoped selectors and never accepts an ap
   const controller = new AbortController();
   const services = [{ service_id: 'b', revision: 5, auth_mode: 'local' }, { service_id: 'a', revision: 2, auth_mode: 'oidc' }];
   const record = (service_id, auth_mode) => ({ service_id, auth_mode, applied: false, requires_manual_merge: true,
+    required_runtime: { applied: false, managed_by: 'deployment_operator', required_files: [], mounts: [],
+      haproxy: { minimum_version: '2.2', required_features: ['http'] },
+      authelia: { required: true, forward_auth_endpoint: null, config_managed_externally: true },
+      reload: { manual_only: true, validate: 'haproxy -c -f <haproxy-config>',
+        reload: 'systemctl reload haproxy', note: 'manual' } },
     warnings: [], haproxy_global: '', haproxy_common: '', haproxy_frontend: '', haproxy_backend: '',
     haproxy_authelia_backend: '', authelia_access_control: '', authelia_oidc_client: '' });
   const body = { applied: false, requires_manual_merge: true, previews: [record('a', 'oidc'), record('b', 'local')] };
@@ -42,6 +47,11 @@ test('batch review download is a deterministic receipt of checked revisions, not
   const choices = [{ service_id: b, auth_mode: 'oidc', revision: 10 }, { service_id: a, auth_mode: 'local', revision: 2 }];
   const records = choices.map(({ service_id, auth_mode }) => ({
     service_id, auth_mode, applied: false, requires_manual_merge: true,
+    required_runtime: { applied: false, managed_by: 'deployment_operator', required_files: [], mounts: [],
+      haproxy: { minimum_version: '2.2', required_features: ['http'] },
+      authelia: { required: true, forward_auth_endpoint: null, config_managed_externally: true },
+      reload: { manual_only: true, validate: 'haproxy -c -f <haproxy-config>',
+        reload: 'systemctl reload haproxy', note: 'manual' } },
     warnings: ['administrator supplied text'], haproxy_global: 'global', haproxy_common: 'http-request',
     haproxy_frontend: 'private-route', haproxy_backend: 'internal.example', haproxy_authelia_backend: 'sensitive',
     authelia_access_control: 'private-rule', authelia_oidc_client: 'client_secret: example',
