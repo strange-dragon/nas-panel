@@ -226,7 +226,7 @@ _DATA_FIELDS = {
     "jellyfin": ["state", "server", "account_state", "account", "library", "recent", "continue"],
     "qbittorrent": ["state", "server", "counts", "recent"],
     "aria2": ["state", "server", "counts", "recent", "scope"],
-    "webmusic": ["state", "account_state", "now_state", "counts", "now"],
+    "webmusic": ["state", "account_state", "now_state", "counts", "now", "queue_state", "queue", "lyrics_state", "lyrics"],
     "opensubsonic": ["state", "counts", "now", "recent_albums", "albums_state"],
     "dockcg": ["state", "status_code", "scope"],
     "metax": ["state", "status_code", "scope", "server"],
@@ -280,7 +280,7 @@ _WIDGET_SCHEMAS: dict[str, dict[str, Any]] = {
     },
     "now-playing": {
         "renderer": "status",
-        "data_fields": ["now", "now_state"],
+        "data_fields": ["now", "now_state", "queue", "queue_state", "lyrics", "lyrics_state"],
         "allowed_sizes": ["2x1", "4x2"],
         "refresh_policy": "service",
         "states": ["loading", "ready", "empty", "stale", "unauthorized", "credential_required", "error"],
