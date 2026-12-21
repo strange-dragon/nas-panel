@@ -125,7 +125,7 @@ class DockerDiscoveryTests(unittest.TestCase):
         }))
         self.assertEqual(result["base_url"], "")
         self.assertFalse(result["published"])
-        self.assertIn("未发现", result["network_note"])
+        self.assertIn("未生成", result["network_note"])
         self.assertIsNone(result["public_url"])
         self.assertEqual(result["adapter_id"], "jellyfin")
         self.assertNotIn("private.token", str(result))

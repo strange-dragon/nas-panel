@@ -115,20 +115,20 @@ class SnapshotDispatchTests(IsolatedAsyncioTestCase):
              patch.object(snapshot, "_host_snapshot", new=AsyncMock(return_value=HOST)), \
              patch.object(snapshot.runtime, "collect_service_data", new=AsyncMock(side_effect=collect)):
             result = await snapshot.snapshot(user=user)
+            instance = result["music"]["instances"][0]
+            self.assertEqual(instance["now"]["title"], "Current")
+            self.assertEqual(instance["queue_state"], "ready")
+            self.assertEqual(instance["queue"][0]["title"], "Current")
+            self.assertEqual(instance["lyrics_state"], "ready")
+            self.assertEqual(instance["lyrics"][0]["text"], "第一句")
 
-        instance = result["music"]["instances"][0]
-        self.assertEqual(instance["now"]["title"], "Current")
-        self.assertEqual(instance["queue_state"], "ready")
-        self.assertEqual(instance["queue"][0]["title"], "Current")
-        self.assertEqual(instance["lyrics_state"], "ready")
-        self.assertEqual(instance["lyrics"][0]["text"], "第一句")
-
-        # A failed optional bridge must not leave the previous payload looking live.
-        collected.update(queue_state="unavailable", lyrics_state="error",
-                         queue=[{"title": "stale"}], lyrics=[{"text": "stale"}])
-        degraded = await snapshot.snapshot(user=user)
-        degraded_instance = degraded["music"]["instances"][0]
-        self.assertEqual(degraded_instance["queue_state"], "unavailable")
-        self.assertEqual(degraded_instance["queue"], [])
-        self.assertEqual(degraded_instance["lyrics_state"], "error")
-        self.assertEqual(degraded_instance["lyrics"], [])
+            # A failed optional bridge must not leave the previous payload looking live.
+            # Keep the same patched store/runtime fixture for this second dispatch.
+            collected.update(queue_state="unavailable", lyrics_state="error",
+                             queue=[{"title": "stale"}], lyrics=[{"text": "stale"}])
+            degraded = await snapshot.snapshot(user=user)
+            degraded_instance = degraded["music"]["instances"][0]
+            self.assertEqual(degraded_instance["queue_state"], "unavailable")
+            self.assertEqual(degraded_instance["queue"], [])
+            self.assertEqual(degraded_instance["lyrics_state"], "error")
+            self.assertEqual(degraded_instance["lyrics"], [])
