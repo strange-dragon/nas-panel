@@ -255,6 +255,11 @@ export const ManifestWidgetRenderer = ({ instanceId, widgets, definitions, data 
       {has('now-playing') && (data.now_state === 'ready' ? renderCollection(data.now || [], '当前曲目', 'list') || <p className="text-xs text-slate-400">当前没有曲目。</p> : <p className="text-xs text-slate-400">播放状态不可用；请保持当前账号的 webMusic 页面在线。</p>)}
       {has('now-playing') && renderQueue()}
       {has('now-playing') && renderLyrics()}
+      {has('now-playing') && (
+        <p className="text-[10px] leading-5 text-slate-500">
+          此面板仅同步播放状态、队列和歌词，不发送播放、切歌、音量或收藏操作。需要控制请打开 webMusic。
+        </p>
+      )}
       {has('album-grid') && ['healthy', 'partial'].includes(data.state) && renderAlbums()}
       {has('continue-watching') && (data.continue
         ? renderCollection([data.continue], '继续观看', 'grid')
