@@ -91,6 +91,10 @@ def _public_storage_summary(observation: Observation) -> dict[str, Any]:
     if observation.state != "fresh":
         return {"state": observation.state}
     raw = observation.data
+    if isinstance(raw, dict) and isinstance(raw.get("used_percent"), (int, float)) \
+            and not isinstance(raw.get("used_percent"), bool) and raw["used_percent"] == raw["used_percent"] \
+            and 0 <= raw["used_percent"] <= 100:
+        return {"state": "ready", "used_percent": round(float(raw["used_percent"]))}
     pools = raw.get("pools") if isinstance(raw, dict) else None
     if not isinstance(pools, list):
         return {"state": "unavailable"}
