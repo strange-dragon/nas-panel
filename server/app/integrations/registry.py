@@ -99,7 +99,7 @@ _MANIFESTS: tuple[dict[str, Any], ...] = (
         "name": "webMusic",
         "version": "1.0.0",
         "category": "music",
-        "description": "strange-dragon/webMusic：每用户 MCP Token，只读当前播放、队列和歌词摘要；该账号浏览器在线时读取实时状态，不共享 Token，不自动播放。",
+        "description": "strange-dragon/webMusic：每用户 MCP Token，只读当前播放、队列和歌词摘要；该账号浏览器在线时读取实时状态，不共享 Token。NAS Panel 不发送播放、切歌、音量或收藏操作，需要控制请打开 webMusic。",
         "implementation": "ready",
         "detection": ["GET /api/version"],
         "health_check": {"method": "GET", "path": "/api/version", "expected_status": [200]},
