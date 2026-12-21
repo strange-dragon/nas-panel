@@ -151,6 +151,8 @@ class OwnedServiceTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(req.headers["Mcp-Session-Id"], "action-contract")
             if method == "notifications/initialized":
                 return httpx.Response(202)
+            if method == "tools/list":
+                return rpc(json.loads(req.content), {"tools": [mock_control_playback]})
             if method == "resources/read" and params == {"uri": "ypm://now-playing"}:
                 body = {"hasQueue": True, "playing": True, "queueLength": 1,
                         "track": {"title": "Fixture", "artist": "Artist", "album": "Album"}}
@@ -169,6 +171,18 @@ class OwnedServiceTests(unittest.IsolatedAsyncioTestCase):
                 return rpc(json.loads(req.content), {
                     "content": [{"type": "text", "text": json.dumps({"lines": []})}]})
             raise AssertionError(f"unexpected mock MCP method: {method}")
+
+        async with client(handler) as mock:
+            advertised = await mock.post(
+                "https://music.test/mcp",
+                headers={"Mcp-Session-Id": "action-contract"},
+                json={"jsonrpc": "2.0", "id": "tools-list", "method": "tools/list", "params": {}},
+            )
+        self.assertEqual(advertised.status_code, 200)
+        advertised_tool = advertised.json()["result"]["tools"][0]
+        self.assertEqual(advertised_tool["name"], "control_playback")
+        self.assertFalse(advertised_tool["annotations"]["readOnlyHint"])
+        self.assertFalse(advertised_tool["annotations"]["idempotentHint"])
 
         with patch.object(owned, "upstream_client", new=AsyncMock(return_value=client(handler))):
             result = await owned.webmusic_data(MUSIC, {"token": "user-token"})
