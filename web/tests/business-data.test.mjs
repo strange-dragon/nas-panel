@@ -11,7 +11,9 @@ test('selected business instance is always one of the current authorized instanc
     const a = {id:'a',name:'A',url:'',state:'ready'};
     const b = {id:'b',name:'B',url:'',state:'credentials_required'};
     assert.equal(resolveInstance([a,b], 'b'), b);
-    assert.equal(resolveInstance([a], 'b'), a);
+    assert.equal(resolveInstance([a,b], null), null);
+    assert.equal(resolveInstance([a], null), a);
+    assert.equal(resolveInstance([a], 'b'), null);
     assert.equal(resolveInstance([], 'b'), null);
     assert.deepEqual(WIDGET_STATES, ['loading','ready','empty','stale','unauthorized','credential_required','error']);
     assert.equal(resolveWidgetState(a, 'ready'), 'ready');
