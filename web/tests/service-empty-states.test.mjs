@@ -150,13 +150,15 @@ test('service transfer details label queued paused checking and error states', a
         { id: 'checking', name: 'checking', status: 'checkingDL', progress: 3 },
         { id: 'missing', name: 'missing', status: 'missingFiles', progress: 4 },
         { id: 'uploading', name: 'uploading', status: 'uploading', progress: 100 },
+        { id: 'stop-dl', name: 'stopped download', status: 'stoppedDL', progress: 15 },
+        { id: 'stop-up', name: 'stopped seed', status: 'stoppedUP', progress: 100 },
         { id: 'error', name: 'error', status: 'error', progress: 5 },
       ],
       counts: {},
       server: {},
     },
   }));
-  for (const label of ['排队', '暂停', '检查中', '缺少文件', '做种', '失败']) assert.match(html, new RegExp(label));
+  for (const label of ['排队中', '已暂停', '检查中', '缺少文件', '做种中', '已停止下载', '已停止做种', '错误']) assert.match(html, new RegExp(label));
 });
 
 
