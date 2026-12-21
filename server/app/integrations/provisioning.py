@@ -35,6 +35,67 @@ def _host_label(url: str) -> tuple[str, str]:
     return site, host
 
 
+def _required_runtime(auth_mode: str) -> dict[str, Any]:
+    """Describe deployment-owned runtime dependencies without applying them.
+
+    The preview is intentionally a manifest, not a provisioning command. In
+    particular, NAS Panel does not create Lua files, edit Authelia/HAProxy
+    files, execute reloads, or claim that an external identity provider is
+    configured.
+    """
+    needs_forward_auth = auth_mode in {"trusted_proxy", "forward_auth", "local"}
+    required_files: list[dict[str, Any]] = []
+    mounts: list[dict[str, Any]] = []
+    if needs_forward_auth:
+        required_files = [
+            {
+                "path": "<deployment>/haproxy-lua/http.lua",
+                "kind": "external_dependency",
+                "required": True,
+                "repository_owned": False,
+                "purpose": "HAProxy Lua runtime helper referenced by the reviewed auth-intercept integration",
+            },
+            {
+                "path": "<deployment>/haproxy-lua/auth-request.lua",
+                "kind": "external_dependency",
+                "required": True,
+                "repository_owned": False,
+                "purpose": "Authelia ForwardAuth integration used by the reviewed auth-intercept route",
+            },
+        ]
+        mounts = [
+            {
+                "source": "<deployment>/haproxy-lua",
+                "target": "<haproxy-lua-dir>",
+                "read_only": True,
+                "owner_action": "Provide and mount these deployment-owned files; NAS Panel does not create or download them.",
+            }
+        ]
+    return {
+        "applied": False,
+        "managed_by": "deployment_operator",
+        "required_files": required_files,
+        "mounts": mounts,
+        "haproxy": {
+            "minimum_version": "2.2",
+            "required_features": ["http"] + (
+                ["lua", "auth-request integration"] if needs_forward_auth else []
+            ),
+        },
+        "authelia": {
+            "required": True,
+            "forward_auth_endpoint": "/api/authz/forward-auth" if needs_forward_auth else None,
+            "config_managed_externally": True,
+        },
+        "reload": {
+            "manual_only": True,
+            "validate": "haproxy -c -f <haproxy-config>",
+            "reload": "systemctl reload haproxy",
+            "note": "Commands are review hints for the deployment operator; NAS Panel never executes external commands.",
+        },
+    }
+
+
 def build_preview(service: dict[str, Any], auth_mode: str = "forward_auth", *,
                   registered_services: Iterable[dict[str, Any]] = ()) -> dict[str, Any]:
     if auth_mode not in _AUTH_MODES:
@@ -171,10 +232,24 @@ def build_preview(service: dict[str, Any], auth_mode: str = "forward_auth", *,
             "        response_types: [code]\n"
             "        token_endpoint_auth_method: client_secret_basic\n"
         )
+    required_runtime = _required_runtime(auth_mode)
+    if auth_mode in {"trusted_proxy", "forward_auth", "local"}:
+        haproxy_global = (
+            "global\n"
+            "    # REVIEW ONLY: provide and mount deployment-owned Lua files first.\n"
+            "    # lua-prepend-path <haproxy-lua-dir>/?/http.lua\n"
+            "    # lua-load <haproxy-lua-dir>/auth-request.lua\n"
+        )
+        warnings.append("Lua 文件不在 NAS Panel 仓库中，且不会由预览创建；请先按 required_runtime 提供并挂载，再审查并合并 HAProxy 配置。")
+    else:
+        haproxy_global = (
+            "global\n"
+            "    # No Lua file is bundled or created by NAS Panel for this mode.\n"
+        )
     return {
         "service_id": str(service.get("id") or ""),
         "auth_mode": auth_mode,
-        "haproxy_global": "global\n    lua-prepend-path /usr/local/etc/haproxy/?/http.lua\n    lua-load /usr/local/etc/haproxy/auth-request.lua\n",
+        "haproxy_global": haproxy_global,
         "haproxy_common": "\n".join([
             "    # Strip client-supplied forwarding headers unless a trusted upstream proxy is explicitly configured.",
             "    http-request del-header X-Forwarded-For",
@@ -198,5 +273,6 @@ def build_preview(service: dict[str, Any], auth_mode: str = "forward_auth", *,
         "authelia_oidc_client": oidc_fragment,
         "requires_manual_merge": True,
         "applied": False,
+        "required_runtime": required_runtime,
         "warnings": warnings,
     }
