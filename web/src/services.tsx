@@ -176,6 +176,57 @@ export const ManifestWidgetRenderer = ({ instanceId, widgets, definitions, data 
       {data.albums_state === 'partial' && <p className="text-xs text-amber-200">部分专辑数据不可用。</p>}
     </>;
   };
+  const renderQueue = () => {
+    if (data.queue_state !== 'ready' || !Array.isArray(data.queue)) return null;
+    if (!data.queue.length) return <p className="text-xs text-slate-400">当前播放队列为空。</p>;
+    return (
+      <section className="space-y-2">
+        <h3 className="text-[11px] font-medium text-slate-400">播放队列</h3>
+        <div className="space-y-2">
+          {data.queue.slice(0, 24).map((item, index) => (
+            <article key={String(item.id || item.title || index) + '-' + index}
+              className={item.current ? "rounded-lg border border-accent/50 bg-accent/5 px-3 py-2" : "rounded-lg border border-slate-800 px-3 py-2"}>
+              <div className="flex items-center justify-between gap-3">
+                <div className="min-w-0 truncate text-[12px] text-slate-200">{item.title || '未命名曲目'}</div>
+                {item.current && <span className="shrink-0 text-[10px] text-accent">当前</span>}
+              </div>
+              <div className="mt-1 truncate text-[10px] text-slate-500">
+                {[item.artist, item.album, item.duration !== undefined ? item.duration + ' 秒' : ''].filter(Boolean).join(' · ')}
+              </div>
+            </article>
+          ))}
+        </div>
+        {data.counts?.queue_length !== undefined && Number(data.counts.queue_length) > data.queue.length
+          && <p className="text-[10px] text-slate-500">显示前 {data.queue.length} 首，共 {data.counts.queue_length} 首</p>}
+      </section>
+    );
+  };
+  const renderLyrics = () => {
+    if (data.lyrics_state !== 'ready' || !Array.isArray(data.lyrics)) return null;
+    if (!data.lyrics.length) return <p className="text-xs text-slate-400">当前曲目没有歌词。</p>;
+    const formatTime = (ms?: number) => {
+      if (ms === undefined || !Number.isFinite(ms) || ms < 0) return '';
+      const total = Math.floor(ms / 1000);
+      return Math.floor(total / 60) + ':' + String(total % 60).padStart(2, '0');
+    };
+    return (
+      <section className="space-y-2">
+        <h3 className="text-[11px] font-medium text-slate-400">歌词</h3>
+        <div className="max-h-80 space-y-2 overflow-auto rounded-lg border border-slate-800 bg-slate-950/30 p-3">
+          {data.lyrics.slice(0, 200).map((line, index) => (
+            <div key={String(line.startMs ?? index) + '-' + index}>
+              <div className="flex gap-2 text-[12px] text-slate-200">
+                {line.startMs !== undefined && <span className="shrink-0 text-[10px] tabular-nums text-slate-500">{formatTime(line.startMs)}</span>}
+                <span className="whitespace-pre-wrap">{line.text || '—'}</span>
+              </div>
+              {line.translation && <div className="mt-1 whitespace-pre-wrap text-[11px] text-slate-500">{line.translation}</div>}
+            </div>
+          ))}
+        </div>
+      </section>
+    );
+  };
+
   return (
     <div className="space-y-4">
       {metrics.length > 0 && (
@@ -202,6 +253,8 @@ export const ManifestWidgetRenderer = ({ instanceId, widgets, definitions, data 
       )}
       {data.scope === 'shared_instance' && <p className="text-xs text-slate-400">共享下载实例；任务不按 NAS 用户隔离。</p>}
       {has('now-playing') && (data.now_state === 'ready' ? renderCollection(data.now || [], '当前曲目', 'list') || <p className="text-xs text-slate-400">当前没有曲目。</p> : <p className="text-xs text-slate-400">播放状态不可用；请保持当前账号的 webMusic 页面在线。</p>)}
+      {has('now-playing') && renderQueue()}
+      {has('now-playing') && renderLyrics()}
       {has('album-grid') && ['healthy', 'partial'].includes(data.state) && renderAlbums()}
       {has('continue-watching') && (data.continue
         ? renderCollection([data.continue], '继续观看', 'grid')
