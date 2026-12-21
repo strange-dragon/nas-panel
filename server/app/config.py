@@ -75,6 +75,11 @@ DOCKER_WEBUI_HOST = os.getenv("DOCKER_WEBUI_HOST", "").strip()
 _docker_webui_scheme = os.getenv("DOCKER_WEBUI_SCHEME", "").strip().lower()
 DOCKER_WEBUI_SCHEME = _docker_webui_scheme if _docker_webui_scheme in ("http", "https") else ""
 
+# Optional, explicit deployment bundle for administrator-triggered SSO apply.
+# Empty/disabled by default: previews remain dry-run and never touch external config.
+SSO_DEPLOYMENT_ROOT = os.getenv("SSO_DEPLOYMENT_ROOT", "").strip()
+SSO_APPLY_ENABLED = os.getenv("SSO_APPLY_ENABLED", "0").strip().lower() in ("1", "true", "yes")
+
 NET_CAP = _float("NET_CAP", 125.0)
 NET_INTERFACES = tuple(dict.fromkeys(name.strip() for name in os.getenv("NET_INTERFACES", "").split(",") if name.strip()))
 STORAGE_MOUNTS = tuple(dict.fromkeys(
