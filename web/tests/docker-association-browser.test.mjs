@@ -36,7 +36,9 @@ test('real Service Center can preview, confirm and display Docker links through 
   const profile = await mkdtemp(join(tmpdir(), 'nas-panel-docker-browser-'));
   const records = new Map([['old', record(candidates[0])]]);
   const parseErrors = [];
-  let scans = 0, registers = 0, report, browserProcess, browserExit, vite;
+  let scans = 0, registers = 0, browserProcess, browserExit, vite;
+  const requests = [];
+  let browserLog = '';
   let complete;
   const browserResult = new Promise(resolve => { complete = resolve; });
   t.after(async () => {
@@ -60,6 +62,7 @@ test('real Service Center can preview, confirm and display Docker links through 
       });
       server.middlewares.use((req, res, next) => {
         const path = new URL(req.url, 'http://127.0.0.1').pathname;
+        if (requests.length < 100) requests.push(path);
         if (!path.startsWith('/api/') && !path.startsWith('/__docker_test')) return next();
         const json = (body, code = 200) => {
           res.writeHead(code, { 'Content-Type': 'application/json' });
@@ -71,7 +74,7 @@ test('real Service Center can preview, confirm and display Docker links through 
             return res.end(await readFile(browser, 'utf8'));
           }
           if (path === '/__docker_test_result') {
-            report = await consume(req);
+            const report = await consume(req);
             res.writeHead(204).end();
             complete(report);
             return;
@@ -135,20 +138,25 @@ test('real Service Center can preview, confirm and display Docker links through 
     },
   };
   vite = await createServer({ configFile: false, plugins: [react(), fixture],
-    server: { host: '127.0.0.1', port: 0, hmr: false }, optimizeDeps: { noDiscovery: true, include: [] } });
+    server: { host: '127.0.0.1', port: 0, hmr: false } });
   await vite.listen();
   const port = vite.httpServer.address().port;
+  const url = 'http://127.0.0.1:' + port + '/';
+  const page = await fetch(url);
+  assert.equal(page.status, 200);
+  assert.match(await page.text(), /__docker_test\.mjs/);
 
   browserProcess = spawn(chrome, [
     '--headless', '--disable-gpu', '--disable-background-networking', '--disable-component-update',
     '--disable-sync', '--no-first-run', '--disable-dev-shm-usage', '--no-proxy-server',
-    '--host-resolver-rules=MAP * ~NOTFOUND', '--window-size=1200,900',
-    '--user-data-dir=' + profile, 'http://127.0.0.1:' + port + '/#services',
-  ], { stdio: 'ignore' });
+    '--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1', '--window-size=1200,900',
+    '--user-data-dir=' + profile, url + '#services',
+  ], { stdio: ['ignore', 'ignore', 'pipe'] });
+  browserProcess.stderr.on('data', chunk => { browserLog = (browserLog + chunk).slice(-1500); });
   browserExit = once(browserProcess, 'exit').catch(() => []);
   const deadline = setTimeout(() => complete('browser did not report completion'), 45000);
-  await Promise.race([browserResult, browserExit]).finally(() => clearTimeout(deadline));
+  const result = await Promise.race([browserResult, browserExit]).finally(() => clearTimeout(deadline));
   assert.deepEqual(parseErrors, []);
-  assert.equal(report, 'passed');
+  assert.equal(result, 'passed', String(result) + '\nloaded: ' + requests.join(', ') + '\n' + browserLog);
   assert.equal(registers, 1);
 });
