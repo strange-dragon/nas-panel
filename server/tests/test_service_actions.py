@@ -435,6 +435,26 @@ class SsoBundleApplyContracts(unittest.TestCase):
             self.assertIn("be_media", (root / "haproxy.cfg").read_text(encoding="utf-8"))
             self.assertIn("access_control:", (root / "authelia/configuration.yml").read_text(encoding="utf-8"))
 
+    def test_forward_auth_requires_explicit_lua_runtime_mount_and_loader(self):
+        with TemporaryDirectory() as directory, patch.multiple(
+            config, SSO_DEPLOYMENT_ROOT=directory, SSO_APPLY_ENABLED=True,
+        ):
+            root = Path(directory)
+            self._bundle(root)
+            preview = self._preview()
+            preview["required_runtime"] = {
+                "required_files": [
+                    {"path": "<deployment>/haproxy-lua/http.lua"},
+                    {"path": "<deployment>/haproxy-lua/auth-request.lua"},
+                ],
+            }
+            plan = service_actions._bundle_plan([preview])
+            self.assertFalse(plan["ready"])
+            self.assertIn(
+                "deployment_runtime_file_missing",
+                {item["code"] for item in plan["errors"]},
+            )
+
     def test_write_failure_rolls_back_already_replaced_target(self):
         with TemporaryDirectory() as directory, patch.multiple(
             config, SSO_DEPLOYMENT_ROOT=directory, SSO_APPLY_ENABLED=True,
