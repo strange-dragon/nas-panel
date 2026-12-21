@@ -43,7 +43,10 @@ class AdapterSettingTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(integrations["es-de"]["settings_schema"], {
             "type": "object", "additionalProperties": True,
             "properties": {"library_subdir": {"type": "string", "minLength": 1, "maxLength": 240,
-                                                "format": "relative-posix-directory", "default": "."}},
+                                                "format": "relative-posix-directory", "default": "."},
+                            "timezone": {"type": "string", "minLength": 1, "maxLength": 64,
+                                         "default": "system",
+                                         "description": "每日推荐使用的 IANA 时区；默认跟随容器系统时区"}},
         })
         self.assertEqual(integrations["rest-http"]["settings_schema"], {
             "type": "object", "additionalProperties": False,
@@ -65,6 +68,15 @@ class AdapterSettingTests(unittest.IsolatedAsyncioTestCase):
             response = await self.post(**extra)
             self.assertEqual(response.status_code, 201, response.text)
             self.assertEqual(response.json()["service"]["settings"], expected)
+
+    async def test_esde_timezone_is_optional_but_validated(self):
+        for value in ("system", "Asia/Shanghai", "UTC"):
+            response = await self.post(settings={"timezone": value})
+            self.assertEqual(response.status_code, 201, response.text)
+        for value in ("", "Not/AZone", 0, True):
+            with self.subTest(value=value):
+                response = await self.post(settings={"timezone": value})
+                self.assertEqual((response.status_code, response.json()["error"]), (400, "invalid_service"))
 
     async def test_invalid_explicit_paths_reject_before_create_or_update(self):
         service = (await self.post(settings={"library_subdir": "games"})).json()["service"]
