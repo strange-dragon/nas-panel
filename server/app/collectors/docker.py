@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from typing import Any
+import ipaddress
 import json
 import re
 import time
@@ -188,25 +189,43 @@ def _safe_label_url(value: Any) -> str | None:
     return parsed.geturl()
 
 
-def _has_published_tcp_port(container: dict[str, Any], internal_port: int) -> bool:
-    """Return whether Docker published this labelled TCP port on the host.
-
-    Container IPs are only directly reachable when Panel shares the Docker
-    network. Without a published mapping, never present that internal address
-    as a ready-to-use service URL.
-    """
+def _published_tcp_mappings(container: dict[str, Any], internal_port: int) -> list[tuple[int, Any]]:
+    """Return host ports and bind addresses for the labelled container port."""
     mappings = container.get("Ports")
     if not isinstance(mappings, list):
-        return False
+        return []
+    published = []
     for item in mappings:
         if not isinstance(item, dict) or item.get("Type") != "tcp":
             continue
         public_port = item.get("PublicPort")
-        private_port = item.get("PrivatePort")
-        if (type(public_port) is int and 1 <= public_port <= 65535
-                and private_port == internal_port):
-            return True
-    return False
+        if type(public_port) is int and 1 <= public_port <= 65535 and item.get("PrivatePort") == internal_port:
+            published.append((public_port, item.get("IP")))
+    return published
+
+
+def _webui_host_port(mappings: list[tuple[int, Any]], host: str) -> int | None:
+    """Use a unique mapping for the configured NAS host; never assume a bind is reachable."""
+    try:
+        address = ipaddress.ip_address(host.strip("[]"))
+        address = getattr(address, "ipv4_mapped", None) or address
+    except ValueError:
+        address = None
+
+    ports: set[int] = set()
+    for public_port, bind in mappings:
+        if not isinstance(bind, str) or "%" in bind:
+            continue
+        try:
+            bound = ipaddress.ip_address(bind)
+            bound = getattr(bound, "ipv4_mapped", None) or bound
+        except ValueError:
+            continue
+        if bound.is_loopback:
+            continue
+        if bound == address or (bound.is_unspecified and (address is None or bound.version == address.version)):
+            ports.add(public_port)
+    return next(iter(ports)) if len(ports) == 1 else None
 
 
 def _docker_public_url(labels: dict[str, Any]) -> str | None:
@@ -249,14 +268,15 @@ def _docker_service_candidate(container: dict[str, Any]) -> dict[str, Any] | Non
     if not re.fullmatch(r"[a-z0-9-]{1,40}", adapter_id):
         adapter_id = "generic-http"
     public_url = _docker_public_url(labels)
-    published = _has_published_tcp_port(container, port)
-    # Never turn a container-network IP into a browser/service URL. It may be
-    # unreachable from Panel or the user's browser. Use an explicit base URL
-    # label, or the deployment's host/protocol defaults with the published port.
-    base_url = _safe_label_url(labels.get("nas-panel.base_url"))
-    defaults = _docker_webui_defaults() if published else None
-    if not base_url and defaults:
-        base_url = f"{defaults['scheme']}://{defaults['host']}:{port}"
+    mappings = _published_tcp_mappings(container, port)
+    # Use the explicit URL verbatim. Otherwise use a suitable host-side port
+    # with the configured host/scheme, never a container IP or private port.
+    explicit_url = _safe_label_url(labels.get("nas-panel.base_url"))
+    defaults = _docker_webui_defaults() if mappings and not explicit_url else None
+    host_port = _webui_host_port(mappings, defaults["host"]) if defaults else None
+    base_url = explicit_url
+    if defaults and host_port is not None:
+        base_url = f"{defaults['scheme']}://{defaults['host']}:{host_port}"
     container_id = str(container.get("Id") or "")[:12]
     service_id = str(labels.get("nas-panel.service-id") or "").strip().lower()
     if not re.fullmatch(r"[0-9a-f]{32}", service_id):
@@ -271,17 +291,19 @@ def _docker_service_candidate(container: dict[str, Any]) -> dict[str, Any] | Non
         "base_url": base_url or "",
         "public_url": public_url,
         "port": port,
-        "published": published,
+        "published": bool(mappings),
         "image": str(container.get("Image") or "")[:160],
         "networks": sorted(str(key)[:80] for key in networks.keys()),
         "compose_project": compose_project or None,
         "compose_service": compose_service or None,
         "source": "docker-label",
         "network_note": (
-            "已使用部署时配置的 NAS 主机和已发布端口；请确认地址后再注册。"
-            if base_url and defaults else
             "已读取明确的 nas-panel.base_url 标签；请确认地址后再注册。"
+            if explicit_url else
+            "已使用部署时配置的 NAS 主机和已发布的宿主端口；请确认地址后再注册。"
             if base_url else
+            "没有与 NAS 主机对应的唯一宿主端口；请填写服务地址。"
+            if defaults else
             "未生成可达服务地址；请在预览中填写 NAS 可达的地址，不能直接使用容器 IP。"
         ),
     }
@@ -346,7 +368,6 @@ def _docker_webui_defaults() -> dict[str, str] | None:
 
 def read_docker_inventory() -> dict[str, Any]:
     """One bounded listing for admin setup; never contact a published service."""
-    import ipaddress
     import json
 
     def empty(state: str) -> dict[str, Any]:
