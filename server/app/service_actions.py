@@ -726,3 +726,34 @@ async def preflight_provision_bundle(request: Request):
 async def apply_provision_bundle(request: Request):
     """Explicit opt-in apply to an operator-mounted, marker-protected bundle."""
     return await _provision_bundle(request, apply_requested=True)
+
+
+@router.post("/api/services/provision/bundle/validate")
+async def validate_provision_bundle(request: Request):
+    """Named validation alias; it is the same read-only dry-run as preflight."""
+    return await _provision_bundle(request, apply_requested=False)
+
+
+@router.post("/api/services/provision/bundle/reload")
+async def reload_provision_bundle(request: Request):
+    """Return the fixed manual reload plan without executing a process or shell."""
+    user = request.state.user
+    if not is_admin(user):
+        return JSONResponse({"error": "admin_required"}, status_code=403)
+    if request.headers.get("X-NAS-User-ID", user["id"]) != user["id"]:
+        return JSONResponse({"error": "service_user_mismatch"}, status_code=409)
+    bundle = _load_sso_bundle()
+    if not bundle.get("ready"):
+        return JSONResponse({"error": "deployment_bundle_invalid",
+                             "plan": {"ready": False, "errors": bundle.get("errors") or []}},
+                            status_code=409)
+    return JSONResponse({
+        "reloaded": False,
+        "manual_only": True,
+        "validation": {
+            "haproxy": "haproxy -c -f <haproxy-config>",
+            "authelia": "authelia validate-config --config <authelia-config>",
+        },
+        "reload": "systemctl reload haproxy && systemctl reload authelia",
+        "message": "NAS Panel 不执行外部命令；请在部署系统中人工校验并重载。",
+    }, status_code=409)
