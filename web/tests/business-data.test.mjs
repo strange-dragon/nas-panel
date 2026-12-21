@@ -7,7 +7,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 test('selected business instance is always one of the current authorized instances', async () => {
   const server = await createServer({ server: { middlewareMode: true, hmr: false }, optimizeDeps: { noDiscovery: true, include: [] }, appType: 'custom' });
   try {
-    const { resolveInstance, businessEmpty, resolveWidgetState, WIDGET_STATES } = await server.ssrLoadModule('/src/business-data.tsx');
+    const { resolveInstance, businessEmpty, resolveWidgetState, serviceStatusLabel, WIDGET_STATES } = await server.ssrLoadModule('/src/business-data.tsx');
     const a = {id:'a',name:'A',url:'',state:'ready'};
     const b = {id:'b',name:'B',url:'',state:'credentials_required'};
     assert.equal(resolveInstance([a,b], 'b'), b);
@@ -22,6 +22,11 @@ test('selected business instance is always one of the current authorized instanc
     assert.equal(resolveWidgetState(null), 'unauthorized');
     assert.equal(businessEmpty(b, 'empty'), '尚未配置服务凭据');
     assert.equal(businessEmpty(a, 'empty'), 'empty');
+    assert.equal(serviceStatusLabel('auth', 'credentials_required'), '需要凭据');
+    assert.equal(serviceStatusLabel('auth', 'invalid_credentials'), '凭据无效');
+    assert.equal(serviceStatusLabel('up', 'ready'), '正常');
+    assert.equal(serviceStatusLabel('down', 'unreachable'), '离线');
+    assert.equal(serviceStatusLabel('unknown', 'partial'), '状态待确认');
     const partial = {id:'p',name:'P',url:'',state:'partial'};
     assert.equal(resolveWidgetState(partial, 'partial'), 'stale');
     assert.equal(businessEmpty(partial, '没有最近入库内容', 'ready'), '没有最近入库内容');
