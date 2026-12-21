@@ -293,7 +293,9 @@ async def snapshot(force: bool = False, *, user: dict[str, Any]) -> dict[str, An
             if data.get("state") in {"healthy", "partial"}:
                 docker.extend({**row, "id": sid + ":" + str(row["id"])} for row in data.get("containers", []))
             continue
-        if data.get("state") != "healthy":
+        # ES-DE can still provide a usable partial library when one gamelist is malformed.
+        # Keep those bounded rows visible and let the UI show its partial-data notice.
+        if data.get("state") != "healthy" and not (adapter == "es-de" and data.get("state") == "partial"):
             continue
         if adapter in {"qbittorrent", "aria2"}:
             if adapter == "aria2":
