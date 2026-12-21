@@ -8,8 +8,13 @@ test('service actions never report saving or applying a malformed result', async
   const api = await vite.ssrLoadModule('/src/service-actions-api.ts');
   const service = { id: 'abc', revision: 7 };
   const credential = { token: 'draft-fixture' };
-  const preview = { service_id: 'abc', auth_mode: 'oidc', requires_manual_merge: true, applied: false, warnings: [],
-    haproxy_global: '', haproxy_common: '', haproxy_frontend: '', haproxy_backend: '',
+  const preview = { service_id: 'abc', auth_mode: 'oidc', requires_manual_merge: true, applied: false,
+    required_runtime: { applied: false, managed_by: 'deployment_operator', required_files: [], mounts: [],
+      haproxy: { minimum_version: '2.2', required_features: ['http'] },
+      authelia: { required: true, forward_auth_endpoint: null, config_managed_externally: true },
+      reload: { manual_only: true, validate: 'haproxy -c -f <haproxy-config>',
+        reload: 'systemctl reload haproxy', note: 'manual' } },
+    warnings: [], haproxy_global: '', haproxy_common: '', haproxy_frontend: '', haproxy_backend: '',
     haproxy_authelia_backend: '', authelia_access_control: '', authelia_oidc_client: '' };
   const mocks = t.mock.method(globalThis, 'fetch', async (path, init) => {
     assert.equal(init.headers.get('X-NAS-User-ID'), 'same-user');
