@@ -204,6 +204,42 @@ def read_storage() -> dict[str, Any] | None:
             add_pool("/", root, fallback=True)
     return {"raid": config.RAID_LABEL, "pools": pools} if pools else None
 
+
+def read_storage_summary() -> dict[str, float] | None:
+    """Return one aggregate capacity percentage without exposing mount metadata."""
+    selected = config.STORAGE_MOUNTS
+    try:
+        parts = psutil.disk_partitions(all=False)
+    except Exception:
+        parts = []
+    eligible = []
+    for part in parts:
+        path, fstype = part.mountpoint, (part.fstype or "").lower()
+        if (fstype and fstype not in _LOCAL_FS) or any(path == stem or path.startswith(stem + "/") for stem in _SKIP_MNTS):
+            continue
+        eligible.append(path)
+    if selected and any(path not in eligible for path in selected):
+        return None
+    paths = selected or tuple(sorted(set(eligible), key=lambda path: path != "/"))
+    total = used = 0.0
+    measured: set[str] = set()
+    for path in paths:
+        if path in measured:
+            continue
+        measured.add(path)
+        try:
+            value = psutil.disk_usage(path)
+        except Exception:
+            return None
+        if value.total <= 0 or value.used < 0 or value.used > value.total:
+            return None
+        if selected or value.total >= 50_000_000_000:
+            total += float(value.total)
+            used += float(value.used)
+    if total <= 0:
+        return None
+    return {"used_percent": max(0.0, min(100.0, round(used * 100 / total, 1)))}
+
 _SENSOR_MAX_BYTES = 64
 _SENSOR_UNITS = {"auto", "celsius", "millicelsius"}
 _SENSOR_VALUE = re.compile(rb"[+-]?[0-9]{1,8}")
