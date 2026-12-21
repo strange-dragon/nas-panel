@@ -70,12 +70,12 @@ class SnapshotDispatchTests(IsolatedAsyncioTestCase):
         def manifest(adapter):
             return {"dashboard_view": "home", "default_widgets": ["transfer-list"]} if adapter in {"qbittorrent", "aria2"} else {"dashboard_view": "games", "default_widgets": ["game-pick"]}
 
-        with patch.object(snapshot.store, "list_services", return_value=entries), \\
-             patch.object(snapshot.store, "get_service", side_effect=lambda sid: services.get(sid)), \\
-             patch.object(snapshot.store, "can_access", return_value=True), \\
-             patch.object(snapshot.store, "for_user", side_effect=lambda service, current_user: service), \\
-             patch.object(snapshot.registry, "get_manifest", side_effect=manifest), \\
-             patch.object(snapshot, "_host_snapshot", new=AsyncMock(return_value=HOST)), \\
+        with patch.object(snapshot.store, "list_services", return_value=entries), \
+             patch.object(snapshot.store, "get_service", side_effect=lambda sid: services.get(sid)), \
+             patch.object(snapshot.store, "can_access", return_value=True), \
+             patch.object(snapshot.store, "for_user", side_effect=lambda service, current_user: service), \
+             patch.object(snapshot.registry, "get_manifest", side_effect=manifest), \
+             patch.object(snapshot, "_host_snapshot", new=AsyncMock(return_value=HOST)), \
              patch.object(snapshot.runtime, "collect_service_data", new=AsyncMock(side_effect=collect)):
             result = await snapshot.snapshot(user=user)
 
