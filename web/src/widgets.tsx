@@ -2,7 +2,7 @@ import React, { useContext, useState, useEffect, useRef, useMemo, memo } from 'r
 import { LiveOwnerContext, useLive, useMode } from './store';
 import { sourceMessage } from './source-status';
 import type { PanelSourceMeta } from './source-status';
-import { summaryHint, summaryPercent, summaryRate, summaryState } from './public-summary';
+import { summaryHint, summaryPercent, summaryRate } from './public-summary';
 import { formatWeatherMetric, readWeatherCard } from './weather-data';
 import { activeTransferCount, summarizeTransfers } from './transfer-data';
 import { isBirthGender, isBirthSchool, loadBirthProfile, saveBirthProfile } from './profile-api';
