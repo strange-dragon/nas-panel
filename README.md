@@ -199,7 +199,7 @@ DOCKER_WEBUI_SCHEME=https
 - qBittorrent：速度和任务摘要
 - Aria2：只读下载任务摘要
 - OpenSubsonic：最近专辑和播放状态
-- webMusic：当前曲目、播放状态和队列摘要
+- webMusic：当前曲目、播放状态和队列摘要（只读；不发送播放、切歌、音量或收藏操作，需要控制请打开 webMusic）
 - ES-DE：游戏库、最近游玩和封面
 - Docker：容器状态和已发布端口
 
