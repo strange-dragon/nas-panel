@@ -57,7 +57,7 @@ async function run() {
     row('Fixture existing')?.textContent.includes('已关联，不重复创建') &&
     row('Fixture missing')?.textContent.includes('需补地址'), 'created / duplicate / unavailable-address results');
   await waitFor(() => [...document.querySelectorAll('a')].some(a =>
-    a.textContent === 'Fixture music' && a.getAttribute('href') === 'http://nas.example.test:7654'), 'registration did not refresh visible service list');
+    a.textContent === 'Fixture music' && a.getAttribute('href') === 'https://nas.example.test:7654'), 'registration did not refresh visible service list');
   assert((await progress()).services === 2, 'duplicate or missing-address records were created');
 
   const previousChoice = choice('Fixture music');
@@ -86,8 +86,13 @@ async function run() {
   location.hash = '#home';
   const home = await waitFor(() => document.querySelector('[data-group-id="apps"]'), 'homepage service card did not mount');
   await waitFor(() => [...home.querySelectorAll('a')].some(a =>
-    a.textContent.trim().includes('Fixture music') && a.getAttribute('href') === 'http://nas.example.test:7654'),
+    a.textContent.trim().includes('Fixture music') && a.getAttribute('href') === 'https://nas.example.test:7654'),
     'new service did not reach live home entry');
+  const before = await (await fetch('/api/panel')).json();
+  const source = before.music.instances.find(item => item.id === 'music');
+  assert(source?.state === 'credentials_required' && !source.now, 'registration alone granted music access');
+  // Simulate the separate credential setup in this synthetic UI fixture.
+  assert((await fetch('/__fixture_enable_music', { method: 'POST' })).ok, 'music fixture setup failed');
   location.hash = '#music';
   await waitFor(() => document.querySelector('select[aria-label="服务实例"]')?.value === 'music',
     'the sole associated source was not selected');

@@ -120,12 +120,17 @@ class PinnedTransport(httpx.AsyncBaseTransport):
         await self.inner.aclose()
 
 
+def credentials_blocked(base: str) -> bool:
+    return urlsplit(base).scheme == "http" and (
+        not config.UPSTREAM_ALLOW_HTTP_CREDENTIALS or not config.UPSTREAM_ALLOWED_CIDRS)
+
+
 async def upstream_client(base: str, *, timeout: httpx.Timeout, limit: int = 2 * 1024 * 1024,
                           credentials: bool = False) -> httpx.AsyncClient:
     normalized = normalize_service_url(base)
     parsed = urlsplit(normalized)
     port = parsed.port or (443 if parsed.scheme == "https" else 80)
-    if credentials and parsed.scheme != "https" and (not config.UPSTREAM_ALLOW_HTTP_CREDENTIALS or not config.UPSTREAM_ALLOWED_CIDRS):
+    if credentials and credentials_blocked(normalized):
         raise ValueError("明文 HTTP 凭据传输默认禁用；需明确开启 UPSTREAM_ALLOW_HTTP_CREDENTIALS 并配置 UPSTREAM_ALLOWED_CIDRS 受信网段")
     try:
         addresses = await asyncio.wait_for(asyncio.to_thread(_resolve_and_check, parsed.hostname or "", port), 5)

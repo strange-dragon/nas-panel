@@ -279,6 +279,31 @@ class SamplingTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(row["monitor"], {"cpu": [], "net": []})
             self.assertEqual(row["weather"]["temp"], 20)
 
+    async def test_runtime_switch_discards_an_inflight_docker_sample(self):
+        from app.runtime_settings_routes import _invalidate
+        admin = self.users[0]
+        service = store.create_service({"name": "Local", "adapter_id": "docker",
+            "base_url": "docker://local", "visibility": "admin"}, admin["id"])
+        started, release = threading.Event(), threading.Event()
+        def old_read():
+            started.set()
+            release.wait(3)
+            return {"state": "healthy", "containers": [{"id": "old"}]}
+        with patch.object(runtime.docker_collector, "read_docker_result", side_effect=old_read):
+            old = asyncio.create_task(runtime.collect_service_data(service, admin))
+            self.assertTrue(await asyncio.to_thread(started.wait, 2))
+            _invalidate({"DOCKER_SNAPSHOT_FILE"})
+            try:
+                with patch.object(runtime.docker_collector, "read_docker_result",
+                                  return_value={"state": "healthy", "containers": [{"id": "new"}]}):
+                    fresh = await runtime.collect_service_data(service, admin)
+                    self.assertEqual(fresh["containers"][0]["id"], "new")
+            finally:
+                release.set()
+            with self.assertRaises(store.ServiceChanged):
+                await old
+            self.assertEqual((await runtime.collect_service_data(service, admin))["containers"][0]["id"], "new")
+
     async def test_local_docker_stats_shared_only_after_instance_acl(self):
         admin = self.users[0]
         other_admin = {**self.users[1], "role": "admin"}

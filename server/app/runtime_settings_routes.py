@@ -23,7 +23,13 @@ def _invalidate(changed: set[str]) -> None:
     if "UPDATES_ENABLE" in changed:
         state.observed_samples.pop("admin-updates", None)
         state.observed_retries.pop("admin-updates", None)
+    from .integrations import runtime
+    if changed.intersection({"DOCKER_SNAPSHOT_FILE", "DOCKER_SNAPSHOT_ENABLE"}):
+        state.invalidate_sample("local-docker")
+        runtime.clear_adapter_cache("docker")
     if "ESDE_ROOT" in changed:
+        state.invalidate_sample("local-es-de")
+        runtime.clear_adapter_cache("es-de")
         # A path change must not serve the previous library index for up to its
         # normal TTL. The collector remains read-only and will rebuild lazily.
         try:

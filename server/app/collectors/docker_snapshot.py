@@ -111,6 +111,9 @@ def summary(path: str) -> dict:
     result = {"state": "partial" if doc["truncated"] else "healthy", "scope": "snapshot", "containers": [
         {"id": r["name"], "name": r["name"], "state": r["state"], "cpu": None, "mem": None,
          "port": r["ports"][0]["host_port"] if r["ports"] else None} for r in rows[:24]]}
+    if len(rows) > 24:
+        result["stopped"] = [{"id": row["name"], "name": row["name"], "state": "stopped"}
+                             for row in rows if row["state"] == "stopped"]
     if doc["truncated"]:
         return result  # Never present partial counts as complete.
     projects = {}

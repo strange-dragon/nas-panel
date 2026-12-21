@@ -190,6 +190,8 @@ def _safe_settings(settings: Any) -> dict[str, Any]:
     return settings
 
 def _service_base_url(adapter_id: str, value: Any) -> str:
+    if adapter_id == "es-de" and value in (None, "", "esde://local"):
+        return "esde://local"
     if adapter_id == "docker":
         if value in ("docker://local", "docker://default"):
             return "docker://local"
@@ -318,7 +320,7 @@ def _row(row: sqlite3.Row) -> dict[str, Any]:
     return {
         "id": row["id"], "slug": row["slug"], "name": row["name"], "icon": row["icon"],
         "adapter_id": row["adapter_id"], "base_url": row["base_url"],
-        "public_url": row["public_url"] or None, "url": "" if row["adapter_id"] == "metax" else row["public_url"] or ("" if row["adapter_id"] == "docker" else row["base_url"]),
+        "public_url": row["public_url"] or None, "url": "" if row["adapter_id"] == "metax" else row["public_url"] or ("" if row["adapter_id"] in {"docker", "es-de"} else row["base_url"]),
         "visibility": row["visibility"], "allowed_groups": json.loads(row["allowed_groups_json"]),
         "settings": json.loads(row["settings_json"]), "credential_mode": mode,
         "credentials_configured": bool(row["shared_credentials_ciphertext"]) if mode == "shared" and "shared_credentials_ciphertext" in row.keys() else False,
@@ -381,7 +383,7 @@ def create_service(data: dict[str, Any], actor_id: str) -> dict[str, Any]:
         raise ValueError("Docker Engine 与 Dockcg 管理入口仅允许管理员访问")
     if adapter_id == "metax" and (visibility != "admin" or public_url):
         raise ValueError("metaX 仅允许管理员监测，不提供浏览器打开地址")
-    if visibility != "admin" and not public_url:
+    if adapter_id != "es-de" and visibility != "admin" and not public_url:
         raise ValueError("向成员或用户组开放服务时，必须设置浏览器可访问的 public_url")
     credential_mode = str(data.get("credential_mode") or manifest.get("default_credential_mode") or "per-user")
     allowed_modes = manifest.get("credential_modes", ["per-user", "shared"])
@@ -515,7 +517,7 @@ def update_service(service_id: str, data: dict[str, Any], actor_id: str) -> dict
         raise ValueError("Docker Engine 与 Dockcg 管理入口仅允许管理员访问")
     if merged["adapter_id"] == "metax" and (visibility != "admin" or public_url):
         raise ValueError("metaX 仅允许管理员监测，不提供浏览器打开地址")
-    if visibility != "admin" and not public_url:
+    if merged["adapter_id"] != "es-de" and visibility != "admin" and not public_url:
         raise ValueError("向成员或用户组开放服务时，必须设置浏览器可访问的 public_url")
     credential_mode = str(merged["credential_mode"])
     if credential_mode not in _CREDENTIAL_MODES or credential_mode not in manifest.get("credential_modes", ["per-user", "shared"]):

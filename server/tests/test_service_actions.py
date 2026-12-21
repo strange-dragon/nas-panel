@@ -261,6 +261,120 @@ class ServiceActionContracts(unittest.IsolatedAsyncioTestCase):
             self.assertIn("HAProxy", result["warnings"][0])
             preview.assert_called_once()
 
+    async def test_partial_bundle_preserves_routes_and_rejects_stale_review(self):
+        root = Path(self.enterContext(TemporaryDirectory()))
+        SsoBundleApplyContracts()._bundle(root)
+        self.enterContext(patch.multiple(config, SSO_DEPLOYMENT_ROOT=str(root), SSO_APPLY_ENABLED=True))
+        lua = root / "haproxy-lua"
+        lua.mkdir()
+        for filename in ("http.lua", "auth-request.lua"):
+            (lua / filename).write_text("-- fixture")
+        path = root / "haproxy.cfg"
+        active = "    lua-prepend-path /lib/?.lua\n    lua-load /lib/auth-request.lua\n"
+        original = path.read_text()
+        path.write_text(original.replace("global\n", "global\n" + active.replace("    lua-", "    # lua-")))
+        second = store.create_service({
+            "adapter_id": "qbittorrent", "name": "QB", "base_url": "https://qb.internal.test",
+            "public_url": "https://qb.panel.test", "visibility": "admin"}, self.users[0]["id"])
+        base = "/api/services/provision/bundle/"
+        async def post(rows, *, plan=None):
+            body = {"services": [{"service_id": item["id"], "revision": item["revision"],
+                                  "auth_mode": "forward_auth"} for item in rows]}
+            if plan:
+                body.update(plan_id=plan, confirm="APPLY")
+            return await self.client.post(base + ("apply" if plan else "validate"), headers=self.headers[0], json=body)
+        batch = [self.service, second]
+        invalid = (await post(batch)).json()
+        self.assertFalse(invalid["ready"])
+        self.assertIn("haproxy_lua_not_loaded", [err["code"] for err in invalid["errors"]])
+        path.write_text(original.replace("global\n", "global\n" + active))
+        first = (await post(batch)).json()
+        self.assertTrue(first["ready"], first)
+        applied = await post(batch, plan=first["plan_id"])
+        self.assertTrue(applied.json()["applied"], applied.text)
+        self.assertEqual((await post(batch, plan=first["plan_id"])).status_code, 409)
+        later = (await post([second])).json()
+        self.assertEqual(later["retained_service_ids"], [self.service["id"]])
+        self.assertFalse(later["reload_required"])
+        self.assertTrue((await post([second], plan=later["plan_id"])).json()["applied"])
+        for target in (path, root / "authelia/configuration.yml"):
+            for host in ("media.panel.test", "qb.panel.test"):
+                self.assertIn(host, target.read_text())
+        path.write_text(path.read_text().replace("media.panel.test", "edited.panel.test"))
+        self.assertFalse((await post([second])).json()["ready"])
+
+    async def test_mixed_bundle_preserves_builtin_panel_client_and_default_deny(self):
+        root = Path(self.enterContext(TemporaryDirectory()))
+        SsoBundleApplyContracts()._bundle(root)
+        self.enterContext(patch.multiple(config, SSO_DEPLOYMENT_ROOT=str(root), SSO_APPLY_ENABLED=True))
+        path = root / "haproxy.cfg"
+        path.write_text(path.read_text().replace("global\n",
+            "global\n    lua-prepend-path /lib/?.lua\n    lua-load /lib/auth-request.lua\n"))
+        lua = root / "haproxy-lua"
+        lua.mkdir()
+        for filename in ("http.lua", "auth-request.lua"):
+            (lua / filename).write_text("-- fixture")
+        auth_file = root / "authelia/configuration.yml"
+        template = Path(__file__).resolve().parents[2] / "deploy/authelia/configuration.example.yml"
+        auth_file.write_text(template.read_text())
+        second = store.create_service({
+            "adapter_id": "qbittorrent", "name": "QB", "base_url": "https://qb.internal.test",
+            "public_url": "https://qb.panel.test", "visibility": "admin"}, self.users[0]["id"])
+        base = "/api/services/provision/bundle/"
+        qb = {"service_id": second["id"], "revision": second["revision"], "auth_mode": "forward_auth"}
+        oidc = {"service_id": self.service["id"], "revision": self.service["revision"], "auth_mode": "oidc",
+                "redirect_uri": "https://media.panel.test/callback",
+                "client_secret_hash": "$pbkdf2-sha512$310000$" + "A" * 24 + "$" + "B" * 86}
+        for choices in ([oidc], [qb]):
+            plan = await self.client.post(base + "validate", headers=self.headers[0], json={"services": choices})
+            self.assertTrue(plan.json()["ready"], plan.text)
+            result = await self.client.post(base + "apply", headers=self.headers[0],
+                json={"services": choices, "plan_id": plan.json()["plan_id"], "confirm": "APPLY"})
+            self.assertTrue(result.json()["applied"], result.text)
+        merged = auth_file.read_text()
+        self.assertIn("client_id: 'nas-panel'", merged)
+        self.assertIn("default_policy: 'deny'", merged)
+        self.assertIn("qb.panel.test", merged)
+        self.assertIn(oidc["redirect_uri"], merged)
+        self.assertEqual(merged.count("access_control:"), 1)
+        self.assertEqual(merged.count("identity_providers:"), 1)
+
+    async def test_oidc_bundle_binds_callback_and_never_echoes_hash(self):
+        root = Path(self.enterContext(TemporaryDirectory()))
+        SsoBundleApplyContracts()._bundle(root)
+        self.enterContext(patch.multiple(config, SSO_DEPLOYMENT_ROOT=str(root), SSO_APPLY_ENABLED=True))
+        auth_file = root / "authelia/configuration.yml"
+        existing = ("identity_providers:\n  oidc:\n    clients:\n      - client_id: panel\n")
+        auth_file.write_text(existing + auth_file.read_text())
+        base = "/api/services/provision/bundle/"
+        digest = "$pbkdf2-sha512$310000$" + "A" * 24 + "$" + "B" * 86
+        callback = "https://media.panel.test/sso/callback"
+        choice = {"service_id": self.service["id"], "revision": self.service["revision"], "auth_mode": "oidc"}
+        async def post(**fields):
+            return await self.client.post(base + "validate", headers=self.headers[0], json={"services": [{**choice, **fields}]})
+        for uri, value in [(callback, "plain"), ("https://other.test/callback", digest), (callback + "\n", digest)]:
+            error = await post(redirect_uri=uri, client_secret_hash=value)
+            self.assertEqual(error.status_code, 400)
+            self.assertNotIn(value, error.text)
+        choice.update(redirect_uri=callback, client_secret_hash=digest)
+        self.assertFalse((await post()).json()["ready"])
+        auth_file.write_text(existing + "      # NAS_PANEL_MANAGED_CLIENTS_BEGIN\n"
+                             "      # NAS_PANEL_MANAGED_CLIENTS_END\n" + auth_file.read_text()[len(existing):])
+        result = await post()
+        self.assertTrue(result.json()["ready"], result.text)
+        self.assertNotIn(digest, result.text)
+        applied = await self.client.post(base + "apply", headers=self.headers[0],
+            json={"services": [choice], "confirm": "APPLY", "plan_id": result.json()["plan_id"]})
+        self.assertTrue(applied.json()["applied"], applied.text)
+        self.assertNotIn(digest, applied.text)
+        content = auth_file.read_text()
+        self.assertIn(callback, content)
+        self.assertIn(digest, content)
+        self.assertIn("client_id: panel", content)
+        self.assertEqual(content.count("identity_providers:"), 1)
+        self.assertNotIn("REPLACE_WITH", content)
+        self.assertFalse((await post()).json()["reload_required"])
+
     async def test_batch_preview_is_ordered_explicit_and_read_only(self):
         second = store.create_service({
             "adapter_id": "jellyfin", "name": "Second test server",
@@ -421,6 +535,7 @@ class SsoBundleApplyContracts(unittest.TestCase):
 
     def _preview(self):
         return {
+            "service_id": "a" * 32,
             "haproxy_common": "    option forwardfor\n",
             "haproxy_frontend": "    acl host_media hdr(Host) -i media.panel.test\n"
                                 "    use_backend be_media if host_media\n",

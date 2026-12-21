@@ -3,6 +3,9 @@ type CollectionMode = 'per-user' | 'shared';
 // Use only existing normalized states. Never echo upstream text or infer browser reachability.
 export function serviceDiagnosticHint(state: string, mode: CollectionMode, isAdmin: boolean): string | null {
   switch (state) {
+    case 'http_credentials_blocked':
+      return isAdmin ? '面板已阻止通过明文 HTTP 发送凭据。请编辑服务端地址，改用 HTTPS。'
+        : '面板已阻止明文传输凭据，请联系管理员检查服务端地址。';
     case 'credentials_required':
     case 'invalid_credentials': {
       const action = state === 'credentials_required' ? '配置' : '重新核对';

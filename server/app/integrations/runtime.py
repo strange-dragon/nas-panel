@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import heapq
 import json
 import hashlib
 import re
@@ -19,7 +20,7 @@ from ..collectors import docker as docker_collector
 from . import detector
 from . import registry, store, subsonic_covers
 from .plugin_registry import RuntimeAdapterRegistry
-from .upstream import upstream_client
+from .upstream import credentials_blocked, upstream_client
 from .owned_services import aria2_data, webmusic_data
 
 _TIMEOUT = httpx.Timeout(5.0, connect=3.0)
@@ -28,7 +29,7 @@ _CACHE_LIMIT = 256
 _COLLECTION_LIMIT = 15.0
 _CACHE_TTL = 8.0
 _FAILURE_BACKOFF_LIMIT = 60.0
-_FAILURE_STATES = frozenset({"unreachable", "unhealthy", "unavailable", "invalid_credentials", "credentials_required"})
+_FAILURE_STATES = frozenset({"http_credentials_blocked", "unreachable", "unhealthy", "unavailable", "invalid_credentials", "credentials_required"})
 _FAILURES: dict[tuple[str, str, int], int] = {}
 
 
@@ -72,6 +73,11 @@ def _save_cache(service_id: str, user_id: str, revision: int, data: dict[str, An
         for stale_key in [item for item in _FAILURES if item[:2] == evicted]:
             _FAILURES.pop(stale_key, None)
     return data
+
+
+def clear_adapter_cache(adapter_id: str) -> None:
+    for service_id in {key[0] for key, entry in _CACHE.items() if entry[2].get("adapter") == adapter_id}:
+        clear_service_cache(service_id)
 
 
 def clear_service_cache(service_id: str) -> None:
@@ -148,6 +154,8 @@ async def _jellyfin_list(
 async def _jellyfin(service: dict[str, Any], user_id: str, credentials: dict[str, str] | None = None) -> dict[str, Any]:
     if credentials is None:
         credentials = store.load_credentials(service["id"], user_id, expected_revision=service["revision"])
+    if credentials and credentials_blocked(_base(service)):
+        return {"adapter": "jellyfin", "state": "http_credentials_blocked"}
     token = credentials.get("api_key") or credentials.get("token") or ""
     headers = {"X-Emby-Token": token} if token else {}
     base = _base(service)
@@ -226,6 +234,14 @@ _QBIT_ACTIVE = _QBIT_DOWN | _QBIT_SEED
 
 def _qbit_summary(state: dict[str, Any], torrents: list[dict[str, Any]]) -> dict[str, Any]:
     active = [t for t in torrents if t.get("state") in _QBIT_ACTIVE]
+
+    def priority(t):
+        state = t.get("state")
+        return (state in _QBIT_DOWN, state in _QBIT_ACTIVE, int(t.get("dlspeed") or 0),
+                int(t.get("added_on") or 0))
+
+    # sync/maindata is keyed by hash, not by recency or download activity.
+    recent = heapq.nlargest(8, torrents, key=priority)
     return {
         "adapter": "qbittorrent",
         "state": "healthy",
@@ -249,7 +265,7 @@ def _qbit_summary(state: dict[str, Any], torrents: list[dict[str, Any]]) -> dict
              "speed": round(float(t.get("dlspeed") or 0) / (1024 * 1024), 2),
              "size": f"{float(t.get('size') or 0) / 1e9:.1f} GB",
              "active": t.get("state") in _QBIT_ACTIVE}
-            for t in torrents[:8]
+            for t in recent
         ],
     }
 
@@ -257,6 +273,8 @@ def _qbit_summary(state: dict[str, Any], torrents: list[dict[str, Any]]) -> dict
 async def _qbittorrent(service: dict[str, Any], user_id: str, credentials: dict[str, str] | None = None) -> dict[str, Any]:
     if credentials is None:
         credentials = store.load_credentials(service["id"], user_id, expected_revision=service["revision"])
+    if credentials and credentials_blocked(_base(service)):
+        return {"adapter": "qbittorrent", "state": "http_credentials_blocked"}
     username = credentials.get("username") or ""
     password = credentials.get("password") or ""
     if not username or not password:
@@ -315,6 +333,8 @@ async def _opensubsonic(service: dict[str, Any], user_id: str, credentials: dict
     use_saved_credentials = credentials is None
     if credentials is None:
         credentials = store.load_credentials(service["id"], user_id, expected_revision=service["revision"])
+    if credentials and credentials_blocked(_base(service)):
+        return {"adapter": "opensubsonic", "state": "http_credentials_blocked"}
     params = _subsonic_params(credentials)
     if not params:
         if use_saved_credentials:
@@ -493,6 +513,9 @@ async def verify_draft_credentials(service: dict[str, Any], user: dict[str, Any]
     """Read-only upstream validation; never persist, cache or expose draft credentials/data."""
     adapter = service["adapter_id"]
     methods = {"jellyfin": _jellyfin, "qbittorrent": _qbittorrent, "opensubsonic": _opensubsonic}
+    if (adapter in {*methods, "aria2", "webmusic"} and store.can_access(service, user)
+            and credentials_blocked(_base(service))):
+        return "http_credentials_blocked"
     if adapter in {"aria2", "webmusic"}:
         if not store.can_access(service, user):
             return "unavailable"
@@ -523,7 +546,13 @@ async def collect_service_data(service: dict[str, Any], user: dict[str, Any], re
     service_id = str(service["id"])
     user_id = str(user.get("id") or "")
     revision = service["revision"]
+    state = coordinator()
+    source = "local-" + service["adapter_id"]
+    generation = state.generations.get(source, 0)
+
     def check_current():
+        if state.generations.get(source, 0) != generation:
+            raise store.ServiceChanged("采集源已变更，请重新采集")
         current = store.get_service(service_id)
         if not current or current["revision"] != revision or not store.can_access(current, user):
             raise store.ServiceChanged("服务已变更，请重新采集")
@@ -532,7 +561,6 @@ async def collect_service_data(service: dict[str, Any], user: dict[str, Any], re
     cached = _cached(service_id, user_id, revision, max_age=1.0 if refresh else None)
     if cached is not None:
         return cached
-    state = coordinator()
     deadline = asyncio.get_running_loop().time() + _COLLECTION_LIMIT
 
     async def collect():
@@ -554,7 +582,7 @@ async def collect_service_data(service: dict[str, Any], user: dict[str, Any], re
             state.adapters.release()
 
     try:
-        task = state.flight(state.adapter_jobs, (service_id, user_id, revision), collect, 27)
+        task = state.flight(state.adapter_jobs, (service_id, user_id, revision, generation), collect, 27)
         result = await asyncio.wait_for(asyncio.shield(task), timeout=_COLLECTION_LIMIT)
     except (Busy, TimeoutError):
         result = {"adapter": service["adapter_id"], "state": "unavailable"}

@@ -28,7 +28,7 @@ def _build_alerts(pools: list[dict], docker: list[dict], updates: dict | None = 
         if pct >= 80:
             out.append({
                 "id": f"pool-{p['id']}", "tone": "warn", "key": "存储",
-                "title": f"{p['name']} 已用 {pct}%，过 90% 会停写入", "act": "清理",
+                "title": f"{p['name']} 已用 {pct}%，请检查剩余空间", "act": "清理",
             })
     for d in docker:
         if d.get("state") != "running":
@@ -212,6 +212,7 @@ async def snapshot(force: bool = False, *, user: dict[str, Any]) -> dict[str, An
 
     # Check every instance after all awaited collection, not just immediately after its own I/O.
     services, docker, clients, games = [], [], [], []
+    stopped: list[dict] = []
     media_instances, music_instances, game_instances = [], [], []
     for sid, service, data in collected:
         adapter = service["adapter_id"]
@@ -303,6 +304,8 @@ async def snapshot(force: bool = False, *, user: dict[str, Any]) -> dict[str, An
             # A fresh, truncated snapshot still has verified rows, never a complete count.
             # Do not project container data from stale or failed observations.
             if data.get("state") in {"healthy", "partial"}:
+                stopped.extend({**row, "id": sid + ":" + str(row["id"])}
+                               for row in data.get("stopped", data.get("containers", [])))
                 docker.extend({**row, "id": sid + ":" + str(row["id"])} for row in data.get("containers", []))
             continue
         # ES-DE can still provide a usable partial library when one gamelist is malformed.
@@ -315,7 +318,8 @@ async def snapshot(force: bool = False, *, user: dict[str, Any]) -> dict[str, An
                             "download_speed": (data.get("server") or {}).get("download_speed")}
             else:
                 visible = data.get("visible_transfer") or {}
-                transfer = {"active_count": visible.get("active_count"), "download_speed": visible.get("download_speed")}
+                transfer = {"total_count": (data.get("counts") or {}).get("visible_torrents"),
+                            "active_count": visible.get("active_count"), "download_speed": visible.get("download_speed")}
             clients.append({"id": sid, "name": entry["name"], "tone": "info", "scope": data.get("scope"),
                             **transfer,
                             "items": [{**row, "id": sid + ":" + str(row.get("id") or i)}
@@ -329,7 +333,7 @@ async def snapshot(force: bool = False, *, user: dict[str, Any]) -> dict[str, An
     result.update({
         "docker": docker, "transfers": {"clients": clients},
         "activity": store.collection_activity(user, visible_services=entries),
-        "alerts": _build_alerts(pools, docker, result["updates"]),
+        "alerts": _build_alerts(pools, stopped, result["updates"]),
         "media": {"instances": media_instances} if media_instances else None,
         "games": {"library": games[:100], "instances": game_instances},
         "music": {"instances": music_instances} if music_instances else None,

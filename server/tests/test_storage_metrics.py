@@ -45,6 +45,14 @@ non-mount gibberish
         self.assertEqual([p["name"] for p in result["pools"]], ["系统盘", "data", "bind"])
         self.assertEqual(self.query.call_args_list, [call("/"), call("/mnt/data"), call("/mnt/bind")])
 
+    def test_member_and_admin_measure_the_same_filesystems(self):
+        self.partitions.return_value = [part("/", kind="btrfs"), part("/home", kind="btrfs"), part("/data")]
+        self.mountinfo.return_value = {"/": ("0:4", "btrfs"), "/home": ("0:4", "btrfs")}
+        self.query.side_effect = lambda path: usage(4e12, .4e12) if path == "/data" else usage(1e12, .9e12)
+        self.assertEqual(system.read_storage_summary(), {"used_percent": 26.0})
+        self.assertEqual(len(system.read_storage()["pools"]), 2)
+        self.assertNotIn(call("/home"), self.query.call_args_list)
+
     def test_similar_names_and_same_reported_device_are_not_dedup_evidence(self):
         self.partitions.return_value = [part("/mnt/one"), part("/mnt/two")]
         self.assertEqual(len(system.read_storage()["pools"]), 2)

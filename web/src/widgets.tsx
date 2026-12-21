@@ -674,7 +674,7 @@ function TransferHistory({ client }) {
     <ul>{renderRow(rows[0])}</ul>
     {rows.length > 1 && <details className="group/history mt-2">
       <summary className="focus-ring cursor-pointer rounded py-1 text-xs text-accent">
-        <span className="group-open/history:hidden">查看全部 {rows.length} 条</span>
+        <span className="group-open/history:hidden">{client.total_count > rows.length ? '展开 ' + rows.length + ' 条（共 ' + client.total_count + ' 条）' : '查看全部 ' + rows.length + ' 条'}</span>
         <span className="hidden group-open/history:inline">收起列表</span>
       </summary>
       <ul className="space-y-4 py-2">{rows.slice(1).map(renderRow)}</ul>
@@ -706,7 +706,7 @@ export function TransferCard({ sample, services, mock = false, pin = '' }) {
       {/* 标题归 GroupHead，这里只放派生出来的汇总，避免同屏出现两次「下载入库」 */}
       <div className="mb-4 flex flex-wrap items-center justify-end gap-x-3 gap-y-1 font-mono text-[11px] text-slate-500">
         {state === 'partial' && <span className="text-amber-300">部分下载数据暂不可用</span>}
-        <span>{state === 'partial' ? '已采集 ' : ''}{active ?? 0} 进行中{hasRows ? ` · ${clients.reduce((n, c) => n + c.items.length, 0)} 条记录` : ''}</span>
+        <span>{state === 'partial' ? '已采集 ' : ''}{active ?? 0} 进行中{hasRows ? ` · ${clients.reduce((n, c) => n + Math.max(c.items.length, c.total_count ?? 0), 0)} 条记录` : ''}</span>
         {download !== null && <span>↓ {fmtSpeed(download)}</span>}
       </div>
       <div className={`nas-split grid min-h-0 flex-1 auto-rows-max grid-cols-1 gap-5 overflow-y-auto overscroll-contain scroll-thin ${clients.length > 1 ? "sm:grid-cols-2 sm:gap-0 sm:divide-x sm:divide-slate-800/70" : ""}`}>

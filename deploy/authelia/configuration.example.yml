@@ -26,6 +26,8 @@ access_control:
   rules:
     - domain: 'auth.example.com'
       policy: 'deny'
+    # NAS_PANEL_MANAGED_RULES_BEGIN
+    # NAS_PANEL_MANAGED_RULES_END
 regulation:
   modes: ['user', 'ip']
   max_retries: 3
@@ -75,3 +77,7 @@ identity_providers:
         pkce_challenge_method: 'S256'
         token_endpoint_auth_method: 'client_secret_basic'
         id_token_signed_response_alg: 'RS256'
+      # NAS_PANEL_MANAGED_CLIENTS_BEGIN
+      # NAS_PANEL_MANAGED_CLIENTS_END
+# NAS_PANEL_MANAGED_AUTHELIA_BEGIN
+# NAS_PANEL_MANAGED_AUTHELIA_END

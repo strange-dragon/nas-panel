@@ -83,3 +83,31 @@ test('batch review download is a deterministic receipt of checked revisions, not
   assert.doesNotMatch(renderToStaticMarkup(React.createElement(BatchReviewDownload, { review: null })), /href=/);
   assert.equal(fetch.mock.callCount(), 1, 'preparing the handoff has no request of its own');
 });
+
+test('deployment separates preflight from reviewed writes and refuses raw secrets', async t => {
+  const vite = await createServer({ server: { middlewareMode: true, hmr: false }, appType: 'custom' });
+  t.after(() => vite.close());
+  const { checkBundle } = await vite.ssrLoadModule('/src/batch-provision-preview.tsx');
+  const signal = new AbortController().signal;
+  const choice = { service_id: 'a'.repeat(32), revision: 1, auth_mode: 'oidc', redirect_uri: 'https://media.test/callback' };
+  const plan = '1'.repeat(64);
+  const fetch = t.mock.method(globalThis, 'fetch', async (url, init) => {
+    const body = JSON.parse(init.body);
+    assert.equal(init.headers.get('X-NAS-User-ID'), 'admin');
+    const apply = url.endsWith('/apply');
+    assert.equal(body.confirm, apply ? 'APPLY' : undefined);
+    assert.equal(body.plan_id, apply ? plan : undefined);
+    return Response.json({ ready: true, dry_run: !apply, applied: apply, can_apply: true, plan_id: plan,
+      files: [{ path: 'haproxy.cfg', changed: true }], retained_service_ids: ['b'.repeat(32)], service_ids: [choice.service_id] });
+  });
+  await assert.rejects(checkBundle('admin', [{ ...choice, client_secret_hash: 'plain' }], signal), /哈希/);
+  assert.equal(fetch.mock.callCount(), 0);
+  const items = [{ ...choice, client_secret_hash: '$pbkdf2-sha512$310000$' + 'A'.repeat(24) + '$' + 'B'.repeat(86) }];
+  const result = await checkBundle('admin', items, signal);
+  assert.equal(result.applied, false);
+  assert.equal(result.retained, 1);
+  assert.deepEqual(result.changed, ['haproxy.cfg']);
+  assert.equal((await checkBundle('admin', items, signal, result.id)).applied, true);
+  fetch.mock.mockImplementation(async () => Response.json({ ready: false, errors: [{ message: '旧管理区' }] }));
+  await assert.rejects(checkBundle('admin', items, signal), /旧管理区/);
+});

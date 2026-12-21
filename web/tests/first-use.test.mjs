@@ -14,6 +14,8 @@ test('first-use link and auth status distinguish explicit from fallback', async 
   }
   assert.equal(serviceBrowserTarget({ ...form, visibility: 'members' }), null);
   assert.equal(serviceBrowserTarget({ ...form, adapter_id: 'metax' }), null);
+  assert.equal(serviceBrowserTarget({ ...form, adapter_id: 'es-de' }), null);
+  assert.equal(serviceBrowserTarget({ ...form, adapter_id: 'es-de', public_url: 'https://games.test' }).source, 'explicit');
   const auth = { autoLoginSuppressed: false, configured: false, configurationError: null, error: null };
   assert.equal(firstUseAuthStatus(auth), 'status-unavailable');
   assert.equal(firstUseAuthStatus({ ...auth, error: 'Failed to fetch' }), 'status-unavailable');

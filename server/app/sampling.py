@@ -34,6 +34,7 @@ class _ObservedSample:
 
 class Coordinator:
     def __init__(self):
+        self.generations: dict[str, int] = {}
         self.samples: dict[str, tuple[float, Any]] = {}
         self.observed_samples: dict[str, _ObservedSample] = {}
         self.observed_retries: dict[str, float] = {}
@@ -71,23 +72,28 @@ class Coordinator:
         task.add_done_callback(done)
         return task
 
+    def invalidate_sample(self, name: str) -> None:
+        self.generations[name] = self.generations.get(name, 0) + 1
+        self.samples.pop(name, None)
+
     async def sample(self, name: str, read: Callable, ttl: float, default: Any, *,
                      user_id: str = "", retain_slot: bool = False):
         """Only fixed host fields are retained; personal calls coalesce by UID in flight only."""
         clock = asyncio.get_running_loop().time
+        generation = self.generations.get(name, 0)
         cached = None if user_id else self.samples.get(name)
         if cached is not None and clock() - cached[0] < ttl:
             return cached[1]
 
         async def run():
             value = await asyncio.to_thread(read)
-            if not user_id:
+            if not user_id and self.generations.get(name, 0) == generation:
                 self.samples[name] = (clock(), value)
             return value
 
         try:
             jobs = self.personal_jobs if user_id else self.host_jobs
-            task = self.flight(jobs, (name, user_id), run, 8)
+            task = self.flight(jobs, (name, user_id, generation), run, 8)
             if retain_slot:  # Docker: the adapter permit follows the actual socket work.
                 return await asyncio.shield(task)
             return await asyncio.wait_for(asyncio.shield(task), config.PANEL_COLLECTION_BUDGET)

@@ -45,13 +45,14 @@ async def test_service(service_id: str, request: Request):
         return JSONResponse({"error": "service_changed", "message": "服务已变更，请重新打开向导"}, status_code=409)
     adapter = service["adapter_id"]
     if adapter == "docker":
-        from .collectors.docker import ping_docker
-        if not (config.DOCKER_SNAPSHOT_FILE or config.DOCKER_SOCK):
+        from .collectors.docker import _snapshot_file, ping_docker
+        snapshot_path = _snapshot_file()
+        if not (snapshot_path or config.DOCKER_SOCK):
             result = {"reachable": False, "health_state": "unknown"}
         else:
             healthy = await asyncio.to_thread(ping_docker)
             result = {"reachable": healthy, "health_state": "healthy" if healthy else "unhealthy",
-                      "status_code": 200 if healthy and not config.DOCKER_SNAPSHOT_FILE else None}
+                      "status_code": 200 if healthy and not snapshot_path else None}
     elif adapter == "es-de":
         from .integrations.esde import read_library
         try:

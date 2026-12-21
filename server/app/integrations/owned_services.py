@@ -15,7 +15,7 @@ from typing import Any
 
 import httpx
 
-from .upstream import upstream_client
+from .upstream import credentials_blocked, upstream_client
 
 _TIMEOUT = httpx.Timeout(5.0, connect=3.0)
 
@@ -79,6 +79,8 @@ async def aria2_data(service: dict, credentials: dict, *, verify_only: bool = Fa
     if not token:
         return result
     base = service["base_url"].rstrip("/")
+    if credentials_blocked(base):
+        return {**result, "state": "http_credentials_blocked"}
     endpoint = base if base.endswith("/jsonrpc") else base + "/jsonrpc"
     try:
         async with await upstream_client(base, timeout=_TIMEOUT, credentials=True) as client:
@@ -161,6 +163,17 @@ def _bounded_number(value: Any) -> int | float | None:
 _ART_LIMIT = 512 * 1024
 
 
+def _track_ref(track: Any) -> tuple[str, str] | None:
+    if not isinstance(track, dict):
+        return None
+    source, tid = track.get("source"), track.get("id")
+    if not isinstance(source, str) or not 0 < len(source.strip()) <= 120:
+        return None
+    if type(tid) not in (str, int) or not 0 < len(str(tid).strip()) <= 256:
+        return None
+    return source.strip(), str(tid).strip()
+
+
 def _art_id(track: Any, service: dict, user_id: str) -> str | None:
     """Bind an opaque local cover ID to this instance, user, revision and source track."""
     if not isinstance(track, dict) or track.get("hasArtwork") is not True or not user_id:
@@ -217,7 +230,7 @@ def _now_summary(resource: Any, service: dict, user_id: str) -> tuple[list[dict]
     return rows, count
 
 
-def _queue_summary(resource: Any) -> tuple[list[dict], int]:
+def _queue_summary(resource: Any, current_track: Any = None) -> tuple[list[dict], int]:
     body = _resource_body(resource, _QUEUE)
     count = _int(body.get("total"))
     tracks = body.get("tracks")
@@ -230,6 +243,10 @@ def _queue_summary(resource: Any) -> tuple[list[dict], int]:
         title = _text(track.get("title"), 120).strip()
         if not title:
             continue
+        if track.get("current") is True and current_track is not None:
+            ref = _track_ref(track)
+            if (ref and ref != _track_ref(current_track)) or title != _text(current_track.get("title"), 120).strip():
+                raise RpcError("unavailable")
         row = {"title": title, "artist": _text(track.get("artist"), 100).strip(),
                "album": _text(track.get("album"), 120).strip()}
         if isinstance(track.get("current"), bool):
@@ -256,8 +273,10 @@ def _tool_result(payload: Any) -> dict:
     return body
 
 
-def _lyrics_summary(payload: Any) -> list[dict]:
+def _lyrics_summary(payload: Any, expected: tuple[str, str]) -> list[dict]:
     body = _tool_result(payload)
+    if _track_ref(body) != expected:
+        raise RpcError("unavailable")
     lines = body.get("lines")
     if not isinstance(lines, list):
         raise RpcError("unhealthy")
@@ -290,6 +309,8 @@ async def webmusic_data(service: dict, credentials: dict, *, verify_only: bool =
     if service.get("credential_mode") != "per-user":
         return {**result, "state": "unhealthy"}
     base = service["base_url"].rstrip("/")
+    if credentials_blocked(base):
+        return {**result, "state": "http_credentials_blocked"}
     endpoint = base + "/mcp"
     headers = {"Authorization": "Bearer " + token, "Accept": "application/json, text/event-stream"}
     authenticated = False
@@ -339,19 +360,24 @@ async def webmusic_data(service: dict, credentials: dict, *, verify_only: bool =
                     async with asyncio.timeout(5):
                         payload = _result(await call("resources/read", {"uri": _NOW}), "resources/read")
                         rows, count = _now_summary(payload, service, user_id)
+                        track = _resource_body(payload, _NOW).get("track") if rows else None
+                        ref = _track_ref(track)
                         result.update(now=rows, now_state="ready", counts={"queue_length": count})
                         try:
                             queue_payload = _result(await call("resources/read", {"uri": _QUEUE}), "resources/read")
-                            queue, queue_count = _queue_summary(queue_payload)
+                            queue, queue_count = _queue_summary(queue_payload, track)
                             result.update(queue=queue, queue_state="ready")
                             result["counts"]["queue_length"] = queue_count
-                        except (RpcError, ValueError, TypeError, AttributeError, KeyError):
+                        except (RpcError, ValueError, TypeError, AttributeError, KeyError, httpx.HTTPError):
                             result["queue_state"] = "unavailable"
                         try:
+                            if ref is None:
+                                return result
                             lyrics_payload = _result(await call("tools/call", {
-                                "name": "get_lyrics", "arguments": {"format": "lines"}}), "tools/call")
-                            result.update(lyrics=_lyrics_summary(lyrics_payload), lyrics_state="ready")
-                        except (RpcError, ValueError, TypeError, AttributeError, KeyError):
+                                "name": "get_lyrics", "arguments": {
+                                    "format": "lines", "source": ref[0], "id": ref[1]}}), "tools/call")
+                            result.update(lyrics=_lyrics_summary(lyrics_payload, ref), lyrics_state="ready")
+                        except (RpcError, ValueError, TypeError, AttributeError, KeyError, httpx.HTTPError):
                             result["lyrics_state"] = "unavailable"
                 return result
             finally:

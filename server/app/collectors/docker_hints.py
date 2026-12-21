@@ -1,5 +1,7 @@
 """Exact, local Docker image and published-port signatures. No I/O or third-party imports."""
+import hashlib
 import ipaddress
+import json
 import re
 
 # Keys are canonical repository names, not substrings or user-supplied container names.
@@ -14,13 +16,21 @@ IMAGES = {
 PORTS = dict(IMAGES.values())
 
 
+def confirmation_id(project, service, name, base, hint):
+    identity = json.dumps([project, service, name, hint["adapter"], base, hint], sort_keys=True)
+    return "hint-" + hashlib.sha256(identity.encode()).hexdigest()[:32]
+
+
 def infer_hint(row):
     """Return only an adapter enum and unambiguous wildcard host ports."""
     if not isinstance(row, dict) or row.get("State") != "running":
         return None
     labels = row.get("Labels") or {}
-    if not isinstance(labels, dict) or any(str(k).startswith("nas-panel.") for k in labels):
-        return None  # never override explicit setup, including opt-out or incomplete labels
+    if not isinstance(labels, dict):
+        return None
+    explicit = any(str(k).startswith("nas-panel.") for k in labels)
+    if explicit and str(labels.get("nas-panel.enable", "")).lower() not in {"true", "1", "yes"}:
+        return None
     image = row.get("Image")
     if not isinstance(image, str) or len(image) > 300:
         return None
@@ -32,6 +42,11 @@ def infer_hint(row):
         repo = repo[len("docker.io/"):]
     product = IMAGES.get(repo)
     if not product or not isinstance(row.get("Ports"), list):
+        return None
+    # Read-only inventory may carry a validated enum and mapped ports only.
+    # Do not copy arbitrary label data (in particular URLs) into the snapshot.
+    if explicit and (labels.get("nas-panel.adapter") != product[0]
+                     or str(labels.get("nas-panel.port")) != str(product[1])):
         return None
     family = {4: set(), 6: set()}
     found = False
@@ -48,6 +63,8 @@ def infer_hint(row):
     if not found:
         return None
     def unique(ports):
+        if explicit and labels.get("nas-panel.base_url"):
+            return None  # The address is private. Ask the admin to enter it at review.
         return next(iter(ports)) if len(ports) == 1 else None
     return {"adapter": product[0], "ipv4": unique(family[4]), "ipv6": unique(family[6]),
             "hostname": unique(family[4] | family[6])}

@@ -36,6 +36,13 @@ const aria = client('a', [['active', 8], ['waiting', 0], ['paused', 30], ['compl
 const render = (clients, services = sources, pin = '') => renderToStaticMarkup(
   React.createElement(TransferCard, { sample: { clients }, services, pin }));
 
+test('truncated downloads expose full count without calling the sample complete', () => {
+  const html = render([{ ...qbit, total_count: 42 }], [sources[0]]);
+  assert.match(html, /42 条记录/);
+  assert.match(html, /展开 5 条（共 42 条）/);
+  assert.doesNotMatch(html, /查看全部/);
+});
+
 test('real transfer card renders every sampled row with its own name, progress and state; only active rows count', () => {
   const html = render([qbit, aria]);
   assert.match(html, /2 进行中 · 10 条记录/);

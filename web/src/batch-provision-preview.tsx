@@ -60,6 +60,96 @@ export async function loadBatchPreview(userId: string, services: Choice[], signa
   throw new Error('批量预览返回的格式无效');
 }
 
+type OidcFields = { redirect_uri: string; client_secret_hash: string };
+type BundleChoice = Choice & Partial<OidcFields>;
+type Plan = { id: string; changed: string[]; retained: number; canApply: boolean; applied: boolean };
+
+export async function checkBundle(userId: string, services: BundleChoice[], signal: AbortSignal, reviewed?: string): Promise<Plan> {
+  if (reviewed !== undefined && !/^[a-f0-9]{64}$/.test(reviewed)) throw new Error('请先预检配置');
+  for (const service of services) {
+    if (service.auth_mode === 'oidc' && (!/^\$pbkdf2-sha512\$[1-9]\d{0,8}\$[A-Za-z0-9./+_-]{8,128}={0,2}\$[A-Za-z0-9./+_-]{40,128}={0,2}$/.test(service.client_secret_hash || '') || !service.redirect_uri)) {
+      throw new Error('请填写应用回调地址和 Authelia 生成的哈希，勿粘贴明文密钥');
+    }
+  }
+  const raw = await fetchJson('/api/services/provision/bundle/' + (reviewed ? 'apply' : 'validate'), {
+    method: 'POST', headers: { 'X-NAS-User-ID': userId }, signal,
+    body: JSON.stringify({ services, ...(reviewed ? { confirm: 'APPLY', plan_id: reviewed } : {}) }),
+  });
+  if (object(raw) && raw.ready === false && Array.isArray(raw.errors)) {
+    const errors = raw.errors.map(e => object(e) && typeof e.message === 'string' ? e.message : '').filter(Boolean);
+    throw new Error(errors.join('。') || '部署文件未就绪');
+  }
+  if (!object(raw) || raw.ready !== true || raw.applied !== Boolean(reviewed) || raw.dry_run !== !reviewed
+      || typeof raw.plan_id !== 'string' || !/^[a-f0-9]{64}$/.test(raw.plan_id)
+      || (reviewed && raw.plan_id !== reviewed) || !Array.isArray(raw.service_ids)
+      || raw.service_ids.length !== services.length || services.some(s => !(raw.service_ids as unknown[]).includes(s.service_id))
+      || !Array.isArray(raw.retained_service_ids) || !Array.isArray(raw.files) || !raw.files.length
+      || !raw.files.every(f => object(f) && typeof f.path === 'string' && typeof f.changed === 'boolean')) {
+    throw new Error('预检版本或服务列表不一致，请重新检查');
+  }
+  return { id: raw.plan_id, canApply: raw.can_apply === true, applied: raw.applied,
+    retained: raw.retained_service_ids.length, changed: raw.files.filter(f => f.changed).map(f => f.path) };
+}
+
+function BundleControls({ userId, choices, services }: { userId: string; choices: Choice[]; services: ServiceRecord[] }) {
+  const [fields, setFields] = useState<Record<string, OidcFields>>({});
+  const [plan, setPlan] = useState<Plan | null>(null);
+  const [error, setError] = useState('');
+  const [busy, setBusy] = useState(false);
+  const active = useRef<AbortController | null>(null);
+  useEffect(() => () => active.current?.abort(), []);
+  async function run(reviewed?: string) {
+    if (active.current || (reviewed && !window.confirm('确认备份并写入已预检的配置文件？写入后仍需在部署端校验和重载。'))) return;
+    const controller = new AbortController();
+    active.current = controller;
+    setBusy(true); setError(''); setPlan(null);
+    try {
+      const items = choices.map(c => c.auth_mode === 'oidc' ? { ...c, ...fields[c.service_id] } : c);
+      const response = await checkBundle(userId, items, controller.signal, reviewed);
+      if (!controller.signal.aborted) {
+        setPlan(response);
+        if (response.applied) setFields({});
+      }
+    } catch (err) {
+      if (!controller.signal.aborted) setError(err instanceof Error ? err.message : '预检或写入失败，请重新核对');
+    } finally {
+      if (!controller.signal.aborted) { active.current = null; setBusy(false); }
+    }
+  }
+  return <details className="rounded-lg border border-slate-700 p-3 text-xs text-slate-300">
+    <summary className="focus-ring cursor-pointer">部署配置预检与写入</summary>
+    <p className="my-2">预检只检查文件结构。写入需在部署端开启，并保留未选择的已管理服务。应用自身仍需支持并配置相应的登录方式。</p>
+    {choices.filter(c => c.auth_mode === 'oidc').map(({ service_id: id }) => {
+      const service = services.find(s => s.id === id);
+      const values = fields[id] || { redirect_uri: '', client_secret_hash: '' };
+      function update(key: keyof OidcFields, value: string) {
+        setFields(prev => ({ ...prev, [id]: { ...values, [key]: value } }));
+        setPlan(null); setError('');
+      }
+      return <fieldset key={id} className="my-3 space-y-2" disabled={busy}>
+        <legend>{service?.name} · OIDC</legend>
+        <label className="block">应用回调地址（与 {service?.public_url} 同域）
+          <input type="url" className="mt-1 block w-full rounded bg-slate-950 p-2" value={values.redirect_uri}
+            autoComplete="off" onChange={e => update('redirect_uri', e.target.value.trim())} /></label>
+        <label className="block">Authelia 客户端密钥哈希（PBKDF2-SHA512，勿填原始密钥）
+          <input type="password" className="mt-1 block w-full rounded bg-slate-950 p-2" value={values.client_secret_hash}
+            autoComplete="off" onChange={e => update('client_secret_hash', e.target.value.trim())} /></label>
+      </fieldset>;
+    })}
+    <button className="focus-ring rounded border border-slate-600 px-3 py-2" type="button" disabled={busy}
+      onClick={() => void run()}>{busy ? '处理中…' : '预检挂载配置'}</button>
+    {error && <p role="alert" className="mt-2 text-rose-300">{error}</p>}
+    {plan && <div className="mt-2 space-y-2">
+      <p role="status">{plan.applied ? '已备份并写入。请在部署端校验配置后重载，当前运行状态尚未验证。'
+        : plan.changed.length ? '结构预检通过，尚未写入。' : '配置一致，无需写入。'} 保留其他服务 {plan.retained} 项。</p>
+      <ul>{plan.changed.map(path => <li className="break-all font-mono" key={path}>{path}</li>)}</ul>
+      {!plan.canApply && <p>部署端未开启 SSO_APPLY_ENABLED，当前仅支持预检。</p>}
+      {!plan.applied && plan.canApply && plan.changed.length > 0 && <button type="button" disabled={busy}
+        className="focus-ring rounded bg-accent px-3 py-2 text-slate-950" onClick={() => void run(plan.id)}>确认备份并写入配置</button>}
+    </div>}
+  </details>;
+}
+
 export function BatchProvisionPreview({ userId, services, allowedModes, renderPreview, onRefresh }: {
   userId: string;
   services: ServiceRecord[];
@@ -110,7 +200,7 @@ export function BatchProvisionPreview({ userId, services, allowedModes, renderPr
 
   return <details className="rounded-xl border border-slate-800 p-3">
     <summary className="focus-ring cursor-pointer text-sm font-medium text-slate-300">批量预览代理配置</summary>
-    <p className="my-2 text-xs text-slate-400">为每项服务明确选择认证方式（最多 20 项）。仅生成独立片段，需要人工检查并合并；不会应用或重载代理。</p>
+    <p className="my-2 text-xs text-slate-400">为每项服务明确选择认证方式（最多 20 项）。先生成只读模板。核对后可单独预检已挂载的配置文件，面板不会自动重载代理。</p>
     {!eligible.length ? <p className="text-xs text-slate-400">暂无设置了公开地址且支持代理预览的服务。</p> :
       <form className="space-y-3" onSubmit={submit}>
         <div className="max-h-80 space-y-2 overflow-auto">
@@ -146,8 +236,9 @@ export function BatchProvisionPreview({ userId, services, allowedModes, renderPr
     {stale && <p role="alert" className="mt-2 text-xs text-amber-300">服务配置已变化，请刷新服务后重新选择。</p>}
     {!stale && error && <p role="alert" className="mt-2 text-xs text-rose-300">{error}。如配置有更新，请刷新服务后重新选择。</p>}
     {!stale && result && <div className="mt-3 space-y-2">
-      <p role="status" className="text-xs text-slate-400">已生成 {result.previews.length} 份独立预览 · 未应用</p>
+      <p role="status" className="text-xs text-slate-400">已生成 {result.previews.length} 份只读模板</p>
       <BatchReviewDownload review={result.review} />
+      <BundleControls userId={userId} choices={choices} services={services} />
       {result.previews.map(preview => <details key={preview.service_id} className="rounded-lg border border-slate-800 p-2">
         <summary className="focus-ring cursor-pointer text-xs">{eligible.find(({ s }) => s.id === preview.service_id)?.s.name}</summary>
         <p className="mt-1 break-all text-xs text-slate-400">服务 ID：{preview.service_id}</p>

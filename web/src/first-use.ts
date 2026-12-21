@@ -5,7 +5,7 @@ export function serviceBrowserTarget(form: {
 }): ServiceBrowserTarget | null {
   const explicit = form.public_url.trim();
   if (form.adapter_id === 'metax' || (!explicit && form.visibility !== 'admin')) return null;
-  if (!explicit && form.adapter_id === 'docker') return null;
+  if (!explicit && ['docker', 'es-de'].includes(form.adapter_id)) return null;
   const candidate = explicit || form.base_url.trim();
   if (!/^https?:\/\//i.test(candidate) || /[\s\\]/.test(candidate)) return null;
   try {

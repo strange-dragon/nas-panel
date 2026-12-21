@@ -777,6 +777,7 @@ const ServiceCenterAccount = ({ user, registrationRequested, onRegistrationOpene
     } finally { if (isCurrent()) setDiscoveringDocker(false); }
   };
   const validateConnection = () => {
+    if (form.adapter_id === 'es-de') return form.name.trim() ? '' : '请填写服务名称。';
     if (!form.name.trim() || !form.base_url.trim()) return '请填写服务名称和服务端地址。';
     if (form.adapter_id === 'docker') return form.base_url.trim() === 'docker://local' ? '' : 'Docker 集成必须使用 docker://local。';
     try {
@@ -788,7 +789,7 @@ const ServiceCenterAccount = ({ user, registrationRequested, onRegistrationOpene
   const validatePermissions = () => {
     if (form.adapter_id === 'metax' && (form.visibility !== 'admin' || form.public_url.trim())) return 'metaX 仅允许管理员监测，不提供浏览器打开地址。';
     if (form.adapter_id === 'dockcg' && form.visibility !== 'admin') return '管理入口仅允许管理员访问。';
-    if (form.visibility !== 'admin' && !form.public_url.trim()) return '向成员开放时必须设置浏览器访问地址。';
+    if (form.adapter_id !== 'es-de' && form.visibility !== 'admin' && !form.public_url.trim()) return '向成员开放时必须设置浏览器访问地址。';
     if (form.public_url.trim()) {
       try {
         const url = new URL(form.public_url.trim());
@@ -1028,7 +1029,7 @@ const ServiceCenterAccount = ({ user, registrationRequested, onRegistrationOpene
                     ) : (
                       <div className="block truncate text-[14px] font-semibold text-slate-100">{service.name}</div>
                     )}
-                    <div className="mt-1 truncate font-mono text-[10px] text-slate-500">{service.url || 'NAS Docker Socket'}</div>
+                    <div className="mt-1 truncate font-mono text-[10px] text-slate-500">{service.url || (service.adapter_id === 'es-de' ? 'ES-DE 本地游戏库' : service.adapter_id === 'docker' ? 'NAS Docker' : '无浏览器入口')}</div>
                     <div className="mt-2 flex flex-wrap items-center gap-1.5">
                       <span className={'rounded-full border px-2 py-0.5 text-[10px] ' + (cardAuth.credentialConfigured ? 'border-sky-500/20 bg-sky-500/10 text-sky-300' : 'border-slate-700 text-slate-600')}>{cardAuth.collection}</span>
                       <span className="rounded-full border border-slate-700 bg-slate-800/70 px-2 py-0.5 text-[10px] text-slate-400">{manualHealth.label}</span>
@@ -1122,6 +1123,7 @@ const ServiceCenterAccount = ({ user, registrationRequested, onRegistrationOpene
                   <div className="flex flex-wrap items-center gap-2">
                     <span className={'rounded-full border px-2.5 py-1 text-[11px] ' + healthTone(serviceData.state === 'healthy' ? 'healthy' : serviceData.state === 'unhealthy' || serviceData.state === 'unreachable' || serviceData.state === 'invalid_credentials' ? 'unhealthy' : 'unknown')}>
                       {serviceData.state === 'healthy' ? (serviceData.scope === 'web_only' ? '管理页面可达' : serviceData.scope === 'identity_only' ? '后端可达' : serviceData.scope === 'snapshot' ? '本地清单已更新' : '服务正常') :
+                        serviceData.state === 'http_credentials_blocked' ? '已阻止明文凭据，请使用 HTTPS' :
                         serviceData.state === 'credentials_required' ? '需要配置账号' :
                         serviceData.state === 'invalid_credentials' ? '账号验证失败' :
                         serviceData.state === 'manifest_only' ? '尚无运行时采集器' :
@@ -1237,6 +1239,7 @@ const ServiceCenterAccount = ({ user, registrationRequested, onRegistrationOpene
                 <input value={form.name} onChange={(e) => updateForm('name', e.target.value)} maxLength={100}
                   placeholder="例如 Jellyfin" className="h-10 w-full rounded-xl border border-slate-700 bg-slate-950/60 px-3 text-[13px] text-slate-100 outline-none focus:border-accent/60" />
               </label>
+              {form.adapter_id !== 'es-de' && <>
               <label className="block">
                 <span className="mb-1.5 block text-[11px] text-slate-400">服务端地址（服务端探测使用）</span>
                 <input value={form.base_url} onChange={(e) => updateForm('base_url', e.target.value)} type="url"
@@ -1293,6 +1296,7 @@ const ServiceCenterAccount = ({ user, registrationRequested, onRegistrationOpene
                   className="focus-ring rounded-lg border border-accent/30 px-3 py-2 text-left text-xs text-accent">采用识别结果：{integrationMap.get(discovery.adapter_id)?.name}</button>
               )}
               {discovery?.requestedUrl === form.base_url && discovery.requires_confirmation && <p className="text-[11px] text-amber-300">未取得明确产品签名，请手动选择 Adapter；当前选择不变。</p>}
+              </>}
               {form.adapter_id === 'es-de' && (
                 <label className="block">
                   <span className="mb-1.5 block text-[11px] text-slate-400">ES-DE 库子目录（相对 ESDE_ROOT）</span>
@@ -1332,7 +1336,8 @@ const ServiceCenterAccount = ({ user, registrationRequested, onRegistrationOpene
                     ...current,
                     adapter_id: adapterId,
                     ...(adapterId === 'metax' ? {visibility: 'admin' as const, public_url: ''} : adapterId === 'dockcg' ? {visibility: 'admin' as const} : {}),
-                    base_url: adapterId === 'docker' ? 'docker://local' : (current.base_url.startsWith('docker://') ? '' : current.base_url),
+                    base_url: adapterId === 'docker' ? 'docker://local' : adapterId === 'es-de' ? 'esde://local'
+                      : (['docker', 'es-de'].includes(current.adapter_id) ? '' : current.base_url),
                     credential_mode: manifest?.default_credential_mode || 'per-user',
                   }));
                   setDiscovery(null);
@@ -1352,8 +1357,8 @@ const ServiceCenterAccount = ({ user, registrationRequested, onRegistrationOpene
               {form.adapter_id !== 'metax' && <label className="block">
                 <span className="mb-1.5 block text-[11px] text-slate-400">浏览器打开地址（可选）</span>
                 <input value={form.public_url} onChange={(e) => updateForm('public_url', e.target.value)} type="url"
-                  placeholder="留空则使用服务端地址" className="h-10 w-full rounded-xl border border-slate-700 bg-slate-950/60 px-3 font-mono text-[12px] text-slate-100 outline-none focus:border-accent/60" />
-                <span className="mt-1 block text-[10px] leading-5 text-slate-400">填写你在当前浏览器通常用来打开这个 WebUI 的地址。向成员或用户组开放时必填；仅管理员可见且留空时，可尝试服务端地址。</span>
+                  placeholder={form.adapter_id === 'es-de' ? '可留空，仅显示游戏库' : '留空则使用服务端地址'} className="h-10 w-full rounded-xl border border-slate-700 bg-slate-950/60 px-3 font-mono text-[12px] text-slate-100 outline-none focus:border-accent/60" />
+                <span className="mt-1 block text-[10px] leading-5 text-slate-400">{form.adapter_id === 'es-de' ? '从本地游戏库读取数据，无需 WebUI。' : '填写你在当前浏览器通常用来打开这个 WebUI 的地址。向成员或用户组开放时必填；仅管理员可见且留空时，可尝试服务端地址。'}</span>
               </label>}
               <DockerBrowserAddressReuse form={form} onUse={address => updateForm('public_url', address)} />
               {browserTarget && <a href={browserTarget.url} target="_blank" rel="noopener noreferrer" className="focus-ring inline-block rounded-lg border border-slate-700 px-3 py-2 text-xs text-slate-200">
@@ -1402,7 +1407,7 @@ const ServiceCenterAccount = ({ user, registrationRequested, onRegistrationOpene
                   <dt className="text-slate-500">服务名称</dt><dd className="break-all">{form.name}</dd>
                   <dt className="text-slate-500">集成类型</dt><dd>{integrationMap.get(form.adapter_id)?.name || form.adapter_id}</dd>
                   <dt className="text-slate-500">服务端地址</dt><dd className="break-all">{form.base_url}</dd>
-                  <dt className="text-slate-500">打开地址</dt><dd className="break-all">{form.adapter_id === 'metax' ? '无（仅后端监测）' : form.public_url || '默认地址'}</dd>
+                  <dt className="text-slate-500">打开地址</dt><dd className="break-all">{form.adapter_id === 'metax' ? '无（仅后端监测）' : form.public_url || (form.adapter_id === 'es-de' ? '无（本地游戏库）' : '默认地址')}</dd>
                   <dt className="text-slate-500">可见范围</dt><dd>{visibilityLabel(form.visibility)}{form.visibility === 'groups' ? ' · ' + form.allowed_groups : ''}</dd>
                   <dt className="text-slate-500">账号模式</dt><dd>{form.adapter_id === 'metax' ? '无需账号' : form.credential_mode === 'per-user' ? '每用户独立' : '共享'}</dd>
                   <dt className="text-slate-500">Panel 后端探测</dt><dd>{discovery?.requestedUrl === form.base_url ? (discovery.reachable ? '已响应（不代表浏览器可打开，也不代表凭据有效）' : '未响应') : '尚未探测'}</dd>

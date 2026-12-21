@@ -31,7 +31,7 @@ _WEEK = ["周一", "周二", "周三", "周四", "周五", "周六", "周日"]
 
 
 def _cond(code: int | None) -> str:
-    return _WMO.get(int(code or -1), "—")
+    return _WMO.get(code, "—") if type(code) is int else "—"
 
 
 def read_weather() -> dict[str, Any] | None:

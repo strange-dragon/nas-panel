@@ -24,6 +24,22 @@ class DockerAssociationPlanTests(unittest.TestCase):
         self.assertFalse(plan[0]["can_register"])
         self.assertEqual(plan[0]["draft"]["settings"], {"docker_container_id": "abc123"})
 
+    def test_pre_upgrade_review_key_still_matches_after_remap(self):
+        from app.collectors.docker import _suggested_candidate
+        from app import config
+        from unittest.mock import patch
+        def candidate(port, name="player"):
+            hint = {"adapter": "webmusic", "ipv4": port, "ipv6": None, "hostname": port}
+            return _suggested_candidate(name, "media", "web", hint)
+        with patch.multiple(config, DOCKER_WEBUI_HOST="nas.test", DOCKER_WEBUI_SCHEME="http"):
+            old = candidate(17654)
+            existing = {"id": "f" * 32, "base_url": old["base_url"],
+                        "settings": {"docker_container_id": old["container_id"]}}
+            [same] = build_docker_association_plan([candidate(27654)], [existing])
+            [different] = build_docker_association_plan([candidate(27654, "player2")], [existing])
+            self.assertEqual(same["state"], "matched")
+            self.assertTrue(different["can_register"])
+
     def test_unpublished_or_unconfigured_address_is_never_implied(self):
         plan = build_docker_association_plan([{
             "container_id": "abc124", "name": "private", "adapter_id": "generic-http",

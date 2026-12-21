@@ -1,6 +1,7 @@
-export type SetupVerification = 'verified' | 'invalid_credentials' | 'credentials_required' | 'partial' | 'unhealthy' | 'unreachable' | 'unavailable' | 'unsupported';
+export type SetupVerification = 'verified' | 'http_credentials_blocked' | 'invalid_credentials' | 'credentials_required' | 'partial' | 'unhealthy' | 'unreachable' | 'unavailable' | 'unsupported';
 export const verificationLabel: Record<SetupVerification, string> = {
   verified: '账号验证通过，凭据已加密保存',
+  http_credentials_blocked: '面板已阻止通过明文 HTTP 发送凭据。请改用 HTTPS 服务端地址。凭据未发送、未保存。',
   invalid_credentials: '账号或凭据无效，未保存',
   credentials_required: '凭据不完整，未保存',
   partial: '账号或数据权限未完整验证，未保存',

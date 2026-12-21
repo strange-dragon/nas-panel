@@ -46,7 +46,13 @@ class ServiceConfigInput(BaseModel):
 
 class ServiceCreateInput(ServiceConfigInput):
     name: ShortName
-    base_url: Endpoint
+    base_url: Endpoint = ""
+
+    @model_validator(mode="after")
+    def require_endpoint(self):
+        if self.adapter_id != "es-de" and not self.base_url:
+            raise ValueError("服务端地址不能为空")
+        return self
 
 
 class ServicePatchInput(ServiceConfigInput):

@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 from typing import Any
-import hashlib
 import ipaddress
 import json
 import re
@@ -161,6 +160,13 @@ def read_docker_result() -> dict[str, Any]:
     except (httpx.HTTPError, ValueError, TypeError, OSError):
         return {"state": "unreachable", "containers": []}
     result = {"state": "partial" if truncated else "healthy", "containers": rows}
+    stopped = [
+        {"id": str(c.get("Id") or "")[:12],
+         "name": str((c.get("Names") or [""])[0]).lstrip("/"), "state": "stopped"}
+        for c in listing if c.get("State") != "running"
+    ]
+    if len(listing) > STATS_CONTAINERS and stopped:
+        result["stopped"] = stopped
     if not truncated:
         result.update(summary)
     return result
@@ -257,8 +263,7 @@ def _suggested_candidate(name, project, service, hint):
     defaults = _docker_webui_defaults()
     host_port = docker_hints.address_port(hint, defaults["host"]) if defaults else None
     base = f"{defaults['scheme']}://{defaults['host']}:{host_port}" if host_port else ""
-    identity = json.dumps([project, service, name, adapter, base, hint], sort_keys=True)
-    return {"container_id": "hint-" + hashlib.sha256(identity.encode()).hexdigest()[:32],
+    return {"container_id": docker_hints.confirmation_id(project, service, name, base, hint),
             "name": name, "adapter_id": adapter, "port": docker_hints.PORTS[adapter],
             "base_url": base, "public_url": None, "published": True,
             "compose_project": project, "compose_service": service, "source": "docker-image",

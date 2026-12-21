@@ -36,7 +36,8 @@ class BusinessRuntimeTests(unittest.IsolatedAsyncioTestCase):
                                      "seed": {"state": "uploading", "dlspeed": 0}})
             active = await runtime._qbittorrent(SERVICE, "user", cred)
             self.assertEqual(len(active["recent"]), 8)
-            self.assertFalse(any(row["active"] for row in active["recent"]))
+            self.assertEqual([row["status"] for row in active["recent"][:2]], ["downloading", "uploading"])
+            self.assertEqual(active["counts"]["visible_torrents"], 10)
             self.assertEqual(active["visible_transfer"], {"active_count": 2, "download_speed": 40})
             for bad in ({}, {"full_update": False}, {"full_update": True, "torrents": []},
                         {"full_update": True, "torrents": {"row": {}}}):

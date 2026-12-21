@@ -17,7 +17,7 @@ const root = '/api/services/discover/docker';
 const candidates = [
   { container_id: 'old', name: 'Fixture existing', adapter_id: 'generic-http', base_url: 'http://nas.example.test:8000' },
   { container_id: 'missing', name: 'Fixture missing', adapter_id: 'generic-http', base_url: '' },
-  { container_id: 'music', name: 'Fixture music', source: 'docker-image', adapter_id: 'webmusic', base_url: 'http://nas.example.test:7654' },
+  { container_id: 'music', name: 'Fixture music', source: 'docker-image', adapter_id: 'webmusic', base_url: 'https://nas.example.test:7654' },
 ];
 function record(candidate) {
   return { id: candidate.container_id, revision: 1, name: candidate.name, icon: 'box', adapter_id: candidate.adapter_id,
@@ -80,6 +80,12 @@ test('real Service Center can preview, confirm and display Docker links through 
             complete(report);
             return;
           }
+          if (path === '/__fixture_enable_music' && req.method === 'POST') {
+            const music = records.get('music');
+            if (!music || music.credentials_configured) return json({}, 409);
+            music.credentials_configured = true;
+            return json({ ok: true });
+          }
           if (path === '/__docker_test_state') return json({ registers, services: records.size });
           if (path === '/api/auth/me') return json({
             configured: true, authenticated: true,
@@ -92,7 +98,10 @@ test('real Service Center can preview, confirm and display Docker links through 
           }
           if (path === '/api/panel') {
             const services = [...records.values()];
-            const instances = services.filter(service => service.adapter_id === 'webmusic').map(service => ({
+            const instances = services.filter(service => service.adapter_id === 'webmusic').map(service => !service.credentials_configured ? {
+              id: service.id, name: service.name, url: service.url, state: 'credentials_required',
+              now_state: 'unavailable', queue_state: 'unavailable', lyrics_state: 'unavailable', albums_state: 'manifest_only',
+            } : ({
               id: service.id, name: service.name, url: service.url, state: 'healthy',
               now_state: 'ready', now: { title: 'Track from associated Docker service', playing: true },
               queue_state: 'ready', queue: [{ title: 'Next from associated Docker service', duration: 185 }],

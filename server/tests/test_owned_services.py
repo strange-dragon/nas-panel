@@ -17,6 +17,17 @@ def rpc(body, value, **kwargs):
     return httpx.Response(200, json={"jsonrpc": "2.0", "id": body["id"], "result": value}, **kwargs)
 
 class OwnedServiceTests(unittest.IsolatedAsyncioTestCase):
+    def test_track_change_does_not_pair_new_queue_or_lyrics_with_old_title(self):
+        old = {"source": "local", "id": "42", "title": "same"}
+        new = {**old, "id": "43", "current": True}
+        queue = {"contents": [{"uri": "ypm://queue", "mimeType": "application/json",
+                               "text": json.dumps({"total": 1, "tracks": [new]})}]}
+        lyrics = {"content": [{"type": "text", "text": json.dumps({**new, "lines": [{"text": "wrong"}]})}]}
+        with self.assertRaises(owned.RpcError):
+            owned._queue_summary(queue, old)
+        with self.assertRaises(owned.RpcError):
+            owned._lyrics_summary(lyrics, owned._track_ref(old))
+
     def test_webmusic_artwork_is_opt_in_scoped_and_track_bound(self):
         track = {"title": "Fixture", "source": "local", "id": "42", "hasArtwork": True,
                  "image_url": "https://private.example/cover?token=secret"}
@@ -108,7 +119,7 @@ class OwnedServiceTests(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(body["params"], {"uri":"ypm://now-playing"})
                     return httpx.Response(504)
                 if method == "resources/read" and body["params"] == {"uri":"ypm://now-playing"}:
-                    result = {"hasQueue":True,"playing":False,"queueLength":2,"track":{"title":"Mine","artist":"Artist","album":"Album","private":"secret"}}
+                    result = {"hasQueue":True,"playing":False,"queueLength":2,"track":{"source":"local","id":"42","title":"Mine","artist":"Artist","album":"Album","private":"secret"}}
                     return rpc(body, {"contents":[{"uri":"ypm://now-playing","mimeType":"application/json","text":json.dumps(result)}]})
                 if method == "resources/read" and body["params"] == {"uri":"ypm://queue"}:
                     result = {"total":2,"tracks":[
@@ -117,8 +128,8 @@ class OwnedServiceTests(unittest.IsolatedAsyncioTestCase):
                     ]}
                     return rpc(body, {"contents":[{"uri":"ypm://queue","mimeType":"application/json","text":json.dumps(result)}]})
                 if method == "tools/call":
-                    self.assertEqual(body["params"], {"name":"get_lyrics","arguments":{"format":"lines"}})
-                    result = {"lines":[{"text":"first","translation":"第一","startMs":1000},{"text":"", "translation":"ignored", "startMs":-1}]}
+                    self.assertEqual(body["params"], {"name":"get_lyrics","arguments":{"format":"lines","source":"local","id":"42"}})
+                    result = {"source":"local","id":"42","lines":[{"text":"first","translation":"第一","startMs":1000},{"text":"", "translation":"ignored", "startMs":-1}]}
                     return rpc(body, {"content":[{"type":"text","text":json.dumps(result)}]})
                 raise AssertionError(f"unexpected webMusic method: {method} {body.get('params')}")
             with patch.object(owned, "upstream_client", new=AsyncMock(return_value=client(handler))):
@@ -188,7 +199,7 @@ class OwnedServiceTests(unittest.IsolatedAsyncioTestCase):
                 return rpc(json.loads(req.content), {"tools": [mock_control_playback]})
             if method == "resources/read" and params == {"uri": "ypm://now-playing"}:
                 body = {"hasQueue": True, "playing": True, "queueLength": 1,
-                        "track": {"title": "Fixture", "artist": "Artist", "album": "Album"}}
+                        "track": {"source": "local", "id": "42", "title": "Fixture", "artist": "Artist", "album": "Album"}}
                 return rpc(json.loads(req.content), {
                     "contents": [{"uri": "ypm://now-playing", "mimeType": "application/json",
                                   "text": json.dumps(body)}]})
@@ -200,9 +211,9 @@ class OwnedServiceTests(unittest.IsolatedAsyncioTestCase):
                                   "text": json.dumps(body)}]})
             if method == "tools/call":
                 self.assertEqual(params["name"], "get_lyrics")
-                self.assertEqual(params["arguments"], {"format": "lines"})
+                self.assertEqual(params["arguments"], {"format": "lines", "source": "local", "id": "42"})
                 return rpc(json.loads(req.content), {
-                    "content": [{"type": "text", "text": json.dumps({"lines": []})}]})
+                    "content": [{"type": "text", "text": json.dumps({"source": "local", "id": "42", "lines": []})}]})
             raise AssertionError(f"unexpected mock MCP method: {method}")
 
         async with client(handler) as mock:
@@ -312,9 +323,9 @@ class OwnedServiceTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(qbit["counts"]["completed"], 1)
         self.assertEqual(
             [row["status"] for row in qbit["recent"]],
-            ["downloading", "queuedDL", "pausedDL", "error", "uploading"],
+            ["downloading", "uploading", "queuedDL", "pausedDL", "error"],
         )
-        self.assertEqual([row["active"] for row in qbit["recent"]], [True, False, False, False, True])
+        self.assertEqual([row["active"] for row in qbit["recent"]], [True, True, False, False, False])
 
         aria_rows = [
             {"gid": "a" * 16, "status": "active", "totalLength": "1000", "completedLength": "100",

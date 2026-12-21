@@ -8,7 +8,9 @@ from __future__ import annotations
 
 from typing import Any
 import re
+from urllib.parse import urlsplit
 
+from .collectors.docker_hints import confirmation_id
 from .integrations.detector import normalize_service_url
 from .integrations.registry import get_manifest
 
@@ -41,6 +43,35 @@ def _override(candidate_id: str, overrides: dict[str, Any] | None) -> dict[str, 
     return result
 
 
+def _origin(candidate: dict[str, Any]) -> str:
+    # The confirmation ID changes when a published port changes. Keep a
+    # separate, stable identity for previously registered suggestions.
+    if candidate.get("source") not in {"docker-image", "docker-label"}:
+        return ""
+    name = _text(candidate.get("name"), 128)
+    project = _text(candidate.get("compose_project"), 128)
+    service = _text(candidate.get("compose_service"), 128)
+    if not name or (candidate["source"] == "docker-label" and not (project and service)):
+        return ""
+    return "/".join((project, service, name, _text(candidate.get("adapter_id"), 40)))
+
+
+def _legacy_origin(candidate: dict, settings: dict, old_base: str) -> bool:
+    # Existing installations stored only the review key. Recompute it for
+    # the old mapped port. Never match a name or image alone.
+    old_key = str(settings.get("docker_container_id") or "")
+    if candidate.get("source") != "docker-image" or not old_key.startswith("hint-") or not old_base:
+        return False
+    parsed = urlsplit(old_base)
+    port = parsed.port or (443 if parsed.scheme == "https" else 80)
+    for ipv4, ipv6 in ((port, None), (None, port), (port, port)):
+        hint = {"adapter": candidate["adapter_id"], "ipv4": ipv4, "ipv6": ipv6, "hostname": port}
+        if old_key == confirmation_id(candidate.get("compose_project"), candidate.get("compose_service"),
+                                      candidate.get("name"), old_base, hint):
+            return True
+    return False
+
+
 def _match(candidate: dict[str, Any], service: dict[str, Any]) -> tuple[bool, str]:
     candidate_id = str(candidate.get("container_id") or "")
     labeled_service = str(candidate.get("service_id") or "")
@@ -57,6 +88,11 @@ def _match(candidate: dict[str, Any], service: dict[str, Any]) -> tuple[bool, st
     service_public = _url(service.get("public_url"))
     if public and service_public and public == service_public:
         return True, "浏览器地址与 Docker 候选一致"
+    origin = _origin(candidate)
+    if origin and isinstance(settings, dict) and (
+            settings.get("docker_origin") == origin or
+            ("docker_origin" not in settings and _legacy_origin(candidate, settings, service_base))):
+        return True, "同一 Docker 服务的地址已变化，请编辑原服务并重新验证凭据。未自动更改地址。"
     return False, ""
 
 
@@ -95,6 +131,7 @@ def build_docker_association_plan(
         category = _text(manifest.get("category"), 40) or "general"
         dashboard_view = _text(manifest.get("dashboard_view"), 40) or "home"
         state = "matched" if service_id else ("ready" if base_url else "needs_address")
+        origin = _origin(candidate)
         draft = {
             "name": name,
             "icon": "box",
@@ -106,7 +143,8 @@ def build_docker_association_plan(
             "credential_mode": _text(manifest.get("default_credential_mode"), 20) or "per-user",
             # This is an identity marker, not a secret. It makes repeated
             # explicit confirmation idempotent.
-            "settings": {"docker_container_id": candidate_id},
+            "settings": {"docker_container_id": candidate_id,
+                         **({"docker_origin": origin} if origin else {})},
         }
         plans.append({
             "container_id": candidate_id,

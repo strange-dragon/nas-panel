@@ -1,4 +1,4 @@
-"""Credential changes and review-only proxy template previews."""
+"""Credential changes, read-only previews and opt-in writes to managed proxy files."""
 from __future__ import annotations
 
 import hashlib
@@ -19,7 +19,7 @@ from pydantic import BaseModel, ConfigDict, Field, StringConstraints, Validation
 
 from . import auth, config
 from .contracts import RequestBodyError, json_object
-from .integrations import provisioning as service_provisioning
+from .integrations import managed_routes, provisioning as service_provisioning
 from .integrations import runtime as integration_runtime
 from .integrations import store as service_store
 from .service_routes import is_admin
@@ -54,6 +54,15 @@ class ProvisionBatchService(BaseModel):
 class ProvisionBatchInput(BaseModel):
     model_config = ConfigDict(strict=True, extra="forbid")
     services: Annotated[list[ProvisionBatchService], Field(min_length=1, max_length=20)]
+
+
+class DeploymentService(ProvisionBatchService):
+    redirect_uri: Annotated[str, Field(max_length=2048)] = ""
+    client_secret_hash: Annotated[str, Field(max_length=512, repr=False)] = ""
+
+
+class DeploymentInput(ProvisionBatchInput):
+    services: Annotated[list[DeploymentService], Field(min_length=1, max_length=20)]
 
 
 def invalid_credentials() -> JSONResponse:
@@ -271,6 +280,8 @@ _SSO_BUNDLE_MARKERS = {
         "# NAS_PANEL_MANAGED_HAPROXY_BACKENDS_BEGIN",
         "# NAS_PANEL_MANAGED_HAPROXY_BACKENDS_END",
     ),
+    "authelia_rules": ("# NAS_PANEL_MANAGED_RULES_BEGIN", "# NAS_PANEL_MANAGED_RULES_END"),
+    "authelia_clients": ("# NAS_PANEL_MANAGED_CLIENTS_BEGIN", "# NAS_PANEL_MANAGED_CLIENTS_END"),
     "authelia": (
         "# NAS_PANEL_MANAGED_AUTHELIA_BEGIN",
         "# NAS_PANEL_MANAGED_AUTHELIA_END",
@@ -415,98 +426,50 @@ def _load_sso_bundle() -> dict[str, Any]:
     }
 
 
-def _replace_bundle_block(content: str, kind: str, block: str) -> tuple[str | None, dict[str, Any] | None]:
+def _managed_content(content: str, kind: str) -> tuple[str, str, str]:
+    """Return literal boundaries and unmodified managed text. Keep external YAML intact."""
     start, end = _SSO_BUNDLE_MARKERS[kind]
-    lines = content.splitlines()
-    starts = [index for index, line in enumerate(lines) if line.strip() == start]
-    ends = [index for index, line in enumerate(lines) if line.strip() == end]
+    lines = content.splitlines(keepends=True)
+    starts = [i for i, line in enumerate(lines) if line.strip() == start]
+    ends = [i for i, line in enumerate(lines) if line.strip() == end]
     if len(starts) != 1 or len(ends) != 1 or starts[0] >= ends[0]:
-        return None, _bundle_error("managed_marker_invalid",
-                                    f"{kind} 配置必须恰好包含一对 NAS_PANEL 管理区标记")
+        raise ValueError(f"{kind} 配置必须恰好包含一对 NAS_PANEL 管理区标记")
     first, last = starts[0], ends[0]
-    indent = lines[first][:len(lines[first]) - len(lines[first].lstrip())]
-    generated = []
-    for line in block.rstrip().splitlines():
-        if line and not line[0].isspace():
-            generated.append(indent + line)
-        else:
-            generated.append(line)
-    return "\n".join(lines[:first + 1] + generated + lines[last:]) + ("\n" if content.endswith("\n") else ""), None
-
-
-def _haproxy_frontend_block(previews: list[dict[str, Any]]) -> str:
-    parts: list[str] = []
-    common = next((str(item.get("haproxy_common") or "").rstrip() for item in previews
-                   if str(item.get("haproxy_common") or "").strip()), "")
-    if common:
-        parts.append(common)
-    parts.extend(str(item.get("haproxy_frontend") or "").rstrip() for item in previews
-                 if str(item.get("haproxy_frontend") or "").strip())
-    return "\n".join(part for part in parts if part).strip("\n")
-
-
-def _haproxy_backends_block(previews: list[dict[str, Any]]) -> str:
-    parts: list[str] = []
-    common = next((str(item.get("haproxy_authelia_backend") or "").rstrip() for item in previews
-                   if str(item.get("haproxy_authelia_backend") or "").strip()), "")
-    if common:
-        parts.append(common)
-    parts.extend(str(item.get("haproxy_backend") or "").rstrip() for item in previews
-                 if str(item.get("haproxy_backend") or "").strip())
-    return "\n".join(part for part in parts if part).strip("\n")
-
-
-def _authelia_block(previews: list[dict[str, Any]]) -> str:
-    rules: list[str] = []
-    clients: list[str] = []
-    for preview in previews:
-        access = str(preview.get("authelia_access_control") or "")
-        lines = access.splitlines()
-        try:
-            index = next(i for i, line in enumerate(lines) if line.strip() == "rules:")
-        except StopIteration:
-            index = None
-        if index is not None:
-            rules.extend(line for line in lines[index + 1:] if line.strip())
-        oidc = str(preview.get("authelia_oidc_client") or "")
-        lines = oidc.splitlines()
-        try:
-            index = next(i for i, line in enumerate(lines) if line.strip() == "clients:")
-        except StopIteration:
-            index = None
-        if index is not None:
-            clients.extend(line for line in lines[index + 1:] if line.strip())
-    result: list[str] = []
-    if rules:
-        result.extend(["access_control:", "  default_policy: deny", "  rules:", *rules])
-    if clients:
-        result.extend(["identity_providers:", "  oidc:", "    clients:", *clients])
-    return "\n".join(result) or "# No Authelia fragments were generated for this bundle."
+    if any(line.strip() in markers for line in lines[first+1:last]
+           for markers in _SSO_BUNDLE_MARKERS.values()):
+        raise ValueError("管理区不能互相嵌套")
+    return ("".join(lines[:first+1]), "".join(lines[first+1:last]).rstrip("\n"), "".join(lines[last:]))
 
 
 def _bundle_candidates(bundle: dict[str, Any], previews: list[dict[str, Any]]) -> tuple[dict[Path, str], list[dict[str, Any]]]:
-    blocks = {
-        "haproxy_frontend": _haproxy_frontend_block(previews),
-        "haproxy_backends": _haproxy_backends_block(previews),
-        "authelia": _authelia_block(previews),
-    }
-    candidates = dict(bundle.get("files") or {})
+    candidates = dict(bundle["files"])
+    targets = dict(bundle["targets"])
     errors: list[dict[str, Any]] = []
-    for kind in _SSO_BUNDLE_KINDS:
-        path = bundle["targets"].get(kind)
-        if path is None:
-            continue
-        updated, failure = _replace_bundle_block(candidates[path], kind, blocks[kind])
-        if failure:
-            errors.append(failure)
-        elif updated is not None:
-            candidates[path] = updated
+    auth_text = candidates[targets["authelia"]]
+    for kind in ("authelia_rules", "authelia_clients"):
+        if any(marker in auth_text for marker in _SSO_BUNDLE_MARKERS[kind]):
+            targets[kind] = targets["authelia"]
+    try:
+        previous = {kind: _managed_content(candidates[path], kind)[1] for kind, path in targets.items()}
+        blocks, retained = managed_routes.render(previous, previews)
+        bundle["retained"] = retained
+        for kind, path in targets.items():
+            before, _, after = _managed_content(candidates[path], kind)
+            body = blocks[kind]
+            candidates[path] = before + (body + "\n" if body else "") + after
+    except ValueError as exc:
+        return {}, [_bundle_error("managed_marker_invalid", str(exc))]
+    for key, name in (("identity_providers", "CLIENTS"), ("access_control", "RULES")):
+        if key + ":" in blocks["authelia"] and len(re.findall(
+                rf"^{key}\s*:", candidates[targets["authelia"]], re.M)) > 1:
+            errors.append(_bundle_error("duplicate_authelia_section",
+                f"已有 {key}，请在对应列表中添加 NAS_PANEL_MANAGED_{name}_BEGIN/END 标记"))
     for path, candidate in candidates.items():
         if "\x00" in candidate:
             errors.append(_bundle_error("generated_config_invalid", "配置文件包含 NUL 字节"))
         if len(candidate.encode("utf-8")) > _SSO_BUNDLE_MAX_FILE_BYTES:
             errors.append(_bundle_error("generated_config_too_large", "生成配置超过大小限制"))
-    needs_lua = any(
+    needs_lua = "lua.auth-intercept" in blocks["haproxy_frontend"] or any(
         isinstance(item.get("required_runtime"), dict)
         and bool(item["required_runtime"].get("required_files"))
         for item in previews
@@ -542,10 +505,7 @@ def _bundle_candidates(bundle: dict[str, Any], previews: list[dict[str, Any]]) -
             path for kind, path in bundle["targets"].items()
             if kind in {"haproxy_frontend", "haproxy_backends"}
         ]
-        haproxy_text = "\n".join(candidates.get(path, "") for path in haproxy_targets)
-        if ("lua-prepend-path" not in haproxy_text
-                or "lua-load" not in haproxy_text
-                or "auth-request.lua" not in haproxy_text):
+        if not managed_routes.lua_loaded([candidates[path] for path in set(haproxy_targets)]):
             errors.append(_bundle_error(
                 "haproxy_lua_not_loaded",
                 "HAProxy 配置必须显式加载 haproxy-lua/http.lua 和 auth-request.lua",
@@ -592,6 +552,7 @@ def _bundle_plan(previews: list[dict[str, Any]]) -> dict[str, Any]:
     if errors:
         return result
     result["ready"] = True
+    result["retained_service_ids"] = bundle.get("retained", [])
     for path, candidate in candidates.items():
         original = bundle["files"][path]
         result["files"].append({
@@ -601,6 +562,8 @@ def _bundle_plan(previews: list[dict[str, Any]]) -> dict[str, Any]:
             "sha256": hashlib.sha256(candidate.encode("utf-8")).hexdigest(),
             "bytes": len(candidate.encode("utf-8")),
         })
+    result["plan_id"] = hashlib.sha256(json.dumps(
+        result["files"], sort_keys=True, separators=(",", ":")).encode()).hexdigest()
     result["reload_required"] = any(item["changed"] for item in result["files"])
     result["reload"] = {
         "manual_only": True,
@@ -649,6 +612,10 @@ def _apply_bundle(plan: dict[str, Any], actor_id: str, service_ids: list[str],
         plan["errors"] = [*_as_errors(plan.get("errors")), *errors]
         plan["ready"] = False
         return plan
+    expected = {item["path"]: item["sha256"] for item in plan["files"]}
+    if expected != {str(path.relative_to(bundle["root"])): hashlib.sha256(data.encode()).hexdigest()
+                    for path, data in candidates.items()}:
+        return {**plan, "ready": False, "errors": [_bundle_error("bundle_changed", "目标配置已变化，请重新预检")]}
     backup_root = bundle["root"] / ".nas-panel-backups"
     backup_dir = backup_root / (time.strftime("%Y%m%d-%H%M%S", time.gmtime()) + "-" + uuid.uuid4().hex[:12])
     written: list[Path] = []
@@ -707,18 +674,19 @@ async def _provision_bundle(request: Request, *, apply_requested: bool) -> JSONR
     if request.headers.get("X-NAS-User-ID", user["id"]) != user["id"]:
         return JSONResponse({"error": "service_user_mismatch"}, status_code=409)
     try:
-        raw = await json_object(request, limit=16384, invalid_shape="provisioning_bundle_invalid")
+        raw = await json_object(request, limit=65536, invalid_shape="provisioning_bundle_invalid")
         if not isinstance(raw, dict):
             return JSONResponse({"error": "provisioning_bundle_invalid",
                                  "message": "请求体必须是 JSON 对象"}, status_code=400)
         confirm = raw.pop("confirm", None)
+        reviewed = raw.pop("plan_id", None)
         if not apply_requested and confirm is not None:
             return JSONResponse({"error": "provisioning_bundle_invalid",
                                  "message": "dry-run 不接受 confirm 字段"}, status_code=400)
         if apply_requested and confirm != "APPLY":
             return JSONResponse({"error": "apply_confirmation_required",
                                  "message": "必须显式提供 confirm=APPLY；默认不会写入配置"}, status_code=400)
-        draft = ProvisionBatchInput.model_validate(raw)
+        draft = DeploymentInput.model_validate(raw)
     except RequestBodyError as exc:
         return exc.response()
     except (ValidationError, TypeError):
@@ -739,9 +707,13 @@ async def _provision_bundle(request: Request, *, apply_requested: bool) -> JSONR
     previews: list[dict[str, Any]] = []
     for item in items:
         try:
-            previews.append(service_provisioning.build_preview(
-                selected[item.service_id], item.auth_mode, registered_services=registered,
-            ))
+            service = selected[item.service_id]
+            preview = service_provisioning.build_preview(service, item.auth_mode, registered_services=registered)
+            if item.auth_mode == "oidc":
+                managed_routes.bind_client(preview, service["public_url"], item.redirect_uri, item.client_secret_hash)
+            elif item.redirect_uri or item.client_secret_hash:
+                raise ValueError("仅 OIDC 服务允许提供回调地址与哈希")
+            previews.append(preview)
         except ValueError as exc:
             return JSONResponse({"error": "provisioning_bundle_invalid", "message": str(exc),
                                  "service_id": item.service_id}, status_code=400)
@@ -754,11 +726,14 @@ async def _provision_bundle(request: Request, *, apply_requested: bool) -> JSONR
         return JSONResponse(plan)
     if auth.session_user(request.cookies.get(auth.SESSION_COOKIE)) != user:
         return JSONResponse({"error": "unauthorized"}, status_code=401)
+    if plan["ready"] and reviewed != plan["plan_id"]:
+        return JSONResponse({"error": "bundle_changed", "message": "请重新预检并确认当前配置版本"}, status_code=409)
     with _SSO_APPLY_LOCK:
         applied = _apply_bundle(plan, user["id"], ids, previews)
     if applied.get("applied"):
         return JSONResponse(applied)
-    return JSONResponse({"error": "sso_apply_preflight_failed", "plan": applied}, status_code=409)
+    return JSONResponse({"error": "sso_apply_preflight_failed", "message": "应用失败，请重新预检",
+                         "plan": applied}, status_code=409)
 
 
 

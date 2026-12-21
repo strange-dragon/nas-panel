@@ -125,6 +125,56 @@ class ServiceRouteContracts(unittest.IsolatedAsyncioTestCase):
         r = await self.client.post("/api/services", headers=self.headers[0], content=b" " * (64 * 1024 + 1))
         self.assertEqual((r.status_code, r.json()["error"]), (413, "request_body_too_large"))
 
+    def test_weather_zero_and_storage_alert(self):
+        from app.collectors import weather
+        self.assertEqual(weather._cond(0), "晴")
+        self.assertEqual(weather._cond(None), "—")
+        [alert] = dashboard._build_alerts([{"id": "root", "name": "SSD", "used": 85, "total": 100}], [], None)
+        self.assertNotIn("停写入", alert["title"])
+
+    async def test_esde_is_local_even_without_a_web_address(self):
+        created = await self.client.post("/api/services", headers=self.headers[0], json={
+            "name": "Arcade", "adapter_id": "es-de", "visibility": "members"})
+        self.assertEqual(created.status_code, 201, created.text)
+        service = created.json()["service"]
+        self.assertEqual(service["base_url"], "esde://local")
+        self.assertEqual(service["url"], "")
+        path = "/api/services/" + service["id"]
+        edited = await self.client.patch(path, headers=self.headers[0], json={
+            "name": "Games", "revision": service["revision"]})
+        self.assertEqual(edited.status_code, 200, edited.text)
+        [member] = (await self.client.get("/api/services", headers=self.headers[1])).json()["services"]
+        self.assertEqual(member["url"], "")
+        self.assertNotIn("esde://", str(member))
+
+    async def test_runtime_snapshot_probe_alerts_and_invalidation(self):
+        import json
+        root = Path(self.enterContext(TemporaryDirectory()))
+        self.enterContext(patch.multiple(config, DOCKER_SNAPSHOT_FILE="", DOCKER_SOCK=""))
+        inventory = root / "inventory.json"
+        inventory.write_text(json.dumps({
+            "schema_version": 2, "sampled_at": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
+            "truncated": False, "containers": [
+                {"name": f"ct{i:02d}", "project": None, "service": None, "ports": [], "hint": None,
+                 "state": "running" if i < 24 else "stopped"} for i in range(25)]}))
+        async def switch(path):
+            result = await self.client.put("/api/runtime-settings", headers=self.headers[0], json={"settings": {
+                "DOCKER_SNAPSHOT_ENABLE": True, "DOCKER_SNAPSHOT_FILE": str(path)}})
+            self.assertEqual(result.status_code, 200, result.text)
+        await switch(inventory)
+        service = await self.create(adapter_id="docker", name="Local", base_url="docker://local",
+                                    public_url=None, visibility="admin", settings={})
+        path = "/api/services/" + service["id"]
+        probe = await self.client.post(path + "/test", headers=self.headers[0])
+        self.assertTrue(probe.json()["result"]["reachable"], probe.text)
+        with patch.object(dashboard, "_host_snapshot", new=AsyncMock(return_value={"storage": {}, "updates": None})):
+            panel = (await self.client.get("/api/panel", headers=self.headers[0])).json()
+            self.assertEqual(len(panel["docker"]), 24)
+            self.assertIn("ct24", panel["alerts"][0]["title"])
+            await switch(root / "missing.json")
+            data = await self.client.get(path + "/data", headers=self.headers[0])
+            self.assertNotEqual(data.json()["data"]["state"], "healthy")
+
     async def test_untagged_discovery_snapshot_to_registry_without_socket(self):
         import json
         writer = runpy.run_path(str(Path(__file__).resolve().parents[2] / "deploy/docker-inventory/collect.py"))
@@ -166,10 +216,31 @@ class ServiceRouteContracts(unittest.IsolatedAsyncioTestCase):
                                                json={**selection, "confirm": True})
                 self.assertEqual(stale.status_code, 409)
 
+                [changed] = (await self.client.get(base, headers=self.headers[0])).json()["services"]
+                repeated = await self.client.post(base + "/register", headers=self.headers[0],
+                                                  json={"container_ids": [changed["container_id"]], "confirm": True})
+                self.assertEqual(repeated.json()["plans"][0]["result"], "already_registered")
+                rows[0]["Labels"].update({"nas-panel.enable": "true", "nas-panel.adapter": "webmusic",
+                                         "nas-panel.port": "7654", "nas-panel.base_url": "https://private.test"})
+                labeled = make_snapshot(rows, stamp)
+                self.assertNotIn("private.test", json.dumps(labeled))
+                write_snapshot(Path(folder), labeled)
+                [explicit] = (await self.client.get(base, headers=self.headers[0])).json()["services"]
+                self.assertEqual(explicit["adapter_id"], "webmusic")
+                self.assertEqual(explicit["base_url"], "")
+
                 # Carry the actual registered ID through the dashboard API, but
                 # never open a Docker socket or contact a real media server.
                 [record] = (await self.client.get("/api/services", headers=self.headers[0])).json()["services"]
                 service_id = record["id"]
+                path = "/api/services/" + service_id
+                unconfigured = await self.client.get(path + "/data", headers=self.headers[0])
+                self.assertEqual(unconfigured.json()["data"]["state"], "credentials_required")
+                with patch.object(config, "UPSTREAM_ALLOW_HTTP_CREDENTIALS", False):
+                    blocked = await self.client.post(path + "/credentials/verify-and-save", headers=self.headers[0],
+                        json={"revision": record["revision"], "credentials": {"token": "fixture-only"}})
+                    self.assertEqual(blocked.json()["verification"], "http_credentials_blocked")
+                    self.assertFalse(blocked.json()["saved"])
                 track = {"title": "Synthetic linked track"}
                 upstream = AsyncMock(return_value={"state": "healthy", "now_state": "ready", "now": [track]})
                 with patch.object(dashboard, "_host_snapshot", new=AsyncMock(return_value={"storage": {}, "updates": None})), patch.object(

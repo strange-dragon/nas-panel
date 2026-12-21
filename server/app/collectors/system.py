@@ -139,7 +139,7 @@ def rounded_tb(value: float) -> float:
     return one if one or not value else round(value, 4) or round(value, 12)
 
 
-def read_storage() -> dict[str, Any] | None:
+def _storage_measurements() -> list[tuple[str, Any, bool]] | None:
     """Measure only eligible local mounts, and each verified filesystem at most once."""
     selected = config.STORAGE_MOUNTS
     try:
@@ -161,7 +161,7 @@ def read_storage() -> dict[str, Any] | None:
     measured: set[tuple] = set()
     failed: set[tuple] = set()
     by_path: dict[str, Any] = {}
-    pools: list[dict[str, Any]] = []
+    measurements: list[tuple[str, Any, bool]] = []
 
     def usage(path: str):
         if path not in by_path:
@@ -171,15 +171,6 @@ def read_storage() -> dict[str, Any] | None:
             except Exception:
                 by_path[path] = None
         return by_path[path]
-
-    def add_pool(path: str, value, *, fallback: bool = False):
-        total, used = value.total / 1e12, value.used / 1e12
-        pools.append({
-            "id": "root" if fallback else (path.replace("/", "_") or "root"),
-            "name": "系统盘" if path == "/" else (os.path.basename(path) or path),
-            "used": rounded_tb(used), "total": rounded_tb(total), "unit": "TB",
-            "warn": round(used / total * 100) >= 80,
-        })
 
     for path in paths:
         identity = identities.get(path)
@@ -193,52 +184,41 @@ def read_storage() -> dict[str, Any] | None:
         measured.add(key)
         failed.discard(key)
         if selected or value.total >= 50_000_000_000:
-            add_pool(path, value)
+            measurements.append((path, value, False))
 
     if selected and failed:
         # A subset is not the total capacity the administrator asked to measure.
         return None
-    if not selected and not pools:
+    if not selected and not measurements:
         root = usage("/")  # Preserve the existing default fallback; reuse a successful measurement.
         if root is not None:
-            add_pool("/", root, fallback=True)
-    return {"raid": config.RAID_LABEL, "pools": pools} if pools else None
+            measurements.append(("/", root, True))
+    return measurements or None
+
+
+def read_storage() -> dict[str, Any] | None:
+    measurements = _storage_measurements()
+    if not measurements:
+        return None
+    pools = []
+    for path, value, fallback in measurements:
+        pools.append({
+            "id": "root" if fallback else (path.replace("/", "_") or "root"),
+            "name": "系统盘" if path == "/" else (os.path.basename(path) or path),
+            "used": rounded_tb(value.used / 1e12), "total": rounded_tb(value.total / 1e12), "unit": "TB",
+            "warn": round(value.used / value.total * 100) >= 80,
+        })
+    return {"raid": config.RAID_LABEL, "pools": pools}
 
 
 def read_storage_summary() -> dict[str, float] | None:
-    """Return one aggregate capacity percentage without exposing mount metadata."""
-    selected = config.STORAGE_MOUNTS
-    try:
-        parts = psutil.disk_partitions(all=False)
-    except Exception:
-        parts = []
-    eligible = []
-    for part in parts:
-        path, fstype = part.mountpoint, (part.fstype or "").lower()
-        if (fstype and fstype not in _LOCAL_FS) or any(path == stem or path.startswith(stem + "/") for stem in _SKIP_MNTS):
-            continue
-        eligible.append(path)
-    if selected and any(path not in eligible for path in selected):
+    """Use the same filesystems as the admin view without exposing mount metadata."""
+    measurements = _storage_measurements()
+    if not measurements:
         return None
-    paths = selected or tuple(sorted(set(eligible), key=lambda path: path != "/"))
-    total = used = 0.0
-    measured: set[str] = set()
-    for path in paths:
-        if path in measured:
-            continue
-        measured.add(path)
-        try:
-            value = psutil.disk_usage(path)
-        except Exception:
-            return None
-        if value.total <= 0 or value.used < 0 or value.used > value.total:
-            return None
-        if selected or value.total >= 50_000_000_000:
-            total += float(value.total)
-            used += float(value.used)
-    if total <= 0:
-        return None
-    return {"used_percent": max(0.0, min(100.0, round(used * 100 / total, 1)))}
+    total = sum(value.total for _, value, _ in measurements)
+    used = sum(value.used for _, value, _ in measurements)
+    return {"used_percent": round(used * 100 / total, 1)}
 
 _SENSOR_MAX_BYTES = 64
 _SENSOR_UNITS = {"auto", "celsius", "millicelsius"}

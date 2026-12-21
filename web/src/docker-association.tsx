@@ -25,6 +25,12 @@ export function DockerAssociationRows({ response }: { response:
         <span className={status.tone}>{status.label}</span>
       </div>
       <p className="mt-1 break-all text-slate-400">{plan.adapter_id} · {plan.base_url || '未设置服务端地址'}</p>
+      {plan.adapter_id === 'webmusic' && plan.state !== 'matched' && <p className="text-amber-300">
+        注册后请为当前账号配置 MCP Token，并保持 webMusic 浏览器在线。
+      </p>}
+      {plan.base_url.startsWith('http://') && plan.state !== 'matched' && <p className="text-amber-300">
+        需要账号凭据时请优先填写 HTTPS 地址，默认禁止明文传输凭据。
+      </p>}
       {plan.match_reason && <p className="text-emerald-300">{plan.match_reason}</p>}
       {result?.result === 'error' && <p className="text-rose-300">{result.message || '服务未创建，请核对配置后再试。'}</p>}
       {response.kind === 'preview' && <p className="text-slate-500">首页建议：{plan.layout.category} / {plan.layout.view}</p>}
@@ -114,9 +120,9 @@ export function DockerAssociationPanel({ userId, onChanged }: { userId: string; 
           <span className="min-w-0 flex-1 truncate">{candidate.name}</span></label>
           {candidate.source === 'docker-image' && <span className="shrink-0 text-sky-300">镜像与端口匹配 · {candidate.adapter_id}</span>}
           <span className="shrink-0 font-mono text-[10px] text-slate-500">{candidate.base_url || '需填写地址'}</span>
-          {!candidate.base_url && <input
+          <input
             aria-label={candidate.name + '：服务端地址'}
-            value={addressOverrides[candidate.container_id] || ''}
+            value={addressOverrides[candidate.container_id] ?? candidate.base_url}
             disabled={busy}
             onChange={event => {
               const value = event.target.value;
@@ -125,7 +131,7 @@ export function DockerAssociationPanel({ userId, onChanged }: { userId: string; 
             }}
             placeholder="http://NAS主机:端口"
             className={control + ' min-w-[180px] bg-slate-950'}
-          />}
+          />
         </div>)}
       </div>
       <div className="flex flex-wrap gap-2">

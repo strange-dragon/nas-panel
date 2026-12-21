@@ -14,6 +14,7 @@ type TransferClient = {
   tone: string;
   scope?: string | null;
   active_count?: number | null;
+  total_count?: number | null;
   download_speed?: number | null;
   items: TransferRow[];
 };
