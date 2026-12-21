@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import math
 import re
 from typing import Any
 
@@ -124,17 +125,40 @@ async def aria2_data(service: dict, credentials: dict, *, verify_only: bool = Fa
 
 _MCP_VERSION = "2025-03-26"
 _NOW = "ypm://now-playing"
+_QUEUE = "ypm://queue"
+_MAX_QUEUE_ROWS = 50
+_MAX_LYRICS_ROWS = 300
 
 
-def _now_summary(resource: Any) -> tuple[list[dict], int]:
+def _resource_body(resource: Any, uri: str) -> dict:
     contents = resource.get("contents") if isinstance(resource, dict) else None
     if not isinstance(contents, list) or len(contents) != 1:
         raise RpcError("unhealthy")
     entry = contents[0]
-    if not isinstance(entry, dict) or entry.get("uri") != _NOW or entry.get("mimeType") != "application/json":
+    if not isinstance(entry, dict) or entry.get("uri") != uri or entry.get("mimeType") != "application/json":
         raise RpcError("unhealthy")
-    body = json.loads(entry["text"])
-    if not isinstance(body, dict) or not isinstance(body.get("hasQueue"), bool) or not isinstance(body.get("playing"), bool):
+    text = entry.get("text")
+    if not isinstance(text, str) or len(text) > 512 * 1024:
+        raise RpcError("unhealthy")
+    body = json.loads(text)
+    if not isinstance(body, dict):
+        raise RpcError("unhealthy")
+    return body
+
+
+def _bounded_number(value: Any) -> int | float | None:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    if not math.isfinite(float(value)) or value < 0 or value > 86_400_000:
+        return None
+    if isinstance(value, int) or value.is_integer():
+        return int(value)
+    return round(float(value), 3)
+
+
+def _now_summary(resource: Any) -> tuple[list[dict], int]:
+    body = _resource_body(resource, _NOW)
+    if not isinstance(body.get("hasQueue"), bool) or not isinstance(body.get("playing"), bool):
         raise RpcError("unhealthy")
     count = _int(body.get("queueLength"))
     if not body["hasQueue"]:
@@ -147,8 +171,71 @@ def _now_summary(resource: Any) -> tuple[list[dict], int]:
     return rows, count
 
 
+def _queue_summary(resource: Any) -> tuple[list[dict], int]:
+    body = _resource_body(resource, _QUEUE)
+    count = _int(body.get("total"))
+    tracks = body.get("tracks")
+    if not isinstance(tracks, list):
+        raise RpcError("unhealthy")
+    rows = []
+    for track in tracks[:_MAX_QUEUE_ROWS]:
+        if not isinstance(track, dict):
+            continue
+        title = _text(track.get("title"), 120).strip()
+        if not title:
+            continue
+        row = {"title": title, "artist": _text(track.get("artist"), 100).strip(),
+               "album": _text(track.get("album"), 120).strip()}
+        if isinstance(track.get("current"), bool):
+            row["current"] = track["current"]
+        duration = _bounded_number(track.get("duration"))
+        if duration is not None:
+            row["duration"] = duration
+        rows.append(row)
+    return rows, count
+
+
+def _tool_result(payload: Any) -> dict:
+    if not isinstance(payload, dict) or payload.get("isError") is True:
+        raise RpcError("unhealthy")
+    content = payload.get("content")
+    if not isinstance(content, list) or len(content) != 1 or not isinstance(content[0], dict):
+        raise RpcError("unhealthy")
+    entry = content[0]
+    if entry.get("type") != "text" or not isinstance(entry.get("text"), str) or len(entry["text"]) > 512 * 1024:
+        raise RpcError("unhealthy")
+    body = json.loads(entry["text"])
+    if not isinstance(body, dict):
+        raise RpcError("unhealthy")
+    return body
+
+
+def _lyrics_summary(payload: Any) -> list[dict]:
+    body = _tool_result(payload)
+    lines = body.get("lines")
+    if not isinstance(lines, list):
+        raise RpcError("unhealthy")
+    rows = []
+    for line in lines[:_MAX_LYRICS_ROWS]:
+        if not isinstance(line, dict):
+            continue
+        text = _text(line.get("text"), 1_000).strip()
+        if not text:
+            continue
+        row = {"text": text}
+        translation = _text(line.get("translation"), 1_000).strip()
+        if translation:
+            row["translation"] = translation
+        start = line.get("startMs")
+        if isinstance(start, int) and not isinstance(start, bool) and 0 <= start <= 86_400_000:
+            row["startMs"] = start
+        rows.append(row)
+    return rows
+
+
 async def webmusic_data(service: dict, credentials: dict, *, verify_only: bool = False) -> dict:
-    result = {"adapter": "webmusic", "state": "credentials_required", "now_state": "unavailable"}
+    result = {"adapter": "webmusic", "state": "credentials_required", "now_state": "unavailable",
+              "queue_state": "unavailable", "lyrics_state": "unavailable"}
     token = credentials.get("token")
     if not token:
         return result
@@ -192,10 +279,26 @@ async def webmusic_data(service: dict, credentials: dict, *, verify_only: bool =
                 result.update(state="healthy", account_state="ready")
                 if not verify_only:
                     # Browser may be offline; bound the wait and close the MCP session.
+                    # Queue and lyrics are read-only MCP capabilities. Each optional
+                    # resource is isolated so a provider-specific failure never hides
+                    # the authenticated account or the current-track summary.
                     async with asyncio.timeout(5):
                         payload = _result(await call("resources/read", {"uri": _NOW}), "resources/read")
                         rows, count = _now_summary(payload)
                         result.update(now=rows, now_state="ready", counts={"queue_length": count})
+                        try:
+                            queue_payload = _result(await call("resources/read", {"uri": _QUEUE}), "resources/read")
+                            queue, queue_count = _queue_summary(queue_payload)
+                            result.update(queue=queue, queue_state="ready")
+                            result["counts"]["queue_length"] = queue_count
+                        except (RpcError, ValueError, TypeError, AttributeError, KeyError):
+                            result["queue_state"] = "unavailable"
+                        try:
+                            lyrics_payload = _result(await call("tools/call", {
+                                "name": "get_lyrics", "arguments": {"format": "lines"}}), "tools/call")
+                            result.update(lyrics=_lyrics_summary(lyrics_payload), lyrics_state="ready")
+                        except (RpcError, ValueError, TypeError, AttributeError, KeyError):
+                            result["lyrics_state"] = "unavailable"
                 return result
             finally:
                 if "Mcp-Session-Id" in headers:
