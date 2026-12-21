@@ -59,10 +59,19 @@ async function run() {
     a.textContent === 'Fixture music' && a.getAttribute('href') === 'http://nas.example.test:7654'), 'registration did not refresh visible service list');
   assert((await progress()).services === 2, 'duplicate or missing-address records were created');
 
+  const previousChoice = choice('Fixture music');
   control('读取已标记服务').click();
-  await waitFor(() => choice('Fixture music'), 'second association scan');
-  choice('Fixture music').click();
-  control('生成关联草稿').click();
+  const refreshedChoice = await waitFor(() => {
+    const next = choice('Fixture music');
+    return next && next !== previousChoice && !next.disabled && next;
+  }, 'second association scan');
+  assert(!refreshedChoice.checked, 'a fresh scan should reset candidate selection');
+  refreshedChoice.click();
+  const previewAgain = await waitFor(() => {
+    const next = control('生成关联草稿');
+    return next && !next.disabled && next;
+  }, 'selected repeat candidate did not enable preview');
+  previewAgain.click();
   await waitFor(() => row('Fixture music')?.textContent.includes('已匹配'), 'registered candidate not matched on repeat');
   assert(control('确认创建未关联服务').disabled, 'repeat registration allowed');
 
