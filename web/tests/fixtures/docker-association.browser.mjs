@@ -88,11 +88,11 @@ async function run() {
   await waitFor(() => [...home.querySelectorAll('a')].some(a =>
     a.textContent.trim().includes('Fixture music') && a.getAttribute('href') === 'https://nas.example.test:7654'),
     'new service did not reach live home entry');
-  const before = await (await fetch('/api/panel')).json();
-  const source = before.music.instances.find(item => item.id === 'music');
+  const beforeSetup = await (await fetch('/api/panel')).json();
+  const source = beforeSetup.music.instances.find(item => item.id === 'music');
   assert(source?.state === 'credentials_required' && !source.now, 'registration alone granted music access');
   // Simulate the separate credential setup in this synthetic UI fixture.
-  assert((await fetch('/__fixture_enable_music', { method: 'POST' })).ok, 'music fixture setup failed');
+  assert((await fetch('/__docker_test_enable_music', { method: 'POST' })).ok, 'music fixture setup failed');
   location.hash = '#music';
   await waitFor(() => document.querySelector('select[aria-label="服务实例"]')?.value === 'music',
     'the sole associated source was not selected');

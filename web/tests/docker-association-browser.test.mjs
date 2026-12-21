@@ -80,7 +80,7 @@ test('real Service Center can preview, confirm and display Docker links through 
             complete(report);
             return;
           }
-          if (path === '/__fixture_enable_music' && req.method === 'POST') {
+          if (path === '/__docker_test_enable_music' && req.method === 'POST') {
             const music = records.get('music');
             if (!music || music.credentials_configured) return json({}, 409);
             music.credentials_configured = true;
