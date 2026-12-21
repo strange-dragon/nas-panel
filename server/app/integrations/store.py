@@ -206,6 +206,15 @@ def _audit(db: sqlite3.Connection, actor_id: str, action: str, service_id: str |
     db.execute("INSERT INTO service_audit_events(actor_id, action, service_id, details_json, created_at) VALUES (?, ?, ?, ?, ?)",
                (actor_id, action, service_id, json.dumps(details or {}, ensure_ascii=False), int(time.time())))
 
+def record_audit_event(actor_id: str, action: str, service_id: str | None = None,
+                       details: dict[str, Any] | None = None) -> None:
+    """Record a bounded administrative action without exposing secret values."""
+    if not isinstance(actor_id, str) or not actor_id or not isinstance(action, str) or not action:
+        raise ValueError("invalid audit actor or action")
+    with _connect() as db:
+        _audit(db, actor_id, action, service_id, details)
+
+
 def record_collection_status(service_id: str, revision: int, result: dict[str, Any]) -> None:
     """Record the latest in-memory collection result without writing on every poll."""
     state = result.get("state") or result.get("account_state") or "unknown"
