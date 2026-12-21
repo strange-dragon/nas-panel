@@ -5,6 +5,7 @@ type TransferRow = {
   speed: number;
   size: string;
   status?: string;
+  active?: boolean;
 };
 
 type TransferClient = {
