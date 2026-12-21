@@ -1,4 +1,5 @@
 """Protocol fixtures based on Aria2 1.37 and strange-dragon/webMusic source."""
+import base64
 import json
 import unittest
 from unittest.mock import patch, AsyncMock
@@ -16,6 +17,38 @@ def rpc(body, value, **kwargs):
     return httpx.Response(200, json={"jsonrpc": "2.0", "id": body["id"], "result": value}, **kwargs)
 
 class OwnedServiceTests(unittest.IsolatedAsyncioTestCase):
+    def test_webmusic_artwork_is_opt_in_scoped_and_track_bound(self):
+        track = {"title": "Fixture", "source": "local", "id": "42", "hasArtwork": True,
+                 "image_url": "https://private.example/cover?token=secret"}
+        now = {"track": track, "hasQueue": True, "playing": False, "queueLength": 1}
+        def resource():
+            return {"contents": [{"uri": owned._NOW, "mimeType": "application/json", "text": json.dumps(now)}]}
+        rows, _ = owned._now_summary(resource(), MUSIC, "alice")
+        cover = rows[0]["img"].rsplit("/", 1)[-1]
+        self.assertRegex(cover, r"^wm-[0-9a-f]{64}$")
+        self.assertNotIn("private.example", str(rows))
+        self.assertNotEqual(cover, owned._art_id(track, MUSIC, "bob"))
+        self.assertNotEqual(cover, owned._art_id(track, {**MUSIC, "revision": 2}, "alice"))
+        raw = b"\xff\xd8\xff" + b"fixture image"
+        image = {"type": "image", "mimeType": "image/jpeg", "data": base64.b64encode(raw).decode()}
+        def attach(img):
+            return {"content": [{"type": "text", "text": json.dumps(now)}, img]}
+        self.assertEqual(owned._art_attachment(attach(image), MUSIC, "alice", cover), (raw, "image/jpeg"))
+        for wrong in ({**image, "data": "not base64"}, {**image, "mimeType": "image/png"},
+                      {**image, "mimeType": "image/svg+xml"}, {**image, "data": "A" * 710_000}):
+            self.assertIsNone(owned._art_attachment(attach(wrong), MUSIC, "alice", cover))
+        track["id"] = "changed"
+        self.assertIsNone(owned._art_attachment(attach(image), MUSIC, "alice", cover))
+        del track["hasArtwork"]
+        rows, _ = owned._now_summary(resource(), MUSIC, "alice")
+        self.assertNotIn("img", rows[0])
+
+    async def test_unissued_webmusic_cover_does_not_contact_upstream(self):
+        with (patch.object(store, "can_access", return_value=True), patch.object(runtime, "_CACHE", {}),
+              patch.object(runtime, "webmusic_data", new_callable=AsyncMock) as call):
+            self.assertIsNone(await runtime.webmusic_artwork(MUSIC, {"id": "bob"}, "wm-" + "a" * 64))
+            call.assert_not_awaited()
+
     async def test_aria2_readonly_and_sanitized(self):
         seen = []
         task = {"gid": "a"*16, "status": "active", "totalLength": "200", "completedLength": "100",

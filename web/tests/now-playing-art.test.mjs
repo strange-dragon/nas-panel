@@ -15,7 +15,10 @@ test('live playing card reuses only its own local cover and preserves text when 
     instanceId: id, track: { img, title: 'Fixture song', artist: 'Fixture artist', playing: false },
   }));
   assert.match(render(image), /<img [^>]*data-local-cover="1"/);
-  for (const unavailable of [undefined, image.replace(id, other), 'https://images.example.test/cover.png']) {
+  const webmusic = image.replace('os-', 'wm-');
+  assert.match(render(webmusic), /<img [^>]*data-local-cover="1"/);
+  for (const unavailable of [undefined, image.replace(id, other), webmusic.replace(id, other),
+    'file:///music/cover.jpg', 'https://images.example.test/cover.png']) {
     const html = render(unavailable);
     assert.doesNotMatch(html, /<img |images\.example\.test/);
     for (const text of ['Fixture song', 'Fixture artist', '已暂停']) assert.ok(html.includes(text));

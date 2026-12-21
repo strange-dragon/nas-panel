@@ -158,3 +158,18 @@ test('service transfer details label queued paused checking and error states', a
   }));
   for (const label of ['排队', '暂停', '检查中', '缺少文件', '做种', '失败']) assert.match(html, new RegExp(label));
 });
+
+
+test('media cards expose partial library state without hiding available items', async (t) => {
+  const server = await createServer({
+    server: { middlewareMode: true, hmr: false },
+    optimizeDeps: { noDiscovery: true, include: [] },
+    appType: 'custom',
+  });
+  t.after(() => server.close());
+  const { MediaPartialNotice } = await server.ssrLoadModule('/src/widgets.tsx');
+  const partial = renderToStaticMarkup(React.createElement(MediaPartialNotice, { state: 'partial' }));
+  assert.match(partial, /role="status"/);
+  assert.match(partial, /部分媒体库数据无法读取/);
+  assert.equal(renderToStaticMarkup(React.createElement(MediaPartialNotice, { state: 'ready' })), '');
+});

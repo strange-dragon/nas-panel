@@ -6,6 +6,8 @@ is exposed. Aria2 is a shared RPC instance, while webMusic uses per-user tokens.
 from __future__ import annotations
 
 import asyncio
+import base64
+from hashlib import sha256
 import json
 import math
 import re
@@ -156,7 +158,48 @@ def _bounded_number(value: Any) -> int | float | None:
     return round(float(value), 3)
 
 
-def _now_summary(resource: Any) -> tuple[list[dict], int]:
+_ART_LIMIT = 512 * 1024
+
+
+def _art_id(track: Any, service: dict, user_id: str) -> str | None:
+    """Bind an opaque local cover ID to this instance, user, revision and source track."""
+    if not isinstance(track, dict) or track.get("hasArtwork") is not True or not user_id:
+        return None
+    source, tid = track.get("source"), track.get("id")
+    if not isinstance(source, str) or not 0 < len(source) <= 120:
+        return None
+    if type(tid) not in (str, int) or not 0 < len(str(tid)) <= 256:
+        return None
+    key = json.dumps([service["id"], service["revision"], user_id, source, tid], separators=(",", ":"))
+    return "wm-" + sha256(key.encode()).hexdigest()
+
+
+def _art_attachment(payload: Any, service: dict, user_id: str, media_id: str) -> tuple[bytes, str] | None:
+    if not isinstance(payload, dict) or payload.get("isError") is True:
+        return None
+    items = payload.get("content")
+    if not isinstance(items, list) or len(items) != 2 or not all(isinstance(x, dict) for x in items):
+        return None
+    info, image = items
+    if info.get("type") != "text" or not isinstance(info.get("text"), str) or len(info["text"]) > 64 * 1024:
+        return None
+    now = json.loads(info["text"])
+    if not isinstance(now, dict) or now.get("hasQueue") is not True or _art_id(now.get("track"), service, user_id) != media_id:
+        return None  # A track change while the browser fetches a cover must not show the wrong one.
+    kind, data = image.get("mimeType"), image.get("data")
+    if image.get("type") != "image" or kind not in ("image/png", "image/jpeg") or not isinstance(data, str):
+        return None
+    if not 0 < len(data) <= 4 * ((_ART_LIMIT + 2) // 3):
+        return None
+    try:
+        raw = base64.b64decode(data, validate=True)
+    except ValueError:
+        return None
+    signature = b"\x89PNG\r\n\x1a\n" if kind == "image/png" else b"\xff\xd8\xff"
+    return (raw, kind) if len(raw) <= _ART_LIMIT and raw.startswith(signature) else None
+
+
+def _now_summary(resource: Any, service: dict, user_id: str) -> tuple[list[dict], int]:
     body = _resource_body(resource, _NOW)
     if not isinstance(body.get("hasQueue"), bool) or not isinstance(body.get("playing"), bool):
         raise RpcError("unhealthy")
@@ -168,6 +211,9 @@ def _now_summary(resource: Any) -> tuple[list[dict], int]:
         raise RpcError("unhealthy")
     rows = [{"title": _text(track["title"], 120), "artist": _text(track.get("artist"), 100),
              "album": _text(track.get("album"), 120), "playing": body["playing"]}]
+    media_id = _art_id(track, service, user_id)
+    if media_id:
+        rows[0]["img"] = f"/api/services/{service['id']}/media/{media_id}"
     return rows, count
 
 
@@ -233,7 +279,8 @@ def _lyrics_summary(payload: Any) -> list[dict]:
     return rows
 
 
-async def webmusic_data(service: dict, credentials: dict, *, verify_only: bool = False) -> dict:
+async def webmusic_data(service: dict, credentials: dict, *, verify_only: bool = False,
+                        user_id: str = "", artwork_id: str | None = None) -> dict:
     result = {"adapter": "webmusic", "state": "credentials_required", "now_state": "unavailable",
               "queue_state": "unavailable", "lyrics_state": "unavailable"}
     token = credentials.get("token")
@@ -247,7 +294,7 @@ async def webmusic_data(service: dict, credentials: dict, *, verify_only: bool =
     headers = {"Authorization": "Bearer " + token, "Accept": "application/json, text/event-stream"}
     authenticated = False
     try:
-        async with await upstream_client(base, timeout=_TIMEOUT, limit=512 * 1024, credentials=True) as client:
+        async with await upstream_client(base, timeout=_TIMEOUT, limit=768 * 1024 if artwork_id else 512 * 1024, credentials=True) as client:
             async def call(method, parameters):
                 return await client.post(endpoint, headers=headers, json={
                     "jsonrpc": "2.0", "id": method, "method": method, "params": parameters})
@@ -277,6 +324,13 @@ async def webmusic_data(service: dict, credentials: dict, *, verify_only: bool =
                     raise RpcError("unhealthy")
                 authenticated = True
                 result.update(state="healthy", account_state="ready")
+                if artwork_id:
+                    # One fixed, read-only MCP call; never accept provider URLs, filesystem paths,
+                    # or user-specified arguments. The normal snapshot never includes image bytes.
+                    async with asyncio.timeout(5):
+                        payload = _result(await call("tools/call", {"name": "get_now_playing",
+                            "arguments": {"includeArtwork": True}}), "tools/call")
+                        return {"artwork": _art_attachment(payload, service, user_id, artwork_id)}
                 if not verify_only:
                     # Browser may be offline; bound the wait and close the MCP session.
                     # Queue and lyrics are read-only MCP capabilities. Each optional
@@ -284,7 +338,7 @@ async def webmusic_data(service: dict, credentials: dict, *, verify_only: bool =
                     # the authenticated account or the current-track summary.
                     async with asyncio.timeout(5):
                         payload = _result(await call("resources/read", {"uri": _NOW}), "resources/read")
-                        rows, count = _now_summary(payload)
+                        rows, count = _now_summary(payload, service, user_id)
                         result.update(now=rows, now_state="ready", counts={"queue_length": count})
                         try:
                             queue_payload = _result(await call("resources/read", {"uri": _QUEUE}), "resources/read")

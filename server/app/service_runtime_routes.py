@@ -129,12 +129,13 @@ async def service_media(service_id: str, media_id: str, request: Request):
     if not service or not service_store.can_access(service, request.state.user):
         return JSONResponse({"error": "service_not_found"}, status_code=404)
     adapter = service.get("adapter_id")
-    if adapter in {"jellyfin", "opensubsonic"}:
+    if adapter in {"jellyfin", "opensubsonic", "webmusic"}:
         user = request.state.user
         token = request.cookies.get(auth.SESSION_COOKIE)
-        if adapter == "opensubsonic" and auth.session_user(token) != user:
+        if adapter in {"opensubsonic", "webmusic"} and auth.session_user(token) != user:
             return Response(status_code=401)
-        fetch = integration_runtime.jellyfin_artwork if adapter == "jellyfin" else integration_runtime.opensubsonic_artwork
+        fetch = {"jellyfin": integration_runtime.jellyfin_artwork, "opensubsonic": integration_runtime.opensubsonic_artwork,
+                 "webmusic": integration_runtime.webmusic_artwork}[adapter]
         try:
             image = await fetch(service, user, media_id)
         except (ValueError, service_store.ServiceChanged):

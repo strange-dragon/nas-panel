@@ -439,6 +439,25 @@ async def jellyfin_artwork(service: dict[str, Any], user: dict[str, Any], item_i
     return None
 
 
+async def webmusic_artwork(service: dict[str, Any], user: dict[str, Any], media_id: str) -> tuple[bytes, str] | None:
+    if not store.can_access(service, user) or service.get("credential_mode") != "per-user" or not re.fullmatch(r"wm-[0-9a-f]{64}", media_id):
+        return None
+    # Only a cover previously projected to this caller can cause an upstream request.
+    # Permit delayed browser image loading without making expired credentials live.
+    scope = _CACHE.get((service["id"], user["id"]))
+    expected = f"/api/services/{service['id']}/media/{media_id}"
+    if (not scope or scope[1] != service["revision"] or time.monotonic() - scope[0] > 120
+            or not any(row.get("img") == expected for row in scope[2].get("now", []) if isinstance(row, dict))):
+        return None
+    credentials = store.load_credentials(service["id"], user["id"], expected_revision=service["revision"])
+    try:
+        async with asyncio.timeout(10):
+            result = await webmusic_data(service, credentials, user_id=user["id"], artwork_id=media_id)
+    except (ValueError, httpx.HTTPError, TimeoutError):
+        return None
+    return result.get("artwork")
+
+
 async def opensubsonic_artwork(service: dict[str, Any], user: dict[str, Any], media_id: str) -> tuple[bytes, str] | None:
     if not store.can_access(service, user):
         return None
@@ -558,8 +577,9 @@ async def _collect_opensubsonic(service: dict[str, Any], user_id: str, revision:
 
 async def _collect_owned_service(service: dict[str, Any], user_id: str, revision: int) -> dict[str, Any]:
     credentials = store.load_credentials(service["id"], user_id, expected_revision=revision)
-    collector = aria2_data if service["adapter_id"] == "aria2" else webmusic_data
-    return await collector(service, credentials)
+    if service["adapter_id"] == "webmusic":
+        return await webmusic_data(service, credentials, user_id=user_id)
+    return await aria2_data(service, credentials)
 
 
 async def _collect_esde(service: dict[str, Any], user_id: str, revision: int) -> dict[str, Any]:
