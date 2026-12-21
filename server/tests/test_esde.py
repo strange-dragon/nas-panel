@@ -84,6 +84,8 @@ class EsdeAdapterTests(unittest.TestCase):
         self.assertEqual(len({row["id"] for row in result["games"]}), 2)
         self.assertEqual(result["last_played"]["playcount"], 2)
         self.assertEqual(result["daily_pick"]["id"], esde.read_library({}, "one")["daily_pick"]["id"])
+        self.assertIn("已游玩", result["daily_pick"]["desc"])
+        self.assertEqual(esde._daily_date({"timezone": "UTC"}), esde.datetime.now(esde.ZoneInfo("UTC")).date().isoformat())
         with patch.object(esde, "_iter_games", side_effect=AssertionError("index should be reused")):
             self.assertIsNone(esde.find_game_image(result["games"][0]["id"]))
 
