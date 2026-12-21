@@ -20,7 +20,19 @@ type TransferClient = {
 type TransferSource = { id: string; adapter_id: string; data_state?: string; widgets?: string[] };
 type TransferState = 'source_unavailable' | 'pending' | 'not_configured' | 'unavailable' | 'partial' | 'empty' | 'ready';
 
-export const activeTransferCount = (client: TransferClient) => client.active_count ?? client.items.length;
+const ACTIVE_TRANSFER_STATUSES = new Set([
+  'active', 'downloading', 'metaDL', 'forcedDL', 'stalledDL', 'forcedMetaDL',
+  'uploading', 'forcedUP', 'stalledUP',
+]);
+
+const isActiveTransfer = (row: TransferRow) =>
+  row.active === true || (row.active !== false && ACTIVE_TRANSFER_STATUSES.has(row.status || ''));
+
+export const activeTransferCount = (client: TransferClient) => {
+  const count = client.active_count;
+  if (typeof count === 'number' && Number.isFinite(count) && count >= 0) return Math.floor(count);
+  return client.items.filter(isActiveTransfer).length;
+};
 
 export const hasTransferRows = (clients: readonly TransferClient[]) =>
   clients.some(client => Array.isArray(client.items) && client.items.length > 0);
@@ -28,8 +40,10 @@ export const hasTransferRows = (clients: readonly TransferClient[]) =>
 export const transferStatusLabel = (status?: string) => ({
   active: '进行中', downloading: '下载中', metaDL: '准备中', forcedDL: '强制下载',
   stalledDL: '下载停滞', forcedMetaDL: '准备中', uploading: '做种中', forcedUP: '强制做种',
-  stalledUP: '做种停滞', waiting: '等待中', paused: '已暂停', error: '错误',
-  complete: '已完成', removed: '已移除',
+  stalledUP: '做种停滞', waiting: '等待中', queued: '排队中', queuedDL: '排队中', queuedUP: '排队中',
+  paused: '已暂停', pausedDL: '已暂停', pausedUP: '已暂停', error: '错误', missingFiles: '缺少文件',
+  checkingDL: '检查中', checkingUP: '检查中', checkingResumeData: '检查中', allocating: '分配中',
+  moving: '移动中', unknown: '未知状态', complete: '已完成', removed: '已移除',
 } as Record<string, string>)[status || ''] || '';
 
 export function summarizeTransfers(
@@ -54,7 +68,7 @@ export function summarizeTransfers(
   const active = clients.reduce((total, client) => total + activeTransferCount(client), 0);
   const download = clients.reduce((total, client) => total + (client.download_speed != null
     ? client.download_speed / (1024 * 1024)
-    : client.items.reduce((sum, row) => sum + row.speed, 0)), 0);
+    : client.items.filter(isActiveTransfer).reduce((sum, row) => sum + (Number.isFinite(row.speed) ? row.speed : 0), 0)), 0);
   const partial = !mock && selected.some(source => !measured.has(source.id));
   return { state: partial ? 'partial' : active ? 'ready' : 'empty', clients, active, download, credentialsMissing };
 }
