@@ -250,14 +250,30 @@ async def snapshot(force: bool = False, *, user: dict[str, Any]) -> dict[str, An
             # The main music page consumes the same read-only, per-user data as the
             # service detail page.  Project optional sections only when their collector
             # explicitly reports ready; never replay a stale/error payload as live data.
-            queue_state = data.get("queue_state", "unavailable")
-            lyrics_state = data.get("lyrics_state", "unavailable")
-            music_instances.append({**summary, "now_state": data.get("now_state", "unavailable"),
-                                    "now": (data.get("now") or [None])[0],
+            # Optional webMusic sections are a strict read-only contract.  A
+            # provider may fail one section without invalidating the authenticated
+            # service, but only an explicitly ready, list-shaped section is exposed.
+            now_state = data.get("now_state")
+            if not isinstance(now_state, str) or not now_state:
+                now_state = "unavailable"
+            queue_state = data.get("queue_state")
+            if not isinstance(queue_state, str) or not queue_state:
+                queue_state = "unavailable"
+            lyrics_state = data.get("lyrics_state")
+            if not isinstance(lyrics_state, str) or not lyrics_state:
+                lyrics_state = "unavailable"
+            raw_now = data.get("now")
+            now = raw_now[0] if now_state == "ready" and isinstance(raw_now, list) and raw_now else None
+            raw_queue = data.get("queue")
+            queue = list(raw_queue) if queue_state == "ready" and isinstance(raw_queue, list) else []
+            raw_lyrics = data.get("lyrics")
+            lyrics = list(raw_lyrics) if lyrics_state == "ready" and isinstance(raw_lyrics, list) else []
+            music_instances.append({**summary, "now_state": now_state,
+                                    "now": now,
                                     "queue_state": queue_state,
-                                    "queue": list(data.get("queue") or []) if queue_state == "ready" else [],
+                                    "queue": queue,
                                     "lyrics_state": lyrics_state,
-                                    "lyrics": list(data.get("lyrics") or []) if lyrics_state == "ready" else [],
+                                    "lyrics": lyrics,
                                     "albums_state": data.get("albums_state") if supports_albums else "manifest_only",
                                     "albums": [{**album, "id": f"{sid}:{i}"}
                                                for i, album in enumerate(albums)]})
