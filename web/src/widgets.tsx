@@ -765,7 +765,7 @@ const Placeholder = ({ group }) => {
   );
 };
 
-export const MediaPartialNotice = ({ state, className = '' }: { state?: string; className?: string }) =>
+const MediaPartialNotice = ({ state, className = '' }: { state?: string; className?: string }) =>
   state === 'partial'
     ? <p role="status" className={`text-xs text-amber-300 ${className}`}>部分媒体库数据无法读取</p>
     : null;
@@ -804,7 +804,7 @@ const FeaturedCarousel = ({ group }) => {
         <span className="inline-flex w-max items-center gap-1.5 rounded-md border border-accent/25 bg-accent/10 px-2.5 py-1 text-[10px] font-bold uppercase tracking-widest text-accent backdrop-blur-sm">
           <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-accent" />{cur.tag}
         </span>
-        <MediaPartialNotice state={d?.state === 'partial' || d?.recent_state === 'partial' ? 'partial' : undefined} className="mt-2" />
+        <MediaPartialNotice state={d?.recent_state ?? d?.state} className="mt-2" />
         <h2 className="mt-3 text-[22px] font-bold leading-tight tracking-tight text-white md:text-[32px]">{cur.title}</h2>
         <div className="mt-2 flex items-center gap-2.5 text-[11px] text-slate-300 md:text-[12px]">
           <span className="font-semibold text-amber-400">{cur.rating != null ? '★ ' + cur.rating : ''}</span>
@@ -857,7 +857,7 @@ const ContinueWatching = ({ group }) => {
       <span className="absolute left-4 top-4 rounded-md bg-black/45 px-2 py-1 text-[10px] font-bold uppercase tracking-widest text-slate-200 backdrop-blur">
         上次观看
       </span>
-      <MediaPartialNotice state={d?.state === 'partial' || d?.continue_state === 'partial' ? 'partial' : undefined}
+      <MediaPartialNotice state={d?.continue_state ?? d?.state}
         className="absolute left-4 top-12 rounded-md bg-slate-950/70 px-2 py-1 backdrop-blur" />
       <div className="absolute inset-0 grid place-items-center opacity-0 transition-opacity group-hover:opacity-100">
         <span className="grid h-12 w-12 place-items-center rounded-full bg-white/20 backdrop-blur">
@@ -882,7 +882,7 @@ const RecentPosters = ({ group }) => {
   }
   return (
     <div className="nas-poster-grid min-h-0 flex-1 px-5 pb-5">
-      <MediaPartialNotice state={d?.state === 'partial' || d?.recent_state === 'partial' ? 'partial' : undefined} className="col-span-full px-1" />
+      <MediaPartialNotice state={d?.recent_state ?? d?.state} className="col-span-full px-1" />
       {items.map((item, k) => {
         const row = typeof item === 'string' ? {id: k, title: '海报 ' + (k + 1), img: item} : item;
         return <a key={row.id} href={d?.url || "#services"} target={d?.url ? "_blank" : undefined} rel="noopener noreferrer"
