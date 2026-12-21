@@ -106,6 +106,48 @@ async function withClock(t, run) {
   }
 }
 
+test('live panel normalizes music queue and lyrics before widgets consume it', async (t) => {
+  await withClock(t, async ({ create, requests, tick, reply }) => {
+    const panel = create({ mode: 'poll', poll: '/api/panel', pollInterval: 60_000 });
+    panel.start();
+    await reply(requests[0], {
+      music: {
+        instances: [{
+          id: 'music-1', name: 'webMusic', url: 'https://music.test', state: 'healthy',
+          now_state: 'ready', now: { title: 'Current', artist: 'Artist' },
+          queue_state: 'ready', queue: [{ title: 'Current', current: true, duration: 180000 }],
+          lyrics_state: 'ready', lyrics: [{ text: '第一句', translation: 'First line' }],
+          albums_state: 'ready', albums: [],
+        }],
+      },
+    });
+    await tick(1);
+    const music = panel.get('music');
+    assert.equal(music.instances[0].now.title, 'Current');
+    assert.equal(music.instances[0].queue[0].current, true);
+    assert.equal(music.instances[0].lyrics[0].translation, 'First line');
+
+    // A later malformed/unready payload clears the stale sections rather than
+    // allowing the previous queue/lyrics to remain displayed as live.
+    const second = requests[1];
+    await reply(second, {
+      music: {
+        instances: [{
+          id: 'music-1', name: 'webMusic', url: 'https://music.test', state: 'healthy',
+          now_state: 'unavailable', now: { title: 'stale' },
+          queue_state: 'error', queue: [{ title: 'stale' }],
+          lyrics_state: 'unavailable', lyrics: [{ text: 'stale' }],
+          albums_state: 'ready', albums: [],
+        }],
+      },
+    });
+    await tick(1);
+    assert.equal(panel.get('music').instances[0].now, null);
+    assert.deepEqual(panel.get('music').instances[0].queue, []);
+    assert.deepEqual(panel.get('music').instances[0].lyrics, []);
+  });
+});
+
 test('socket resumes after a failed proxy and cancels a slow polling fallback without a stale write', async (t) => {
   await withClock(t, async ({ create, sockets, requests, tick, reply }) => {
     const panel = create({ mode: 'ws', poll: '/api/panel', pollInterval: 3000 });
