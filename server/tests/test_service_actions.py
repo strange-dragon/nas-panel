@@ -1,5 +1,7 @@
 """Credential and review-only preview contracts through the authenticated ASGI API."""
 from pathlib import Path
+import json
+import os
 import re
 from tempfile import TemporaryDirectory
 import unittest
@@ -355,3 +357,104 @@ class ServiceActionContracts(unittest.IsolatedAsyncioTestCase):
         self.assertIn("相同", response.json()["message"])
         self.assertNotIn("previews", response.json())
         self.assertNotIn("confidential.internal.test", response.text)
+
+
+class SsoBundleApplyContracts(unittest.TestCase):
+    def _bundle(self, root: Path) -> None:
+        (root / "authelia").mkdir()
+        (root / ".nas-panel-deployment-bundle").write_text(
+            "NAS_PANEL_SSO_BUNDLE_V1\n", encoding="utf-8",
+        )
+        (root / "bundle.json").write_text(json.dumps({
+            "version": 1,
+            "targets": [
+                {"kind": "haproxy_frontend", "path": "haproxy.cfg"},
+                {"kind": "haproxy_backends", "path": "haproxy.cfg"},
+                {"kind": "authelia", "path": "authelia/configuration.yml"},
+            ],
+        }), encoding="utf-8")
+        (root / "haproxy.cfg").write_text(
+            "global\n"
+            "frontend https-in\n"
+            "    # NAS_PANEL_MANAGED_HAPROXY_FRONTEND_BEGIN\n"
+            "    # NAS_PANEL_MANAGED_HAPROXY_FRONTEND_END\n"
+            "backend old\n"
+            "    # NAS_PANEL_MANAGED_HAPROXY_BACKENDS_BEGIN\n"
+            "    # NAS_PANEL_MANAGED_HAPROXY_BACKENDS_END\n",
+            encoding="utf-8",
+        )
+        (root / "authelia/configuration.yml").write_text(
+            "# NAS_PANEL_MANAGED_AUTHELIA_BEGIN\n"
+            "# NAS_PANEL_MANAGED_AUTHELIA_END\n", encoding="utf-8",
+        )
+        for path in (root / ".nas-panel-deployment-bundle", root / "bundle.json",
+                     root / "haproxy.cfg", root / "authelia/configuration.yml"):
+            os.chmod(path, 0o640)
+
+    def _preview(self):
+        return {
+            "haproxy_common": "    option forwardfor\n",
+            "haproxy_frontend": "    acl host_media hdr(Host) -i media.panel.test\n"
+                                "    use_backend be_media if host_media\n",
+            "haproxy_authelia_backend": "backend be_authelia\n    mode http\n",
+            "haproxy_backend": "backend be_media\n"
+                               "    mode http\n"
+                               "    server media 127.0.0.1:8096 check\n",
+            "authelia_access_control": "access_control:\n"
+                                       "  default_policy: deny\n"
+                                       "  rules:\n"
+                                       "    - domain: media.panel.test\n"
+                                       "      policy: two_factor\n",
+            "authelia_oidc_client": "",
+        }
+
+    def test_default_preflight_is_read_only_and_requires_explicit_mount(self):
+        with TemporaryDirectory() as directory, patch.multiple(
+            config, SSO_DEPLOYMENT_ROOT="", SSO_APPLY_ENABLED=False,
+        ):
+            plan = service_actions._bundle_plan([self._preview()])
+            self.assertFalse(plan["ready"])
+            self.assertFalse(plan["applied"])
+            self.assertFalse(plan["can_apply"])
+            self.assertEqual(plan["errors"][0]["code"], "deployment_bundle_not_configured")
+
+    def test_marker_manifest_and_managed_blocks_gate_apply(self):
+        with TemporaryDirectory() as directory, patch.multiple(
+            config, SSO_DEPLOYMENT_ROOT=directory, SSO_APPLY_ENABLED=True,
+        ), patch.object(service_actions.service_store, "record_audit_event"):
+            root = Path(directory)
+            self._bundle(root)
+            preview = self._preview()
+            plan = service_actions._bundle_plan([preview])
+            self.assertTrue(plan["ready"], plan["errors"])
+            self.assertFalse(plan["applied"])
+            self.assertTrue(any(item["changed"] for item in plan["files"]))
+            applied = service_actions._apply_bundle(plan, "a" * 64, ["service"], [preview])
+            self.assertTrue(applied["applied"], applied)
+            self.assertTrue((root / applied["backup"]).is_dir())
+            self.assertIn("be_media", (root / "haproxy.cfg").read_text(encoding="utf-8"))
+            self.assertIn("access_control:", (root / "authelia/configuration.yml").read_text(encoding="utf-8"))
+
+    def test_write_failure_rolls_back_already_replaced_target(self):
+        with TemporaryDirectory() as directory, patch.multiple(
+            config, SSO_DEPLOYMENT_ROOT=directory, SSO_APPLY_ENABLED=True,
+        ), patch.object(service_actions.service_store, "record_audit_event"):
+            root = Path(directory)
+            self._bundle(root)
+            preview = self._preview()
+            plan = service_actions._bundle_plan([preview])
+            original = (root / "haproxy.cfg").read_text(encoding="utf-8")
+            real_write = service_actions._atomic_bundle_write
+            calls = {"count": 0}
+
+            def fail_on_second_backup(path, content, mode):
+                calls["count"] += 1
+                if calls["count"] == 3:
+                    raise OSError("fixture write failure")
+                return real_write(path, content, mode)
+
+            with patch.object(service_actions, "_atomic_bundle_write", side_effect=fail_on_second_backup):
+                result = service_actions._apply_bundle(plan, "a" * 64, ["service"], [preview])
+            self.assertFalse(result["applied"])
+            self.assertEqual(result["errors"][-1]["code"], "sso_apply_rolled_back")
+            self.assertEqual((root / "haproxy.cfg").read_text(encoding="utf-8"), original)
