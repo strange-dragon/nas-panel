@@ -129,6 +129,7 @@ test('live panel normalizes music queue and lyrics before widgets consume it', a
 
     // A later malformed/unready payload clears the stale sections rather than
     // allowing the previous queue/lyrics to remain displayed as live.
+    await tick(60_000);
     const second = requests[1];
     await reply(second, {
       music: {
