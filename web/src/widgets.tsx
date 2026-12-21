@@ -967,11 +967,12 @@ const GameLibrary = ({ group }) => {
 };
 
 export const CurrentMusicTrack = ({ track, instanceId }: {
-  track: { title: string; artist?: string; playing?: boolean; img?: string }; instanceId: string;
+  track: { title: string; artist?: string; playing?: boolean; img?: string; image_url?: string }; instanceId: string;
 }) => (
   <div className="flex min-w-0 items-center gap-4">
       <span className="relative block h-16 w-16 shrink-0 overflow-hidden rounded-xl bg-slate-800">
-        <AlbumCover preview={CONFIG.live.mode === 'mock'} key={track.img} image={track.img} title="当前曲目的专辑封面" instanceId={instanceId} />
+        <AlbumCover preview={CONFIG.live.mode === 'mock'} key={track.img || track.image_url} image={track.img || track.image_url}
+          allowRemote={Boolean(track.image_url)} title="当前曲目的专辑封面" instanceId={instanceId} />
       </span>
       <div className="min-w-0"><span className="text-xs text-accent">{track.playing === false ? "当前曲目 · 已暂停" : "当前服务正在播放"}</span>
         <h3 className="truncate text-xl font-semibold text-slate-100">{track.title}</h3><p className="truncate text-sm text-slate-400">{track.artist}</p></div>
