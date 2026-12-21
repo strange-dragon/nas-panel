@@ -112,6 +112,14 @@ def build_preview(service: dict[str, Any], auth_mode: str = "forward_auth", *,
     if urlsplit(upstream).path not in ("", "/"):
         raise ValueError("当前模板要求服务端地址不带路径前缀")
     site, host = _host_label(public_url)
+    protected_hosts = {
+        parsed_host for parsed_host in (
+            urlsplit(config.PANEL_PUBLIC_ORIGIN).hostname if config.PANEL_PUBLIC_ORIGIN else None,
+            urlsplit(config.OIDC_ISSUER_URL).hostname if config.OIDC_ISSUER_URL else None,
+        ) if parsed_host
+    }
+    if host in protected_hosts:
+        raise ValueError("不能为 NAS Panel 或 Authelia 认证域生成服务代理路由，避免认证循环")
     for other in registered_services:
         if other.get("id") == service.get("id"):
             continue
