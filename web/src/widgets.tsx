@@ -30,11 +30,19 @@ const StatusBar = () => {
     : transfers.state === 'partial' ? '部分下载数据暂缺'
     : transfers.state === 'not_configured' ? '无已授权下载实例'
     : transfers.active === null ? '下载数据暂不可用' : '活动任务';
-  if (sys.restricted) return <div className="p-5"><Empty title="系统详细指标仅管理员可见" desc="你仍可以查看已授权的服务。" hint={null} /></div>;
+  const publicSummary = Boolean(sys.public_summary);
+  if (sys.restricted && !publicSummary) return <div className="p-5"><Empty title="系统详细指标仅管理员可见" desc="你仍可以查看已授权的服务。" hint={null} /></div>;
 
-  const cells = [
+  const ramPercent = typeof ram.percent === 'number'
+    ? ram.percent
+    : ram.total ? Math.round((ram.used / ram.total) * 100) : null;
+  const cells = publicSummary ? [
+    { icon: 'cpu', label: 'CPU', value: sys.cpu ?? '--', unit: '%', sub: '当前使用率', pct: sys.cpu || 0 },
+    { icon: 'cpu', label: 'RAM', value: ramPercent ?? '--', unit: '%', sub: '当前使用率', pct: ramPercent || 0 },
+    { icon: 'server', label: '状态', value: sys.online === false ? '离线' : '在线', unit: '', sub: `运行 ${sys.uptime || '--'}`, pct: sys.online === false ? 0 : 100 },
+  ] : [
     { icon: 'cpu',       label: 'CPU',  value: sys.cpu ?? '--', unit: '%', sub: `${sys.cores || '--'} 核 ${sys.temp ?? '--'}°C`, pct: sys.cpu || 0 },
-    { icon: 'cpu',       label: 'RAM',  value: ram.total ? Math.round((ram.used / ram.total) * 100) : '--', unit: '%', sub: `${ram.used ?? '--'} / ${ram.total ?? '--'} GB`, pct: ram.total ? (ram.used / ram.total) * 100 : 0 },
+    { icon: 'cpu',       label: 'RAM',  value: ramPercent ?? '--', unit: '%', sub: `${ram.used ?? '--'} / ${ram.total ?? '--'} GB`, pct: ramPercent || 0 },
     { icon: 'harddrive', label: '存储', value: st.total ? Math.round((st.used / st.total) * 100) : '--', unit: '%', sub: `${st.used ?? '--'} / ${st.total ?? '--'} TB`, pct: st.total ? (st.used / st.total) * 100 : 0, tone: 'warn' },
     { icon: 'globe',     label: '网络', value: net.down ?? '--', unit: 'MB/s', sub: `↑ ${net.up ?? '--'} MB/s`,
       pct: Math.min(100, ((net.down || 0) / (sys.netCap || CONFIG.live.netCap || 125)) * 100) },
