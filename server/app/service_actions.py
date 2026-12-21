@@ -292,7 +292,10 @@ def _safe_bundle_path(root: Path, relative: Any, *, max_bytes: int) -> tuple[Pat
     if candidate.is_absolute() or "\\" in relative or ".." in candidate.parts:
         return None, _bundle_error("path_outside_bundle", "部署 bundle 路径不能是绝对路径或包含 ..")
     try:
-        resolved = (root / candidate).resolve(strict=True)
+        raw_path = root / candidate
+        if raw_path.is_symlink():
+            return None, _bundle_error("symlink_not_allowed", "部署 bundle 目标不能是符号链接")
+        resolved = raw_path.resolve(strict=True)
         if not resolved.is_relative_to(root):
             return None, _bundle_error("path_outside_bundle", "部署 bundle 路径超出挂载根目录")
         if resolved.is_symlink() or not resolved.is_file():
@@ -325,8 +328,10 @@ def _load_sso_bundle() -> dict[str, Any]:
             "targets": {}, "manifest": None,
         }
     try:
+        if root_input.is_symlink():
+            raise OSError
         root = root_input.resolve(strict=True)
-        if not root.is_dir() or root.is_symlink():
+        if not root.is_dir():
             raise OSError
     except (OSError, RuntimeError, ValueError):
         return {
@@ -337,7 +342,8 @@ def _load_sso_bundle() -> dict[str, Any]:
         }
     marker_path = root / _SSO_BUNDLE_MARKER
     try:
-        if marker_path.is_symlink() or not marker_path.is_file() or marker_path.stat().st_size > 128:
+        marker_info = marker_path.lstat()
+        if marker_path.is_symlink() or not marker_path.is_file() or marker_info.st_size > 128 or stat.S_IMODE(marker_info.st_mode) & 0o002:
             raise OSError
         marker = marker_path.read_text(encoding="utf-8").strip()
     except (OSError, UnicodeError):
@@ -349,9 +355,10 @@ def _load_sso_bundle() -> dict[str, Any]:
     manifest_path = root / _SSO_BUNDLE_MANIFEST
     manifest: Any = None
     try:
-        if manifest_path.is_symlink() or not manifest_path.is_file():
+        manifest_info = manifest_path.lstat()
+        if manifest_path.is_symlink() or not manifest_path.is_file() or stat.S_IMODE(manifest_info.st_mode) & 0o002:
             raise OSError
-        if manifest_path.stat().st_size > _SSO_BUNDLE_MAX_MANIFEST_BYTES:
+        if manifest_info.st_size > _SSO_BUNDLE_MAX_MANIFEST_BYTES:
             raise ValueError
         manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
     except (OSError, UnicodeError, ValueError, json.JSONDecodeError):
@@ -544,6 +551,7 @@ def _bundle_plan(previews: list[dict[str, Any]]) -> dict[str, Any]:
         result["files"].append({
             "path": str(path.relative_to(bundle["root"])),
             "changed": candidate != original,
+            "source_sha256": hashlib.sha256(original.encode("utf-8")).hexdigest(),
             "sha256": hashlib.sha256(candidate.encode("utf-8")).hexdigest(),
             "bytes": len(candidate.encode("utf-8")),
         })
@@ -573,7 +581,8 @@ def _atomic_bundle_write(path: Path, content: bytes, mode: int) -> None:
             pass
 
 
-def _apply_bundle(plan: dict[str, Any], actor_id: str, service_ids: list[str]) -> dict[str, Any]:
+def _apply_bundle(plan: dict[str, Any], actor_id: str, service_ids: list[str],
+                  previews: list[dict[str, Any]]) -> dict[str, Any]:
     if not plan.get("ready"):
         return plan
     if not config.SSO_APPLY_ENABLED:
@@ -588,7 +597,7 @@ def _apply_bundle(plan: dict[str, Any], actor_id: str, service_ids: list[str]) -
         plan["errors"] = [*_as_errors(plan.get("errors")), *_as_errors(bundle.get("errors"))]
         plan["ready"] = False
         return plan
-    candidates, errors = _bundle_candidates(bundle, _apply_preview_cache)
+    candidates, errors = _bundle_candidates(bundle, previews)
     if errors:
         plan = dict(plan)
         plan["errors"] = [*_as_errors(plan.get("errors")), *errors]
@@ -600,8 +609,16 @@ def _apply_bundle(plan: dict[str, Any], actor_id: str, service_ids: list[str]) -
     backups: dict[Path, tuple[bytes, int]] = {}
     try:
         backup_dir.mkdir(mode=0o700, parents=True, exist_ok=False)
+        expected_sources = {
+            str(item.get("path")): str(item.get("source_sha256"))
+            for item in plan.get("files", []) if isinstance(item, dict)
+        }
         for path, candidate in candidates.items():
-            original = bundle["files"][path].encode("utf-8")
+            original_text = bundle["files"][path]
+            relative = str(path.relative_to(bundle["root"]))
+            if expected_sources.get(relative) != hashlib.sha256(original_text.encode("utf-8")).hexdigest():
+                raise ValueError("bundle_changed")
+            original = original_text.encode("utf-8")
             mode = stat.S_IMODE(path.stat().st_mode)
             backups[path] = (original, mode)
             backup_path = backup_dir / path.relative_to(bundle["root"])
@@ -646,7 +663,8 @@ async def _provision_bundle(request: Request, *, apply_requested: bool) -> JSONR
     try:
         raw = await json_object(request, limit=16384, invalid_shape="provisioning_bundle_invalid")
         if not isinstance(raw, dict):
-            raise ValidationError.from_exception_data("bundle", [])
+            return JSONResponse({"error": "provisioning_bundle_invalid",
+                                 "message": "请求体必须是 JSON 对象"}, status_code=400)
         confirm = raw.pop("confirm", None)
         if not apply_requested and confirm is not None:
             return JSONResponse({"error": "provisioning_bundle_invalid",
@@ -681,8 +699,6 @@ async def _provision_bundle(request: Request, *, apply_requested: bool) -> JSONR
         except ValueError as exc:
             return JSONResponse({"error": "provisioning_bundle_invalid", "message": str(exc),
                                  "service_id": item.service_id}, status_code=400)
-    global _apply_preview_cache
-    _apply_preview_cache = previews
     plan = _bundle_plan(previews)
     plan["service_ids"] = ids
     plan["audit"] = {"actor_id": user["id"], "action": "provision.bundle.preflight"}
@@ -693,13 +709,11 @@ async def _provision_bundle(request: Request, *, apply_requested: bool) -> JSONR
     if auth.session_user(request.cookies.get(auth.SESSION_COOKIE)) != user:
         return JSONResponse({"error": "unauthorized"}, status_code=401)
     with _SSO_APPLY_LOCK:
-        applied = _apply_bundle(plan, user["id"], ids)
+        applied = _apply_bundle(plan, user["id"], ids, previews)
     if applied.get("applied"):
         return JSONResponse(applied)
     return JSONResponse({"error": "sso_apply_preflight_failed", "plan": applied}, status_code=409)
 
-
-_apply_preview_cache: list[dict[str, Any]] = []
 
 
 @router.post("/api/services/provision/bundle/preflight")
