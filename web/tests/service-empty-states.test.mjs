@@ -129,3 +129,18 @@ test('Docker inventory stays available to admins after services are registered',
   assert.equal(wrappedFocusIndex(3, 2, false), 0);
   assert.equal(wrappedFocusIndex(0, 0, false), null);
 });
+
+
+test('media cards expose partial library state without hiding available items', async (t) => {
+  const server = await createServer({
+    server: { middlewareMode: true, hmr: false },
+    optimizeDeps: { noDiscovery: true, include: [] },
+    appType: 'custom',
+  });
+  t.after(() => server.close());
+  const { MediaPartialNotice } = await server.ssrLoadModule('/src/widgets.tsx');
+  const partial = renderToStaticMarkup(React.createElement(MediaPartialNotice, { state: 'partial' }));
+  assert.match(partial, /role="status"/);
+  assert.match(partial, /部分媒体库数据无法读取/);
+  assert.equal(renderToStaticMarkup(React.createElement(MediaPartialNotice, { state: 'ready' })), '');
+});
