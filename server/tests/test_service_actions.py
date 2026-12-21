@@ -201,6 +201,20 @@ class ServiceActionContracts(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("preview", admin.json())
         self.assertNotIn("second.internal.test", admin.text)
 
+    async def test_preview_rejects_panel_and_authelia_hosts_to_avoid_auth_loops(self):
+        for public_url in ("https://panel.test", "https://auth.panel.test"):
+            service = store.create_service({
+                "adapter_id": "jellyfin", "name": "Protected host",
+                "base_url": "https://media.internal.test",
+                "public_url": public_url, "visibility": "admin",
+            }, self.users[0]["id"])
+            response = await self.client.post(
+                f"/api/services/{service['id']}/provision/preview",
+                headers=self.headers[0],
+            )
+            self.assertEqual(response.status_code, 400, response.text)
+            self.assertIn("认证循环", response.json()["message"])
+
     async def test_preview_defaults_only_when_empty_and_never_generates_on_invalid_input(self):
         builder = service_actions.service_provisioning.build_preview
         with patch.object(service_actions.service_provisioning, "build_preview", wraps=builder) as preview:
