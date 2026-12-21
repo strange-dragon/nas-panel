@@ -109,6 +109,81 @@ class OwnedServiceTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(result["lyrics"], [{"text":"first","translation":"第一","startMs":1000}])
                 self.assertNotIn("secret", str(result))
 
+    async def test_webmusic_mock_action_contract_stays_readonly_at_panel_boundary(self):
+        # webMusic exposes this real tool, but explicitly marks it non-read-only
+        # and non-idempotent.  NAS Panel must not proxy it until an action-safe
+        # contract (dedupe, cancellation outcome and replay semantics) exists.
+        mock_control_playback = {
+            "name": "control_playback",
+            "annotations": {"readOnlyHint": False, "idempotentHint": False},
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "action": {
+                        "type": "string",
+                        "enum": ["play", "pause", "toggle", "next", "prev",
+                                 "seek", "seek_by", "volume", "mute", "shuffle",
+                                 "repeat"],
+                    },
+                    "value": {},
+                },
+                "required": ["action"],
+                "additionalProperties": False,
+            },
+        }
+        self.assertFalse(mock_control_playback["annotations"]["readOnlyHint"])
+        self.assertFalse(mock_control_playback["annotations"]["idempotentHint"])
+        self.assertIn("next", mock_control_playback["inputSchema"]["properties"]["action"]["enum"])
+        seen = []
+
+        def handler(req):
+            if req.method == "DELETE":
+                return httpx.Response(200)
+            body = json.loads(req.content)
+            method = body["method"]
+            params = body.get("params") or {}
+            seen.append((method, params))
+            if method == "initialize":
+                return rpc(body, {
+                    "protocolVersion": "2025-03-26",
+                    "serverInfo": {"name": "webMusic", "version": "3.11.0-web"},
+                }, headers={"Mcp-Session-Id": "action-contract"})
+            self.assertEqual(req.headers["Mcp-Session-Id"], "action-contract")
+            if method == "notifications/initialized":
+                return httpx.Response(202)
+            if method == "resources/read" and params == {"uri": "ypm://now-playing"}:
+                body = {"hasQueue": True, "playing": True, "queueLength": 1,
+                        "track": {"title": "Fixture", "artist": "Artist", "album": "Album"}}
+                return rpc(json.loads(req.content), {
+                    "contents": [{"uri": "ypm://now-playing", "mimeType": "application/json",
+                                  "text": json.dumps(body)}]})
+            if method == "resources/read" and params == {"uri": "ypm://queue"}:
+                body = {"total": 1, "tracks": [{"title": "Fixture", "artist": "Artist",
+                                                 "album": "Album", "current": True}]}
+                return rpc(json.loads(req.content), {
+                    "contents": [{"uri": "ypm://queue", "mimeType": "application/json",
+                                  "text": json.dumps(body)}]})
+            if method == "tools/call":
+                self.assertEqual(params["name"], "get_lyrics")
+                self.assertEqual(params["arguments"], {"format": "lines"})
+                return rpc(json.loads(req.content), {
+                    "content": [{"type": "text", "text": json.dumps({"lines": []})}]})
+            raise AssertionError(f"unexpected mock MCP method: {method}")
+
+        with patch.object(owned, "upstream_client", new=AsyncMock(return_value=client(handler))):
+            result = await owned.webmusic_data(MUSIC, {"token": "user-token"})
+        self.assertEqual(result["account_state"], "ready")
+        self.assertEqual(
+            [params["name"] for method, params in seen if method == "tools/call"],
+            ["get_lyrics"],
+        )
+        # The read-only adapter never sends the non-idempotent playback tool,
+        # even when a mock server advertises it.
+        self.assertFalse(any(
+            method == "tools/call" and params.get("name") == "control_playback"
+            for method, params in seen
+        ))
+
     async def test_webmusic_verify_without_browser_and_no_shared_token(self):
         seen = []
         def handler(req):
