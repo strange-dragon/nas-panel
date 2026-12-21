@@ -52,7 +52,7 @@ class SnapshotDispatchTests(IsolatedAsyncioTestCase):
         )
     async def test_game_description_and_download_history_are_projected(self):
         user = {"id": "u" * 64, "role": "admin", "groups": []}
-        entries = [{"id": "esde", "favorite": False}, {"id": "qbit", "favorite": False}, {"id": "aria", "favorite": False}]
+        entries = [{"id": "esde", "name": "Games", "favorite": False}, {"id": "qbit", "name": "qBittorrent", "favorite": False}, {"id": "aria", "name": "Aria2", "favorite": False}]
         services = {
             "esde": {"id": "esde", "revision": 1, "name": "Games", "icon": "", "url": "", "adapter_id": "es-de"},
             "qbit": {"id": "qbit", "revision": 1, "name": "qBittorrent", "icon": "", "url": "https://qbit.test", "adapter_id": "qbittorrent"},
