@@ -1,0 +1,83 @@
+import React, { useEffect, useRef, useState } from 'react';
+import { discoverLocalDocker, previewDockerAssociations, registerDockerAssociations } from './service-api';
+import type { DockerAssociationPlan, DockerCandidate } from './service-api';
+
+const control = 'focus-ring rounded-lg border border-slate-700 px-2.5 py-1.5 text-xs text-slate-300 disabled:opacity-50';
+
+export function DockerAssociationPanel({ userId, onChanged }: { userId: string; onChanged: () => void }) {
+  const [candidates, setCandidates] = useState<DockerCandidate[]>([]);
+  const [selected, setSelected] = useState<string[]>([]);
+  const [plans, setPlans] = useState<DockerAssociationPlan[] | null>(null);
+  const [error, setError] = useState('');
+  const [busy, setBusy] = useState(false);
+  const request = useRef<AbortController | null>(null);
+
+  useEffect(() => () => request.current?.abort(), []);
+
+  async function discover() {
+    request.current?.abort();
+    setBusy(true); setError(''); setPlans(null); setSelected([]);
+    try {
+      const result = await discoverLocalDocker();
+      setCandidates(result.services || []);
+      if (!result.available) setError(result.message || 'Docker 自动发现不可用');
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Docker 自动发现失败');
+    } finally { setBusy(false); }
+  }
+  async function preview() {
+    if (!selected.length || selected.length > 20) return;
+    setBusy(true); setError('');
+    try { setPlans(await previewDockerAssociations(userId, selected)); }
+    catch (err) { setError(err instanceof Error ? err.message : '生成关联预览失败'); }
+    finally { setBusy(false); }
+  }
+  async function apply() {
+    if (!plans?.length || !window.confirm('已核对候选服务地址、适配器和首页分组。确认创建未关联的服务吗？不会保存或猜测任何凭据。')) return;
+    setBusy(true); setError('');
+    try { setPlans(await registerDockerAssociations(userId, selected)); onChanged(); }
+    catch (err) { setError(err instanceof Error ? err.message : '批量关联失败'); }
+    finally { setBusy(false); }
+  }
+  return <section className="space-y-3 rounded-xl border border-slate-800 bg-slate-900/40 p-4" aria-label="Docker 自动关联">
+    <div className="flex flex-wrap items-center justify-between gap-2">
+      <div>
+        <h2 className="text-sm font-semibold text-slate-100">Docker 服务关联</h2>
+        <p className="mt-1 text-xs text-slate-400">先生成只读草稿，再由管理员确认创建；不修改 Docker，不探测端口，不填写账号密码。</p>
+      </div>
+      <button type="button" className={control} disabled={busy} onClick={() => void discover()}>{busy ? '读取中…' : '读取已标记服务'}</button>
+    </div>
+    {error && <p role="alert" className="text-xs text-rose-300">{error}</p>}
+    {candidates.length > 0 && <div className="space-y-2">
+      <p className="text-xs text-slate-400">选择要处理的容器（最多 20 个）</p>
+      <div className="max-h-56 space-y-1 overflow-auto">
+        {candidates.map(candidate => <label key={candidate.container_id} className="flex items-center gap-2 rounded-lg border border-slate-800 px-2 py-2 text-xs text-slate-300">
+          <input type="checkbox" checked={selected.includes(candidate.container_id)} disabled={busy || (!selected.includes(candidate.container_id) && selected.length >= 20)}
+            onChange={event => setSelected(previous => event.target.checked
+              ? [...previous, candidate.container_id] : previous.filter(id => id !== candidate.container_id))} />
+          <span className="min-w-0 flex-1 truncate">{candidate.name}</span>
+          <span className="shrink-0 font-mono text-[10px] text-slate-500">{candidate.base_url || '需填写地址'}</span>
+        </label>)}
+      </div>
+      <div className="flex flex-wrap gap-2">
+        <button type="button" className={control} disabled={busy || !selected.length} onClick={() => void preview()}>生成关联草稿</button>
+        {plans && <button type="button" className="focus-ring rounded-lg bg-accent px-3 py-1.5 text-xs font-semibold text-slate-950 disabled:opacity-50" disabled={busy || !plans.some(plan => plan.can_register)} onClick={() => void apply()}>确认创建未关联服务</button>}
+      </div>
+    </div>}
+    {candidates.length === 0 && !busy && <p className="text-xs text-slate-500">尚未读取带 nas-panel.enable=true 标签的运行中容器。</p>}
+    {plans && <div className="space-y-2" aria-live="polite">
+      <p className="text-xs text-slate-400">已生成 {plans.length} 份草稿。匹配项不会重复创建，缺少地址的项目需先补填地址。</p>
+      {plans.map(plan => <article key={plan.container_id} className="rounded-lg border border-slate-800 p-2 text-xs">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <strong>{plan.container_name}</strong>
+          <span className={plan.state === 'matched' ? 'text-emerald-300' : plan.state === 'ready' ? 'text-sky-300' : 'text-amber-300'}>
+            {plan.state === 'matched' ? '已匹配' : plan.state === 'ready' ? '可创建' : '需补地址'}
+          </span>
+        </div>
+        <p className="mt-1 break-all text-slate-400">{plan.adapter_id} · {plan.base_url || '未设置服务端地址'}</p>
+        {plan.match_reason && <p className="text-emerald-300">{plan.match_reason}</p>}
+        <p className="text-slate-500">首页建议：{plan.layout.category} / {plan.layout.view}</p>
+      </article>)}
+    </div>}
+  </section>;
+}

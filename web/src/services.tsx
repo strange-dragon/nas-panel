@@ -8,6 +8,7 @@ import { routeModes, verificationLabel, type CredentialField, type SetupVerifica
 import { CredentialDraftFields, useCredentialDraft } from './service-credential-fields';
 import type { PanelUser } from './auth';
 import { DockerInventory } from './docker-inventory';
+import { DockerAssociationPanel } from './docker-association';
 import { BatchProvisionPreview } from './batch-provision-preview';
 import { discoverHttpService, discoverLocalDocker, listRegisteredServices, saveRegisteredService } from './service-api';
 import type { DiscoveryResult, DockerCandidate, ServiceRecord, ServiceUpdate } from './service-api';
@@ -971,7 +972,10 @@ const ServiceCenterAccount = ({ user, registrationRequested, onRegistrationOpene
         </div>
       </header>
 
-      {shouldRenderDockerInventory(isAdmin) && <DockerInventory key="docker-inventory" userId={user.id} onLink={openDockerLink} />}
+      {shouldRenderDockerInventory(isAdmin) && <>
+        <DockerInventory key="docker-inventory" userId={user.id} onLink={openDockerLink} />
+        <DockerAssociationPanel userId={user.id} onChanged={() => void load()} />
+      </>
 
       {error && <div role="alert" className="rounded-xl border border-rose-500/25 bg-rose-500/10 px-4 py-3 text-[12px] text-rose-200">{error}</div>}
 

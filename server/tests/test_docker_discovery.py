@@ -131,7 +131,7 @@ class DockerDiscoveryTests(unittest.TestCase):
         self.assertNotIn("private.token", str(result))
         self.assertNotIn("Labels", result)
 
-    def test_published_labelled_port_keeps_network_candidate_address(self):
+    def test_published_labelled_port_does_not_imply_container_address(self):
         container = self._container({
             "nas-panel.enable": "true",
             "nas-panel.port": "8096",
@@ -140,9 +140,31 @@ class DockerDiscoveryTests(unittest.TestCase):
             "IP": "0.0.0.0", "PublicPort": 8096, "PrivatePort": 8096, "Type": "tcp",
         }]
         result = _docker_service_candidate(container)
-        self.assertEqual(result["base_url"], "http://172.20.0.8:8096")
+        self.assertEqual(result["base_url"], "")
         self.assertTrue(result["published"])
-        self.assertIn("宿主 TCP", result["network_note"])
+        self.assertIn("不能直接使用容器 IP", result["network_note"])
+
+    def test_explicit_base_url_label_is_used_without_container_ip(self):
+        result = _docker_service_candidate(self._container({
+            "nas-panel.enable": "true", "nas-panel.port": "8096",
+            "nas-panel.base_url": "http://nas.example:8096",
+        }))
+        self.assertEqual(result["base_url"], "http://nas.example:8096")
+        self.assertIn("nas-panel.base_url", result["network_note"])
+
+    def test_deployment_webui_defaults_build_base_url_from_published_port(self):
+        container = self._container({
+            "nas-panel.enable": "true", "nas-panel.port": "7654",
+        })
+        container["Ports"] = [{
+            "IP": "0.0.0.0", "PublicPort": 7654, "PrivatePort": 7654, "Type": "tcp",
+        }]
+        with patch.object(docker.config, "DOCKER_WEBUI_HOST", "nas.example"), patch.object(
+            docker.config, "DOCKER_WEBUI_SCHEME", "https"
+        ):
+            result = _docker_service_candidate(container)
+        self.assertEqual(result["base_url"], "https://nas.example:7654")
+        self.assertIn("部署时配置", result["network_note"])
 
 
     def test_accepts_explicit_browser_url_labels_only_as_draft_metadata(self):
@@ -178,7 +200,7 @@ class DockerDiscoveryTests(unittest.TestCase):
         }))
         self.assertIsNone(result["public_url"])
 
-    def test_prefers_the_shared_proxy_network(self):
+    def test_shared_proxy_network_does_not_change_browser_address(self):
         container = self._container({"nas-panel.enable": "true", "nas-panel.port": "8096"})
         container["NetworkSettings"]["Networks"] = {
             "bridge": {"IPAddress": "172.17.0.2"},
@@ -188,7 +210,8 @@ class DockerDiscoveryTests(unittest.TestCase):
             "IP": "0.0.0.0", "PublicPort": 8096, "PrivatePort": 8096, "Type": "tcp",
         }]
         result = _docker_service_candidate(container)
-        self.assertEqual(result["base_url"], "http://172.20.0.8:8096")
+        self.assertEqual(result["base_url"], "")
+        self.assertIn("不能直接使用容器 IP", result["network_note"])
 
     def test_rejects_invalid_ports_and_non_running_containers(self):
         invalid = _docker_service_candidate(self._container({

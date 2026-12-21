@@ -52,7 +52,13 @@ export type DiscoveryResult = {
 export type DockerCandidate = {
   container_id: string; name: string; adapter_id: string; base_url: string; public_url?: string | null;
   port?: number; published?: boolean; image?: string; networks?: string[];
-  source?: string; network_note?: string;
+  source?: string; network_note?: string; service_id?: string | null; compose_project?: string | null; compose_service?: string | null;
+};
+export type DockerAssociationPlan = {
+  container_id: string; container_name: string; compose_project?: string | null; compose_service?: string | null;
+  image?: string | null; adapter_id: string; base_url: string; public_url?: string | null;
+  matched_service_id?: string | null; match_reason?: string | null; state: 'matched' | 'ready' | 'needs_address';
+  can_register: boolean; draft: ServiceUpdate; layout: { category: string; view: string; recommendation: string };
 };
 
 export function object(value: unknown): value is Record<string, unknown> {
@@ -94,7 +100,10 @@ function isDockerCandidate(value: unknown): value is DockerCandidate {
     && (value.image === undefined || typeof value.image === 'string')
     && (value.networks === undefined || (Array.isArray(value.networks) && value.networks.every(item => typeof item === 'string')))
     && (value.source === undefined || typeof value.source === 'string')
-    && (value.network_note === undefined || typeof value.network_note === 'string');
+    && (value.network_note === undefined || typeof value.network_note === 'string')
+    && (value.service_id === undefined || value.service_id === null || typeof value.service_id === 'string')
+    && (value.compose_project === undefined || value.compose_project === null || typeof value.compose_project === 'string')
+    && (value.compose_service === undefined || value.compose_service === null || typeof value.compose_service === 'string');
 }
 function isDiscovery(value: unknown): value is DiscoveryResult {
   return object(value) && typeof value.reachable === 'boolean' && typeof value.requires_confirmation === 'boolean'
@@ -147,4 +156,21 @@ export async function saveRegisteredService(userId: string, serviceId: string | 
   });
   if (!object(data) || data.ok !== true || !isService(data.service)) return unexpected();
   return data.service;
+}
+
+export async function previewDockerAssociations(userId: string, containerIds: string[], overrides: Record<string, Partial<DockerCandidate>> = {}): Promise<DockerAssociationPlan[]> {
+  const data = await fetchJson(base + '/discover/docker/plan', {
+    method: 'POST', headers: { 'X-NAS-User-ID': userId },
+    body: JSON.stringify({ container_ids: containerIds, overrides }),
+  });
+  if (!object(data) || data.applied !== false || data.requires_confirmation !== true || !Array.isArray(data.plans)) return unexpected();
+  return data.plans as DockerAssociationPlan[];
+}
+export async function registerDockerAssociations(userId: string, containerIds: string[], overrides: Record<string, Partial<DockerCandidate>> = {}): Promise<DockerAssociationPlan[]> {
+  const data = await fetchJson(base + '/discover/docker/register', {
+    method: 'POST', headers: { 'X-NAS-User-ID': userId },
+    body: JSON.stringify({ container_ids: containerIds, overrides, confirm: true }),
+  });
+  if (!object(data) || data.applied !== true || data.requires_confirmation !== false || !Array.isArray(data.plans)) return unexpected();
+  return data.plans as DockerAssociationPlan[];
 }

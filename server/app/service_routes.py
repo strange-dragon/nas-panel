@@ -10,13 +10,21 @@ from pydantic import ValidationError
 
 from . import auth
 from .contracts import RequestBodyError, json_object
+from .docker_association import build_docker_association_plan
 from .collectors.docker import discover_web_services as dockc_discover_web_services
 from .collectors.docker import read_docker_inventory
 from .integrations import detector as service_detector
 from .integrations import registry as integration_registry
 from .integrations import runtime as integration_runtime
 from .integrations import store as service_store
-from .service_contracts import FavoriteInput, ServiceConfigInput, ServiceCreateInput, ServiceDiscoveryInput, ServicePatchInput
+from .service_contracts import (
+    DockerAssociationInput,
+    FavoriteInput,
+    ServiceConfigInput,
+    ServiceCreateInput,
+    ServiceDiscoveryInput,
+    ServicePatchInput,
+)
 
 router = APIRouter()
 
@@ -85,6 +93,98 @@ async def discover_docker_services(request: Request):
     if auth.session_user(session) != user:
         return JSONResponse({"error": "unauthorized"}, status_code=401)
     return JSONResponse(result)
+
+
+@router.post("/api/services/discover/docker/plan")
+async def plan_docker_associations(request: Request):
+    """Preview selected Docker candidates and deterministic registration drafts."""
+    user = request.state.user
+    if not is_admin(user):
+        return JSONResponse({"error": "admin_required"}, status_code=403)
+    if request.headers.get("X-NAS-User-ID", user["id"]) != user["id"]:
+        return JSONResponse({"error": "docker_user_mismatch"}, status_code=409)
+    try:
+        raw = await json_object(request, limit=16 * 1024, invalid_shape="docker_association_invalid")
+        data = DockerAssociationInput.model_validate(raw)
+    except RequestBodyError as exc:
+        return exc.response()
+    except ValidationError:
+        return JSONResponse({"error": "docker_association_invalid", "message": "请选择 1 至 20 个不同的 Docker 容器"}, status_code=400)
+    if len(data.container_ids) != len(set(data.container_ids)):
+        return JSONResponse({"error": "docker_association_invalid", "message": "不能重复选择同一 Docker 容器"}, status_code=400)
+    session = request.cookies.get(auth.SESSION_COOKIE)
+    if auth.session_user(session) != user:
+        return JSONResponse({"error": "unauthorized"}, status_code=401)
+    result = await asyncio.to_thread(dockc_discover_web_services)
+    if auth.session_user(session) != user:
+        return JSONResponse({"error": "unauthorized"}, status_code=401)
+    if not result.get("available"):
+        return JSONResponse({"error": "docker_discovery_unavailable", "message": result.get("message", "Docker 自动发现不可用")}, status_code=503)
+    candidates = [item for item in result.get("services", [])
+                  if isinstance(item, dict) and item.get("container_id") in data.container_ids]
+    missing = sorted(set(data.container_ids) - {item.get("container_id") for item in candidates})
+    if missing:
+        return JSONResponse({"error": "docker_candidate_missing", "container_ids": missing}, status_code=409)
+    plans = build_docker_association_plan(
+        candidates, service_store.list_services(user),
+        overrides={key: value.model_dump(exclude_none=True) for key, value in data.overrides.items()},
+    )
+    return JSONResponse({"applied": False, "requires_confirmation": True, "plans": plans})
+
+
+@router.post("/api/services/discover/docker/register")
+async def register_docker_associations(request: Request):
+    """Create only reviewed drafts after an explicit confirmation; never saves credentials."""
+    user = request.state.user
+    if not is_admin(user):
+        return JSONResponse({"error": "admin_required"}, status_code=403)
+    if request.headers.get("X-NAS-User-ID", user["id"]) != user["id"]:
+        return JSONResponse({"error": "docker_user_mismatch"}, status_code=409)
+    try:
+        raw = await json_object(request, limit=16 * 1024, invalid_shape="docker_association_invalid")
+        data = DockerAssociationInput.model_validate(raw)
+    except RequestBodyError as exc:
+        return exc.response()
+    except ValidationError:
+        return JSONResponse({"error": "docker_association_invalid", "message": "请选择 1 至 20 个不同的 Docker 容器"}, status_code=400)
+    if data.confirm is not True:
+        return JSONResponse({"error": "confirmation_required", "message": "请先查看预览并明确确认注册"}, status_code=400)
+    if len(data.container_ids) != len(set(data.container_ids)):
+        return JSONResponse({"error": "docker_association_invalid", "message": "不能重复选择同一 Docker 容器"}, status_code=400)
+    session = request.cookies.get(auth.SESSION_COOKIE)
+    if auth.session_user(session) != user:
+        return JSONResponse({"error": "unauthorized"}, status_code=401)
+    result = await asyncio.to_thread(dockc_discover_web_services)
+    if auth.session_user(session) != user:
+        return JSONResponse({"error": "unauthorized"}, status_code=401)
+    if not result.get("available"):
+        return JSONResponse({"error": "docker_discovery_unavailable", "message": result.get("message", "Docker 自动发现不可用")}, status_code=503)
+    candidates = [item for item in result.get("services", [])
+                  if isinstance(item, dict) and item.get("container_id") in data.container_ids]
+    missing = sorted(set(data.container_ids) - {item.get("container_id") for item in candidates})
+    if missing:
+        return JSONResponse({"error": "docker_candidate_missing", "container_ids": missing}, status_code=409)
+    plans = build_docker_association_plan(
+        candidates, service_store.list_services(user),
+        overrides={key: value.model_dump(exclude_none=True) for key, value in data.overrides.items()},
+    )
+    applied: list[dict[str, Any]] = []
+    existing = service_store.list_services(user)
+    for plan in plans:
+        if plan["matched_service_id"]:
+            applied.append({**plan, "result": "already_registered"})
+            continue
+        if not plan["can_register"]:
+            applied.append({**plan, "result": "needs_address"})
+            continue
+        try:
+            service = service_store.create_service(plan["draft"], user["id"])
+        except ValueError as exc:
+            applied.append({**plan, "result": "error", "message": str(exc)})
+            continue
+        existing.append(service)
+        applied.append({**plan, "result": "created", "service_id": service["id"], "service": service})
+    return JSONResponse({"applied": True, "requires_confirmation": False, "plans": applied})
 
 
 @router.get("/api/services/discover/docker/inventory")

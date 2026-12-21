@@ -52,3 +52,21 @@ class ServiceCreateInput(ServiceConfigInput):
 class ServicePatchInput(ServiceConfigInput):
     revision: Annotated[int, Field(ge=1, le=9223372036854775807)] | None = None
     confirm_credentials_reset: bool | None = None
+
+
+ContainerId = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=128)]
+
+
+class DockerAssociationOverride(BaseModel):
+    model_config = ConfigDict(strict=True, extra="forbid")
+    name: ShortName | None = None
+    adapter_id: AdapterId | None = None
+    base_url: Endpoint | None = None
+    public_url: Endpoint | None = None
+
+
+class DockerAssociationInput(BaseModel):
+    model_config = ConfigDict(strict=True, extra="forbid")
+    container_ids: Annotated[list[ContainerId], Field(min_length=1, max_length=20)]
+    overrides: Annotated[dict[ContainerId, DockerAssociationOverride], Field(max_length=20)] = {}
+    confirm: bool = False

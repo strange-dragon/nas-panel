@@ -248,25 +248,39 @@ def _docker_service_candidate(container: dict[str, Any]) -> dict[str, Any] | Non
         adapter_id = "generic-http"
     public_url = _docker_public_url(labels)
     published = _has_published_tcp_port(container, port)
-    host = f"[{address}]" if address.version == 6 else str(address)
+    # Never turn a container-network IP into a browser/service URL. It may be
+    # unreachable from Panel or the user's browser. Use an explicit base URL
+    # label, or the deployment's host/protocol defaults with the published port.
+    base_url = _safe_label_url(labels.get("nas-panel.base_url"))
+    defaults = _docker_webui_defaults() if published else None
+    if not base_url and defaults:
+        base_url = f"{defaults['scheme']}://{defaults['host']}:{port}"
+    container_id = str(container.get("Id") or "")[:12]
+    service_id = str(labels.get("nas-panel.service-id") or "").strip().lower()
+    if not re.fullmatch(r"[0-9a-f]{32}", service_id):
+        service_id = ""
+    compose_project = str(labels.get("com.docker.compose.project") or "")[:128]
+    compose_service = str(labels.get("com.docker.compose.service") or "")[:128]
     return {
-        "container_id": str(container.get("Id") or "")[:12],
+        "container_id": container_id,
+        "service_id": service_id or None,
         "name": name,
         "adapter_id": adapter_id,
-        # An unpublished container port cannot be reached through the host
-        # address. Keep the candidate selectable, but require an explicit
-        # Panel-reachable address instead of implying the internal IP works.
-        "base_url": f"http://{host}:{port}" if published else "",
+        "base_url": base_url or "",
         "public_url": public_url,
         "port": port,
         "published": published,
         "image": str(container.get("Image") or "")[:160],
         "networks": sorted(str(key)[:80] for key in networks.keys()),
+        "compose_project": compose_project or None,
+        "compose_service": compose_service or None,
         "source": "docker-label",
         "network_note": (
-            "已发现宿主 TCP 映射；请确认 Panel 能访问该地址。"
-            if published else
-            "未发现该端口的已发布 TCP 映射；请填写 Panel 可达的服务端地址，不能直接使用容器 IP。"
+            "已使用部署时配置的 NAS 主机和已发布端口；请确认地址后再注册。"
+            if base_url and defaults else
+            "已读取明确的 nas-panel.base_url 标签；请确认地址后再注册。"
+            if base_url else
+            "未生成可达服务地址；请在预览中填写 NAS 可达的地址，不能直接使用容器 IP。"
         ),
     }
 
