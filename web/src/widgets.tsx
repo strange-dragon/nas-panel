@@ -212,6 +212,11 @@ export function WeatherCard({ raw, source }: { raw: unknown; source?: PanelSourc
           </div>
         </div>
       )}
+      <div className="mt-3 text-[9px] text-slate-600">
+        数据来源：
+        <a href="https://open-meteo.com/" target="_blank" rel="noopener noreferrer" className="underline decoration-slate-700 underline-offset-2 hover:text-slate-400">Open-Meteo</a>
+        <span> · CAMS</span>
+      </div>
     </div>
   );
 }
