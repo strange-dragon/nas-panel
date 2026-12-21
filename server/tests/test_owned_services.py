@@ -44,8 +44,8 @@ class OwnedServiceTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("img", rows[0])
 
     async def test_unissued_webmusic_cover_does_not_contact_upstream(self):
-        with patch.object(store, "can_access", return_value=True), patch.object(runtime, "_CACHE", {}), \\
-                patch.object(runtime, "webmusic_data", new_callable=AsyncMock) as call:
+        with (patch.object(store, "can_access", return_value=True), patch.object(runtime, "_CACHE", {}),
+              patch.object(runtime, "webmusic_data", new_callable=AsyncMock) as call):
             self.assertIsNone(await runtime.webmusic_artwork(MUSIC, {"id": "bob"}, "wm-" + "a" * 64))
             call.assert_not_awaited()
 
