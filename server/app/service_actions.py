@@ -17,7 +17,7 @@ from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, ValidationError
 
-from . import auth
+from . import auth, config
 from .contracts import RequestBodyError, json_object
 from .integrations import provisioning as service_provisioning
 from .integrations import runtime as integration_runtime
