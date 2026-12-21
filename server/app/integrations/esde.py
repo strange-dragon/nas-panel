@@ -9,7 +9,8 @@ from __future__ import annotations
 import hashlib
 import time
 from dataclasses import dataclass
-from datetime import date
+from datetime import datetime
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from threading import Lock
 import os
 import stat
@@ -128,6 +129,21 @@ def _game_index(library: Path) -> tuple[list[dict], dict[str, dict], bool]:
         return games, by_id, scan.incomplete
 
 
+def _daily_date(settings: dict[str, Any] | None = None) -> str:
+    """Return the calendar date for the configured user/library timezone.
+
+    "system" uses the container's local timezone. An optional IANA timezone
+    keeps a UTC-based container from changing the daily pick at the wrong hour.
+    Invalid values fall back to the system date instead of breaking the scan.
+    """
+    value = str((settings or {}).get("timezone") or "system").strip()
+    try:
+        now = datetime.now(ZoneInfo(value)) if value.lower() != "system" else datetime.now().astimezone()
+    except (ZoneInfoNotFoundError, ValueError):
+        now = datetime.now().astimezone()
+    return now.date().isoformat()
+
+
 def read_library(settings: dict[str, Any] | None = None, service_id: str = "") -> dict[str, Any]:
     _, library = _roots(settings)
     games, _, incomplete = _game_index(library)
@@ -137,6 +153,7 @@ def read_library(settings: dict[str, Any] | None = None, service_id: str = "") -
         return {"adapter": "es-de", "state": "empty", "counts": {"games": 0}, "systems": [], "games": []}
     def public(game):
         item = {key: value for key, value in game.items() if not key.startswith("_")}
+        item["desc"] = f'{item["system"]} · 已游玩 {item["playcount"]} 次'
         if item["has_image"] and service_id:
             item["image_url"] = f"/api/services/{service_id}/media/{item['id']}"
         return item
@@ -144,7 +161,7 @@ def read_library(settings: dict[str, Any] | None = None, service_id: str = "") -
     played = [item for item in games if item["lastplayed"] and item["playcount"] > 0]
     # ES-DE lastplayed has sortable timestamp form. Daily choice deterministic per date/library.
     latest = max(played, key=lambda item: item["lastplayed"], default=None)
-    day = date.today().isoformat()
+    day = _daily_date(settings)
     daily = min(games, key=lambda item: hashlib.sha256((day + item["id"]).encode()).digest())
     return {
         "adapter": "es-de", "state": "partial" if incomplete else "healthy",
