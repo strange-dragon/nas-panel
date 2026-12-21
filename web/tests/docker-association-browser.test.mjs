@@ -90,10 +90,21 @@ test('real Service Center can preview, confirm and display Docker links through 
             res.setHeader('ETag', '"layout-unconfigured"');
             return json({ groups: null, services: null });
           }
-          if (path === '/api/panel') return json({ services: [...records.values()].map(service => ({
-            ...service, group: service.adapter_id === 'webmusic' ? 'music' : 'apps',
-            widgets: [], status: 'unknown',
-          })) });
+          if (path === '/api/panel') {
+            const services = [...records.values()];
+            const instances = services.filter(service => service.adapter_id === 'webmusic').map(service => ({
+              id: service.id, name: service.name, url: service.url, state: 'healthy',
+              now_state: 'ready', now: { title: 'Track from associated Docker service', playing: true },
+              queue_state: 'ready', queue: [{ title: 'Next from associated Docker service', duration: 185 }],
+              lyrics_state: 'unavailable', albums_state: 'manifest_only',
+            }));
+            return json({
+              services: services.map(service => ({
+                ...service, group: service.adapter_id === 'webmusic' ? 'music' : 'apps', widgets: [], status: 'unknown',
+              })),
+              music: instances.length ? { instances } : null,
+            });
+          }
           if (path === '/api/services') return json({ services: [...records.values()] });
           if (path === '/api/integrations') return json({ integrations: [] });
           if (path === root + '/inventory') return json({ state: 'ready', truncated: false, containers: [] });

@@ -88,6 +88,14 @@ async function run() {
   await waitFor(() => [...home.querySelectorAll('a')].some(a =>
     a.textContent.trim().includes('Fixture music') && a.getAttribute('href') === 'http://nas.example.test:7654'),
     'new service did not reach live home entry');
+  location.hash = '#music';
+  await waitFor(() => document.querySelector('select[aria-label="服务实例"]')?.value === 'music',
+    'the sole associated source was not selected');
+  await waitFor(() => document.querySelector('[data-group-id="mu-player"]')?.textContent
+    .includes('Track from associated Docker service'),
+    'associated service playback data not shown');
+  await waitFor(() => document.querySelector('[data-group-id="mu-queue"]')?.textContent
+    .includes('Next from associated Docker service'), 'associated service queue not shown');
   assert((await progress()).registers === 1, 'unexpected duplicate registration request');
 }
 try {
