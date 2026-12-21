@@ -989,7 +989,7 @@ export const CurrentMusicTrack = ({ track, instanceId }: {
       <span className="relative block h-16 w-16 shrink-0 overflow-hidden rounded-xl bg-slate-800">
         <AlbumCover preview={CONFIG.live.mode === 'mock'} key={track.img} image={track.img} title="当前曲目的专辑封面" instanceId={instanceId} />
       </span>
-      <div className="min-w-0"><span className="text-xs text-accent">{track.playing === false ? "当前曲目 · 已暂停" : "当前服务正在播放"}</span>
+      <div className="min-w-0"><span className="text-xs text-accent">{track.playing === true ? '正在播放' : track.playing === false ? '当前曲目 · 已暂停' : '当前曲目 · 播放状态未知'}</span>
         <h3 className="truncate text-xl font-semibold text-slate-100">{track.title}</h3><p className="truncate text-sm text-slate-400">{track.artist}</p></div>
     </div>
 );
@@ -1008,7 +1008,9 @@ const MusicPlayer = ({ group }) => {
 
   if (CONFIG.live.mode !== 'mock') return <div className="flex flex-1 flex-col justify-center gap-4 p-5">
     {n ? <CurrentMusicTrack track={n} instanceId={d.id} />
-      : <Empty title={pinned && !d ? WIDGET_SOURCE_UNAVAILABLE : businessEmpty(d, d?.now_state === 'unavailable' ? "当前账号的播放状态不可用" : "没有播放记录", d?.now_state === 'ready' ? 'ready' : undefined)} desc="仅展示能够确认属于此账号的会话。" hint={null} />}
+      : <Empty title={pinned && !d ? WIDGET_SOURCE_UNAVAILABLE : businessEmpty(d,
+        d?.now_state === 'ready' ? '当前账号没有正在播放的曲目' : '当前账号的播放状态不可用',
+        d?.now_state === 'ready' ? 'ready' : undefined)} desc="仅展示能够确认属于此账号的会话。" hint={null} />}
     {d?.url && <a href={d.url} target="_blank" rel="noopener noreferrer" className="focus-ring w-max rounded-xl bg-accent px-4 py-2 text-xs font-semibold text-slate-950">打开音乐服务</a>}
   </div>;
   if (!n) return <div className="p-5"><Empty title="没有正在播放" desc="接 YesPlayMusic 或 mpd 后，这里放当前曲目。" /></div>;
@@ -1086,12 +1088,22 @@ const MusicPlayer = ({ group }) => {
   );
 };
 
+type MusicSection = 'queue' | 'lyrics';
+const MUSIC_SECTIONS = [['queue', '队列', 'list'], ['lyrics', '歌词', 'text']] as const;
+
 const MusicQueue = ({ group }) => {
-  const d = useBusinessData(group?.dataKey || 'music');
-  const live = CONFIG.live.mode !== 'mock';
+  const data = useBusinessData(group?.dataKey || 'music');
+  const [tab, onTabChange] = useState<MusicSection>('queue');
+  return <MusicQueueView data={data} tab={tab} onTabChange={onTabChange} live={CONFIG.live.mode !== 'mock'} />;
+};
+
+// The view is controlled by the parent so the same production markup can be
+// exercised against both tabs and independent upstream section states.
+export const MusicQueueView = ({ data: d, tab, onTabChange, live }: {
+  data: ReturnType<typeof useBusinessData>; tab: MusicSection; onTabChange: (value: MusicSection) => void; live: boolean;
+}) => {
   const songs = Array.isArray(d?.queue) ? d.queue : [];
   const lyrics = Array.isArray(d?.lyrics) ? d.lyrics : [];
-  const [tab, setTab] = useState('queue');
   const sectionState = tab === 'queue' ? d?.queue_state : d?.lyrics_state;
   const ready = !live || sectionState === 'ready';
 
@@ -1100,7 +1112,7 @@ const MusicQueue = ({ group }) => {
 
   const formatDuration = (value) => {
     if (typeof value === 'number' && Number.isFinite(value)) {
-      const seconds = Math.max(0, Math.round(value > 1000 ? value / 1000 : value));
+      const seconds = Math.max(0, Math.round(value)); // webMusic's queue contract is seconds.
       return `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`;
     }
     return typeof value === 'string' ? value : '';
@@ -1112,8 +1124,8 @@ const MusicQueue = ({ group }) => {
     <div className="flex min-h-[320px] flex-1 flex-col p-5 lg:min-h-0">
       <div className="mb-3 flex items-center gap-2">
         <div className="flex items-center gap-1 rounded-xl bg-slate-800/60 p-1">
-          {[['queue', '队列', 'list'], ['lyrics', '歌词', 'text']].map(([k, l, ic]) => (
-            <button key={k} type="button" onClick={() => setTab(k)}
+          {MUSIC_SECTIONS.map(([k, l, ic]) => (
+            <button key={k} type="button" aria-pressed={tab === k} onClick={() => onTabChange(k)}
               className={`focus-ring flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-[12px] font-medium transition-colors ${
                 tab === k ? 'bg-slate-700/90 text-slate-100' : 'text-slate-400 hover:text-slate-200'}`}>
               <Icon name={ic} className="h-3.5 w-3.5" />{l}
@@ -1121,7 +1133,8 @@ const MusicQueue = ({ group }) => {
           ))}
         </div>
         <span className="ml-auto font-mono text-[10px] text-slate-500">
-          {!ready ? '不可用' : tab === 'queue' ? `${songs.length} 首` : `${lyrics.length} 行`}
+          {!ready ? sectionState === 'manifest_only' ? '不支持' : '不可用'
+            : tab === 'queue' ? `${songs.length} 首` : `${lyrics.length} 行`}
         </span>
       </div>
 
@@ -1129,7 +1142,8 @@ const MusicQueue = ({ group }) => {
         {!ready ? (
           <div className="p-2">
             <Empty title={businessEmpty(d, tab === 'queue' ? '暂无播放队列' : '暂无歌词', sectionState)}
-              desc={tab === 'queue' ? '当前账号的播放队列暂不可用。' : '当前曲目的歌词暂不可用。'} hint={null} />
+              desc={sectionState === 'manifest_only' ? '可在音乐服务中查看。'
+                : tab === 'queue' ? '当前账号的播放队列暂不可用。' : '当前曲目的歌词暂不可用。'} hint={null} />
           </div>
         ) : tab === 'queue' ? (
           songs.length ? (
@@ -1207,6 +1221,7 @@ const AlbumRow = ({ group }) => {
   if (!list.length) return <div className="p-5"><Empty title={pinned && !d ? WIDGET_SOURCE_UNAVAILABLE : businessEmpty(d, "没有专辑", d?.albums_state)} desc="当前服务账号的最近专辑。" /></div>;
   return (
     <div className="nas-poster-grid min-h-0 flex-1 px-5 pb-5">
+      {d?.albums_state === 'partial' && <p role="status" className="col-span-full text-xs text-amber-300">部分专辑数据无法读取</p>}
       {list.map((a) => (
         <a key={a.id} href={d?.url || "#services"} target={d?.url ? "_blank" : undefined} rel="noopener noreferrer" className="focus-ring group flex min-h-0 min-w-0 flex-col">
           <span className="relative block min-h-0 flex-1 overflow-hidden rounded-xl bg-slate-800">
