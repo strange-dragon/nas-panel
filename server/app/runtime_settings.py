@@ -59,14 +59,28 @@ _SETTING_DEFS: dict[str, dict[str, Any]] = {
 }
 _SAFE_NAMES = tuple(_SETTING_DEFS)
 _CACHE: dict[str, Any] | None = None
+_OVERRIDES: set[str] = set()
 _LOCK = threading.RLock()
+# Primitive fallbacks keep collectors deterministic when a test or a malformed
+# environment temporarily replaces a deployment value with an invalid object.
+_FALLBACKS: dict[str, Any] = {
+    "WEATHER_ENABLE": True,
+    "WEATHER_LAT": 22.54,
+    "WEATHER_LON": 114.06,
+    "WEATHER_CITY": "Shenzhen, CN",
+    "UPDATES_ENABLE": True,
+}
 
 
 def _defaults() -> dict[str, Any]:
-    return {
-        name: getattr(config, definition["default"])
-        for name, definition in _SETTING_DEFS.items()
-    }
+    values: dict[str, Any] = {}
+    for name, definition in _SETTING_DEFS.items():
+        raw = getattr(config, definition["default"], _FALLBACKS[name])
+        try:
+            values[name] = _normalise(name, raw)
+        except RuntimeSettingsError:
+            values[name] = _FALLBACKS[name]
+    return values
 
 
 def _normalise(name: str, value: Any) -> Any:
@@ -116,7 +130,7 @@ def _ensure_loaded() -> None:
 
 def initialize_store() -> None:
     """Create the tiny settings table and load only validated values."""
-    global _CACHE
+    global _CACHE, _OVERRIDES
     defaults = _defaults()
     with auth._db() as db:
         db.execute(
@@ -131,6 +145,7 @@ def initialize_store() -> None:
             "SELECT key, value_json FROM panel_runtime_settings"
         ).fetchall()
     loaded = dict(defaults)
+    overrides: set[str] = set()
     for row in rows:
         name = str(row["key"])
         if name not in _SETTING_DEFS:
@@ -140,8 +155,10 @@ def initialize_store() -> None:
         except (RuntimeSettingsError, TypeError, ValueError, json.JSONDecodeError):
             continue
         loaded[name] = value
+        overrides.add(name)
     with _LOCK:
         _CACHE = loaded
+        _OVERRIDES = overrides
 
 
 def get_value(name: str) -> Any:
@@ -151,7 +168,10 @@ def get_value(name: str) -> Any:
     _ensure_loaded()
     with _LOCK:
         assert _CACHE is not None
-        return _CACHE[name]
+        # Deployment environment values remain the source of truth until an
+        # administrator explicitly persists this key. This preserves test and
+        # operator overrides without requiring a process restart.
+        return _CACHE[name] if name in _OVERRIDES else _defaults()[name]
 
 
 def get_bool(name: str, fallback: bool) -> bool:
@@ -209,6 +229,7 @@ def update_settings(values: dict[str, Any], updated_by: str) -> dict[str, Any]:
     _ensure_loaded()
     actor = str(updated_by or "unknown").strip()[:128] or "unknown"
     now = int(time.time())
+    global _OVERRIDES
     with _LOCK:
         with auth._db() as db:
             db.execute(
@@ -231,4 +252,5 @@ def update_settings(values: dict[str, Any], updated_by: str) -> dict[str, Any]:
                 )
         assert _CACHE is not None
         _CACHE.update(changes)
+        _OVERRIDES.update(changes)
         return dict(_CACHE)
