@@ -168,6 +168,17 @@ cd deploy/authelia
 https://panel.example.com/api/auth/callback
 ```
 
+## 服务级认证预览（HAProxy + Authelia）
+
+服务详情中的“生成预览”以及管理员批量预览只生成可审查的配置片段，不会写入外部 HAProxy/Authelia 配置、下载 Lua 文件、执行 reload，或伪造第三方身份提供商已经完成免登录。接口响应中的 `required_runtime` 是部署清单，始终包含 `applied: false`：
+
+- `required_files`：需要由部署管理员提供的文件。ForwardAuth/trusted proxy/local 模式所需 Lua 文件标记为 `repository_owned: false`，路径使用 `<deployment>` 占位符；
+- `mounts`：只读挂载源和目标占位符；
+- `haproxy` / `authelia`：最低运行能力和外部配置依赖；
+- `reload`：仅供人工审查的校验、重载命令，不会由面板执行。
+
+请先提供并挂载部署环境依赖，替换占位符并完成 HAProxy/Authelia 配置审查，再由部署管理员手动校验和重载。OIDC 模式仍要求按应用文档填写回调地址与 Authelia Secret Hash。面板不会把不存在于仓库的 Lua 路径当作已经安装的文件。
+
 ## Docker 只读清单
 
 Docker 清单默认关闭。需要关联已有 Docker 项目时，可以配置快照文件：
