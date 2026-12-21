@@ -50,6 +50,39 @@ class SnapshotDispatchTests(IsolatedAsyncioTestCase):
             {call.args[0]["adapter_id"] for call in collector.await_args_list},
             {"rest-http", "generic-http"},
         )
+    async def test_game_description_and_download_history_are_projected(self):
+        user = {"id": "u" * 64, "role": "admin", "groups": []}
+        entries = [{"id": "esde", "favorite": False}, {"id": "qbit", "favorite": False}, {"id": "aria", "favorite": False}]
+        services = {
+            "esde": {"id": "esde", "revision": 1, "name": "Games", "icon": "", "url": "", "adapter_id": "es-de"},
+            "qbit": {"id": "qbit", "revision": 1, "name": "qBittorrent", "icon": "", "url": "https://qbit.test", "adapter_id": "qbittorrent"},
+            "aria": {"id": "aria", "revision": 1, "name": "Aria2", "icon": "", "url": "https://aria.test", "adapter_id": "aria2"},
+        }
+
+        async def collect(service, current_user, **kwargs):
+            del current_user, kwargs
+            if service["adapter_id"] == "es-de":
+                game = {"id": "rom-1", "title": "Example", "system": "snes", "desc": "snes · 已游玩 7 次", "playcount": 7, "lastplayed": ""}
+                return {"adapter": "es-de", "state": "healthy", "games": [game], "last_played": game, "daily_pick": game}
+            rows = [{"name": "done.iso", "status": "complete", "progress": 100, "speed": 0, "size": "1.0 GB", "active": False}, {"name": "paused.iso", "status": "paused", "progress": 50, "speed": 0, "size": "1.0 GB", "active": False}]
+            return {"adapter": service["adapter_id"], "state": "healthy", "recent": rows, "visible_transfer": {"active_count": 0, "download_speed": 0}, "counts": {"downloading": 0}, "server": {"download_speed": 0}}
+
+        def manifest(adapter):
+            return {"dashboard_view": "home", "default_widgets": ["transfer-list"]} if adapter in {"qbittorrent", "aria2"} else {"dashboard_view": "games", "default_widgets": ["game-pick"]}
+
+        with patch.object(snapshot.store, "list_services", return_value=entries), \\
+             patch.object(snapshot.store, "get_service", side_effect=lambda sid: services.get(sid)), \\
+             patch.object(snapshot.store, "can_access", return_value=True), \\
+             patch.object(snapshot.store, "for_user", side_effect=lambda service, current_user: service), \\
+             patch.object(snapshot.registry, "get_manifest", side_effect=manifest), \\
+             patch.object(snapshot, "_host_snapshot", new=AsyncMock(return_value=HOST)), \\
+             patch.object(snapshot.runtime, "collect_service_data", new=AsyncMock(side_effect=collect)):
+            result = await snapshot.snapshot(user=user)
+
+        self.assertEqual(result["games"]["instances"][0]["pick"]["desc"], "snes · 已游玩 7 次")
+        self.assertEqual(len(result["transfers"]["clients"]), 2)
+        self.assertTrue(all(len(client["items"]) == 2 for client in result["transfers"]["clients"]))
+        self.assertTrue(all(not row["active"] for client in result["transfers"]["clients"] for row in client["items"]))
 
     async def test_webmusic_queue_and_lyrics_are_projected_to_main_music(self):
         user = {"id": "u" * 64, "role": "admin", "groups": []}

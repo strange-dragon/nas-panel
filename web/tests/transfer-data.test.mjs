@@ -5,13 +5,14 @@ import { createServer } from 'vite';
 test('transfer summary counts full authorized totals but never mistakes a failed source for an empty queue', async () => {
   const server = await createServer({ server: { middlewareMode: true, hmr: false }, optimizeDeps: { noDiscovery: true, include: [] }, appType: 'custom' });
   try {
-    const { summarizeTransfers } = await server.ssrLoadModule('/src/transfer-data.ts');
+    const { hasTransferRows, summarizeTransfers } = await server.ssrLoadModule('/src/transfer-data.ts');
     const qbit = { id: 'qbit', adapter_id: 'qbittorrent' };
     const aria = { id: 'aria', adapter_id: 'aria2', data_state: 'credentials_required' };
     const docker = { id: 'docker', adapter_id: 'docker' };
     const rows = { id: qbit.id, name: 'Q', tone: 'info', active_count: 11, download_speed: 2 * 1024 * 1024,
       items: [{ id: 'visible', speed: 1 }] };
     const qEmpty = { ...rows, active_count: 0, download_speed: 0, items: [] };
+    const qHistory = { ...qEmpty, items: [{ id: 'done', status: 'complete', speed: 0 }] };
     const aReady = { id: aria.id, name: 'Aria', active_count: 9, download_speed: 1024 * 1024, items: [] };
     assert.equal(summarizeTransfers(undefined, undefined).state, 'pending');
     assert.equal(summarizeTransfers({ clients: [] }, [docker]).state, 'not_configured');
@@ -21,6 +22,8 @@ test('transfer summary counts full authorized totals but never mistakes a failed
     assert.deepEqual(summarizeTransfers({ clients: [qEmpty] }, [qbit]), {
       state: 'empty', active: 0, download: 0, clients: [qEmpty], credentialsMissing: false,
     });
+    assert.equal(hasTransferRows([qEmpty]), false);
+    assert.equal(hasTransferRows([qHistory]), true);
     assert.deepEqual(summarizeTransfers({ clients: [qEmpty] }, [qbit, aria]), {
       state: 'partial', active: 0, download: 0, clients: [qEmpty], credentialsMissing: true,
     });

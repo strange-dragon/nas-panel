@@ -244,7 +244,8 @@ def _qbit_summary(state: dict[str, Any], torrents: list[dict[str, Any]]) -> dict
         "visible_transfer": {"active_count": len(active),
                              "download_speed": sum(max(0, int(t.get("dlspeed") or 0)) for t in active)},
         "recent": [
-            {"name": str(t.get("name") or "")[:120], "progress": round(float(t.get("progress") or 0) * 100),
+            {"name": str(t.get("name") or "")[:120], "status": str(t.get("state") or "")[:32],
+             "progress": round(float(t.get("progress") or 0) * 100),
              "speed": round(float(t.get("dlspeed") or 0) / (1024 * 1024), 2),
              "size": f"{float(t.get('size') or 0) / 1e9:.1f} GB",
              "active": t.get("state") in _QBIT_ACTIVE}

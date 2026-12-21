@@ -4,7 +4,7 @@ import { sourceMessage } from './source-status';
 import type { PanelSourceMeta } from './source-status';
 import { summaryHint, summaryPercent, summaryRate } from './public-summary';
 import { formatWeatherMetric, readWeatherCard } from './weather-data';
-import { activeTransferCount, summarizeTransfers } from './transfer-data';
+import { activeTransferCount, hasTransferRows, summarizeTransfers, transferStatusLabel } from './transfer-data';
 import { isBirthGender, isBirthSchool, loadBirthProfile, saveBirthProfile } from './profile-api';
 import type { BirthFields } from './profile-api';
 import { widgetServicePin, businessEmpty, WIDGET_SOURCE_UNAVAILABLE, useBusinessData, useBoundWidgetData } from './business-data';
@@ -654,7 +654,8 @@ export function DockerCard({ sample, services, editing = false, mock = false }: 
 const TransferPanel = ({ group }) => {
   const { clients, state, active, download, credentialsMissing } = summarizeTransfers(
     useLive(group?.dataKey || 'transfers'), useLive('services'), CONFIG.live.mode === 'mock', widgetServicePin(group));
-  if (!active) {
+  const hasRows = hasTransferRows(clients);
+  if (!active && !hasRows) {
     const title = state === 'empty' ? '当前没有活动传输任务'
       : state === 'partial' ? '部分下载数据暂不可用'
       : state === 'source_unavailable' ? WIDGET_SOURCE_UNAVAILABLE
@@ -671,7 +672,7 @@ const TransferPanel = ({ group }) => {
       {/* 标题归 GroupHead，这里只放派生出来的汇总，避免同屏出现两次「下载入库」 */}
       <div className="mb-4 flex flex-wrap items-center justify-end gap-x-3 gap-y-1 font-mono text-[11px] text-slate-500">
         {state === 'partial' && <span className="text-amber-300">部分下载数据暂不可用</span>}
-        <span>{state === 'partial' ? '已采集 ' : ''}{active} 进行中</span>
+        <span>{state === 'partial' ? '已采集 ' : ''}{active ?? 0} 进行中{hasRows ? ` · ${clients.reduce((n, c) => n + c.items.length, 0)} 条记录` : ''}</span>
         {download !== null && <span>↓ {fmtSpeed(download)}</span>}
       </div>
       <div className={`nas-split grid min-h-0 flex-1 grid-cols-1 gap-5 ${clients.length > 1 ? "sm:grid-cols-2 sm:gap-0 sm:divide-x sm:divide-slate-800/70" : ""}`}>
@@ -689,8 +690,11 @@ const TransferPanel = ({ group }) => {
               {c.items.slice(0, 2).map((t, i) => (
                 <div key={t.id} className={i ? 'nas-only-md' : ''}>
                   <div className="flex items-baseline justify-between gap-2">
-                    <span className="truncate text-[12px] text-slate-300">{t.name}</span>
-                    <span className="shrink-0 font-mono text-[10px] text-slate-500">{Math.round(t.progress)}%</span>
+                    <span className="min-w-0 truncate text-[12px] text-slate-300">{t.name}</span>
+                    <span className="flex shrink-0 items-center gap-2 font-mono text-[10px] text-slate-500">
+                      {transferStatusLabel(t.status) && <span>{transferStatusLabel(t.status)}</span>}
+                      <span>{Math.round(t.progress)}%</span>
+                    </span>
                   </div>
                   <Bar value={t.progress} tone={c.tone === 'ok' ? 'ok' : 'info'} className="mt-2 h-1" />
                   <div className="mt-1.5 flex justify-between font-mono text-[10px] text-slate-600">

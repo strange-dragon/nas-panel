@@ -4,6 +4,7 @@ type TransferRow = {
   progress: number;
   speed: number;
   size: string;
+  status?: string;
 };
 
 type TransferClient = {
@@ -20,6 +21,16 @@ type TransferSource = { id: string; adapter_id: string; data_state?: string; wid
 type TransferState = 'source_unavailable' | 'pending' | 'not_configured' | 'unavailable' | 'partial' | 'empty' | 'ready';
 
 export const activeTransferCount = (client: TransferClient) => client.active_count ?? client.items.length;
+
+export const hasTransferRows = (clients: readonly TransferClient[]) =>
+  clients.some(client => Array.isArray(client.items) && client.items.length > 0);
+
+export const transferStatusLabel = (status?: string) => ({
+  active: '进行中', downloading: '下载中', metaDL: '准备中', forcedDL: '强制下载',
+  stalledDL: '下载停滞', forcedMetaDL: '准备中', uploading: '做种中', forcedUP: '强制做种',
+  stalledUP: '做种停滞', waiting: '等待中', paused: '已暂停', error: '错误',
+  complete: '已完成', removed: '已移除',
+} as Record<string, string>)[status || ''] || '';
 
 export function summarizeTransfers(
   sample: { clients: TransferClient[] } | undefined,

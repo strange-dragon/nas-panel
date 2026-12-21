@@ -15,6 +15,9 @@ from .collectors import weather as wxc
 from .collectors import updates as updc
 from .integrations import store, runtime, registry
 
+# Keep dashboard transfer history useful without exposing unbounded upstream lists.
+_MAX_TRANSFER_ROWS = 8
+
 def _build_alerts(pools: list[dict], docker: list[dict], updates: dict | None = None) -> list[dict]:
     """告警只写「要人做什么」，由数据派生，不手写。"""
     out: list[dict] = []
@@ -264,6 +267,7 @@ async def snapshot(force: bool = False, *, user: dict[str, Any]) -> dict[str, An
                     return None
                 return {"id": sid + ":" + row["id"], "title": row["title"],
                         "img": row.get("image_url"), "platform": row["system"],
+                        "desc": row.get("desc") or "",
                         "played": row.get("playcount", 0), "lastplayed": row.get("lastplayed", "")}
             game_instances.append({**summary, "library": [game_row(row) for row in data.get("games") or []],
                                    "hero": game_row(data.get("last_played")), "pick": game_row(data.get("daily_pick"))})
@@ -285,8 +289,7 @@ async def snapshot(force: bool = False, *, user: dict[str, Any]) -> dict[str, An
             clients.append({"id": sid, "name": entry["name"], "tone": "info", "scope": data.get("scope"),
                             **transfer,
                             "items": [{**row, "id": sid + ":" + str(row.get("id") or i)}
-                                      for i, row in enumerate(data.get("recent", []))
-                                      if row.get("active")]})
+                                      for i, row in enumerate((data.get("recent") or [])[:_MAX_TRANSFER_ROWS])]})
         elif adapter == "es-de":
             games.extend({"id": sid + ":" + row["id"], "title": row["title"],
                           "img": row.get("image_url"), "platform": row["system"]}
