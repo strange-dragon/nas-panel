@@ -36,6 +36,7 @@ app.include_router(runtime_settings_router)
 _REQUEST_LIMITER = SlidingWindowLimiter()
 _RATE_LIMITS = {
     "recommendations": 20,
+    "docker_full": 20,
     "transfer_pages": 40,
     "login": 10,
     "discovery": 20,
@@ -51,6 +52,8 @@ def _rate_limit_bucket(request: Request) -> tuple[str, int] | None:
     path, method = request.url.path, request.method.upper()
     if path.startswith("/api/services/") and "/music-control/" in path and method in {"GET", "POST"}:
         bucket = "music_control_write" if method == "POST" else "music_control_read"
+    elif path.startswith("/api/services/") and path.endswith("/docker-containers") and method == "GET":
+        bucket = "docker_full"
     elif path.startswith("/api/services/") and path.endswith("/movie-recommendations") and method == "GET":
         bucket = "recommendations"
     elif path.startswith("/api/services/") and path.endswith("/transfer-jobs") and method == "GET":

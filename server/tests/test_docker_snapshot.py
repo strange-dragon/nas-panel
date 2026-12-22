@@ -79,7 +79,21 @@ class DockerSnapshotTests(unittest.TestCase):
             self.assertEqual(docker.read_docker_inventory()["state"], "unreachable")
 
     def test_invalid_versions_do_not_open_socket_and_empty_setting_preserves_legacy(self):
-        self.document(schema_version=3)
+        self.document(schema_version=4)
         self.assertEqual(docker.read_docker_result()["state"], "unreachable")
         with patch.object(docker.config, "DOCKER_SNAPSHOT_FILE", ""), patch.object(docker.config, "DOCKER_SOCK", ""):
             self.assertEqual(docker.read_docker_result()["state"], "disabled")
+
+    def test_v3_optional_real_metrics_and_full_list(self):
+        rows=[dict(self.row(f'c{i:02}'),hint=None,cpu=None,mem=None) for i in range(40)]
+        rows[0].update(cpu=0.0,mem=24)
+        self.document(schema_version=3,containers=rows)
+        summary=docker.read_docker_result();full=docker.read_docker_result(full=True)
+        self.assertEqual(len(summary['containers']),24)
+        self.assertEqual(len(full['containers']),40)
+        self.assertEqual(summary['containers'][0]['cpu'],0.0)
+        self.assertEqual(summary['containers'][0]['mem'],24)
+        self.assertIsNone(summary['containers'][1]['cpu'])
+        # No fake resource values and stopped records cannot contain measurements.
+        rows[0]['state']='stopped';self.document(schema_version=3,containers=rows)
+        self.assertEqual(docker.read_docker_result()['state'],'unreachable')

@@ -23,6 +23,7 @@ _COLLECTION_STATUS: dict[tuple[str, str], dict[str, Any]] = {}
 _COLLECTION_STATUS_LIMIT = 256
 _DOWNLOAD_OBSERVATIONS: dict[tuple[str, str], tuple[int, dict[str, bool]]] = {}
 _DOWNLOAD_IDS_LIMIT = 128
+_MEDIA_OBSERVATIONS: dict[tuple[str, str], tuple[int, str, str, bool]] = {}
 _COLLECTION_EVENTS: deque[dict[str, Any]] = deque(maxlen=512)
 _COLLECTION_PENDING: deque[dict[str, Any]] = deque(maxlen=512)
 _COLLECTION_RETENTION = 7 * 86400
@@ -300,6 +301,7 @@ async def restore_collection_events(now: int) -> None:
     global _COLLECTION_PRUNE_AT
     _COLLECTION_STATUS.clear()
     _DOWNLOAD_OBSERVATIONS.clear()
+    _MEDIA_OBSERVATIONS.clear()
     _COLLECTION_EVENTS.clear()
     _COLLECTION_PENDING.clear()
     _COLLECTION_PRUNE_AT = None
@@ -374,6 +376,38 @@ def record_download_observation(service_id: str, revision: int, user_id: str, sa
     _COLLECTION_PENDING.append(event)
 
 
+def record_media_observation(service_id: str, revision: int, user_id: str, kind: str,
+                             sample: tuple[str, bool] | None) -> None:
+    """Only observed positive changes; never infer playback completion or user identity."""
+    if not user_id or kind not in {"jellyfin", "es-de", "webmusic"}:
+        return
+    key = (service_id, user_id)
+    previous = _MEDIA_OBSERVATIONS.pop(key, None)
+    if sample is None:
+        return
+    marker, active = sample
+    if not isinstance(marker, str) or not 0 < len(marker) <= 128 or type(active) is not bool:
+        return
+    _MEDIA_OBSERVATIONS[key] = (revision, kind, marker, active)
+    while len(_MEDIA_OBSERVATIONS) > _COLLECTION_STATUS_LIMIT:
+        _MEDIA_OBSERVATIONS.pop(next(iter(_MEDIA_OBSERVATIONS)))
+    if previous is None or previous[:2] != (revision, kind):
+        return
+    if kind == "webmusic":
+        changed = active and (not previous[3] or marker != previous[2])
+        state = "music_playback_observed"
+    else:
+        changed = active and marker > previous[2]
+        state = "watched_record_updated" if kind == "jellyfin" else "shared_game_record_updated"
+    if not changed:
+        return
+    event = {"id": "collection-" + uuid.uuid4().hex, "service_id": service_id, "user_id": user_id,
+             "revision": revision, "previous_state": None, "state": state, "status_code": None,
+             "at": int(time.time())}
+    _COLLECTION_EVENTS.append(event)
+    _COLLECTION_PENDING.append(event)
+
+
 def collection_activity(user: dict[str, Any], *, limit: int = 8,
                        visible_services: list[dict[str, Any]] | None = None) -> list[dict[str, Any]]:
     """Return bounded, ACL-filtered collection state transitions for the activity card.
@@ -401,6 +435,18 @@ def collection_activity(user: dict[str, Any], *, limit: int = 8,
             tone = "ok"
             title = f"{name} 下载完成"
             meta = "观察到已有任务由未完成转为完成（仅已采集任务）"
+        elif state == "music_playback_observed":
+            tone = "info"
+            title = f"{name} 播放状态变化"
+            meta = "当前账号的曲目开始播放或切换，非播放完成记录"
+        elif state == "watched_record_updated":
+            tone = "info"
+            title = f"{name} 已看记录更新"
+            meta = "观察到上游账号的已看记录变新，非主动播放操作"
+        elif state == "shared_game_record_updated":
+            tone = "info"
+            title = f"{name} 最近游玩更新"
+            meta = "共享 ES-DE 游戏库记录，不代表当前面板账号启动了游戏"
         elif state == "healthy":
             tone = "ok"
             title = f"{name} 已恢复" if previous and previous != "healthy" else f"{name} 采集正常"

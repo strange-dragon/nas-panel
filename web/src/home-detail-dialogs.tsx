@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { dockcgEntry } from './service-view';
 import { Empty } from './primitives';
+import { fetchJson, object } from './service-api';
 
 type DockerRow = {id: string; name: string; state: string; cpu?: number | null; mem?: number | null; port?: number | null};
 const PAGE_SIZE = 20;
@@ -23,22 +24,51 @@ function Dialog({ title, close, children }: {title: string; close: () => void; c
     </header>{children}
   </dialog>;
 }
-export function DockerListButton({rows, partial, editing = false}: {rows: DockerRow[]; partial?: boolean; editing?: boolean}) {
+export function DockerListButton({rows, partial, editing = false, owner, sourceIds = []}: {rows: DockerRow[]; partial?: boolean; editing?: boolean; owner?: string | null; sourceIds?: string[]}) {
   const [open, setOpen] = useState(false);
+  const scope = JSON.stringify([owner,sourceIds]);
   useEffect(() => { if (editing || !rows.length) setOpen(false); }, [editing, rows.length]);
   if (editing || !rows.length) return null;
   return <>
     <button type="button" aria-haspopup="dialog" onClick={() => setOpen(true)} className="focus-ring text-[11px] text-accent hover:underline">查看全部</button>
-    {open && <DockerDialog rows={rows} partial={partial} close={() => setOpen(false)} />}
+    {open && (owner && sourceIds.length ? <DockerFullDialog key={scope} owner={owner} sourceIds={sourceIds} close={()=>setOpen(false)}/>
+      : <DockerDialog rows={rows} partial={partial} close={() => setOpen(false)} />)}
   </>;
 }
-function DockerDialog({rows, partial, close}: {rows: DockerRow[]; partial?: boolean; close: () => void}) {
+function validDockerRow(row: unknown): row is DockerRow {
+  return object(row) && typeof row.id==='string' && typeof row.name==='string' && row.name.length>0 && row.name.length<=128 &&
+    ['running','stopped'].includes(String(row.state)) && (row.cpu==null || typeof row.cpu==='number' && Number.isFinite(row.cpu)) &&
+    (row.mem==null || typeof row.mem==='number' && Number.isFinite(row.mem)) && (row.port==null || typeof row.port==='number' && Number.isInteger(row.port));
+}
+function DockerFullDialog({owner,sourceIds,close}:{owner:string;sourceIds:string[];close:()=>void}) {
+  const [result,setResult]=useState<{rows:DockerRow[];partial:boolean}|null>(null);
+  const [retry,setRetry]=useState(0);
+  const ids=JSON.parse(JSON.stringify(sourceIds)) as string[];
+  const key=JSON.stringify(ids);
+  useEffect(()=>{
+    const ac=new AbortController();setResult(null);
+    // Explicit dialog action only. No live polling, no stale sample fallback on access loss.
+    Promise.all(ids.map(async id=>{
+      try {
+        const data=await fetchJson('/api/services/'+encodeURIComponent(id)+'/docker-containers',{signal:ac.signal,headers:{'X-NAS-User-ID':owner}});
+        if(!object(data)||!['healthy','empty','partial'].includes(String(data.state))||!Array.isArray(data.containers)||data.containers.length>200)return {rows:[] as DockerRow[],partial:true};
+        const good=data.containers.filter(validDockerRow).filter(row=>row.id.startsWith(id+':'));
+        return {rows:good,partial:data.state==='partial'||good.length!==data.containers.length};
+      }catch{return {rows:[] as DockerRow[],partial:true};}
+    })).then(values=>{if(!ac.signal.aborted)setResult({rows:values.flatMap(v=>v.rows),partial:values.some(v=>v.partial)});});
+    return ()=>ac.abort();
+  },[owner,key,retry]);
+  if(result===null)return <Dialog title="Docker 容器清单" close={close}><p role="status">正在读取完整清单…</p></Dialog>;
+  return <DockerDialog rows={result.rows} partial={result.partial} close={close} refresh={()=>setRetry(v=>v+1)}/>;
+}
+function DockerDialog({rows, partial, close, refresh}: {rows: DockerRow[]; partial?: boolean; close: () => void; refresh?: ()=>void}) {
   const [search, setSearch] = useState('');
   const [state, setState] = useState('all');
   const [pageNumber, setPage] = useState(1);
   const page = dockerPage(rows, search, state, pageNumber);
   return <Dialog title="Docker 容器清单" close={close}>
     <p className="mb-3 text-xs text-slate-400">{partial ? '部分实例数据不可用；' : ''}仅显示当前已授权、采集器已返回的 {rows.length} 个容器，未采集的 CPU/内存不显示为零。不执行容器控制。</p>
+    {refresh && <button type="button" className="focus-ring mb-3 text-accent" onClick={refresh}>刷新清单</button>}
     <div className="mb-3 flex flex-wrap gap-2">
       <input type="search" aria-label="搜索容器" placeholder="搜索容器名称" value={search} maxLength={120}
         onChange={e => {setSearch(e.target.value);setPage(1)}} className="focus-ring min-w-0 flex-1 rounded-lg bg-slate-800 px-3 py-2"/>

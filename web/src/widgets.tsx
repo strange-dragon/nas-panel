@@ -584,6 +584,7 @@ const DockerPanel = ({ group }) => {
 export function DockerCard({ sample, services, editing = false, mock = false }: {
   sample?: DockerRow[] | null; services?: DockerSource[] | null; editing?: boolean; mock?: boolean;
 }) {
+  const owner = useContext(LiveOwnerContext);
   const sources = (services ?? []).filter(s => s.adapter_id === 'docker');
   const complete = (s: DockerSource) => s.data_state === 'healthy' || s.data_state === 'empty';
   const measured = new Set(sources.filter(s => complete(s) || s.data_state === 'partial').map(s => s.id));
@@ -617,7 +618,7 @@ export function DockerCard({ sample, services, editing = false, mock = false }: 
         <span>{partial ? '部分容器数据 · ' : ''}已返回 {rows.length} 个，其中 {running} 个运行</span>
         <div className="flex shrink-0 flex-wrap items-center justify-end gap-2">
           {manageLink}
-          {rows.length > DOCKER_ROWS && <DockerListButton rows={rows} partial={partial} editing={editing} />}
+          {(rows.length > DOCKER_ROWS || (!mock && Boolean(owner))) && <DockerListButton rows={rows} partial={partial} editing={editing} owner={mock ? null : owner} sourceIds={[...measured].sort()} />}
         </div>
       </div>
       <div className="nas-row-head hidden grid-cols-[minmax(0,1fr)_5rem_4rem_5rem_3rem] items-center gap-4 border-b border-slate-800/80 py-2 text-[11px] font-medium text-slate-500 sm:grid">

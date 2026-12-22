@@ -125,6 +125,21 @@ class CollectorTest(unittest.TestCase):
         self.assertEqual(collect.binding("::ffff:127.0.0.1"), "loopback")
         self.assertTrue(collect.make_snapshot([row(),row()], NOW)["truncated"])
 
+    def test_bounded_v3_stats_only_whitelisted_scalars(self):
+        raw={'cpu_stats':{'cpu_usage':{'total_usage':120},'system_cpu_usage':1100,'online_cpus':4},
+             'precpu_stats':{'cpu_usage':{'total_usage':100},'system_cpu_usage':1000},'memory_stats':{'usage':25*1024*1024},'secrets':'never-export'}
+        self.assertEqual(collect.resource_metrics(raw),(80.0,25))
+        self.assertEqual(collect.resource_metrics({'memory_stats':{'usage':0}}),(None,0))
+        rows=[row(f'container{i}',Id=f'{i:064x}') for i in range(12)]
+        with patch.object(collect,'read_stats',return_value=raw) as read:
+            values=collect.collect_metrics(rows,collect.time.monotonic()+5)
+        self.assertEqual(read.call_count,8);self.assertEqual(len(values),8)
+        sample=collect.make_snapshot(rows,NOW,values)
+        self.assertEqual(sample['schema_version'],3)
+        self.assertEqual(sample['containers'][0]['cpu'],80.0)
+        self.assertNotIn('never-export',json.dumps(sample));self.assertNotIn('total_usage',json.dumps(sample))
+        self.assertIsNone(next(r for r in sample['containers'] if r['name']=='container11')['cpu'])
+
 
 if __name__ == "__main__":
     unittest.main()

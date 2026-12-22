@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 import json
+import math
 import os
 import re
 import stat
@@ -29,7 +30,7 @@ def _object(pairs):
 
 def _validate(doc: Any, now: datetime) -> str:
     _fields(doc, {"schema_version", "sampled_at", "truncated", "containers"})
-    if type(doc["schema_version"]) is not int or doc["schema_version"] not in (1, 2) or type(doc["truncated"]) is not bool:
+    if type(doc["schema_version"]) is not int or doc["schema_version"] not in (1, 2, 3) or type(doc["truncated"]) is not bool:
         raise ValueError("unsupported snapshot")
     stamp = doc["sampled_at"]
     if not isinstance(stamp, str) or not STAMP.fullmatch(stamp):
@@ -42,7 +43,7 @@ def _validate(doc: Any, now: datetime) -> str:
         raise ValueError("invalid containers")
     seen = set()
     for row in rows:
-        _fields(row, {"name", "project", "service", "state", "ports"} | ({"hint"} if doc["schema_version"] == 2 else set()))
+        _fields(row, {"name", "project", "service", "state", "ports"} | ({"hint"} if doc["schema_version"] >= 2 else set()) | ({"cpu", "mem"} if doc["schema_version"] == 3 else set()))
         for k in ("name", "project", "service"):
             value = row[k]
             if k != "name" and value is None:
@@ -64,6 +65,14 @@ def _validate(doc: Any, now: datetime) -> str:
             if key in ports:
                 raise ValueError("duplicate mapping")
             ports.add(key)
+        if doc["schema_version"] == 3:
+            cpu, mem = row["cpu"], row["mem"]
+            if cpu is not None and (type(cpu) not in (int,float) or not math.isfinite(cpu) or not 0 <= cpu <= 102400):
+                raise ValueError("invalid CPU metric")
+            if mem is not None and (type(mem) is not int or not 0 <= mem <= 2**33):
+                raise ValueError("invalid memory metric")
+            if row["state"] == "stopped" and (cpu is not None or mem is not None):
+                raise ValueError("stopped metrics inconsistent")
         if not valid_hint(row.get("hint"), row["ports"]):
             raise ValueError("invalid service hint")
     return "stale" if age > 180 else "ready"
@@ -103,14 +112,14 @@ def inventory(path: str) -> dict:
     return {"state": state, "containers": rows, "truncated": doc["truncated"]}
 
 
-def summary(path: str) -> dict:
+def summary(path: str, *, full: bool = False) -> dict:
     state, doc = read(path)
     if doc is None:
         return {"state": state, "scope": "snapshot", "containers": []}
     rows = doc["containers"]
     result = {"state": "partial" if doc["truncated"] else "healthy", "scope": "snapshot", "containers": [
-        {"id": r["name"], "name": r["name"], "state": r["state"], "cpu": None, "mem": None,
-         "port": r["ports"][0]["host_port"] if r["ports"] else None} for r in rows[:24]]}
+        {"id": r["name"], "name": r["name"], "state": r["state"], "cpu": r.get("cpu"), "mem": r.get("mem"),
+         "port": r["ports"][0]["host_port"] if r["ports"] else None} for r in (rows if full else rows[:24])]}
     if len(rows) > 24:
         result["stopped"] = [{"id": row["name"], "name": row["name"], "state": "stopped"}
                              for row in rows if row["state"] == "stopped"]

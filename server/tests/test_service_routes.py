@@ -559,3 +559,29 @@ class ServiceRouteContracts(unittest.IsolatedAsyncioTestCase):
             self.assertEqual((await self.client.get(url, headers=self.headers[0])).json(),
                              {"available": True, "services": []})
             source.assert_called_once()
+
+    async def test_full_docker_detail_admin_only_bounded_no_unlisted_fields(self):
+        service = await self.create(adapter_id="docker",name="Local",base_url="docker://local",public_url=None,visibility="admin",allowed_groups=[],settings={})
+        url=f"/api/services/{service['id']}/docker-containers"
+        fixture={"state":"healthy","containers":[{"id":str(i),"name":f"container-{i}","state":"running","cpu":None,"mem":20,"port":80,"private":"never-return"} for i in range(40)]}
+        with patch.object(docker,"read_docker_result",return_value=fixture) as source:
+            self.assertEqual((await self.client.get(url,headers=self.headers[1])).status_code,403)
+            bad={**self.headers[0],"X-NAS-User-ID":self.users[1]["id"]}
+            self.assertEqual((await self.client.get(url,headers=bad)).status_code,409)
+            source.assert_not_called()
+            r=await self.client.get(url,headers=self.headers[0]);self.assertEqual(r.status_code,200,r.text)
+            self.assertEqual(len(r.json()["containers"]),40);self.assertIn('container-39',r.text);self.assertNotIn('never-return',r.text)
+            self.assertEqual(r.json()["containers"][0]["mem"],20)
+            source.assert_called_once_with(full=True)
+            self.assertIn("no-store",r.headers["cache-control"])
+
+    async def test_full_docker_detail_rechecks_service_after_io(self):
+        from app.integrations import store
+        service=await self.create(adapter_id='docker',name='Local',base_url='docker://local',public_url=None,visibility='admin',allowed_groups=[],settings={})
+        url=f"/api/services/{service['id']}/docker-containers"
+        def change(*,full):
+            self.assertTrue(full)
+            store.update_service(service['id'],{'name':'Changed'},self.users[0]['id'])
+            return {'state':'healthy','containers':[{'id':'one','name':'stale-private','state':'running'}]}
+        with patch.object(docker,'read_docker_result',side_effect=change):
+            r=await self.client.get(url,headers=self.headers[0]);self.assertEqual(r.status_code,404);self.assertNotIn('stale-private',r.text)

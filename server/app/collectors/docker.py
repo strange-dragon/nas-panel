@@ -97,9 +97,9 @@ def _compose_summary(listing: list[dict[str, Any]]) -> dict[str, Any]:
             "compose_projects": sorted(projects.values(), key=lambda p: p["name"])[:24]}
 
 
-def read_docker_result() -> dict[str, Any]:
+def read_docker_result(*, full: bool = False) -> dict[str, Any]:
     if _snapshot_file():
-        return docker_snapshot.summary(_snapshot_file())
+        return docker_snapshot.summary(_snapshot_file(), full=full)
     if not config.DOCKER_SOCK:
         return {"state": "disabled", "containers": []}
     client = _client()
@@ -121,7 +121,7 @@ def read_docker_result() -> dict[str, Any]:
             truncated = len(listing) > MAX_CONTAINERS
             listing = listing[:MAX_CONTAINERS]
             summary = _compose_summary(listing)
-            for container in listing[:STATS_CONTAINERS]:
+            for index, container in enumerate(listing if full else listing[:STATS_CONTAINERS]):
                 container_id = str(container.get("Id") or "")[:12]
                 names = container.get("Names") or [""]
                 name = str(names[0]).lstrip("/") if names else ""
@@ -130,7 +130,7 @@ def read_docker_result() -> dict[str, Any]:
                 if ports:
                     port = ports[0].get("PublicPort") or ports[0].get("PrivatePort")
                 cpu = mem = None
-                if container.get("State") == "running":
+                if container.get("State") == "running" and index < STATS_CONTAINERS:
                     remaining = deadline - time.monotonic()
                     if remaining > 0.05:
                         stats = _bounded_json(

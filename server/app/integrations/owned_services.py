@@ -307,7 +307,7 @@ def _lyrics_summary(payload: Any, expected: tuple[str, str]) -> list[dict]:
 
 async def webmusic_data(service: dict, credentials: dict, *, verify_only: bool = False,
                         user_id: str = "", artwork_id: str | None = None,
-                        library: tuple[str, int, str] | None = None) -> dict:
+                        library: tuple[str, int, str] | None = None, activity_sample: bool = False) -> dict:
     result = {"adapter": "webmusic", "state": "credentials_required", "now_state": "unavailable",
               "queue_state": "unavailable", "lyrics_state": "unavailable"}
     token = credentials.get("token")
@@ -376,6 +376,10 @@ async def webmusic_data(service: dict, credentials: dict, *, verify_only: bool =
                         track = _resource_body(payload, _NOW).get("track") if rows else None
                         ref = _track_ref(track)
                         result.update(now=rows, now_state="ready", counts={"queue_length": count})
+                        if activity_sample and ref and rows:
+                            # Opaque, in-memory-only evidence; strip before cache or API.
+                            marker = sha256(json.dumps(ref, separators=(",", ":")).encode()).hexdigest()
+                            result["_media_observation"] = (marker, rows[0]["playing"] is True)
                         try:
                             queue_payload = _result(await call("resources/read", {"uri": _QUEUE}), "resources/read")
                             queue, queue_count = _queue_summary(queue_payload, track)

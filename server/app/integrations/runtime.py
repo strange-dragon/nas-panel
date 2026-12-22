@@ -10,6 +10,7 @@ import math
 import secrets
 import time
 from collections import OrderedDict
+from datetime import datetime, timezone
 from urllib.parse import quote
 from typing import Any
 
@@ -125,7 +126,7 @@ def _jellyfin_item(item: dict, service_id: str, *, progress: bool = False) -> di
 
 async def _jellyfin_list(
     client: httpx.AsyncClient, path: str, headers: dict[str, str], params: dict[str, str | int],
-    service_id: str, *, resume: bool = False, played: bool = False,
+    service_id: str, *, resume: bool = False, played: bool = False, activity_sample: bool = False,
 ) -> tuple[str, list[dict], int | None]:
     """Each account-scoped list has its own result; a failure is never a valid empty list."""
     try:
@@ -156,13 +157,25 @@ async def _jellyfin_list(
         except (OverflowError, TypeError, ValueError):
             continue
         if row:
+            if played and activity_sample:
+                # Only use a bounded, timezone-qualified playback timestamp as evidence.
+                stamp = user_data.get("LastPlayedDate")
+                if isinstance(stamp, str) and 0 < len(stamp) <= 48:
+                    try:
+                        dt = datetime.fromisoformat(stamp.replace("Z", "+00:00"))
+                        if dt.tzinfo is not None:
+                            dt = dt.astimezone(timezone.utc)
+                            if 1970 <= dt.year <= 9999:
+                                row["_watched_observation"] = dt.isoformat(timespec="microseconds")
+                    except (ValueError, OverflowError):
+                        pass
             rows.append(row)
     count = payload.get("TotalRecordCount")
     return ("ready" if len(rows) == len(items) else "partial", rows,
             count if type(count) is int and count >= 0 else None)
 
 
-async def _jellyfin(service: dict[str, Any], user_id: str, credentials: dict[str, str] | None = None) -> dict[str, Any]:
+async def _jellyfin(service: dict[str, Any], user_id: str, credentials: dict[str, str] | None = None, *, activity_sample: bool = False) -> dict[str, Any]:
     if credentials is None:
         credentials = store.load_credentials(service["id"], user_id, expected_revision=service["revision"])
     if credentials and credentials_blocked(_base(service)):
@@ -219,13 +232,17 @@ async def _jellyfin(service: dict[str, Any], user_id: str, credentials: dict[str
                     "SortOrder": "Descending", "Limit": 1}, service["id"], resume=True),
                 _jellyfin_list(client, path, headers, {**common, "Filters": "IsPlayed",
                     "IncludeItemTypes": "Movie,Episode", "SortBy": "DatePlayed",
-                    "SortOrder": "Descending", "Limit": 1}, service["id"], played=True),
+                    "SortOrder": "Descending", "Limit": 1}, service["id"], played=True, activity_sample=activity_sample),
             )
             recent_state, recent, count = latest
             continue_state, continuing, _ = resume
             played_state, completed, _ = played
             result["played_state"] = played_state
             if played_state in {"ready", "partial"}:
+                if completed:
+                    evidence = completed[0].pop("_watched_observation", None)
+                    if activity_sample and played_state == "ready" and evidence:
+                        result["_media_observation"] = (evidence, True)
                 result["last_completed"] = completed[0] if completed else None
             result["recent_state"] = recent_state
             result["continue_state"] = continue_state
@@ -625,6 +642,14 @@ async def collect_service_data(service: dict[str, Any], user: dict[str, Any], re
                         elif task_status in {"active", "waiting", "paused"} and type(row.get("progress")) is int and row["progress"] < 100:
                             sample[task_id.lower()] = False
                 store.record_download_observation(service_id, revision, user_id, sample if result.get("state") == "healthy" else None)
+            if service["adapter_id"] in {"jellyfin", "webmusic", "es-de"}:
+                sample = result.pop("_media_observation", None)
+                if service["adapter_id"] == "es-de" and result.get("state") == "healthy":
+                    latest = result.get("last_played")
+                    stamp = latest.get("lastplayed") if isinstance(latest, dict) else None
+                    if isinstance(stamp, str) and re.fullmatch(r"[0-9]{8}T[0-9]{6}", stamp):
+                        sample = (stamp, True)
+                store.record_media_observation(service_id, revision, user_id, service["adapter_id"], sample)
             return _save_cache(service_id, user_id, revision, result)
         finally:
             state.adapters.release()
@@ -637,13 +662,15 @@ async def collect_service_data(service: dict[str, Any], user: dict[str, Any], re
         check_current()
         if service["adapter_id"] in {"qbittorrent", "aria2"}:
             store.record_download_observation(service_id, revision, user_id, None)
+        if service["adapter_id"] in {"jellyfin", "webmusic", "es-de"}:
+            store.record_media_observation(service_id, revision, user_id, service["adapter_id"], None)
     check_current()
     store.record_collection_status(service_id, revision, result, user_id=user_id)
     return dict(result)
 
 
 async def _collect_jellyfin(service: dict[str, Any], user_id: str, revision: int) -> dict[str, Any]:
-    return await _jellyfin(service, user_id)
+    return await _jellyfin(service, user_id, activity_sample=True)
 
 
 async def _collect_qbittorrent(service: dict[str, Any], user_id: str, revision: int) -> dict[str, Any]:
@@ -657,7 +684,7 @@ async def _collect_opensubsonic(service: dict[str, Any], user_id: str, revision:
 async def _collect_owned_service(service: dict[str, Any], user_id: str, revision: int) -> dict[str, Any]:
     credentials = store.load_credentials(service["id"], user_id, expected_revision=revision)
     if service["adapter_id"] == "webmusic":
-        return await webmusic_data(service, credentials, user_id=user_id)
+        return await webmusic_data(service, credentials, user_id=user_id, activity_sample=True)
     return await aria2_data(service, credentials)
 
 

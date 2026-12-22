@@ -421,3 +421,45 @@ async def movie_recommendations(service_id: str, request: Request):
     if denied is not None:
         return denied
     return JSONResponse(result or {"state": "unavailable"}, headers={"cache-control": "private, no-store"})
+
+
+@router.get("/api/services/{service_id}/docker-containers")
+async def docker_containers(service_id: str, request: Request):
+    """Read a bounded full inventory on explicit admin action, never add WS traffic."""
+    user = request.state.user
+    if not is_admin(user):
+        return JSONResponse({"error": "admin_required"}, status_code=403)
+    if request.headers.get("X-NAS-User-ID") != user.get("id"):
+        return JSONResponse({"error": "service_user_mismatch"}, status_code=409)
+    service = service_store.get_service(service_id)
+    if not service or service["adapter_id"] != "docker" or not service_store.can_access(service,user):
+        return JSONResponse({"error": "service_not_found"}, status_code=404)
+    from .collectors import docker
+    state = coordinator()
+    generation = state.generations.get("local-docker-full",0)
+    result = await state.sample("local-docker-full", lambda: docker.read_docker_result(full=True), 15,
+                               {"state":"unavailable", "containers":[]})
+    if auth.session_user(request.cookies.get(auth.SESSION_COOKIE)) != user:
+        return JSONResponse({"error":"unauthorized"},status_code=401)
+    current = service_store.get_service(service_id)
+    if not same_service_revision(current, service) or not service_store.can_access(current,user):
+        return JSONResponse({"error":"service_not_found"},status_code=404)
+    if state.generations.get("local-docker-full",0) != generation:
+        return JSONResponse({"error":"service_changed"},status_code=409)
+    rows = result.get("containers") if isinstance(result,dict) else None
+    status = result.get("state") if isinstance(result,dict) else "unavailable"
+    if status not in {"healthy","partial","empty"} or not isinstance(rows,list):
+        return JSONResponse({"state":status if status in {"disabled","stale","unreachable","unavailable"} else "unavailable","containers":[]},headers={"Cache-Control":"private, no-store"})
+    safe=[]
+    for row in rows[:200]:
+        if not isinstance(row,dict) or not isinstance(row.get("name"),str) or not row["name"] or len(row["name"])>128 or row.get("state") not in {"running","stopped"}:
+            status="partial";continue
+        rid=row.get("id")
+        if not isinstance(rid,str) or not rid or len(rid)>128:
+            status="partial";continue
+        safe.append({"id": service_id+":"+rid,"name":row["name"],"state":row["state"],
+                     "cpu":row.get("cpu") if type(row.get("cpu")) in (int,float) and 0<=row["cpu"]<=102400 else None,
+                     "mem":row.get("mem") if type(row.get("mem")) is int and 0<=row["mem"]<=2**33 else None,
+                     "port":row.get("port") if type(row.get("port")) is int and 1<=row["port"]<=65535 else None})
+    if len(rows)>200:status="partial"
+    return JSONResponse({"state":status,"containers":safe},headers={"Cache-Control":"private, no-store"})

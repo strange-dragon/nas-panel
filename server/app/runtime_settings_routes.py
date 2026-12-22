@@ -26,6 +26,7 @@ def _invalidate(changed: set[str]) -> None:
     from .integrations import runtime
     if changed.intersection({"DOCKER_SNAPSHOT_FILE", "DOCKER_SNAPSHOT_ENABLE"}):
         state.invalidate_sample("local-docker")
+        state.invalidate_sample("local-docker-full")
         runtime.clear_adapter_cache("docker")
     if "ESDE_ROOT" in changed:
         state.invalidate_sample("local-es-de")
