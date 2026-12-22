@@ -14,6 +14,7 @@ from .health import PROBE_PATHS, ReadinessProbe, router as health_router
 from .user_routes import router as user_router
 from .service_routes import router as service_router
 from .service_actions import router as service_actions_router
+from .jellyfin_resume import router as jellyfin_resume_router
 from .music_control import router as music_control_router
 from .music_native_queue import router as music_native_queue_router
 from .music_native_library import router as music_native_library_router
@@ -33,6 +34,7 @@ app.include_router(user_router)
 app.include_router(service_router)
 app.include_router(service_actions_router)
 app.include_router(service_runtime_router)
+app.include_router(jellyfin_resume_router)
 app.include_router(music_control_router)
 app.include_router(music_native_queue_router)
 app.include_router(music_native_library_router)
@@ -52,6 +54,8 @@ _RATE_LIMITS = {
     "verification": 20,
     "credentials": 30,
     "music_library": 30,
+    "jellyfin_resume_read": 20,
+    "jellyfin_resume_write": 8,
     "music_control_read": 60,
     "music_control_write": 15,
 }
@@ -59,7 +63,9 @@ _RATE_LIMITS = {
 
 def _rate_limit_bucket(request: Request) -> tuple[str, int] | None:
     path, method = request.url.path, request.method.upper()
-    if path.startswith("/api/services/") and "/music-control/" in path and method in {"GET", "POST"}:
+    if path.startswith("/api/services/") and "/jellyfin-resume/" in path and method in {"GET", "POST"}:
+        bucket = "jellyfin_resume_write" if method == "POST" else "jellyfin_resume_read"
+    elif path.startswith("/api/services/") and "/music-control/" in path and method in {"GET", "POST"}:
         bucket = "music_control_write" if method == "POST" and not path.endswith("/music-control/native/library/search") else "music_control_read"
     elif path.startswith("/api/services/") and path.endswith("/docker-containers") and method == "GET":
         bucket = "docker_full"

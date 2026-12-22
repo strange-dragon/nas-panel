@@ -8,6 +8,7 @@ import time
 
 import httpx
 from .runtime import _jellyfin_id, _jellyfin_item
+from .jellyfin_auth import media_headers
 from .upstream import credentials_blocked, upstream_client
 
 _MAX = 6
@@ -87,7 +88,7 @@ async def read(service, owner, credentials):
         _cache.move_to_end(key)
     if entry and entry.failures and now < entry.until:
         return {"state": entry.state}
-    headers = {"X-Emby-Token": token}
+    headers = media_headers(token)
     try:
         # Bound the whole operation, and use the pinned, measured, non-redirecting transport.
         async with asyncio.timeout(9), await upstream_client(base, credentials=True, limit=256*1024,

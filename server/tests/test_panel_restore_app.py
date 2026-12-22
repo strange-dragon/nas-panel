@@ -102,7 +102,7 @@ class RecoveredPanelTests(unittest.TestCase):
             self.assertEqual(request.method, "GET")
             if request.url.path == "/System/Info/Public":
                 return httpx.Response(200, json={"ProductName": "Jellyfin", "Version": "10.10.7"})
-            token = request.headers["x-emby-token"]
+            token = request.headers["authorization"].removeprefix('MediaBrowser Client="NAS Panel", Token="').removesuffix('"')
             self.assertIn(token, tokens)
             account, name = tokens[token]
             if request.url.path == "/Users/Me":

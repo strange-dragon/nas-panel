@@ -16,6 +16,7 @@ import { CONFIG } from './config';
 import { GameCatalogueButton } from './game-catalogue';
 import { AlbumCover } from './album-cover';
 import { recommendationMessage, useRecommendations } from './jellyfin-recommendations';
+import { JellyfinResume } from './jellyfin-resume';
 import { JellyfinItemLink, jellyfinItemHref } from './jellyfin-link';
 import { WIDGET_META } from './meta';
 import { LocalClock } from './local-clock';
@@ -933,6 +934,7 @@ export const ContinueWatchingCard = ({ data: d, pinned = false }) => {
         {d?.continue && <Bar value={c.progress} className="mt-2 h-1.5" />}
       </div>
     </JellyfinItemLink>
+      {d?.continue && <JellyfinResume id={d.id} rev={d.recommendation_revision} server={d.jellyfin_server_id} row={c.id} mode={d.recommendation_scope}/>}
       {d?.continue && completed && completed.id !== c.id && <JellyfinItemLink library={d} item={completed} className="focus-ring block truncate px-4 py-2 text-xs text-slate-300">最近已看：{completed.title}</JellyfinItemLink>}
     </>
   );

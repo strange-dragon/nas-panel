@@ -54,7 +54,7 @@ class BusinessRuntimeTests(unittest.IsolatedAsyncioTestCase):
             route = req.url.path
             if route == "/System/Info/Public":
                 return httpx.Response(200,json={"ServerName":"Test","Version":"10.10","ProductName":"Jellyfin","Id":SID})
-            self.assertEqual(req.headers["X-Emby-Token"], "secret")
+            self.assertEqual(req.headers["authorization"].removeprefix('MediaBrowser Client="NAS Panel", Token="').removesuffix('"'), "secret")
             if route == "/Users/Me":
                 return httpx.Response(200,json={"Id":USER,"Name":"Family"})
             self.assertEqual(route, f"/Users/{USER}/Items")

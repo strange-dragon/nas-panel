@@ -867,6 +867,8 @@ def save_credentials(service_id: str, user_id: str, credentials: Any, actor_id: 
             raise ServiceChanged("服务已变更，请刷新后重新填写凭据")
         adapter_id = service["adapter_id"]
         _validate_credential_combination(adapter_id, clean, get_manifest(adapter_id) or {}, verify=False)
+        if adapter_id == "jellyfin" and "resume_token" in clean and service["credential_mode"] != "per-user":
+            raise ValueError("续播授权只允许个人账号")
         existing, scope = _credential_slot(db, service, user_id)
         if existing is not None:
             # Check only the target slot, before replacing or clearing it in this write transaction.
@@ -896,7 +898,7 @@ def delete_credentials(service_id: str, user_id: str, actor_id: str,
 
 
 def _load_service_slot(service_id: str, user_id: str | None,
-                       expected_revision: int | None, *, native: bool = False) -> dict[str, str]:
+                       expected_revision: int | None, *, native: bool = False, jellyfin_resume: bool = False) -> dict[str, str]:
     # Same transaction snapshot for revision, mode and ciphertext.
     with closing(_connect()) as db, db:
         db.execute("BEGIN")
@@ -904,10 +906,15 @@ def _load_service_slot(service_id: str, user_id: str | None,
         if not service: return {}
         if expected_revision is not None and service["revision"] != expected_revision:
             raise ServiceChanged("服务已变更，请重新采集")
+        if jellyfin_resume and (service["adapter_id"] != "jellyfin" or service["credential_mode"] != "per-user"): return {}
         if native and (service["adapter_id"] != "webmusic" or service["credential_mode"] != "per-user"): return {}
         if service["credential_mode"] != "shared" and not user_id: return {}
         ciphertext, scope = _credential_slot(db, service, user_id or "")
     values = {} if ciphertext is None else _decode_credentials(ciphertext, service_id, scope)
+    if service["adapter_id"] == "jellyfin":
+        granted = values.pop("resume_token", None)
+        if jellyfin_resume: return {"token": granted} if granted else {}
+        if granted and service["credential_mode"] == "per-user": values["token"] = granted
     if service["adapter_id"] == "webmusic":
         native_values = {key: values.pop(key) for key in ("native_token","native_library_token") if key in values}
         if native: return native_values
@@ -916,6 +923,10 @@ def _load_service_slot(service_id: str, user_id: str | None,
 def load_credentials(service_id: str, user_id: str | None = None,
                      *, expected_revision: int | None = None) -> dict[str, str]:
     return _load_service_slot(service_id, user_id, expected_revision)
+
+
+def load_jellyfin_resume_token(service_id: str, user_id: str, *, expected_revision: int) -> str | None:
+    return _load_service_slot(service_id, user_id, expected_revision, jellyfin_resume=True).get("token")
 
 
 def load_music_native_token(service_id: str, user_id: str, *, expected_revision: int) -> str | None:

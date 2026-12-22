@@ -42,7 +42,7 @@ class Recommendations(unittest.IsolatedAsyncioTestCase):
         return await self.panel.get(self.url,headers={**self.headers[i],"X-NAS-Service-Revision":str(store.get_service(self.s["id"])["revision"])})
     async def upstream(self,r):
         self.assertEqual(r.method,"GET"); self.assertEqual(r.url.host,"media.test")
-        self.assertNotIn("token",str(r.url));token=r.headers["X-Emby-Token"]
+        self.assertNotIn("token",str(r.url));token=r.headers["authorization"].removeprefix('MediaBrowser Client="NAS Panel", Token="').removesuffix('"')
         uid = ("b" if token=="member-token" else "a")*32
         iid = ("1" if token=="member-token" else "2")*32
         row = {"Id":iid,"Name":"member-choice" if token=="member-token" else "admin-choice","Type":"Movie",

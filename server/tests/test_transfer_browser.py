@@ -215,7 +215,7 @@ class TransferBrowser(unittest.IsolatedAsyncioTestCase):
             self.assertTrue(kwargs["credentials"])
             def handle(r):
                 calls.append(r)
-                self.assertEqual(r.headers["X-Emby-Token"],"personal-media")
+                self.assertEqual(r.headers["authorization"].removeprefix('MediaBrowser Client="NAS Panel", Token="').removesuffix('"'),"personal-media")
                 if r.url.path=="/Users/Me":
                     return httpx.Response(200,json={"Id":"1"*32})
                 self.assertEqual(r.url.path,"/Users/"+"1"*32+"/Items")

@@ -9,6 +9,7 @@ import re
 import httpx
 
 from .runtime import _jellyfin_id
+from .jellyfin_auth import media_headers
 from .upstream import credentials_blocked, upstream_client
 
 MAX_TASKS = 4
@@ -92,7 +93,7 @@ async def visible_paths(service, credentials):
     token = credentials.get("token") or credentials.get("api_key")
     if service.get("credential_mode") != "per-user" or not token or credentials_blocked(base):
         return None
-    headers = {"X-Emby-Token": token}
+    headers = media_headers(token)
     try:
         async with await upstream_client(base, credentials=True, limit=512*1024,
                                          timeout=httpx.Timeout(3, connect=2)) as client:

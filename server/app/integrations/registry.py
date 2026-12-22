@@ -222,7 +222,8 @@ _CREDENTIAL_FIELDS = {
                   {"key":"username","label":"用户名（仅 Basic 模式）","secret":False},
                   {"key":"password","label":"密码（仅 Basic 模式）","secret":True}],
     "jellyfin": [{"key": "token", "label": "用户 API Token", "secret": True},
-                 {"key": "api_key", "label": "API Key（替代 Token）", "secret": True}],
+                 {"key": "api_key", "label": "API Key（替代 Token）", "secret": True},
+                 {"key": "resume_token", "label": "个人 Token（读取片库并允许在自己的设备续播；需 HTTPS、Jellyfin 12.1～12.4 普通账号）", "secret": True}],
     "qbittorrent": [{"key": "username", "label": "用户名", "secret": False},
                     {"key": "password", "label": "密码", "secret": True}],
     "aria2": [{"key": "token", "label": "RPC Secret（不含 token: 前缀）", "secret": True}],
@@ -237,7 +238,7 @@ _CREDENTIAL_FIELDS = {
 # Each alternative is the complete set of nonempty fields for one account mode.
 _CREDENTIAL_COMBINATIONS = {
     "rest-http": (("token",), ("username","password")),
-    "jellyfin": (("token",), ("api_key",)),
+    "jellyfin": (("token",), ("api_key",), ("resume_token",)),
     "qbittorrent": (("username", "password"),),
     "aria2": (("token",),),
     "webmusic": (("token",), ("token", "native_token"), ("token", "native_library_token")),

@@ -342,7 +342,7 @@ export function ServiceSetup({ initial, integration, user, trigger, fallbackFocu
   const [connection, setConnection] = useState<string | null>(null);
   const [verification, setVerification] = useState<SetupVerification | null>(null);
   const [observedVersion,setObservedVersion]=useState<string|undefined>();
-  const draft = useCredentialDraft(user.id, service.id, service.adapter_id, integration);
+  const draft = useCredentialDraft(user.id, service.id, service.adapter_id, integration, service.credential_mode);
   const fields = integration?.credential_fields || [];
   const modes = singleRouteModes(service.adapter_id, integration?.auth.modes || [], service.visibility);
   const [mode, setMode] = useState(service.adapter_id==='webmusic' ? 'session_bridge' : modes.includes('forward_auth') ? 'forward_auth' : modes[0] || '');
@@ -708,7 +708,7 @@ const ServiceCenterAccount = ({ user, registrationRequested, onRegistrationOpene
     [integrations],
   );
   const credentialDraft = useCredentialDraft(user.id, credentialService?.id, credentialService?.adapter_id || '',
-    credentialService ? integrationMap.get(credentialService.adapter_id) : undefined);
+    credentialService ? integrationMap.get(credentialService.adapter_id) : undefined, credentialService?.credential_mode);
   const categories = [...new Set(services.map(service => integrationMap.get(service.adapter_id)?.category || 'general'))].sort();
   const filteredServices = filterServices(services, integrationMap, query, category, favoritesOnly);
   const hiddenCreated = isAdmin && !loading ? hiddenCreatedService(createdServiceId, services, filteredServices) : undefined;
@@ -1224,7 +1224,7 @@ const ServiceCenterAccount = ({ user, registrationRequested, onRegistrationOpene
             <footer className="flex justify-end gap-2 border-t border-slate-800 px-5 py-3">
               <button type="button" disabled={saving} onClick={closeCredentials}
                 className="focus-ring h-9 rounded-lg border border-slate-700 px-3.5 text-[12px] text-slate-300 hover:bg-slate-800">取消</button>
-              {!(credentialDraft.hasValues && credentialDraft.choice?.fields.some(f => f.key === 'native_token' || f.key === 'native_library_token')) && <button type="button" onClick={() => void saveCredentials(credentialDraft.hasValues ? 'save' : 'clear')}
+              {!(credentialDraft.hasValues && credentialDraft.choice?.fields.some(f => f.key === 'native_token' || f.key === 'native_library_token' || f.key === 'resume_token')) && <button type="button" onClick={() => void saveCredentials(credentialDraft.hasValues ? 'save' : 'clear')}
                 disabled={saving || (credentialDraft.hasValues && !credentialDraft.ready)} className={setupButton}>
                 {credentialDraft.hasValues ? '仅保存（不验证）' : '清除凭据'}
               </button>}

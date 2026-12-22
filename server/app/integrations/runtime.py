@@ -22,6 +22,7 @@ from ..collectors import docker as docker_collector
 from . import detector
 from . import registry, store, subsonic_covers
 from .plugin_registry import RuntimeAdapterRegistry
+from .jellyfin_auth import media_headers
 from .upstream import credentials_blocked, upstream_client
 from .owned_services import aria2_data, webmusic_data
 
@@ -187,7 +188,7 @@ async def _jellyfin(service: dict[str, Any], user_id: str, credentials: dict[str
     if credentials and credentials_blocked(_base(service)):
         return {"adapter": "jellyfin", "state": "http_credentials_blocked"}
     token = credentials.get("api_key") or credentials.get("token") or ""
-    headers = {"X-Emby-Token": token} if token else {}
+    headers = media_headers(token) if token else {}
     base = _base(service)
     async with await upstream_client(base, timeout=_TIMEOUT, credentials=bool(credentials)) as client:
         try:
@@ -500,7 +501,7 @@ async def jellyfin_artwork(service: dict[str, Any], user: dict[str, Any], item_i
     if not token:
         return None
     base = _base(service)
-    headers = {"X-Emby-Token": token}
+    headers = media_headers(token)
     try:
         async with await upstream_client(base, timeout=_TIMEOUT, limit=4 * 1024 * 1024, credentials=True) as client:
             me = await client.get(base + "/Users/Me", headers=headers)
