@@ -52,6 +52,7 @@ class AdapterSettingTests(unittest.IsolatedAsyncioTestCase):
             "type": "object", "additionalProperties": False,
             "properties": {
                 "path": {"type": "string", "pattern": r"^/[A-Za-z0-9._~/-]{0,255}$", "default": "/"},
+                "access_mode": {"type": "string", "enum": ["public", "bearer", "basic"], "default": "public"},
                 "authelia_groups": {"type": "array", "maxItems": 32, "items": {"type": "string", "minLength": 1, "maxLength": 128}},
                 "mapping": {"type": "object", "maxProperties": 16,
                             "additionalProperties": {"type": "string", "pattern": r"^\$\.[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+){0,7}$"}},
@@ -145,6 +146,7 @@ class RestConnectorSettingTests(unittest.TestCase):
 
     def test_rejects_paths_and_expressions_that_could_escape_contract(self):
         invalid = (
+            {"access_mode":"custom-header"},
             {"path": "https://other.example/api", "mapping": {}},
             {"path": "/api", "mapping": {"x": "$[0].secret"}},
             {"path": "/api", "mapping": {"x": "$.a.b.c.d.e.f.g.h.i"}},

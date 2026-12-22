@@ -32,8 +32,11 @@ async function run() {
   await wait(()=>text().includes('本段没有匹配项') && !text().includes('first-task'));
   button('下一页').click();
   await wait(()=>text().includes('paused-task') && text().includes('已暂停'));
+  filter('complete');
+  await wait(()=>text().includes('已发现入库文件') && text().includes('最近媒体记录暂未匹配')
+    && text().includes('未取得可验证的文件路径') && text().includes('未发现不代表入库失败'));
   filter('error');
-  await wait(()=>text().includes('上游拒绝了当前凭据') && !text().includes('paused-task'));
+  await wait(()=>text().includes('上游拒绝了当前凭据') && !text().includes('imported-task'));
   filter('all');
   await wait(()=>text().includes('first-task'));
   render([]);

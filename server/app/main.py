@@ -22,6 +22,7 @@ from .sampling import Busy, coordinator
 from .rate_limit import SlidingWindowLimiter
 from .integrations import store as service_store
 from .metric_history import MetricHistory, WINDOWS
+from .activity_observer import DownloadObserver
 
 app = FastAPI(title="NAS Panel API", version="1.1.0", docs_url=None, redoc_url=None, openapi_url=None)
 app.include_router(health_router)
@@ -86,7 +87,9 @@ async def startup() -> None:
     service_store.initialize_store()
     runtime_settings.initialize_store()
     app.state.readiness = ReadinessProbe(config.AUTH_DB_PATH)
-    history = app.state.metric_history = MetricHistory(config.AUTH_DB_PATH, maintenance=service_store.flush_collection_events)
+    observer = DownloadObserver()
+    history = app.state.metric_history = MetricHistory(config.AUTH_DB_PATH, maintenance=service_store.flush_collection_events,
+                                                       observation=observer.tick)
     # No sampler during bootstrap, and no task per user/tab/HTTP request.
     app.state.metric_task = None
     if auth.is_configured():

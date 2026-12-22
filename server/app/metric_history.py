@@ -1,4 +1,4 @@
-"""One background sampler for the supported single ASGI worker; no service/disk polling."""
+"""One background sampler for the supported single ASGI worker; optional bounded activity observation."""
 from __future__ import annotations
 
 import asyncio
@@ -23,9 +23,10 @@ log = logging.getLogger(__name__)
 
 
 class MetricHistory:
-    def __init__(self, path: Path, *, maintenance=None):
+    def __init__(self, path: Path, *, maintenance=None, observation=None):
         self.path = path
         self.maintenance = maintenance
+        self.observation = observation
         self.rows: dict[int, Row] = {}
         self.pending: dict[int, Row] = {}
         self.cache = {}
@@ -134,6 +135,8 @@ class MetricHistory:
             self.record(now, cpu, net)
         else:
             self.counters = self.last_tick = None
+        if self.observation is not None:
+            await self.observation()
         if tick >= self.next_flush:
             self.next_flush = tick + FLUSH_INTERVAL
             await self.flush(now)

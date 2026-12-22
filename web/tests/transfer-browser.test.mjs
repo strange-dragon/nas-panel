@@ -26,6 +26,10 @@ test('authorized download card opens read-only filtered pages, handles sparse/de
       const row=name=>({name,status:f==='paused'?'paused':'active',progress:10,speed:0,size:'1 GB'});
       res.setHeader('Content-Type','application/json');
       res.end(JSON.stringify(f==='error'?{state:'invalid_credentials'}:
+        f==='complete'?{state:'ready',items:[
+          {...row('imported-task'),status:'complete',progress:100,import_state:'matched'},
+          {...row('unconfirmed-task'),status:'complete',progress:100,import_state:'not_found_recent'},
+          {...row('not-checked-task'),status:'complete',progress:100,import_state:'not_checked'}],next:null}:
         {state:'ready',items:f==='paused'?(c?[row('paused-task')]:[]):[row(c?'second-task':'first-task')],next:c?null:'w:20'}));
     });
   }};

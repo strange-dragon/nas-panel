@@ -823,8 +823,12 @@ const ServiceCenterAccount = ({ user, registrationRequested, onRegistrationOpene
     }
 
     const reset = !!editingRecord && (form.base_url.trim() !== editingRecord.base_url
-      || form.adapter_id !== editingRecord.adapter_id || form.credential_mode !== editingRecord.credential_mode);
-    if (reset && !window.confirm('修改上游地址、适配器或账号模式将清除该服务所有用户的旧账号凭据，需要重新填写。确定继续？')) return;
+      || form.adapter_id !== editingRecord.adapter_id || form.credential_mode !== editingRecord.credential_mode
+      || (form.adapter_id === 'rest-http' && editingRecord.adapter_id === 'rest-http' &&
+        ((form.settings.access_mode || 'public') !== (editingRecord.settings?.access_mode || 'public')
+         || ((form.settings.access_mode || 'public') !== 'public' &&
+             (form.settings.path || '/') !== (editingRecord.settings?.path || '/')))));
+    if (reset && !window.confirm('修改上游地址、适配器、认证模式或受保护 REST 路径将清除该服务所有用户的旧账号凭据，需要重新填写。确定继续？')) return;
     setSaving(true); setError('');
     try {
       const payload: ServiceUpdate = {
@@ -835,10 +839,12 @@ const ServiceCenterAccount = ({ user, registrationRequested, onRegistrationOpene
           ? form.allowed_groups.split(',').map((item) => item.trim()).filter(Boolean) : [],
         settings: form.adapter_id === 'rest-http'
           ? { path: typeof form.settings.path === 'string' ? form.settings.path : '/', mapping: restMapping,
+              ...(form.settings.access_mode === 'bearer' || form.settings.access_mode === 'basic' ? {access_mode:form.settings.access_mode} : {}),
               ...(form.visibility === 'members' ? { authelia_groups: form.authelia_groups.split(',').map((item) => item.trim()).filter(Boolean) } : {}) }
           : { ...form.settings,
               ...(form.visibility === 'members' ? { authelia_groups: form.authelia_groups.split(',').map((item) => item.trim()).filter(Boolean) } : {}),
               ...(form.adapter_id === 'es-de' ? { library_subdir: form.library_subdir.trim() || '.' } : {}),
+              ...(!['qbittorrent','aria2'].includes(form.adapter_id) && form.settings.import_mapping ? {import_mapping:null} : {}),
             },
         icon: form.icon, credential_mode: form.credential_mode,
         ...(editingRecord ? { revision: editingRecord.revision, confirm_credentials_reset: reset } : {}),
@@ -1318,9 +1324,54 @@ const ServiceCenterAccount = ({ user, registrationRequested, onRegistrationOpene
                   <span className="mt-1 block text-[10px] leading-5 text-slate-600">只能使用 ESDE_ROOT 内的相对目录，不能填写绝对路径或 ..。</span>
                 </label>
               )}
+              {['qbittorrent','aria2'].includes(form.adapter_id) && (() => {
+                const mapping = form.settings.import_mapping;
+                const enabled = !!mapping && typeof mapping === 'object' && !Array.isArray(mapping);
+                const fields = enabled ? mapping as Record<string, unknown> : {};
+                const edit = (key: string, value: string) =>
+                  setForm(current => ({...current, settings: {...current.settings,
+                    import_mapping: {...fields, [key]: value}}}));
+                const inputClass = 'h-10 w-full rounded-xl border border-slate-700 bg-slate-950/60 px-3 text-xs';
+                return <div className="space-y-2 rounded-xl border border-slate-800 bg-slate-950/40 p-3">
+                  <label className="flex items-center gap-2 text-xs">
+                    <input type="checkbox" checked={enabled} onChange={e => setForm(current => ({
+                      ...current, settings: {...current.settings, import_mapping:e.target.checked
+                        ? {jellyfin_id:'', download_root:'', library_root:''} : null}}))}/>
+                    关联 Jellyfin 入库状态（可选）
+                  </label>
+                  {enabled && <>
+                    <label className="block text-xs">Jellyfin 实例
+                      <select className={inputClass} value={String(fields.jellyfin_id ?? '')}
+                        onChange={e=>edit('jellyfin_id',e.target.value)}>
+                        <option value="">请选择个人账号模式的 Jellyfin</option>
+                        {services.filter(s=>s.adapter_id==='jellyfin' && s.credential_mode==='per-user')
+                          .map(s=><option key={s.id} value={s.id}>{s.name}</option>)}
+                      </select>
+                    </label>
+                    <label className="block text-xs">下载服务中的目录
+                      <input className={inputClass} placeholder="/downloads/movie" value={String(fields.download_root ?? '')}
+                        onChange={e=>edit('download_root',e.target.value)}/>
+                    </label>
+                    <label className="block text-xs">Jellyfin 中对应的同一目录
+                      <input className={inputClass} placeholder="/media/movie" value={String(fields.library_root ?? '')}
+                        onChange={e=>edit('library_root',e.target.value)}/>
+                    </label>
+                    <p className="text-[10px] text-slate-400">须为同一实际目录在两个应用内的绝对 POSIX 路径（无末尾斜杠）。仅凭当前用户可见的精确文件路径确认；不会移动文件、触发扫描或猜测片名。</p>
+                  </>}
+                </div>;
+              })()}
               {form.adapter_id === 'rest-http' && (
                 <div className="space-y-3 rounded-xl border border-slate-800 bg-slate-950/40 p-3">
                   <div className="text-[11px] text-slate-400">REST JSON 读取配置</div>
+                  <label className="block">
+                    <span className="mb-1.5 block text-[11px] text-slate-400">API 读取认证</span>
+                    <select aria-label="API 读取认证" value={typeof form.settings.access_mode==='string'?form.settings.access_mode:'public'}
+                      onChange={e=>setForm(current=>({...current,settings:{...current.settings,access_mode:e.target.value}}))}
+                      className="h-10 w-full rounded-xl border border-slate-700 bg-slate-950/60 px-3 text-sm">
+                      <option value="public">公开（不发送凭据）</option><option value="bearer">Bearer Token</option><option value="basic">HTTP Basic</option>
+                    </select>
+                    <p className="mt-1 text-[10px] text-slate-500">仅服务端读取；凭据在账号配置中独立加密保存，选择个人或共享范围。不是 WebUI 单点登录。</p>
+                  </label>
                   <label className="block">
                     <span className="mb-1.5 block text-[11px] text-slate-400">只读路径</span>
                     <input value={typeof form.settings.path === 'string' ? form.settings.path : '/'}

@@ -87,6 +87,7 @@ DOCKER_WEBUI_SCHEME = _docker_webui_scheme if _docker_webui_scheme in ("http", "
 SSO_DEPLOYMENT_ROOT = os.getenv("SSO_DEPLOYMENT_ROOT", "").strip()
 SSO_APPLY_ENABLED = os.getenv("SSO_APPLY_ENABLED", "0").strip().lower() in ("1", "true", "yes")
 
+DOWNLOAD_ACTIVITY_BACKGROUND = os.getenv("DOWNLOAD_ACTIVITY_BACKGROUND", "0").strip().lower() in ("1","true","yes")
 METRICS_HISTORY_ENABLE = os.getenv("METRICS_HISTORY_ENABLE", "1").strip().lower() not in ("0", "false", "no")
 NET_CAP = _float("NET_CAP", 125.0)
 NET_INTERFACES = tuple(dict.fromkeys(name.strip() for name in os.getenv("NET_INTERFACES", "").split(",") if name.strip()))

@@ -548,6 +548,14 @@ def for_user(service: dict[str, Any], user: dict[str, Any], *,
         result["url"] = service.get("public_url") or ""
     return result
 
+def _validate_import_target(adapter_id: str, settings: dict[str, Any]) -> None:
+    if adapter_id not in {"qbittorrent", "aria2"} or not settings.get("import_mapping"):
+        return
+    target = get_service(settings["import_mapping"]["jellyfin_id"])
+    if not target or target["adapter_id"] != "jellyfin" or target["credential_mode"] != "per-user":
+        raise ValueError("入库关联必须选择已注册且使用个人账号模式的 Jellyfin 服务")
+
+
 def create_service(data: dict[str, Any], actor_id: str) -> dict[str, Any]:
     if "credentials" in data:
         raise ValueError("服务账号凭据必须通过独立的 credentials API 保存")
@@ -578,6 +586,7 @@ def create_service(data: dict[str, Any], actor_id: str) -> dict[str, Any]:
     groups = sorted(set(x.strip() for x in groups))
     if visibility == "groups" and not groups: raise ValueError("visibility=groups 时必须配置 allowed_groups")
     settings = validate_settings(adapter_id, _safe_settings(data.get("settings")))
+    _validate_import_target(adapter_id, settings)
     identifier = uuid.uuid4().hex; slug = _slug(name, identifier); now = int(time.time())
     with _connect() as db:
         if db.execute("SELECT 1 FROM services WHERE slug=?", (slug,)).fetchone(): slug += "-" + identifier[:6]
@@ -752,11 +761,18 @@ def update_service(service_id: str, data: dict[str, Any], actor_id: str) -> dict
     # A metadata-only edit should not force older settings through a new schema.
     if "settings" in data or merged["adapter_id"] != current["adapter_id"]:
         settings = validate_settings(str(merged["adapter_id"]), settings)
+        if (merged["adapter_id"] != current["adapter_id"]
+                or settings.get("import_mapping") != (current.get("settings") or {}).get("import_mapping")):
+            _validate_import_target(str(merged["adapter_id"]), settings)
     now = int(time.time())
     reset = (base_url != current["base_url"] or merged["adapter_id"] != current["adapter_id"]
              or credential_mode != current["credential_mode"])
+    if merged["adapter_id"] == current["adapter_id"] == "rest-http":
+        previous = current.get("settings") or {}
+        reset |= (settings.get("access_mode","public") != previous.get("access_mode","public")
+                  or (settings.get("access_mode","public") != "public" and settings.get("path","/") != previous.get("path","/")))
     if reset and data.get("confirm_credentials_reset") is not True:
-        raise CredentialResetRequired("更换上游地址、适配器或账号模式将清除全部旧凭据，请确认")
+        raise CredentialResetRequired("更换上游地址、适配器、认证模式或受保护 REST 路径将清除全部旧凭据，请确认")
     with _connect() as db:
         db.execute("BEGIN IMMEDIATE")
         row = db.execute("SELECT * FROM services WHERE id=?", (service_id,)).fetchone()

@@ -41,6 +41,7 @@ const action = 'focus-ring rounded-xl border border-slate-700 px-3 py-2 text-xs 
 
 type RuntimeValues = {
   METRICS_HISTORY_ENABLE: boolean;
+  DOWNLOAD_ACTIVITY_BACKGROUND: boolean;
   WEATHER_ENABLE: boolean;
   WEATHER_LAT: number;
   WEATHER_LON: number;
@@ -52,7 +53,7 @@ type RuntimeValues = {
 };
 
 const DEFAULT_RUNTIME_VALUES: RuntimeValues = {
-  METRICS_HISTORY_ENABLE: true, WEATHER_ENABLE: true, WEATHER_LAT: 22.54, WEATHER_LON: 114.06,
+  METRICS_HISTORY_ENABLE: true, DOWNLOAD_ACTIVITY_BACKGROUND: false, WEATHER_ENABLE: true, WEATHER_LAT: 22.54, WEATHER_LON: 114.06,
   WEATHER_CITY: 'Shenzhen, CN', UPDATES_ENABLE: true,
   ESDE_ROOT: '', DOCKER_SNAPSHOT_ENABLE: false, DOCKER_SNAPSHOT_FILE: '',
 };
@@ -60,6 +61,7 @@ const DEFAULT_RUNTIME_VALUES: RuntimeValues = {
 function runtimeValues(raw: unknown): RuntimeValues {
   const value = raw && typeof raw === 'object' ? raw as Partial<RuntimeValues> : {};
   return {
+    DOWNLOAD_ACTIVITY_BACKGROUND: typeof value.DOWNLOAD_ACTIVITY_BACKGROUND === 'boolean' ? value.DOWNLOAD_ACTIVITY_BACKGROUND : DEFAULT_RUNTIME_VALUES.DOWNLOAD_ACTIVITY_BACKGROUND,
     METRICS_HISTORY_ENABLE: typeof value.METRICS_HISTORY_ENABLE === 'boolean' ? value.METRICS_HISTORY_ENABLE : DEFAULT_RUNTIME_VALUES.METRICS_HISTORY_ENABLE,
     WEATHER_ENABLE: typeof value.WEATHER_ENABLE === 'boolean' ? value.WEATHER_ENABLE : DEFAULT_RUNTIME_VALUES.WEATHER_ENABLE,
     WEATHER_LAT: typeof value.WEATHER_LAT === 'number' && Number.isFinite(value.WEATHER_LAT) ? value.WEATHER_LAT : DEFAULT_RUNTIME_VALUES.WEATHER_LAT,
@@ -161,6 +163,7 @@ function RuntimeSettingsCard() {
     {message && <p role="status" className="mt-3 rounded-lg bg-emerald-500/10 p-2 text-xs text-emerald-200">{message}</p>}
     <div className="mt-4 grid gap-4 md:grid-cols-2">
       <label className="flex items-center gap-2 text-xs text-slate-200"><input type="checkbox" checked={values.METRICS_HISTORY_ENABLE} disabled={loading || saving} onChange={event => setValues(current => ({ ...current, METRICS_HISTORY_ENABLE: event.target.checked }))} />后台资源历史（每分钟 CPU / 网络；不轮询磁盘）</label>
+      <label className="flex items-center gap-2 text-xs text-slate-200"><input type="checkbox" checked={values.DOWNLOAD_ACTIVITY_BACKGROUND} disabled={loading || saving} onChange={event => setValues(current => ({ ...current, DOWNLOAD_ACTIVITY_BACKGROUND: event.target.checked }))} />后台下载活动（仅有效会话，最多两个账号/服务组合每分钟；不能覆盖两次采样间的全部事件）</label>
       <label className="flex items-center gap-2 text-xs text-slate-200"><input type="checkbox" checked={values.WEATHER_ENABLE} disabled={loading || saving} onChange={event => setValues(current => ({ ...current, WEATHER_ENABLE: event.target.checked }))} />启用天气采集</label>
       <label className="flex items-center gap-2 text-xs text-slate-200"><input type="checkbox" checked={values.UPDATES_ENABLE} disabled={loading || saving} onChange={event => setValues(current => ({ ...current, UPDATES_ENABLE: event.target.checked }))} />显示系统更新提示</label>
       <label className="text-xs text-slate-400">城市显示名<input className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950/70 px-3 py-2 text-sm text-slate-100" maxLength={120} value={values.WEATHER_CITY} disabled={loading || saving} onChange={event => setValues(current => ({ ...current, WEATHER_CITY: event.target.value }))} /></label>

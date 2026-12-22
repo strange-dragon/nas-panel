@@ -236,7 +236,8 @@ async def snapshot(force: bool = False, *, user: dict[str, Any]) -> dict[str, An
         # Reachability and account authorization are separate dimensions. A
         # reachable Jellyfin server can still have a missing or invalid token;
         # expose that explicitly instead of presenting the card as usable.
-        auth_state = account_state in {"credentials_required", "invalid_credentials", "auth_required"}
+        auth_errors = {"credentials_required", "invalid_credentials", "auth_required"}
+        auth_state = account_state in auth_errors or (adapter == "rest-http" and state in auth_errors)
         rest_metrics = {}
         if adapter == "rest-http" and state == "ready":
             settings = current.get("settings") or {}

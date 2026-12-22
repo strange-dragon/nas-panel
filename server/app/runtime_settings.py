@@ -22,6 +22,10 @@ class RuntimeSettingsError(ValueError):
 
 
 _SETTING_DEFS: dict[str, dict[str, Any]] = {
+    "DOWNLOAD_ACTIVITY_BACKGROUND": {
+        "kind":"bool","default":"DOWNLOAD_ACTIVITY_BACKGROUND","label":"后台下载活动",
+        "description":"仅对有效登录账号已有授权的下载服务进行有界采样；不下载文件，不监视已退出账号。",
+    },
     "METRICS_HISTORY_ENABLE": {
         "kind": "bool", "default": "METRICS_HISTORY_ENABLE",
         "label": "后台资源历史", "description": "每分钟采集 CPU 和网络下载速率；不轮询磁盘、温度或服务。关闭后不再记录新样本。",
@@ -89,6 +93,7 @@ _LOCK = threading.RLock()
 # Primitive fallbacks keep collectors deterministic when a test or a malformed
 # environment temporarily replaces a deployment value with an invalid object.
 _FALLBACKS: dict[str, Any] = {
+    "DOWNLOAD_ACTIVITY_BACKGROUND": False,
     "METRICS_HISTORY_ENABLE": True,
     "WEATHER_ENABLE": True,
     "WEATHER_LAT": 22.54,

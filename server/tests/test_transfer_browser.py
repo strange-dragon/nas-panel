@@ -184,3 +184,95 @@ class TransferBrowser(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(data.json().get("items"),[])
         with patch.object(browser, "credentials_blocked", return_value=True):
             self.assertEqual((await self.read()).json(), {"state":"http_credentials_blocked"})
+
+    def link_media(self):
+        m = store.create_service({"name":"Jellyfin fixture","adapter_id":"jellyfin",
+            "visibility":"groups","allowed_groups":["home"],"public_url":"https://media-ui.test",
+            "base_url":"https://media.test","credential_mode":"per-user"},self.users[0]["id"])
+        store.save_credentials(m["id"],self.users[1]["id"],{"token":"personal-media"},self.users[1]["id"])
+        store.update_service(self.s["id"],{"settings":{"import_mapping":{"jellyfin_id":m["id"],
+            "download_root":"/download","library_root":"/media"}}},self.users[0]["id"])
+        return m
+
+    def complete_qb(self,r):
+        if r.url.path.endswith("/auth/login"):
+            return httpx.Response(204,headers={"set-cookie":"SID=temporary; Path=/prefix"})
+        if r.url.path.endswith("/torrents/info"):
+            return httpx.Response(200,json=[{"name":"identical-title","state":"uploading","progress":1,
+                "dlspeed":0,"size":100,"hash":f"{i:040x}","save_path":"/download"}
+                for i in range(5)])
+        self.assertTrue(r.url.path.endswith("/torrents/files"))
+        self.assertEqual(r.headers["cookie"],"SID=temporary")
+        index=int(r.url.params["hash"],16)
+        return httpx.Response(200,json=[{"name":name,"progress":1} for name in [
+            "folder/real.mkv", "different/real.mkv", "../media/real.mkv", "incomplete.mkv"][index:index+1]])
+
+    def media_client(self, *, revoke=None):
+        from app.integrations import media_import
+        calls=[]
+        async def factory(base, **kwargs):
+            self.assertEqual(base,"https://media.test")
+            self.assertTrue(kwargs["credentials"])
+            def handle(r):
+                calls.append(r)
+                self.assertEqual(r.headers["X-Emby-Token"],"personal-media")
+                if r.url.path=="/Users/Me":
+                    return httpx.Response(200,json={"Id":"1"*32})
+                self.assertEqual(r.url.path,"/Users/"+"1"*32+"/Items")
+                self.assertEqual(r.url.params["Limit"],"100")
+                if revoke: revoke()
+                return httpx.Response(200,json={"Items":[{"Type":"Movie","Path":"/media/folder/real.mkv",
+                    "Name":"secret-library-title"}, {"Type":"Movie","Path":"/media/not-the-same/incomplete.mkv"}]})
+            return httpx.AsyncClient(transport=httpx.MockTransport(handle))
+        self.enterContext(patch.object(media_import,"upstream_client",side_effect=factory))
+        return calls
+
+    async def test_import_evidence_exact_files_and_media_acl(self):
+        self.make(); m=self.link_media(); self.handle=self.complete_qb
+        medcalls=self.media_client()
+        r=await self.read(filter="complete"); self.assertEqual(r.status_code,200)
+        self.assertEqual([i["import_state"] for i in r.json()["items"]],
+            ["matched","not_found_recent","not_checked","not_found_recent","not_checked"])
+        self.assertEqual(len(medcalls),2)
+        self.assertEqual(len([c for c in self.calls if c.url.path.endswith("/files")]),4)
+        for secret in ("/media","/download","secret-library-title","personal-media","hash"):
+            self.assertNotIn(secret,r.text)
+        self.calls.clear(); medcalls.clear()
+        self.assertTrue(all("import_state" not in i for i in (await self.read()).json()["items"]))
+        self.assertEqual(medcalls,[])
+        store.update_service(m["id"],{"visibility":"admin","allowed_groups":[]},self.users[0]["id"])
+        r=await self.read(filter="complete")
+        self.assertTrue(all("import_state" not in i for i in r.json()["items"]))
+        self.assertEqual(medcalls,[])
+
+    async def test_import_revoked_while_reading_suppresses_result(self):
+        self.make(); m=self.link_media(); self.handle=self.complete_qb
+        self.media_client(revoke=lambda:store.update_service(m["id"],{"visibility":"admin","allowed_groups":[]},
+            self.users[0]["id"]))
+        r=await self.read(filter="complete")
+        self.assertEqual(r.status_code,409)
+        self.assertNotIn("matched",r.text)
+
+    async def test_aria_import_uses_selected_complete_file_and_no_scan(self):
+        self.make("aria2"); self.link_media()
+        medcalls=self.media_client()
+        def completed(r):
+            q=json.loads(r.content)
+            self.assertEqual(q["method"],"aria2.tellStopped")
+            return httpx.Response(200,json={"id":q["id"],"jsonrpc":"2.0","result":[{
+                "gid":"1"*16,"status":"complete","totalLength":"100","completedLength":"100",
+                "downloadSpeed":"0","files":[{"path":"/download/folder/real.mkv","length":"100",
+                "completedLength":"100","selected":"true"}]}]})
+        self.handle=completed
+        r=await self.read(filter="complete")
+        self.assertEqual(r.status_code,200)
+        self.assertEqual(r.json()["items"][0]["import_state"],"matched")
+        self.assertEqual(len(medcalls),2)
+        self.assertNotIn("/download",r.text)
+
+    async def test_invalid_mapping_target_rejected_on_write(self):
+        self.make()
+        with self.assertRaises(ValueError):
+            store.update_service(self.s["id"],{"settings":{"import_mapping":{"jellyfin_id":self.s["id"],
+                "download_root":"/download","library_root":"/media"}}},self.users[0]["id"])
+        self.assertFalse(store.get_service(self.s["id"])["settings"].get("import_mapping"))

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import base64
 import heapq
 import json
 import hashlib
@@ -12,7 +13,7 @@ import time
 from collections import OrderedDict
 from datetime import datetime, timezone
 from urllib.parse import quote
-from typing import Any
+from typing import Any, Callable
 
 import httpx
 
@@ -568,7 +569,7 @@ async def verify_draft_credentials(service: dict[str, Any], user: dict[str, Any]
                                    credentials: dict[str, str]) -> str:
     """Read-only upstream validation; never persist, cache or expose draft credentials/data."""
     adapter = service["adapter_id"]
-    methods = {"jellyfin": _jellyfin, "qbittorrent": _qbittorrent, "opensubsonic": _opensubsonic}
+    methods = {"jellyfin": _jellyfin, "qbittorrent": _qbittorrent, "opensubsonic": _opensubsonic, "rest-http": _rest_http}
     if (adapter in {*methods, "aria2", "webmusic"} and store.can_access(service, user)
             and credentials_blocked(_base(service))):
         return "http_credentials_blocked"
@@ -591,13 +592,16 @@ async def verify_draft_credentials(service: dict[str, Any], user: dict[str, Any]
     except (ValueError, TypeError, AttributeError, httpx.HTTPError, TimeoutError):
         return "unavailable"
     state = data.get("account_state") or data.get("state")
+    if state in {"unsupported","http_credentials_blocked"}:
+        return state
     if state == "ready" or (adapter == "qbittorrent" and state == "healthy"):
         return "verified"
     return state if state in {"invalid_credentials", "credentials_required", "partial",
                               "unhealthy", "unreachable", "unavailable"} else "unavailable"
 
 
-async def collect_service_data(service: dict[str, Any], user: dict[str, Any], refresh: bool = False) -> dict[str, Any]:
+async def collect_service_data(service: dict[str, Any], user: dict[str, Any], refresh: bool = False,
+                               *, session_guard: Callable[[], bool] | None = None) -> dict[str, Any]:
     """Fetch a user-scoped summary. Never return tokens, cookies or provider response bodies."""
     service_id = str(service["id"])
     user_id = str(user.get("id") or "")
@@ -607,6 +611,8 @@ async def collect_service_data(service: dict[str, Any], user: dict[str, Any], re
     generation = state.generations.get(source, 0)
 
     def check_current():
+        if session_guard is not None and not session_guard():
+            raise store.ServiceChanged("后台观察会话已失效")
         if state.generations.get(source, 0) != generation:
             raise store.ServiceChanged("采集源已变更，请重新采集")
         current = store.get_service(service_id)
@@ -781,14 +787,20 @@ def _rest_value(payload: Any, expression: str) -> Any:
         if not isinstance(current, dict) or segment not in current:
             return None
         current = current[segment]
-    if isinstance(current, (str, int, float, bool)) or current is None:
+    if type(current) is float and not math.isfinite(current):
+        return None
+    if isinstance(current, str):
         return current
-    if isinstance(current, list):
-        return current[:32]
+    if isinstance(current, (int, float, bool)) or current is None:
+        return current
     return None
 
 
 async def _collect_rest_http(service: dict[str, Any], user_id: str, revision: int) -> dict[str, Any]:
+    return await _rest_http(service,user_id)
+
+
+async def _rest_http(service: dict[str, Any], user_id: str, credentials: dict | None = None) -> dict[str, Any]:
     settings = service.get("settings") if isinstance(service.get("settings"), dict) else {}
     path = settings.get("path", "/")
     mapping = settings.get("mapping", {})
@@ -796,14 +808,43 @@ async def _collect_rest_http(service: dict[str, Any], user_id: str, revision: in
         return {"adapter": "rest-http", "state": "invalid_config"}
     if not isinstance(mapping, dict) or len(mapping) > 16:
         return {"adapter": "rest-http", "state": "invalid_config"}
+    mode = settings.get("access_mode","public")
+    if mode not in ("public","bearer","basic"):
+        return {"adapter":"rest-http","state":"invalid_config"}
+    verify = credentials is not None
+    headers = {"Accept":"application/json"}
+    if mode == "public":
+        if verify:
+            return {"adapter":"rest-http","state":"unsupported"}
+    else:
+        if credentials_blocked(_base(service)):
+            return {"adapter":"rest-http","state":"http_credentials_blocked"}
+        if credentials is None:
+            credentials = store.load_credentials(service["id"],user_id,expected_revision=service["revision"])
+        if mode == "bearer":
+            token = credentials.get("token","")
+            if set(credentials)!={"token"} or not isinstance(token,str) or not re.fullmatch(r"[A-Za-z0-9._~+/-]{1,4096}={0,4}",token):
+                return {"adapter":"rest-http","state":"credentials_required"}
+            headers["Authorization"] = "Bearer "+token
+        else:
+            username,password = credentials.get("username",""),credentials.get("password","")
+            if (set(credentials)!={"username","password"} or not username or not password or ":" in username
+                    or any(ord(c)<32 or ord(c)==127 for c in username+password)):
+                return {"adapter":"rest-http","state":"credentials_required"}
+            headers["Authorization"] = "Basic "+base64.b64encode((username+":"+password).encode("utf-8")).decode("ascii")
     try:
-        client = await upstream_client(_base(service), timeout=_TIMEOUT, limit=512 * 1024, credentials=False)
+        client = await upstream_client(_base(service), timeout=_TIMEOUT, limit=512 * 1024, credentials=mode!="public")
         async with client:
-            response = await client.get(_base(service) + path, headers={"Accept": "application/json"})
+            if verify and mode != "public":
+                anonymous = await client.get(_base(service)+path, headers={"Accept":"application/json"})
+                client.cookies.clear()
+                if anonymous.status_code not in (401,403):
+                    return {"adapter":"rest-http","state":"unsupported" if anonymous.status_code==200 else "unhealthy"}
+            response = await client.get(_base(service) + path, headers=headers)
             result: dict[str, Any] = {
                 "adapter": "rest-http",
                 "status_code": response.status_code,
-                "state": "ready" if response.status_code == 200 else "unhealthy",
+                "state": "ready" if response.status_code == 200 else ("invalid_credentials" if mode!="public" else "credentials_required") if response.status_code in (401,403) else "unhealthy",
             }
             if response.status_code != 200:
                 return result
@@ -811,12 +852,20 @@ async def _collect_rest_http(service: dict[str, Any], user_id: str, revision: in
                 payload = response.json()
             except (ValueError, json.JSONDecodeError):
                 return {**result, "state": "invalid_response"}
-            result["data"] = {
+            mapped = {
                 str(key): _rest_value(payload, expression)
                 for key, expression in mapping.items()
                 if isinstance(key, str) and isinstance(expression, str)
             }
-            if isinstance(payload, dict) and isinstance(payload.get("title"), str):
+            if mode != "public":
+                # Never disclose an echoed token/password or Authorization
+                # header, even if the administrator selected that JSON field.
+                sensitive = [credentials.get("token"),credentials.get("password"),headers.get("Authorization")]
+                if mode == "basic": sensitive.append(headers["Authorization"].split(" ",1)[1])
+                mapped = {k:v for k,v in mapped.items() if not isinstance(v,str)
+                          or not any(secret and secret in v for secret in sensitive)}
+            result["data"] = {k:v[:160] if isinstance(v,str) else v for k,v in mapped.items()}
+            if mode == "public" and isinstance(payload, dict) and isinstance(payload.get("title"), str):
                 result["title"] = str(payload["title"])[:160]
             return result
     except (ValueError, httpx.HTTPError, TimeoutError):

@@ -16,6 +16,7 @@ def settings_schema(adapter_id: str) -> dict | None:
             "type": "object",
             "properties": {
                 "path": {"type": "string", "pattern": r"^/[A-Za-z0-9._~/-]{0,255}$", "default": "/"},
+                "access_mode": {"type": "string", "enum": ["public", "bearer", "basic"], "default": "public"},
                 "authelia_groups": {"type": "array", "maxItems": 32, "items": {"type": "string", "minLength": 1, "maxLength": 128}},
                 "mapping": {"type": "object", "maxProperties": 16, "additionalProperties": {"type": "string", "pattern": r"^\$\.[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+){0,7}$"}},
             },
@@ -49,6 +50,11 @@ def settings_schema(adapter_id: str) -> dict | None:
 def validate_settings(adapter_id: str, settings: dict[str, Any]) -> dict[str, Any]:
     if adapter_id == "rest-http":
         return _validate_rest_settings(settings)
+    if adapter_id in {"qbittorrent", "aria2"} and "import_mapping" in settings:
+        from .media_import import validate_mapping
+        result = dict(settings)
+        result["import_mapping"] = validate_mapping(result["import_mapping"])
+        return result
     if adapter_id != "es-de":
         return settings
     if _LIBRARY_KEY in settings:
@@ -91,6 +97,11 @@ def _validate_rest_settings(settings: dict[str, Any]) -> dict[str, Any]:
     if not isinstance(mapping, dict) or len(mapping) > 16:
         raise ValueError(_rest_error())
     clean: dict[str, Any] = {"path": path, "mapping": {}}
+    if "access_mode" in settings:
+        mode = settings["access_mode"]
+        if not isinstance(mode,str) or mode not in {"public","bearer","basic"}:
+            raise ValueError("请选择公开、Bearer 或 Basic 读取模式")
+        clean["access_mode"] = mode
     for key, expression in mapping.items():
         if (not isinstance(key, str) or not re.fullmatch(r"[A-Za-z][A-Za-z0-9_-]{0,39}", key)
                 or not isinstance(expression, str) or not _REST_EXPR.fullmatch(expression)):

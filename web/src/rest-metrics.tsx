@@ -22,7 +22,13 @@ export function RestMetricSummary({ metrics }: { metrics: unknown }) {
 export function RestMetricsContent({ data, pinned }: { data: { state: string; name: string; metrics?: unknown } | null; pinned: boolean }) {
   if (!data) return <Empty title={pinned ? WIDGET_SOURCE_UNAVAILABLE : '请选择通用 REST 服务'} desc="关联服务后，在编辑模式选择该卡片的数据来源。" hint={null} />;
   const rows = data.state === 'ready' ? metricRows(data.metrics) : [];
-  if (data.state !== 'ready') return <Empty title="指标暂不可用" desc="请检查 REST 服务连接和字段配置。" hint={null} />;
+  if (data.state !== 'ready') {
+    const message = data.state === 'credentials_required' ? '请配置当前服务的采集账号。'
+      : data.state === 'invalid_credentials' ? 'REST 采集凭据无效，请重新验证。'
+      : data.state === 'http_credentials_blocked' ? '受保护的凭据需要安全的上游地址。'
+      : '请检查 REST 服务连接和字段配置。';
+    return <Empty title="指标暂不可用" desc={message} hint={null} />;
+  }
   if (!rows.length) return <Empty title="没有可展示的指标" desc="在服务中心配置 JSON 字段映射。" hint={null} />;
   return <div className="px-5 pb-5">
     <p className="mb-3 truncate text-xs text-slate-400">{data.name}</p>

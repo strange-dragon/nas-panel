@@ -332,7 +332,7 @@ async def retired_global_media(item_id: str):
 
 @router.get("/api/services/{service_id}/transfer-jobs")
 async def transfer_jobs(service_id: str, request: Request):
-    from .integrations import transfer_browser
+    from .integrations import transfer_browser, media_import
     from .sampling import coordinator
     user = request.state.user
     service = service_store.get_service(service_id)
@@ -362,16 +362,76 @@ async def transfer_jobs(service_id: str, request: Request):
         if credentials() != expected:
             return JSONResponse({"error": "service_changed"}, status_code=409)
 
+    # Media evidence is opt-in on completed-only pages. Only use an explicitly
+    # mapped instance and this user's own Jellyfin credential, never a shared key.
+    mapping = None
+    media = None
+    try:
+        if kind == "complete":
+            mapping = media_import.validate_mapping((service.get("settings") or {}).get("import_mapping"))
+        if mapping:
+            candidate = service_store.get_service(mapping["jellyfin_id"])
+            if (candidate and candidate.get("adapter_id") == "jellyfin"
+                    and candidate.get("credential_mode") == "per-user"
+                    and service_store.can_access(candidate, user)):
+                media = candidate
+    except ValueError:
+        mapping = None
+
+    def media_credentials():
+        return service_store.load_credentials(media["id"], user["id"], expected_revision=media["revision"])
+
+    def media_current(expected):
+        current = service_store.get_service(media["id"])
+        return (same_service_revision(current, media) and service_store.can_access(current, user)
+                and media_credentials() == expected)
+
     try:
         creds = credentials()
-        async with asyncio.timeout(12), coordinator().adapters:
+        evidence = {}
+        async with asyncio.timeout(18 if media else 12), coordinator().adapters:
             denied = guard(creds)
             if denied is not None:
                 return denied
-            result = await transfer_browser.page(service, creds, kind, position)
+            if media:
+                mcreds = media_credentials()
+                if media_current(mcreds):
+                    result = await transfer_browser.page(service, creds, kind, position, mapping, evidence)
+                else:
+                    return JSONResponse({"error": "service_changed"}, status_code=409)
+            else:
+                result = await transfer_browser.page(service, creds, kind, position)
+            denied = guard(creds)
+            if denied is not None:
+                return denied
+            if media and result.get("state") == "ready":
+                if not media_current(mcreds):
+                    return JSONResponse({"error": "service_changed"}, status_code=409)
+                # Do not ask Jellyfin for anything if no exact mapped path was
+                # obtained. A media timeout must not discard the download list.
+                paths = None
+                if any(evidence.values()):
+                    try:
+                        async with asyncio.timeout(4):
+                            paths = await media_import.visible_paths(media, mcreds)
+                    except TimeoutError:
+                        pass
+                if not media_current(mcreds):
+                    return JSONResponse({"error": "service_changed"}, status_code=409)
+                for i, row in enumerate(result["items"]):
+                    if i not in evidence or not evidence[i]:
+                        row["import_state"] = "not_checked"
+                    elif paths is None:
+                        row["import_state"] = "unavailable"
+                    elif evidence[i] & paths:
+                        row["import_state"] = "matched"
+                    else:
+                        row["import_state"] = "not_found_recent"
         denied = guard(creds)
         if denied is not None:
             return denied
+        if media and not media_current(mcreds):
+            return JSONResponse({"error": "service_changed"}, status_code=409)
     except service_store.ServiceChanged:
         return JSONResponse({"error": "service_changed"}, status_code=409)
     except (ValueError, TimeoutError):

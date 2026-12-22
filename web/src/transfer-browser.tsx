@@ -4,7 +4,12 @@ import { transferStatusLabel } from './transfer-data';
 
 const filters = {all: '全部', active: '活动', paused: '暂停 / 停止', complete: '已完成', error: '错误'};
 type Filter = keyof typeof filters;
-type Row = {name: string; status: string; progress: number; speed: number; size: string};
+const importLabels = {
+  matched:'已发现入库文件', not_found_recent:'最近媒体记录暂未匹配',
+  unavailable:'入库检查暂不可用', not_checked:'未取得可验证的文件路径'
+} as const;
+type Row = {name: string; status: string; progress: number; speed: number; size: string;
+  import_state?: keyof typeof importLabels};
 type Page = {state: string; items: Row[]; next: string | null};
 const notices: Record<string, string> = {credentials_required: '需要在服务中心配置下载账号或 RPC 凭据。',
   invalid_credentials: '上游拒绝了当前凭据。', http_credentials_blocked: '当前安全配置不允许通过明文 HTTP 发送凭据。',
@@ -15,7 +20,9 @@ function parsePage(value: unknown): Page {
   if (!Array.isArray(value.items) || value.items.length > 20 || !value.items.every(row => object(row)
     && typeof row.name === 'string' && typeof row.status === 'string' && typeof row.size === 'string'
     && typeof row.progress === 'number' && Number.isFinite(row.progress) && row.progress >= 0 && row.progress <= 100
-    && typeof row.speed === 'number' && Number.isFinite(row.speed) && row.speed >= 0)
+    && typeof row.speed === 'number' && Number.isFinite(row.speed) && row.speed >= 0
+    && (row.import_state === undefined || typeof row.import_state === 'string'
+      && Object.prototype.hasOwnProperty.call(importLabels,row.import_state)))
     || !(value.next === null || typeof value.next === 'string' && /^[qaws]:\d{1,10}$/.test(value.next))) throw Error();
   return {state: 'ready', items: value.items as Row[], next: value.next as string | null};
 }
@@ -39,9 +46,11 @@ function Result({owner, id, filter, cursor, go}: {owner: string; id: string; fil
     {page.items.length ? <ul className="my-3 divide-y divide-slate-700" aria-label="下载任务">
       {page.items.map((t, i) => <li key={i} className="flex flex-wrap justify-between gap-x-3 py-2">
         <span className="min-w-0 break-all text-slate-100">{t.name}</span>
-        <span>{transferStatusLabel(t.status) || '未知状态'} · {t.progress}% · {t.speed} MB/s · {t.size}</span>
+        <span>{transferStatusLabel(t.status) || '未知状态'} · {t.progress}% · {t.speed} MB/s · {t.size}
+          {t.import_state && <span className="ml-2 text-xs text-slate-400">{importLabels[t.import_state]}</span>}</span>
       </li>)}</ul> : <p role="status">{page.next ? '本段没有匹配项，下一页继续筛选。'
         : cursor ? '后续没有匹配的任务。' : '没有匹配的任务。'}</p>}
+    {page.items.some(t=>t.import_state) && <p className="text-xs text-slate-400">每页最多检查 4 个任务、最近 100 条媒体记录；发现至少一个文件才提示入库，未发现不代表入库失败。</p>}
     {page.next && <button type="button" className="focus-ring mt-3 text-accent" onClick={() => go(page.next!)}>下一页</button>}
   </>;
 }

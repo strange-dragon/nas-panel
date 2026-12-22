@@ -31,7 +31,7 @@ _MANIFESTS: tuple[dict[str, Any], ...] = (
         "name": "通用 REST 服务",
         "version": "1.0.0",
         "category": "general",
-        "description": "管理员配置的只读 JSON GET 连接器，仅允许固定路径和白名单字段映射。",
+        "description": "管理员配置的只读 JSON GET 连接器，支持公开、独立 Bearer 或 Basic 凭据，固定路径和白名单标量映射。",
         "implementation": "ready",
         "detection": ["http-status"],
         "health_check": {"method": "GET", "path": "/", "expected_status": [200, 204, 301, 302, 401, 403]},
@@ -201,6 +201,9 @@ _MANIFESTS: tuple[dict[str, Any], ...] = (
 
 
 _CREDENTIAL_FIELDS = {
+    "rest-http": [{"key":"token","label":"Bearer Token（仅 Bearer 模式）","secret":True},
+                  {"key":"username","label":"用户名（仅 Basic 模式）","secret":False},
+                  {"key":"password","label":"密码（仅 Basic 模式）","secret":True}],
     "jellyfin": [{"key": "token", "label": "用户 API Token", "secret": True},
                  {"key": "api_key", "label": "API Key（替代 Token）", "secret": True}],
     "qbittorrent": [{"key": "username", "label": "用户名", "secret": False},
@@ -214,6 +217,7 @@ _CREDENTIAL_FIELDS = {
 }
 # Each alternative is the complete set of nonempty fields for one account mode.
 _CREDENTIAL_COMBINATIONS = {
+    "rest-http": (("token",), ("username","password")),
     "jellyfin": (("token",), ("api_key",)),
     "qbittorrent": (("username", "password"),),
     "aria2": (("token",),),

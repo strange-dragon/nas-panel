@@ -215,6 +215,30 @@ def session_user(token: str | None, *, read_only: bool = False) -> dict[str, Any
     return user if isinstance(user, dict) and user.get("id") else None
 
 
+def activity_observer_sessions() -> list[tuple[str,dict]]:
+    """Bounded read-only current-session identities; no raw cookie or IdP token."""
+    now=int(time.time())
+    with _db(read_only=True) as db:
+        rows=db.execute("SELECT token_hash,user_json FROM auth_sessions WHERE expires_at>? ORDER BY created_at DESC,token_hash LIMIT 64",(now,)).fetchall()
+    results=[];seen=set()
+    for row in rows:
+        try:
+            user=json.loads(row["user_json"])
+        except (TypeError,json.JSONDecodeError):
+            continue
+        if isinstance(user,dict) and isinstance(user.get("id"),str) and user["id"] and user["id"] not in seen:
+            seen.add(user["id"]);results.append((str(row["token_hash"]),user))
+    return results
+
+
+def activity_observer_session_valid(digest:str,user:dict) -> bool:
+    with _db(read_only=True) as db:
+        row=db.execute("SELECT user_json,expires_at FROM auth_sessions WHERE token_hash=?",(digest,)).fetchone()
+    if not row or int(row["expires_at"])<=int(time.time()):return False
+    try:return json.loads(row["user_json"])==user
+    except (TypeError,json.JSONDecodeError):return False
+
+
 def revoke_session(token: str | None) -> None:
     if token and len(token) <= 256:
         with _db() as db:

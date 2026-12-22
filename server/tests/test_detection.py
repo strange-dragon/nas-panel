@@ -153,6 +153,7 @@ class DetectionTests(unittest.IsolatedAsyncioTestCase):
 
     def test_manifest_credential_combinations_are_alternatives_of_declared_fields(self):
         expected = {
+            "rest-http": [["token"], ["username", "password"]],
             "jellyfin": [["token"], ["api_key"]],
             "qbittorrent": [["username", "password"]],
             "aria2": [["token"]],
