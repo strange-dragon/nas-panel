@@ -29,7 +29,11 @@ test('recent posters can pin an eligible live instance without migrating old lay
     view: 'media', zone: 'primary', span: 2, rows: 2, order: 100 });
   assert.equal(CONFIG_REV, 5);
   assert.equal(widgetServicePin({ ...old, serviceInstanceId: 5 }), '');
-  assert.equal(widgetServicePin({ ...old, widget: 'carousel', serviceInstanceId: 'second' }), '');
+  const carousel = { ...old, widget: 'carousel', serviceInstanceId: 'second' };
+  assert.equal(widgetServiceCapability(carousel), 'media-grid');
+  assert.equal(widgetServicePin(carousel), 'second');
+  assert.equal(resolveWidgetService(first, posterServiceOptions([first, second], [a, b]), widgetServicePin(carousel)), second);
+  assert.equal(resolveWidgetService(first, posterServiceOptions([first, second], [a]), widgetServicePin(carousel)), null);
   assert.equal(widgetServicePin({ ...old, dataKey: 'custom', serviceInstanceId: 'second' }), '');
 
   const saved = { ...old, serviceInstanceId: 'second' };
