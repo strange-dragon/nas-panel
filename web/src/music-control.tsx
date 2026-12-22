@@ -2,6 +2,7 @@ import React, {useCallback, useContext, useEffect, useRef, useState} from 'react
 import {fetchJson, object} from './service-api';
 import {LiveOwnerContext} from './store';
 import {NativeQueue} from './native-queue';
+import {NativeLibrary} from './native-library';
 
 const labels:Record<string,string> = {
   unsupported:'此服务没有提供 v1 播放控制接口；仍可打开原服务操作。',
@@ -146,5 +147,6 @@ export function MusicControlPanel({id,revision}:{id:string;revision?:number}){
   return <React.Fragment key={JSON.stringify([owner,id,revision])}>
     <MusicControlView id={id} rev={revision} owner={owner}/>
     <NativeQueue id={id} rev={revision} owner={owner}/>
+    <NativeLibrary id={id} rev={revision} owner={owner}/>
   </React.Fragment>;
 }

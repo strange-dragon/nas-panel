@@ -108,7 +108,7 @@ async def verify_native_token(base, token, check):
         return "unavailable"
 
 
-def _session(raw, page):
+def _session(raw, page, *, allow_empty=False):
     s = raw.get("session")
     if not isinstance(s, dict): raise State("unsupported")
     if s.get("activeDeviceId") is None: raise State("no_player")
@@ -120,7 +120,10 @@ def _session(raw, page):
     tracks, index, shuffle = (snap.get(k) for k in ("tracks","index","shuffle"))
     if not isinstance(tracks, list) or type(index) is not int or type(shuffle) is not bool: raise State("unavailable")
     if len(tracks) > MAX_ROWS: raise State("too_large")
-    if not tracks: raise State("empty")
+    if not tracks:
+        if allow_empty and index == 0:
+            return QueueState(d,rev,0,0,shuffle,0,[],[]), []
+        raise State("empty")
     if not 0 <= index < len(tracks): raise State("unavailable")
     if page is None: page = index // PAGE
     begin = page * PAGE

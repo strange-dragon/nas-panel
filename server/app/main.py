@@ -16,6 +16,7 @@ from .service_routes import router as service_router
 from .service_actions import router as service_actions_router
 from .music_control import router as music_control_router
 from .music_native_queue import router as music_native_queue_router
+from .music_native_library import router as music_native_library_router
 from .service_runtime_routes import router as service_runtime_router
 from .runtime_settings_routes import router as runtime_settings_router
 from .snapshot import snapshot
@@ -34,6 +35,7 @@ app.include_router(service_actions_router)
 app.include_router(service_runtime_router)
 app.include_router(music_control_router)
 app.include_router(music_native_queue_router)
+app.include_router(music_native_library_router)
 app.include_router(runtime_settings_router)
 
 # Experimental route composition; opt-in is disabled in all default deployments.
@@ -58,7 +60,7 @@ _RATE_LIMITS = {
 def _rate_limit_bucket(request: Request) -> tuple[str, int] | None:
     path, method = request.url.path, request.method.upper()
     if path.startswith("/api/services/") and "/music-control/" in path and method in {"GET", "POST"}:
-        bucket = "music_control_write" if method == "POST" else "music_control_read"
+        bucket = "music_control_write" if method == "POST" and not path.endswith("/music-control/native/library/search") else "music_control_read"
     elif path.startswith("/api/services/") and path.endswith("/docker-containers") and method == "GET":
         bucket = "docker_full"
     elif path.startswith("/api/services/") and path.endswith("/movie-recommendations") and method == "GET":

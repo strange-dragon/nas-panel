@@ -84,7 +84,7 @@ async def exercise(base,admin_password):
                 assert (await call('pa','target'))['state']=='not_authorized'
     print('PASS actual Panel ASGI to current webMusic AOT: all seven negotiated controls, idempotent receipts, cross-account separation, grant revocation; synthetic renderer only')
 
-def run():
+def run(*, startup_timeout=30):
     binary=pathlib.Path(os.environ['NAS_TEST_WEBMUSIC']).resolve(strict=True)
     with tempfile.TemporaryDirectory(prefix='nas-music-control-') as tmp:
         root=pathlib.Path(tmp)
@@ -95,7 +95,7 @@ def run():
         with (root/'server.log').open('w+') as log:
             proc=subprocess.Popen([str(binary)],env=env,cwd=root,stdout=log,stderr=log)
             try:
-                until=time.monotonic()+30;password=None
+                until=time.monotonic()+startup_timeout;password=None
                 while time.monotonic()<until and proc.poll() is None:
                     log.seek(0);m=re.search(r'密码：\s+(\S+)',log.read())
                     if m:

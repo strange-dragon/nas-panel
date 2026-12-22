@@ -203,7 +203,8 @@ def _validate_credential_combination(adapter_id: str, clean: dict[str, str], man
     if adapter_id == "webmusic":
         if clean["token"].strip().startswith("ypm_api_"):
             raise ValueError("不能将原生 API Token 用作 MCP 凭据")
-        if "native_token" in clean and not re.fullmatch(r"ypm_api_[A-Za-z0-9_-]{43}", clean["native_token"]):
+        if any(not re.fullmatch(r"ypm_api_[A-Za-z0-9_-]{43}", clean[key])
+               for key in ("native_token","native_library_token") if key in clean):
             raise ValueError("原生 Token 格式不正确；不能使用 MCP 凭据")
     if adapter_id == "aria2" and clean["token"].startswith("token:"):
         raise ValueError("RPC Secret 不应包含 token: 前缀")
@@ -908,8 +909,8 @@ def _load_service_slot(service_id: str, user_id: str | None,
         ciphertext, scope = _credential_slot(db, service, user_id or "")
     values = {} if ciphertext is None else _decode_credentials(ciphertext, service_id, scope)
     if service["adapter_id"] == "webmusic":
-        token = values.pop("native_token", None)
-        if native: return {"native_token": token} if token else {}
+        native_values = {key: values.pop(key) for key in ("native_token","native_library_token") if key in values}
+        if native: return native_values
     return values
 
 def load_credentials(service_id: str, user_id: str | None = None,
@@ -918,7 +919,13 @@ def load_credentials(service_id: str, user_id: str | None = None,
 
 
 def load_music_native_token(service_id: str, user_id: str, *, expected_revision: int) -> str | None:
-    return _load_service_slot(service_id, user_id, expected_revision, native=True).get("native_token")
+    v = _load_service_slot(service_id, user_id, expected_revision, native=True)
+    return v.get("native_token") or v.get("native_library_token")
+
+
+def load_music_library_token(service_id: str, user_id: str, *, expected_revision: int) -> str | None:
+    # Previous queue-only grants never confer library access.
+    return _load_service_slot(service_id, user_id, expected_revision, native=True).get("native_library_token")
 
 
 def delete_service(service_id: str, actor_id: str) -> bool:

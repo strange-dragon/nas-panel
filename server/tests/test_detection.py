@@ -165,7 +165,7 @@ class DetectionTests(unittest.IsolatedAsyncioTestCase):
             "jellyfin": [["token"], ["api_key"]],
             "qbittorrent": [["username", "password"]],
             "aria2": [["token"]],
-            "webmusic": [["token"], ["token", "native_token"]],
+            "webmusic": [["token"], ["token", "native_token"], ["token","native_library_token"]],
             "opensubsonic": [["api_key"], ["token"], ["username", "password"]],
         }
         for manifest in registry.list_manifests():
