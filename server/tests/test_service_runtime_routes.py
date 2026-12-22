@@ -35,6 +35,53 @@ class ServiceRuntimeRoutes(unittest.IsolatedAsyncioTestCase):
             "visibility": "groups", "allowed_groups": ["family"]}, self.users[0]["id"])
         self.url = "/api/services/" + self.service["id"]
 
+    async def test_game_catalogue_pages_search_filter_and_acl(self):
+        from app.integrations import esde
+        library = Path(self.enterContext(TemporaryDirectory()))
+        self.enterContext(patch.object(config, "ESDE_ROOT", str(library)))
+        for system, count in (("arcade", 150), ("nes", 4)):
+            path = library / "gamelists" / system / "gamelist.xml"
+            path.parent.mkdir(parents=True)
+            path.write_text("<gameList>" + "".join(
+                f"<game><name>Game {i:03}</name><path>./private-ROM-{i}.zip</path></game>"
+                for i in range(count)) + "</gameList>", encoding="utf-8")
+        service = store.create_service({"adapter_id": "es-de", "name": "Library", "base_url": "",
+            "visibility": "groups", "allowed_groups": ["family"]}, self.users[0]["id"])
+        url = f"/api/services/{service['id']}/games"
+        async def read(**params):
+            response = await self.client.get(url, params=params, headers=self.headers[1])
+            self.assertEqual(response.status_code, 200, response.text)
+            self.assertIn("no-store", response.headers["cache-control"])
+            self.assertNotIn("private-ROM", response.text)
+            return response.json()
+        with patch.object(esde, "catalogue_page", side_effect=AssertionError("unauthorized scan")):
+            self.assertEqual((await self.client.get(url, headers=self.headers[2])).status_code, 404)
+            self.assertEqual((await self.client.get(self.url + "/games", headers=self.headers[0])).status_code, 404)
+        self.assertEqual((await self.client.get(url, params={"q": "x"*201}, headers=self.headers[1])).status_code, 422)
+        self.assertEqual((await self.client.get(url, params={"page": "0"}, headers=self.headers[1])).status_code, 422)
+        initial = await read()
+        self.assertEqual((initial["matched"], initial["pages"], initial["systems"]), (154, 7, ["arcade", "nes"]))
+        ids = []
+        for page in range(1, 8):
+            result = await read(page=page)
+            self.assertEqual(result["page"], page)
+            self.assertLessEqual(len(result["games"]), 24)
+            ids.extend(row["id"] for row in result["games"])
+        self.assertEqual(len(set(ids)), 154)
+        found = await read(q=" gAMe 149 ", system="Arcade")
+        self.assertEqual([g["title"] for g in found["games"]], ["Game 149"])
+        self.assertEqual((await read(q="Game 149", system="nes"))["matched"], 0)
+        self.assertEqual((await read(system="nes", page=99))["page"], 1)
+        self.assertEqual(len(esde.read_library({}, service["id"])["games"]), 100)
+        # Do not release even a successful local page when the instance changed during I/O.
+        def changed(*args):
+            store.delete_service(service["id"], self.users[0]["id"])
+            return initial
+        with patch.object(esde, "catalogue_page", side_effect=changed):
+            denied = await self.client.get(url, headers=self.headers[1])
+            self.assertEqual(denied.status_code, 404)
+            self.assertNotIn("Game 149", denied.text)
+
     async def test_summary_and_overview_keep_acl_with_stable_envelopes(self):
         data = {"adapter": "jellyfin", "state": "healthy", "recent": []}
         with patch.object(routes.integration_runtime, "collect_service_data", new_callable=AsyncMock,

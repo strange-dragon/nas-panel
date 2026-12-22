@@ -17,6 +17,7 @@ export type MusicPanelRow = {
   duration?: string | number;
   text?: string;
   translation?: string;
+  timing?: PlaybackTiming;
   startMs?: number;
 };
 
@@ -25,6 +26,8 @@ export type MusicPanelInstance = {
   name: string;
   url: string;
   state: string;
+  adapter_id?: 'webmusic' | 'opensubsonic';
+  revision?: number;
   now_state: string;
   now: MusicPanelRow | null;
   queue_state: string;
@@ -61,6 +64,34 @@ function nonNegativeInteger(value: unknown): number | undefined {
   return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : undefined;
 }
 
+export type PlaybackTiming = { position: number; duration: number; sample_ms: number };
+export function readTiming(value: unknown): PlaybackTiming | undefined {
+  if (!object(value)) return;
+  const { position, duration, sample_ms } = value;
+  if (typeof position !== 'number' || typeof duration !== 'number' || !Number.isFinite(position)
+      || !Number.isFinite(duration) || duration <= 0 || duration > 604800 || position < 0 || position > duration
+      || typeof sample_ms !== 'number' || !Number.isSafeInteger(sample_ms) || sample_ms <= 0) return;
+  return {position, duration, sample_ms};
+}
+
+// Never keep marching after the last observation; fall back to sampled position on clock skew.
+export function playbackPosition(t: PlaybackTiming, playing: boolean, now: number): number {
+  const age = now - t.sample_ms;
+  return Math.min(t.duration, t.position + (playing && age >= 0 && age <= 120000 ? Math.min(age, 8000) / 1000 : 0));
+}
+
+export function currentLyric(lines: readonly {startMs?: number}[], position: number | null): number {
+  if (position === null || !Number.isFinite(position)) return -1;
+  let current = -1, latest = -1;
+  lines.forEach((line, index) => {
+    const ms = line?.startMs;
+    if (typeof ms === 'number' && Number.isSafeInteger(ms) && ms >= 0 && ms <= position * 1000 && ms >= latest) {
+      current = index; latest = ms;
+    }
+  });
+  return current;
+}
+
 function row(value: unknown): MusicPanelRow | null {
   if (!object(value)) return null;
   const result: MusicPanelRow = {};
@@ -74,6 +105,8 @@ function row(value: unknown): MusicPanelRow | null {
   const duration = scalar(value.duration);
   const lyricText = text(value.text);
   const translation = text(value.translation);
+  const timing = readTiming(value.timing);
+  if (timing) result.timing = timing;
   if (id !== undefined) result.id = id;
   if (title !== undefined) result.title = title;
   if (name !== undefined) result.name = name;
@@ -117,6 +150,8 @@ function instance(value: unknown): MusicPanelInstance | null {
     name,
     url: url || '',
     state: overallState,
+    ...(value.adapter_id === 'webmusic' || value.adapter_id === 'opensubsonic' ? {adapter_id: value.adapter_id} : {}),
+    ...(nonNegativeInteger(value.revision) !== undefined ? {revision: value.revision as number} : {}),
     now_state: nowState,
     now: rawNow,
     queue_state: queueState,

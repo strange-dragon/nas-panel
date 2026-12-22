@@ -223,7 +223,7 @@ _CREDENTIAL_COMBINATIONS = {
 _DATA_FIELDS = {
     "generic-http": ["state", "status_code", "title"],
     "rest-http": ["state", "status_code", "data", "title"],
-    "jellyfin": ["state", "server", "account_state", "account", "library", "recent", "continue"],
+    "jellyfin": ["state", "server", "account_state", "account", "library", "recent", "continue", "last_completed", "played_state"],
     "qbittorrent": ["state", "server", "counts", "recent"],
     "aria2": ["state", "server", "counts", "recent", "scope"],
     "webmusic": ["state", "account_state", "now_state", "counts", "now", "queue_state", "queue", "lyrics_state", "lyrics"],

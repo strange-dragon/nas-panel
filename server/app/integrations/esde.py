@@ -151,6 +151,8 @@ def _game_index(library: Path) -> tuple[list[dict], dict[str, dict], bool]:
             return cached[1], cached[2], cached[3]
         scan = _Scan()
         games = list(_iter_games(library, scan))
+        # A stable catalogue order shared by all pages and requests for this index.
+        games.sort(key=lambda item: (item["title"].casefold(), item["system"].casefold(), item["id"]))
         by_id = {item["id"]: item for item in games}
         if len(_INDEX) >= 4:
             _INDEX.pop(next(iter(_INDEX)))
@@ -173,6 +175,36 @@ def _daily_date(settings: dict[str, Any] | None = None) -> str:
     return now.date().isoformat()
 
 
+def _public_game(game, service_id):
+    item = {key: value for key, value in game.items() if not key.startswith("_")}
+    item["desc"] = f'{item["system"]} · 已游玩 {item["playcount"]} 次'
+    if item["has_image"] and service_id:
+        item["image_url"] = f"/api/services/{service_id}/media/{item['id']}"
+    return item
+
+_CATALOG_PAGE_SIZE = 24
+
+
+def catalogue_page(settings: dict[str, Any], service_id: str, page: int, query: str, system: str) -> dict:
+    """Search the whole bounded library; neither the dashboard preview nor ROM paths are used."""
+    _, library = _roots(settings)
+    games, _, incomplete = _game_index(library)
+    term, platform = query.strip().casefold(), system.strip().casefold()
+    matches = [item for item in games
+               if (not platform or platform == item["system"].casefold())
+               and (not term or term in item["title"].casefold())]
+    pages = max(1, (len(matches) + _CATALOG_PAGE_SIZE - 1) // _CATALOG_PAGE_SIZE)
+    page = min(max(page, 1), pages)
+    first = (page - 1) * _CATALOG_PAGE_SIZE
+    systems = sorted({item["system"] for item in games}, key=lambda x: (x.casefold(), x))
+    return {
+        "state": ("partial" if games else "unavailable") if incomplete else ("healthy" if games else "empty"),
+        "page": page, "pages": pages, "matched": len(matches),
+        "systems": systems[:256], "more_systems": len(systems) > 256,
+        "games": [_public_game(item, service_id) for item in matches[first:first + _CATALOG_PAGE_SIZE]],
+    }
+
+
 def read_library(settings: dict[str, Any] | None = None, service_id: str = "") -> dict[str, Any]:
     _, library = _roots(settings)
     games, _, incomplete = _game_index(library)
@@ -180,12 +212,6 @@ def read_library(settings: dict[str, Any] | None = None, service_id: str = "") -
         return {"adapter": "es-de", "state": "unavailable", "systems": [], "games": []}
     if not games:
         return {"adapter": "es-de", "state": "empty", "counts": {"games": 0}, "systems": [], "games": []}
-    def public(game):
-        item = {key: value for key, value in game.items() if not key.startswith("_")}
-        item["desc"] = f'{item["system"]} · 已游玩 {item["playcount"]} 次'
-        if item["has_image"] and service_id:
-            item["image_url"] = f"/api/services/{service_id}/media/{item['id']}"
-        return item
     ordered = sorted(games, key=lambda item: (item["playcount"], item["lastplayed"]), reverse=True)
     played = [item for item in games if item["lastplayed"] and item["playcount"] > 0]
     # ES-DE lastplayed has sortable timestamp form. Daily choice deterministic per date/library.
@@ -196,9 +222,9 @@ def read_library(settings: dict[str, Any] | None = None, service_id: str = "") -
         "adapter": "es-de", "state": "partial" if incomplete else "healthy",
         **({} if incomplete else {"counts": {"games": len(games), "played": sum(item["playcount"] for item in games)}}),
         "systems": sorted({item["system"] for item in games}),
-        "games": [public(item) for item in ordered[:100]],
-        "last_played": public(latest) if latest else None,
-        "daily_pick": public(daily),
+        "games": [_public_game(item, service_id) for item in ordered[:100]],
+        "last_played": _public_game(latest, service_id) if latest else None,
+        "daily_pick": _public_game(daily, service_id),
     }
 
 

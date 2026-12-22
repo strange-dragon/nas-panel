@@ -105,6 +105,13 @@ def _jellyfin_item(item: dict, service_id: str, *, progress: bool = False) -> di
            "img": f"/api/services/{service_id}/media/{item_id}" if isinstance(images, dict) and images.get("Primary") else ""}
     rating = item.get("CommunityRating")
     row["rating"] = round(rating, 1) if isinstance(rating, (int, float)) and math.isfinite(rating) else None
+    if item.get("Type") == "Episode":
+        series = str(item.get("SeriesName") or "")[:120]
+        season, episode = item.get("ParentIndexNumber"), item.get("IndexNumber")
+        if series:
+            numbers = (f"S{season:02d}E{episode:02d}" if type(season) is int and type(episode) is int
+                       and 0 <= season <= 9999 and 0 <= episode <= 9999 else "")
+            row["title"] = " · ".join(s for s in (series, numbers, row["title"]) if s)[:240]
     if progress:
         try:
             user_data = item.get("UserData")
@@ -118,7 +125,7 @@ def _jellyfin_item(item: dict, service_id: str, *, progress: bool = False) -> di
 
 async def _jellyfin_list(
     client: httpx.AsyncClient, path: str, headers: dict[str, str], params: dict[str, str | int],
-    service_id: str, *, resume: bool = False,
+    service_id: str, *, resume: bool = False, played: bool = False,
 ) -> tuple[str, list[dict], int | None]:
     """Each account-scoped list has its own result; a failure is never a valid empty list."""
     try:
@@ -135,12 +142,16 @@ async def _jellyfin_list(
         return "unavailable", [], None
     if not isinstance(payload, dict) or not isinstance(payload.get("Items"), list):
         return "unavailable", [], None
-    items = payload["Items"][:1 if resume else 12]
+    items = payload["Items"][:1 if resume or played else 12]
     rows = []
     for item in items:
         if not isinstance(item, dict):
             continue
         try:
+            if played:
+                user_data = item.get("UserData")
+                if not isinstance(user_data, dict) or user_data.get("Played") is not True or not user_data.get("LastPlayedDate"):
+                    continue  # A manual watched flag alone is not evidence of recent playback.
             row = _jellyfin_item(item, service_id, progress=resume)
         except (OverflowError, TypeError, ValueError):
             continue
@@ -179,6 +190,7 @@ async def _jellyfin(service: dict[str, Any], user_id: str, credentials: dict[str
                 "name": str(info.get("ServerName") or "")[:100],
                 "version": str(info.get("Version") or "")[:40],
                 "product": str(info.get("ProductName") or "Jellyfin")[:50],
+                "id": _jellyfin_id(info.get("Id")),
             },
         }
         if not token:
@@ -197,20 +209,27 @@ async def _jellyfin(service: dict[str, Any], user_id: str, credentials: dict[str
                 return result
             result["account"] = {"name": str(user.get("Name") or "")[:80]}
             path = base + "/Users/" + user_id_from_service + "/Items"
-            common = {"Recursive": "true", "Fields": "Overview,UserData",
+            common = {"Recursive": "true", "Fields": "Overview", "EnableUserData": "true",
                       "EnableImages": "true", "ImageTypeLimit": 1}
-            latest, resume = await asyncio.gather(
-                _jellyfin_list(client, path, headers, {**common, "IncludeItemTypes": "Movie,Series",
+            latest, resume, played = await asyncio.gather(
+                _jellyfin_list(client, path, headers, {**common, "IncludeItemTypes": "Movie,Series,Episode",
                     "SortBy": "DateCreated", "SortOrder": "Descending", "Limit": 12}, service["id"]),
                 _jellyfin_list(client, path, headers, {**common, "Filters": "IsResumable",
                     "IncludeItemTypes": "Movie,Episode", "SortBy": "DatePlayed",
                     "SortOrder": "Descending", "Limit": 1}, service["id"], resume=True),
+                _jellyfin_list(client, path, headers, {**common, "Filters": "IsPlayed",
+                    "IncludeItemTypes": "Movie,Episode", "SortBy": "DatePlayed",
+                    "SortOrder": "Descending", "Limit": 1}, service["id"], played=True),
             )
             recent_state, recent, count = latest
             continue_state, continuing, _ = resume
+            played_state, completed, _ = played
+            result["played_state"] = played_state
+            if played_state in {"ready", "partial"}:
+                result["last_completed"] = completed[0] if completed else None
             result["recent_state"] = recent_state
             result["continue_state"] = continue_state
-            result["account_state"] = "ready" if recent_state == continue_state == "ready" else "partial"
+            result["account_state"] = "ready" if recent_state == continue_state == played_state == "ready" else "partial"
             if recent_state in {"ready", "partial"}:
                 result["recent"] = recent
                 if count is not None:

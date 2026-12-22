@@ -273,6 +273,38 @@ class ServiceRouteContracts(unittest.IsolatedAsyncioTestCase):
                     upstream.assert_awaited_once()
 
 
+
+    async def test_rest_mapping_reaches_authorized_home_widget(self):
+        from app.integrations import runtime
+        service = await self.create(adapter_id="rest-http", settings={
+            "path": "/api/system", "mapping": {"disk": "$.stats.free", "blocked": "$.array"},
+        })
+        seen = []
+        def upstream(req):
+            self.assertEqual(str(req.url), self.config["base_url"] + "/api/system")
+            seen.append(req.method)
+            return httpx.Response(200, json={"stats": {"free": 638}, "array": ["private"], "secret": "omitted"})
+        async def connect(*args, **kwargs):
+            self.assertFalse(kwargs.get("credentials"))
+            return httpx.AsyncClient(transport=httpx.MockTransport(upstream))
+        with patch.object(runtime, "upstream_client", side_effect=connect), patch.object(
+                dashboard, "_host_snapshot", new=AsyncMock(return_value={"storage": {}, "updates": None})):
+            outsider = await self.client.get("/api/panel?fresh=1", headers=self.headers[2])
+            self.assertEqual(outsider.json()["rest"]["instances"], [])
+            self.assertEqual(seen, [])
+            member = await self.client.get("/api/panel?fresh=1", headers=self.headers[1])
+            self.assertEqual(member.status_code, 200, member.text)
+            [rest] = member.json()["rest"]["instances"]
+            [shortcut] = member.json()["services"]
+            self.assertEqual(rest["id"], service["id"])
+            self.assertEqual(shortcut["id"], service["id"])
+            self.assertEqual(shortcut["status"], "up")
+            self.assertEqual(rest["metrics"], {"disk": 638})
+            self.assertEqual(shortcut["metrics"], rest["metrics"])
+            self.assertNotIn("omitted", member.text)
+            self.assertNotIn("private", str(rest["metrics"]))
+            self.assertEqual(seen, ["GET"])
+
     async def test_docker_linked_webmusic_authenticated_mcp_reaches_dashboard(self):
         import json
         from app.integrations import owned_services as owned

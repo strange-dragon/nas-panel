@@ -134,6 +134,7 @@ Compose 会自动读取同目录的 `.env` 作为变量覆盖；不需要修改 
 | `DOCKER_WEBUI_SCHEME` | `https` | 关联表单的部署默认值，可在面板中覆盖 |
 | `WEATHER_ENABLE` | `1` | 设置为 `0` 关闭天气 |
 | `UPDATES_ENABLE` | `1` | 设置为 `0` 关闭系统更新提示 |
+| `METRICS_HISTORY_ENABLE` | `1` | 每分钟记录 CPU 和下载速率，保留七天；可在管理员设置中关闭 |
 
 ### 生产环境
 

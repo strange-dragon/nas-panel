@@ -275,7 +275,7 @@ const PanelApp = ({ user, onLogout, suspended }: { user: PanelUser; onLogout: ()
                 {view === 'services' ? <ServiceCenter user={user} registrationRequested={registrationRequested}
                   onRegistrationOpened={() => setRegistrationRequested(false)} /> : view === 'settings' ?
                   <SettingsPage user={user} onServices={() => setView('services')}
-                    onLogout={onLogout} onExport={exportConfig} onReset={resetConfig} isDefault={layout.isDefault}
+                    onLogout={onLogout} previewImport={layout.previewImport} applyImport={layout.applyImport} onExport={exportConfig} onReset={resetConfig} isDefault={layout.isDefault}
                     sync={layout.sync} retrySync={layout.retrySync} loadServerLayout={layout.loadServerLayout} />
                   : <Workspace view={view} />}
               </div>

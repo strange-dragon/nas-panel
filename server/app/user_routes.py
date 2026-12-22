@@ -9,6 +9,7 @@ from pydantic import ValidationError
 from starlette.concurrency import run_in_threadpool
 
 from . import auth, config, layout_storage, profile
+from .integrations import store as service_store
 from .contracts import BirthInput, LayoutInput, RequestBodyError, json_object
 
 router = APIRouter()
@@ -51,6 +52,16 @@ async def get_layout(request: Request):
     return await run_in_threadpool(read)
 
 
+def _bindings(data: dict) -> set[tuple[str, str, str, str]]:
+    # Stored layouts can contain historical extension fields. Compare only well-formed
+    # pins, not arbitrary nested values. A revoked, unchanged pin may remain inert.
+    return {
+        (str(g.get("id", "")), str(g.get("widget", "")), str(g.get("dataKey", "")), pin)
+        for g in (data.get("groups") or []) if isinstance(g, dict)
+        and isinstance(pin := g.get("serviceInstanceId"), str) and pin
+    }
+
+
 @router.put("/api/layout")
 async def put_layout(request: Request):
     user = request.state.user
@@ -75,10 +86,17 @@ async def put_layout(request: Request):
                 # A queued or slow request must not save after session revocation.
                 if auth.session_user(token) != user:
                     return _layout_reply({"error": "unauthorized"}, user["id"], status=401)
-                _, current = layout_storage.read_layout(path)
+                previous, current = layout_storage.read_layout(path)
                 if expected != current:
                     return _layout_reply({"error": "layout_revision_conflict"}, user["id"],
                                          etag=current, status=412)
+                new_pins = {binding[-1] for binding in _bindings(data) - _bindings(previous)}
+                if new_pins:
+                    visible = {s["id"] for s in service_store.list_services(user)}
+                    if not new_pins.issubset(visible):
+                        return _layout_reply({"error": "layout_binding_unavailable"}, user["id"], status=403)
+                    if auth.session_user(token) != user:
+                        return _layout_reply({"error": "unauthorized"}, user["id"], status=401)
                 etag = layout_storage.replace_layout(path, data)
         except (OSError, ValueError):
             return _layout_reply({"error": "layout_save_failed"}, user["id"], status=500)

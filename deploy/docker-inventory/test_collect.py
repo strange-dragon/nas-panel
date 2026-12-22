@@ -69,6 +69,25 @@ class CollectorTest(unittest.TestCase):
                 self.assertNotEqual(os.fstat(old.fileno()).st_ino, file.stat().st_ino)
                 self.assertEqual(json.load(old), sample)
 
+    def test_snapshot_suggestions_carry_only_rpc_or_application_port_not_identity_inputs(self):
+        secret_labels = {"private.token": "do-not-export"}
+        source = {"org.opencontainers.image.source": "https://github.com/strange-dragon/metaX"}
+        rows = [row("download", Image="superng6/aria2:a2b-latest", Labels=secret_labels,
+                    Ports=[port("0.0.0.0", 48080, 8080), port("0.0.0.0", 46800, 6800)]),
+                row("compose", Image="ghcr.io/strange-dragon/dockcg", Labels=secret_labels,
+                    Ports=[port("::", 45001, 5001)]),
+                row("metadata", Image="metax-backend:local", Labels={**secret_labels, **source},
+                    Ports=[port("127.0.0.1", 18081, 18080)])]
+        sample = collect.make_snapshot(rows, NOW)
+        hints = {c["name"]: c["hint"] for c in sample["containers"]}
+        self.assertEqual(hints, {
+            "download": {"adapter": "aria2", "ipv4": 46800, "ipv6": None, "hostname": 46800},
+            "compose": {"adapter": "dockcg", "ipv4": None, "ipv6": 45001, "hostname": 45001},
+            "metadata": {"adapter": "metax", "ipv4": None, "ipv6": None, "hostname": None},
+        })
+        for private in ("ghcr.io", "superng6", "do-not-export", "github.com", "127.0.0.1"):
+            self.assertNotIn(private, json.dumps(sample))
+
     def test_inactive_never_connects(self):
         with patch.object(collect.subprocess, "run") as run, patch.object(collect, "read_engine") as read:
             run.return_value.returncode = 3

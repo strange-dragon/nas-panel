@@ -105,9 +105,14 @@ def _required_runtime(auth_mode: str) -> dict[str, Any]:
 
 
 def build_preview(service: dict[str, Any], auth_mode: str = "forward_auth", *,
-                  registered_services: Iterable[dict[str, Any]] = ()) -> dict[str, Any]:
+                  registered_services: Iterable[dict[str, Any]] = (),
+                  oidc_client_auth_method: str | None = None) -> dict[str, Any]:
     if auth_mode not in _AUTH_MODES:
         raise ValueError("auth_mode 必须是 oidc、trusted_proxy、forward_auth 或 local")
+    if oidc_client_auth_method is not None and (
+        auth_mode != "oidc" or oidc_client_auth_method not in {"client_secret_basic", "client_secret_post"}
+    ):
+        raise ValueError("仅 OIDC 模式可选择客户端认证方式：client_secret_basic 或 client_secret_post")
     if service.get("adapter_id") == "docker":
         raise ValueError("Docker Socket 集成本身不是 HTTP 服务，不能生成反向代理路由")
     manifest = get_manifest(str(service.get("adapter_id") or ""))
@@ -230,6 +235,9 @@ def build_preview(service: dict[str, Any], auth_mode: str = "forward_auth", *,
 
     oidc_fragment = ""
     if auth_mode == "oidc":
+        if service.get("adapter_id") == "jellyfin":
+            warnings.append("Jellyfin 需另行选择兼容的应用端 SSO 插件并绑定账号；不会自动安装。"
+                            "请按所选插件核对回调地址、客户端认证方式和组映射；不同客户端不一定支持相同登录流程。")
         client_id = "nas-panel-" + slug
         oidc_fragment = (
             "identity_providers:\n"
@@ -241,12 +249,13 @@ def build_preview(service: dict[str, Any], auth_mode: str = "forward_auth", *,
             "        public: false\n"
             "        authorization_policy: two_factor\n"
             "        require_pkce: true\n"
+            "        pkce_challenge_method: S256\n"
             "        redirect_uris:\n"
             "          - 'REPLACE_WITH_APPLICATION_CALLBACK_URI'\n"
             "        scopes: [openid, profile, email, groups]\n"
             "        grant_types: [authorization_code]\n"
             "        response_types: [code]\n"
-            "        token_endpoint_auth_method: client_secret_basic\n"
+            f"        token_endpoint_auth_method: {oidc_client_auth_method or 'client_secret_basic'}\n"
         )
     required_runtime = _required_runtime(auth_mode)
     if auth_mode in {"trusted_proxy", "forward_auth", "local"}:
@@ -265,6 +274,7 @@ def build_preview(service: dict[str, Any], auth_mode: str = "forward_auth", *,
     return {
         "service_id": str(service.get("id") or ""),
         "auth_mode": auth_mode,
+        **({"oidc_client_auth_method": oidc_client_auth_method or "client_secret_basic"} if auth_mode == "oidc" else {}),
         "haproxy_global": haproxy_global,
         "haproxy_common": "\n".join([
             "    # Strip client-supplied forwarding headers unless a trusted upstream proxy is explicitly configured.",

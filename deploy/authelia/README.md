@@ -1,5 +1,7 @@
 # Authelia for NAS Panel
 
+关于 Jellyfin、webMusic、下载器、Dockcg 和 metaX 能否免二次登录，以及应用账号、门禁和 Panel 凭据之间的区别，见[应用 SSO 能力表](application-sso.md)。
+
 这是 NAS Panel 的独立 Authelia OIDC Provider 部署模板。生成配置和密钥时不需要 NAS Panel、HAProxy、DNS 或 Authelia 服务在线。
 
 ## 设计

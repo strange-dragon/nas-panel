@@ -9,6 +9,7 @@ from unittest.mock import patch
 import httpx
 
 from app import auth, config, main, profile
+from app.integrations import store
 
 
 class UserRouteContracts(unittest.IsolatedAsyncioTestCase):
@@ -43,6 +44,21 @@ class UserRouteContracts(unittest.IsolatedAsyncioTestCase):
         empty = {"groups": [], "services": []}
         self.assertEqual((await self.put_layout(0, empty)).status_code, 200)
         self.assertEqual((await self.client.get("/api/layout", headers=self.headers[0])).json(), empty)
+
+    async def test_new_layout_bindings_recheck_acl_before_save_without_discarding_old_pins(self):
+        service = store.create_service({"name": "Video", "adapter_id": "jellyfin",
+                          "base_url": "https://server.test", "public_url": "https://video.test",
+                          "visibility": "members"}, "admin")
+        group = {"id": "card", "widget": "posters", "serviceInstanceId": service["id"]}
+        layout = {"groups": [group], "services": []}
+        self.assertEqual((await self.put_layout(0, layout)).status_code, 200)
+        store.update_service(service["id"], {"visibility": "admin"}, "admin")
+        denied = await self.put_layout(1, layout)
+        self.assertEqual((denied.status_code, denied.json()["error"]), (403, "layout_binding_unavailable"))
+        self.assertIsNone((await self.client.get("/api/layout", headers=self.headers[1])).json()["groups"])
+        renamed = {**group, "name": "Later"}
+        self.assertEqual((await self.put_layout(0, {**layout, "groups": [renamed]})).status_code, 200)
+        self.assertEqual((await self.put_layout(0, {**layout, "groups": [renamed, {**group, "id": "new"}]})).status_code, 403)
 
     async def test_layout_rejects_wrong_shapes_without_overwriting(self):
         empty = {"groups": [], "services": []}

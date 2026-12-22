@@ -342,7 +342,9 @@ class SamplingTests(unittest.IsolatedAsyncioTestCase):
                 "headers": [(b"cookie", self.cookies[0].encode()), (b"origin", b"http://panel")]}
             connection = asyncio.create_task(main.app(scope, received.get, send))
             try:
-                return await asyncio.wait_for(monitor, 1)
+                # This is a single-flight/count test, not a latency benchmark.
+                # Permit slow CI scheduling without relaxing production deadlines.
+                return await asyncio.wait_for(monitor, 5)
             finally:
                 connection.cancel()
                 await asyncio.gather(connection, return_exceptions=True)

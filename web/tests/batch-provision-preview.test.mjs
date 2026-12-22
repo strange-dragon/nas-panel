@@ -76,6 +76,12 @@ test('batch review download is a deterministic receipt of checked revisions, not
     [choices, [{ ...previews[0], applied: true }, previews[1]]],
     [[{ ...choices[0], service_id: 'x\nexternal-address' }, choices[1]], [{ ...previews[0], service_id: 'x\nexternal-address' }, previews[1]]],
   ]) assert.equal(batchReviewText(selected, returned), null);
+  const post = { ...choices[0], oidc_client_auth_method: 'client_secret_post' };
+  const confirmed = { ...previews[0], oidc_client_auth_method: post.oidc_client_auth_method };
+  assert.equal(batchReviewText([post], [previews[0]]), null, 'reject implicit Basic for a selected Post profile');
+  assert.match(batchReviewText([post], [confirmed]), /client_secret_post/);
+  assert.equal(batchReviewText([{ ...post, oidc_client_auth_method: 'bad\\nentry' }],
+    [{ ...confirmed, oidc_client_auth_method: 'bad\\nentry' }]), null);
   const markup = renderToStaticMarkup(React.createElement(BatchReviewDownload, { review }));
   assert.match(markup, /download="nas-panel-proxy-review.txt"/);
   const [, data] = markup.match(/href="data:text\/plain;charset=utf-8,([^"]+)"/);
@@ -89,11 +95,12 @@ test('deployment separates preflight from reviewed writes and refuses raw secret
   t.after(() => vite.close());
   const { checkBundle } = await vite.ssrLoadModule('/src/batch-provision-preview.tsx');
   const signal = new AbortController().signal;
-  const choice = { service_id: 'a'.repeat(32), revision: 1, auth_mode: 'oidc', redirect_uri: 'https://media.test/callback' };
+  const choice = { service_id: 'a'.repeat(32), revision: 1, auth_mode: 'oidc', oidc_client_auth_method: 'client_secret_post', redirect_uri: 'https://media.test/callback' };
   const plan = '1'.repeat(64);
   const fetch = t.mock.method(globalThis, 'fetch', async (url, init) => {
     const body = JSON.parse(init.body);
     assert.equal(init.headers.get('X-NAS-User-ID'), 'admin');
+    assert.equal(body.services[0].oidc_client_auth_method, 'client_secret_post');
     const apply = url.endsWith('/apply');
     assert.equal(body.confirm, apply ? 'APPLY' : undefined);
     assert.equal(body.plan_id, apply ? plan : undefined);

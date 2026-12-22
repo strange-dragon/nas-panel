@@ -1,5 +1,5 @@
 import React, { createContext, useContext, useState } from 'react';
-import { useLive } from './store';
+import { LiveOwnerContext, useLive } from './store';
 import { CONFIG } from './config';
 import type { Group } from './types';
 
@@ -11,26 +11,49 @@ export function resolveInstance(instances: Instance[], selected: string | null):
   return instances.length === 1 ? instances[0] : null;
 }
 const Selection = createContext<{ view: string; id: string | null }>({view: '', id: null});
+const BUSINESS_VIEW_KEYS = new Set(['media', 'music', 'games']);
+export function serviceSelectionKey(owner: string | null, view: string): string | null {
+  return owner && BUSINESS_VIEW_KEYS.has(view) ? 'nas-panel:selection:' + encodeURIComponent(owner) + ':' + view : null;
+}
+function savedSelection(key: string | null): string | null {
+  try { return key && typeof window !== 'undefined' ? window.localStorage.getItem(key) : null; }
+  catch { return null; }
+}
+function saveSelection(key: string | null, id: string) {
+  try {
+    if (key && typeof window !== 'undefined') {
+      if (id) window.localStorage.setItem(key, id); else window.localStorage.removeItem(key);
+    }
+  } catch { /* Selection remains available in memory when storage is disabled. */ }
+}
+
 
 export function BusinessScope({ view, children }: { view: string; children: React.ReactNode }) {
   const root = useLive(view);
+  const owner = useContext(LiveOwnerContext);
   const [choices, setChoices] = useState<Record<string, string>>({});
+  const key = serviceSelectionKey(owner, view);
   const instances: Instance[] = root?.instances || [];
-  const selected = resolveInstance(instances, choices[view]);
+  const selected = resolveInstance(instances, key ? choices[key] ?? savedSelection(key) : null);
   const business = ['media', 'music', 'games'].includes(view) && CONFIG.live.mode !== 'mock';
   return <Selection.Provider value={{view, id: selected?.id || null}}>
     {business && <div className="mb-5 flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-slate-800 bg-slate-900/50 px-4 py-3">
       {instances.length > 0 ? <>
         <label className="flex min-w-0 items-center gap-2 text-xs text-slate-400">
           <span className="shrink-0">服务实例</span>
-          <select aria-label="服务实例" value={selected?.id || ''} onChange={e => setChoices(old => ({...old, [view]: e.target.value}))}
+          <select aria-label="服务实例" value={selected?.id || ''} onChange={e => {
+            if (!key) return;
+            const id = e.target.value;
+            setChoices(old => ({...old, [key]: id}));
+            saveSelection(key, id);
+          }}
             className="min-w-0 max-w-[240px] rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-slate-100">
-            {instances.length > 1 && <option value="">请选择服务实例</option>}
+            {(instances.length > 1 || !selected) && <option value="">请选择服务实例</option>}
             {instances.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}
           </select>
         </label>
         {selected?.url && <a href={selected.url} target="_blank" rel="noopener noreferrer" className="focus-ring text-xs text-accent">打开服务</a>}
-        {!selected && instances.length > 1 && <span className="text-xs text-amber-300">检测到多个服务，请先选择要展示的数据。</span>}
+        {!selected && <span className="text-xs text-amber-300">请选择当前有权访问的服务实例。</span>}
       </> : <span className="text-xs text-slate-400">还没有当前账号可用的此类服务。<a href="#services" className="ml-2 text-accent">服务中心</a></span>}
     </div>}
     {children}
@@ -52,12 +75,13 @@ const SERVICE_CAPABILITY_VIEW = {
   'game-library': 'games',
   'transfer-list': 'transfers',
   'now-playing': 'music',
+  'metrics': 'rest',
 } as const;
 export type WidgetServiceCapability = keyof typeof SERVICE_CAPABILITY_VIEW;
 
 const WIDGET_SERVICE_BINDINGS: Record<string, WidgetServiceCapability> = {
-  posters: 'media-grid', continue: 'continue-watching', albums: 'album-grid', gameLibrary: 'game-library',
-  transfer: 'transfer-list', musicPlayer: 'now-playing',
+  posters: 'media-grid', carousel: 'media-grid', continue: 'continue-watching', albums: 'album-grid', gameLibrary: 'game-library', gameHero: 'game-library', gamePick: 'game-library',
+  transfer: 'transfer-list', musicPlayer: 'now-playing', musicQueue: 'now-playing', musicOutput: 'now-playing', restMetrics: 'metrics',
 };
 export const WIDGET_SOURCE_UNAVAILABLE = '所选服务不可用或无权访问';
 
@@ -90,7 +114,8 @@ export function widgetServiceOptions(instances: Instance[] | undefined, services
   // an opaque ID, not a display name, upstream URL or grant.
   const available = new Set<string>();
   for (const service of services) {
-    if (typeof service?.id === 'string' && Array.isArray(service.widgets) && service.widgets.includes(capability)) {
+    if (typeof service?.id === 'string' && Array.isArray(service.widgets) && service.widgets.includes(capability)
+        && (capability !== 'metrics' || service.adapter_id === 'rest-http')) {
       available.add(service.id);
     }
   }

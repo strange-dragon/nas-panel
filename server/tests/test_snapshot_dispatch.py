@@ -23,6 +23,7 @@ class SnapshotDispatchTests(IsolatedAsyncioTestCase):
             "rest": {
                 "id": "rest", "revision": 1, "name": "REST", "icon": "",
                 "url": "http://rest.test", "adapter_id": "rest-http",
+                "settings": {"mapping": {"disk": "$.disk", "invalid": "$.invalid", "text": "$.text"}},
             },
             "generic": {
                 "id": "generic", "revision": 1, "name": "Generic", "icon": "",
@@ -32,7 +33,7 @@ class SnapshotDispatchTests(IsolatedAsyncioTestCase):
 
         async def collect(service, current_user, **kwargs):
             self.assertEqual(current_user["id"], user["id"])
-            return {"adapter": service["adapter_id"], "state": "ready"}
+            return {"adapter": service["adapter_id"], "state": "ready", "data": {"disk": 638, "invalid": [1], "text": "x" * 200, "unmapped": "private"}}
 
         manifests = {"dashboard_view": "home", "default_widgets": []}
         with patch.object(snapshot.store, "list_services", return_value=entries), \
@@ -44,6 +45,11 @@ class SnapshotDispatchTests(IsolatedAsyncioTestCase):
              patch.object(snapshot.runtime, "collect_service_data", new=AsyncMock(side_effect=collect)) as collector:
             result = await snapshot.snapshot(user=user)
 
+        rest = next(row for row in result["services"] if row["adapter_id"] == "rest-http")
+        self.assertEqual(rest["status"], "up")
+        self.assertEqual(rest["metrics"], {"disk": 638, "text": "x" * 160})
+        self.assertEqual(result["rest"]["instances"][0]["metrics"], rest["metrics"])
+        self.assertNotIn("unmapped", str(result["rest"]))
         self.assertEqual({row["adapter_id"] for row in result["services"]},
                          {"rest-http", "generic-http"})
         self.assertEqual(

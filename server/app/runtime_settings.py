@@ -22,6 +22,10 @@ class RuntimeSettingsError(ValueError):
 
 
 _SETTING_DEFS: dict[str, dict[str, Any]] = {
+    "METRICS_HISTORY_ENABLE": {
+        "kind": "bool", "default": "METRICS_HISTORY_ENABLE",
+        "label": "后台资源历史", "description": "每分钟采集 CPU 和网络下载速率；不轮询磁盘、温度或服务。关闭后不再记录新样本。",
+    },
     "WEATHER_ENABLE": {
         "kind": "bool",
         "default": "WEATHER_ENABLE",
@@ -85,6 +89,7 @@ _LOCK = threading.RLock()
 # Primitive fallbacks keep collectors deterministic when a test or a malformed
 # environment temporarily replaces a deployment value with an invalid object.
 _FALLBACKS: dict[str, Any] = {
+    "METRICS_HISTORY_ENABLE": True,
     "WEATHER_ENABLE": True,
     "WEATHER_LAT": 22.54,
     "WEATHER_LON": 114.06,

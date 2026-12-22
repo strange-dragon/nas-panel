@@ -16,6 +16,7 @@ def settings_schema(adapter_id: str) -> dict | None:
             "type": "object",
             "properties": {
                 "path": {"type": "string", "pattern": r"^/[A-Za-z0-9._~/-]{0,255}$", "default": "/"},
+                "authelia_groups": {"type": "array", "maxItems": 32, "items": {"type": "string", "minLength": 1, "maxLength": 128}},
                 "mapping": {"type": "object", "maxProperties": 16, "additionalProperties": {"type": "string", "pattern": r"^\$\.[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+){0,7}$"}},
             },
             "additionalProperties": False,
@@ -95,4 +96,11 @@ def _validate_rest_settings(settings: dict[str, Any]) -> dict[str, Any]:
                 or not isinstance(expression, str) or not _REST_EXPR.fullmatch(expression)):
             raise ValueError(_rest_error())
         clean["mapping"][key] = expression
+    if "authelia_groups" in settings:
+        groups = settings["authelia_groups"]
+        if (not isinstance(groups, list) or len(groups) > 32 or any(
+                not isinstance(group, str) or not 1 <= len(group) <= 128 or group != group.strip()
+                or any(ord(char) < 32 or ord(char) == 127 for char in group) for group in groups)):
+            raise ValueError("Authelia groups 必须为有效的用户组名称列表")
+        clean["authelia_groups"] = list(dict.fromkeys(groups))
     return clean

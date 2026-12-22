@@ -261,6 +261,86 @@ class ServiceActionContracts(unittest.IsolatedAsyncioTestCase):
             self.assertIn("HAProxy", result["warnings"][0])
             preview.assert_called_once()
 
+
+    async def test_reviewed_route_removal_preserves_others_and_guards_registry_delete(self):
+        root = Path(self.enterContext(TemporaryDirectory()))
+        fixture = SsoBundleApplyContracts()
+        fixture._bundle(root)
+        self.enterContext(patch.multiple(config, SSO_DEPLOYMENT_ROOT=str(root), SSO_APPLY_ENABLED=True))
+        sid = self.service["id"]
+        orphan = "0" * 32
+        own = {**fixture._preview(), "service_id": sid}
+        old = {k: v.replace("media", "other") for k, v in fixture._preview().items()}
+        old["service_id"] = orphan
+        # Seed reviewed synthetic route fragments for an existing and orphaned service.
+        seed = service_actions._bundle_plan([own, old])
+        self.assertTrue(service_actions._apply_bundle(seed, self.users[0]["id"], [sid, orphan], [own, old])["applied"])
+        base = "/api/services/provision/bundle/routes"
+        admin, member = self.headers[:2]
+        async def req(id_, apply=None, headers=admin):
+            payload = {} if apply is None else {"confirm": "REMOVE_ROUTE", "plan_id": apply}
+            return await self.client.post(f"{base}/{id_}/" + ("preview-removal" if apply is None else "remove"),
+                                          json=payload, headers=headers)
+        self.assertEqual((await self.client.get(base, headers=member)).status_code, 403)
+        self.assertEqual((await req(sid, headers=member)).status_code, 403)
+        rows = (await self.client.get(base, headers=admin)).json()["routes"]
+        self.assertEqual({(r["service_id"], r["host"]) for r in rows},
+                         {(sid, "media.panel.test"), (orphan, "other.panel.test")})
+        self.assertEqual((await self.client.delete(self.url, headers=admin)).json()["error"], "managed_route_present")
+        self.assertIsNotNone(store.get_service(sid))
+        haproxy = root / "haproxy.cfg"
+        authelia = root / "authelia/configuration.yml"
+        originals = [p.read_bytes() for p in (haproxy, authelia)]
+        plan = (await req(sid)).json()
+        self.assertTrue(plan["ready"], plan)
+        self.assertFalse(plan["applied"])
+        self.assertEqual(plan["removed_host"], "media.panel.test")
+        self.assertEqual(plan["retained_service_ids"], [orphan])
+        self.assertEqual((await req(orphan, plan["plan_id"])).status_code, 409)
+        with patch.object(config, "SSO_APPLY_ENABLED", False):
+            self.assertEqual((await req(sid, plan["plan_id"])).status_code, 409)
+        self.assertEqual([p.read_bytes() for p in (haproxy, authelia)], originals)
+        # Any edit to the reviewed target, even outside managed markers, requires a fresh plan.
+        haproxy.write_text(haproxy.read_text() + "# kept operator comment\n")
+        self.assertEqual((await req(sid, plan["plan_id"])).status_code, 409)
+        plan = (await req(sid)).json()
+        removed = (await req(sid, plan["plan_id"])).json()
+        self.assertTrue(removed["applied"], removed)
+        self.assertTrue(removed["reload_required"])
+        self.assertTrue(removed["reload"]["manual_only"])
+        self.assertTrue((root / removed["backup"]).is_dir())
+        for p in (haproxy, authelia):
+            self.assertNotIn("media.panel.test", p.read_text())
+            self.assertIn("other.panel.test", p.read_text())
+        self.assertIn("# kept operator comment", haproxy.read_text())
+        self.assertIsNotNone(store.get_service(sid))
+        self.assertEqual((await self.client.delete(self.url, headers=admin)).status_code, 200)
+        self.assertEqual((await req(sid, plan["plan_id"])).status_code, 409)
+        # Legacy orphan doesn't require resurrection of a registry row. Remove last route.
+        plan = (await req(orphan)).json()
+        self.assertEqual(plan["retained_service_ids"], [])
+        self.assertTrue((await req(orphan, plan["plan_id"])).json()["applied"])
+        self.assertEqual((await self.client.get(base, headers=admin)).json()["routes"], [])
+        self.assertNotIn("other.panel.test", haproxy.read_text())
+        self.assertIn("default_policy: deny", authelia.read_text())
+        self.assertIn("# kept operator comment", haproxy.read_text())
+        self.assertTrue(service_actions._bundle_plan([own])["ready"])  # public domain is reusable
+
+    async def test_uninspectable_bundle_never_silently_deletes_service_or_edits_files(self):
+        root = Path(self.enterContext(TemporaryDirectory()))
+        fixture = SsoBundleApplyContracts()
+        fixture._bundle(root)
+        self.enterContext(patch.multiple(config, SSO_DEPLOYMENT_ROOT=str(root), SSO_APPLY_ENABLED=True))
+        # Plain unmanaged, nonempty legacy marker: no reliable service ID, require operator review.
+        auth_file = root / "authelia/configuration.yml"
+        original = auth_file.read_text().replace("# NAS_PANEL_MANAGED_AUTHELIA_END", "legacy: true\n# NAS_PANEL_MANAGED_AUTHELIA_END")
+        auth_file.write_text(original)
+        removed = await self.client.delete(self.url, headers=self.headers[0])
+        self.assertEqual(removed.status_code, 409)
+        self.assertEqual(removed.json()["error"], "managed_routes_unavailable")
+        self.assertIsNotNone(store.get_service(self.service["id"]))
+        self.assertEqual(auth_file.read_text(), original)
+
     async def test_partial_bundle_preserves_routes_and_rejects_stale_review(self):
         root = Path(self.enterContext(TemporaryDirectory()))
         SsoBundleApplyContracts()._bundle(root)
@@ -363,11 +443,23 @@ class ServiceActionContracts(unittest.IsolatedAsyncioTestCase):
         result = await post()
         self.assertTrue(result.json()["ready"], result.text)
         self.assertNotIn(digest, result.text)
+        rejected = await post(oidc_client_auth_method="none")
+        self.assertEqual(rejected.status_code, 400)
+        choice["oidc_client_auth_method"] = "client_secret_post"
+        stale = await self.client.post(base + "apply", headers=self.headers[0],
+            json={"services": [choice], "confirm": "APPLY", "plan_id": result.json()["plan_id"]})
+        self.assertEqual(stale.status_code, 409, stale.text)
+        self.assertNotIn(digest, auth_file.read_text())
+        updated = await post()
+        self.assertTrue(updated.json()["ready"], updated.text)
+        self.assertNotEqual(result.json()["plan_id"], updated.json()["plan_id"])
+        result = updated
         applied = await self.client.post(base + "apply", headers=self.headers[0],
             json={"services": [choice], "confirm": "APPLY", "plan_id": result.json()["plan_id"]})
         self.assertTrue(applied.json()["applied"], applied.text)
         self.assertNotIn(digest, applied.text)
         content = auth_file.read_text()
+        self.assertIn("token_endpoint_auth_method: client_secret_post\n", content)
         self.assertIn(callback, content)
         self.assertIn(digest, content)
         self.assertIn("client_id: panel", content)

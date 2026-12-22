@@ -25,6 +25,9 @@ export function DockerAssociationRows({ response }: { response:
         <span className={status.tone}>{status.label}</span>
       </div>
       <p className="mt-1 break-all text-slate-400">{plan.adapter_id} · {plan.base_url || '未设置服务端地址'}</p>
+      {plan.adapter_id === 'aria2' && plan.state !== 'matched' && <p className="text-amber-300">
+        服务端地址须指向 Aria2 RPC（默认 6800），不是 AriaNg 网页；注册后单独验证 RPC Secret，有 WebUI 时另填浏览器地址。
+      </p>}
       {plan.adapter_id === 'webmusic' && plan.state !== 'matched' && <p className="text-amber-300">
         注册后请为当前账号配置 MCP Token，并保持 webMusic 浏览器在线。
       </p>}

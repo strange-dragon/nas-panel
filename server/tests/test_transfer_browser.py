@@ -1,0 +1,186 @@
+"""HTTP route -> real SQLite session/ACL -> mock client answering only fixed upstream reads."""
+import json
+import unittest
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest.mock import patch
+
+import httpx
+
+from app import auth, config, main
+from app.integrations import store, transfer_browser as browser
+
+
+class TransferBrowser(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        root = Path(self.enterContext(TemporaryDirectory()))
+        self.enterContext(patch.multiple(config, AUTH_DB_PATH=root / "db", SESSION_SECRET="x"*40,
+                                         SERVICE_ENCRYPTION_KEY="y"*40, PANEL_PUBLIC_ORIGIN="https://panel.test"))
+        self.enterContext(patch.object(auth, "is_configured", return_value=True))
+        self.enterContext(patch.object(main, "_REQUEST_LIMITER", main.SlidingWindowLimiter()))
+        await main.startup()
+        self.users = [{"id": c*64, "role": "admin" if c == "a" else "member",
+                       "groups": ["home"] if c == "b" else []} for c in "abc"]
+        self.h = [{"cookie": f"{auth.SESSION_COOKIE}={auth.create_session(u, '')}",
+                   "X-NAS-User-ID": u["id"]} for u in self.users]
+        self.panel = httpx.AsyncClient(transport=httpx.ASGITransport(app=main.app),base_url="https://panel.test")
+        self.addAsyncCleanup(self.panel.aclose)
+        self.calls = []
+        async def upstream(base, **kwargs):
+            self.assertTrue(kwargs["credentials"]); self.assertEqual(kwargs["limit"], 1024*1024)
+            def handler(r):
+                self.assertEqual(r.url.host, "download.test")
+                self.calls.append(r)
+                return self.handle(r)
+            return httpx.AsyncClient(transport=httpx.MockTransport(handler))
+        self.enterContext(patch.object(browser, "upstream_client", side_effect=upstream))
+
+    def make(self, adapter="qbittorrent"):
+        self.s = store.create_service({"name":"fixture","adapter_id":adapter,
+            "visibility":"groups","allowed_groups":["home"],"public_url":"https://ui.test","base_url":"https://download.test/prefix"}, self.users[0]["id"])
+        self.url = "/api/services/" + self.s["id"] + "/transfer-jobs"
+        if adapter == "aria2":
+            self.cred({"token":"shared-test"}, 0)
+        else:
+            self.cred({"username":"my-user","password":"private-test"}, 1)
+            self.cred({"username":"other-user","password":"another-test"}, 0)
+
+    def cred(self, values, n):
+        store.save_credentials(self.s["id"], self.users[n]["id"], values, self.users[n]["id"])
+
+    async def read(self, **query):
+        return await self.panel.get(self.url, params=query, headers=self.h[1])
+
+    def qb(self, r):
+        if r.url.path.endswith("/auth/login"):
+            self.assertIn(b"my-user", r.content)
+            self.assertEqual(r.method,"POST")
+            return httpx.Response(204, headers={"set-cookie":"SID=temporary; Path=/prefix; HttpOnly"})
+        self.assertEqual(r.headers.get("cookie"), "SID=temporary")
+        self.assertEqual(r.method, "GET")
+        if r.url.path.endswith("/app/version"):
+            return httpx.Response(200,text=self.version)
+        self.assertEqual(r.url.path,"/prefix/api/v2/torrents/info")
+        off = int(r.url.params["offset"])
+        self.assertEqual(r.url.params["limit"],"21")
+        return httpx.Response(200,json=[{"name":"/home/private/job-"+str(i), "state":self.st, "progress":0.75,
+            "dlspeed":1048576, "size":500_000_000, "magnet_uri":"private-test", "save_path":"never-print"}
+            for i in range(off,min(26,off+21))])
+
+    async def test_qbit_page_lookahead_numbers_and_safe_only(self):
+        self.make(); self.st = "downloading"; self.handle=self.qb
+        response = await self.read()
+        self.assertIn("no-store", response.headers["cache-control"])
+        a = response.json(); self.assertEqual(len(a["items"]),20); self.assertEqual(a["next"],"q:20")
+        self.assertEqual(a["items"][0],{"name":"job-0","status":"downloading","progress":75,"speed":1.0,"size":"0.5 GB"})
+        b = (await self.read(cursor=a["next"])).json()
+        self.assertEqual((len(b["items"]),b["items"][0]["name"],b["next"]),(6,"job-20",None))
+        for text in ["private-test", "/home", "never-print", "SID", "magnet"]:
+            self.assertNotIn(text, response.text)
+
+    async def test_qbit_native_filters_and_v4_v5(self):
+        self.make(); self.handle=self.qb
+        for kind, version, state, native in [("paused","v4.6.8","pausedDL","paused"),
+            ("paused","v5.2.0","stoppedUP","stopped"),("error","", "missingFiles","errored"),
+            ("active","","downloading","active"),("complete","","uploading","completed")]:
+            with self.subTest(kind=kind,version=version):
+                self.version,self.st=version,state
+                self.assertEqual((await self.read(filter=kind)).json()["state"],"ready")
+                self.assertEqual(self.calls[-1].url.params["filter"],native)
+        self.st="downloading"
+        self.assertEqual((await self.read(filter="error")).json(), {"state":"unavailable"})
+
+    def aria(self, r):
+        self.assertEqual((r.method,r.url.path),("POST","/prefix/jsonrpc"))
+        q=json.loads(r.content); method = q["method"]
+        self.assertEqual(q["params"][0],"token:shared-test")
+        self.assertNotIn("uris",q["params"][-1])
+        if method == "aria2.tellActive":
+            offset, count, states=0,100,["active"]*3
+        elif method == "aria2.tellWaiting":
+            offset,count=q["params"][1:3]; states=["waiting"]*72 + ["paused"]*25
+        elif method == "aria2.tellStopped":
+            negative,count=q["params"][1:3]; self.assertLess(negative,0)
+            offset=-negative-1;states=["complete","error","removed"]
+        else:
+            self.fail("only fixed read methods allowed")
+        if method != "aria2.tellActive": self.assertLessEqual(count,65)
+        return httpx.Response(200,json={"id":q["id"],"jsonrpc":"2.0","result":[{
+            "gid":f"{offset+n:016x}", "status":st,"totalLength":"100","completedLength":"40","downloadSpeed":"0",
+            "files":[{"path":f"/private/{st}-{offset+n}","uris":[{"uri":"private-test"}]}]}
+            for n,st in enumerate(states[offset:offset+count])]})
+
+    async def test_aria_sparse_filters_have_honest_continuation_and_stop_order(self):
+        self.make("aria2");self.handle=self.aria
+        a=(await self.read(filter="paused")).json()
+        self.assertEqual(a,{"state":"ready","items":[],"next":"w:64"})
+        b=(await self.read(filter="paused",cursor=a["next"])).json()
+        self.assertEqual((len(b["items"]),b["items"][0]["name"],b["next"]),(20,"paused-72","w:92"))
+        c=(await self.read(filter="paused",cursor=b["next"])).json()
+        self.assertEqual((len(c["items"]),c["next"]),(5,None))
+        for f in ("active","complete","error"):
+            r=await self.read(filter=f)
+            self.assertEqual({row["status"] for row in r.json()["items"]},{f})
+            self.assertNotIn("private",r.text); self.assertNotIn("gid",r.text)
+        collected=[];cursor=""
+        for _ in range(15):
+            data=(await self.read(cursor=cursor)).json()
+            collected.extend(row["name"] for row in data["items"])
+            cursor=data["next"]
+            if not cursor: break
+        self.assertIsNone(cursor)
+        self.assertEqual((len(collected),len(set(collected))),(103,103))
+
+    async def test_no_upstream_on_acl_bad_query_missing_creds(self):
+        self.make()
+        self.assertEqual((await self.panel.get(self.url,headers=self.h[2])).status_code,404)
+        self.assertEqual((await self.panel.get(self.url,headers={**self.h[1],"X-NAS-User-ID":"other"})).status_code,409)
+        for p in ({"cursor":"w:3"},{"cursor":"q:9999999999"},{"filter":"any"},{"method":"delete"}):
+            self.assertEqual((await self.read(**p)).status_code,400)
+        self.cred({},1)
+        self.assertEqual((await self.read()).json(),{"state":"credentials_required"})
+        self.assertEqual(self.calls,[])
+
+    async def test_pending_page_discarded_on_credential_or_acl_change(self):
+        self.make()
+        for n in (1,2):
+            async def pending(*_):
+                if n == 1: self.cred({},1)
+                else: store.update_service(self.s["id"],{"visibility":"admin","allowed_groups":[]},self.users[0]["id"])
+                return {"state":"ready","items":[{"name":"must-not-leak"}],"next":None}
+            with patch.object(browser,"page",side_effect=pending):
+                r=await self.read()
+                self.assertIn(r.status_code,(404,409))
+                self.assertNotIn("must-not-leak",r.text)
+
+    async def test_session_revocation_and_page_rate_limit(self):
+        self.make()
+        with patch.dict(main._RATE_LIMITS, transfer_pages=1):
+            async def pending(*_):
+                auth.revoke_session(self.h[1]["cookie"].split("=",1)[1])
+                return {"state":"ready","items":[{"name":"must-not-leak"}],"next":None}
+            with patch.object(browser,"page",side_effect=pending):
+                r=await self.read()
+                self.assertEqual(r.status_code,401)
+                self.assertNotIn("must-not-leak",r.text)
+            self.h[1]["cookie"]=f"{auth.SESSION_COOKIE}={auth.create_session(self.users[1], '')}"
+            r=await self.read()
+            self.assertEqual(r.status_code,429); self.assertIn("retry-after", r.headers)
+
+    async def test_invalid_credentials_errors_and_genuine_empty_are_distinct(self):
+        self.make("aria2")
+        def answer(payload):
+            def handler(r):
+                return httpx.Response(200,json={"id":json.loads(r.content)["id"],"jsonrpc":"2.0",**payload})
+            return handler
+        for payload, state in [({"error":{"message":"Unauthorized"}}, "invalid_credentials"),
+                               ({"result":[{"secret":"never-print"}]}, "unavailable"),
+                               ({"result":[]}, "ready")]:
+            self.handle=answer(payload)
+            data=await self.read(filter="complete")
+            self.assertEqual(data.json()["state"], state)
+            self.assertNotIn("never-print", data.text)
+            if state == "ready":
+                self.assertEqual(data.json().get("items"),[])
+        with patch.object(browser, "credentials_blocked", return_value=True):
+            self.assertEqual((await self.read()).json(), {"state":"http_credentials_blocked"})

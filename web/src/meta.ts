@@ -8,6 +8,7 @@ const WIDGET_META = {
 
   weather:   { label: '天气',       icon: 'cloud',     desc: '温度、湿度与空气质量',              name: '天气',     dataKey: 'weather',   zones: ['primary', 'side'], spanMax: 3, rowsMax: 1, tint: 'indigo' },
   ziwei:     { label: '紫微斗数',   icon: 'star',      desc: '今日星象与宜忌',                    name: '紫微斗数', dataKey: 'ziwei',     zones: ['primary', 'side'], spanMax: 3, rowsMax: 1, bare: true, tint: 'amber' },
+  restMetrics: { label: '通用服务指标', icon: 'activity', desc: '显示已关联 REST 服务的自定义字段', name: '通用服务指标', dataKey: 'rest', zones: ['primary', 'side', 'full'], spanMax: 4, rowsMax: 2 },
   alerts:    { label: '待处理',     icon: 'alert',     desc: '只写「要人做什么」的告警清单',      name: '待处理',   dataKey: 'alerts',    zones: ['primary', 'side'], spanMax: 2, rowsMax: 1 },
 
   carousel:  { label: '推荐轮播',   icon: 'film',      desc: '海报轮播，6 秒自动切换，悬停暂停',  name: '推荐',     dataKey: 'media',     zones: ['primary', 'full'], spanMax: 4, rowsMax: 1, bare: true },

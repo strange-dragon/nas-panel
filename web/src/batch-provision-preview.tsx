@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { fetchJson, object, type ServiceRecord } from './service-api';
-import { isReviewOnlyPreview, type ProvisionPreview } from './service-actions-api';
+import { isReviewOnlyPreview, type OidcClientAuthMethod, type ProvisionPreview } from './service-actions-api';
 
 const modes = {
   forward_auth: 'Forward Auth',
@@ -9,7 +9,14 @@ const modes = {
   local: '保留应用本地登录',
 } as const;
 type Mode = keyof typeof modes;
-type Choice = { service_id: string; revision: number; auth_mode: Mode };
+type Choice = { service_id: string; revision: number; auth_mode: Mode; oidc_client_auth_method?: OidcClientAuthMethod };
+function matchesChoice(choice: Choice, preview: ProvisionPreview | undefined): boolean {
+  if (choice.oidc_client_auth_method !== undefined && choice.oidc_client_auth_method !== 'client_secret_basic'
+      && choice.oidc_client_auth_method !== 'client_secret_post') return false;
+  return !!preview && preview.auth_mode === choice.auth_mode && (choice.auth_mode === 'oidc'
+    ? (preview.oidc_client_auth_method ?? 'client_secret_basic') === (choice.oidc_client_auth_method ?? 'client_secret_basic')
+    : !choice.oidc_client_auth_method && !preview.oidc_client_auth_method);
+}
 function isMode(value: string): value is Mode {
   return Object.prototype.hasOwnProperty.call(modes, value);
 }
@@ -29,9 +36,9 @@ export function batchReviewText(choices: Choice[], previews: ProvisionPreview[])
   for (const choice of [...choices].sort((a, b) => a.service_id < b.service_id ? -1 : 1)) {
     const preview = byId.get(choice.service_id);
     if (choice.service_id.length !== 32 || !storedId.test(choice.service_id) || !Number.isSafeInteger(choice.revision)
-        || choice.revision < 1 || !isMode(choice.auth_mode) || !preview || preview.auth_mode !== choice.auth_mode
+        || choice.revision < 1 || !isMode(choice.auth_mode) || !preview || !matchesChoice(choice, preview)
         || preview.applied !== false || preview.requires_manual_merge !== true) return null;
-    lines.push(`服务 ID：${choice.service_id} ｜ 预览版本：${choice.revision} ｜ 认证：${modes[choice.auth_mode]} ｜ 提示：${preview.warnings.length} 条`);
+    lines.push(`服务 ID：${choice.service_id} ｜ 预览版本：${choice.revision} ｜ 认证：${modes[choice.auth_mode]}${choice.oidc_client_auth_method ? `（${choice.oidc_client_auth_method}）` : ''} ｜ 提示：${preview.warnings.length} 条`);
   }
   return lines.join('\n') + '\n';
 }
@@ -52,8 +59,8 @@ export async function loadBatchPreview(userId: string, services: Choice[], signa
   });
   if (object(raw) && raw.applied === false && raw.requires_manual_merge === true && Array.isArray(raw.previews)
       && raw.previews.length === services.length && raw.previews.every(isReviewOnlyPreview)) {
-    const returned = new Map(raw.previews.map(p => [p.service_id, p.auth_mode]));
-    if (returned.size === services.length && services.every(s => returned.get(s.service_id) === s.auth_mode)) {
+    const returned = new Map(raw.previews.map(p => [p.service_id, p]));
+    if (returned.size === services.length && services.every(s => matchesChoice(s, returned.get(s.service_id)))) {
       return raw.previews as ProvisionPreview[];
     }
   }
@@ -207,7 +214,8 @@ export function BatchProvisionPreview({ userId, services, allowedModes, renderPr
           {eligible.map(({ s, options }) => {
             const choice = choices.find(c => c.service_id === s.id);
             const value = choice && choice.revision === s.revision && options.includes(choice.auth_mode) ? choice.auth_mode : '';
-            return <label key={s.id} className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-300">
+            return <div key={s.id} className="space-y-1">
+            <label className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-300">
               <span>{s.name}</span>
               <select aria-label={s.name + '：认证方式'} value={value} className="focus-ring rounded-lg border border-slate-700 bg-slate-900 px-2 py-2"
                 disabled={!choice && choices.length >= 20} onChange={e => {
@@ -216,13 +224,30 @@ export function BatchProvisionPreview({ userId, services, allowedModes, renderPr
                   setChoices(previous => {
                     const others = previous.filter(row => row.service_id !== s.id);
                     return isMode(mode) && options.includes(mode) && others.length < 20
-                      ? [...others, { service_id: s.id, revision: s.revision, auth_mode: mode }] : others;
+                      ? [...others, { service_id: s.id, revision: s.revision, auth_mode: mode,
+                          ...(mode === 'oidc' ? { oidc_client_auth_method: 'client_secret_basic' as const } : {}) }] : others;
                   });
                 }}>
                 <option value="">不选此服务</option>
                 {options.map(mode => <option key={mode} value={mode}>{modes[mode]}</option>)}
               </select>
-            </label>;
+            </label>
+            {choice && value === 'oidc' && <label className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-400">
+              客户端认证方式（以应用文档为准）
+              <select aria-label={s.name + '：OIDC 客户端认证方式'} value={choice.oidc_client_auth_method ?? 'client_secret_basic'}
+                className="focus-ring rounded-lg border border-slate-700 bg-slate-900 px-2 py-2"
+                onChange={e => {
+                  const method = e.target.value;
+                  if (method !== 'client_secret_basic' && method !== 'client_secret_post') return;
+                  reset();
+                  setChoices(previous => previous.map(row => row.service_id === s.id && row.auth_mode === 'oidc'
+                    ? { ...row, oidc_client_auth_method: method } : row));
+                }}>
+                <option value="client_secret_basic">client_secret_basic</option>
+                <option value="client_secret_post">client_secret_post</option>
+              </select>
+            </label>}
+            </div>;
           })}
         </div>
         <div className="flex flex-wrap gap-3">

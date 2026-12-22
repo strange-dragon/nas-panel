@@ -13,7 +13,7 @@ def counters(down, up):
 
 class NetworkMetricsTests(unittest.TestCase):
     def setUp(self):
-        self.enterContext(patch.object(system, "_prev_net", None))
+        self.enterContext(patch.object(system, "_live_rates", system.RateCounters()))
 
     def test_selecting_a_nic_ignores_loopback_bridges_and_virtual_interfaces(self):
         before = {"wlan0": counters(10, 20), "lo": counters(100, 200), "docker0": counters(400, 500)}

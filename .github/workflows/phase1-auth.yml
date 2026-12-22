@@ -98,3 +98,13 @@ jobs:
         run: |
           python3 -m unittest discover -s deploy/isolated -p test_smoke_browser.py -v
           bash deploy/isolated/smoke.sh --browser-login
+
+  publish-image:
+    # A main image must come from the same revision that passed every gate.
+    # Pull requests/scheduled tests never publish or gain package-write permission.
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: [backend, frontend, authelia-config]
+    permissions:
+      contents: read
+      packages: write
+    uses: ./.github/workflows/docker-publish.yml

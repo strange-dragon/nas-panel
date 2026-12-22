@@ -320,7 +320,7 @@ def _row(row: sqlite3.Row) -> dict[str, Any]:
     return {
         "id": row["id"], "slug": row["slug"], "name": row["name"], "icon": row["icon"],
         "adapter_id": row["adapter_id"], "base_url": row["base_url"],
-        "public_url": row["public_url"] or None, "url": "" if row["adapter_id"] == "metax" else row["public_url"] or ("" if row["adapter_id"] in {"docker", "es-de"} else row["base_url"]),
+        "public_url": row["public_url"] or None, "url": "" if row["adapter_id"] == "metax" else row["public_url"] or ("" if row["adapter_id"] in {"docker", "es-de", "aria2"} else row["base_url"]),
         "visibility": row["visibility"], "allowed_groups": json.loads(row["allowed_groups_json"]),
         "settings": json.loads(row["settings_json"]), "credential_mode": mode,
         "credentials_configured": bool(row["shared_credentials_ciphertext"]) if mode == "shared" and "shared_credentials_ciphertext" in row.keys() else False,

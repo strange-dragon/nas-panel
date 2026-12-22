@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import asyncio
 
-from fastapi import APIRouter, Request, Response
+from fastapi import APIRouter, Query, Request, Response
 from fastapi.responses import JSONResponse
 
 from . import auth, config
@@ -11,6 +11,7 @@ from .integrations import detector as service_detector
 from .integrations import registry as integration_registry
 from .integrations import runtime as integration_runtime
 from .integrations import store as service_store
+from .sampling import Busy, coordinator
 from .service_routes import is_admin
 
 router = APIRouter()
@@ -108,6 +109,90 @@ async def service_data(service_id: str, request: Request):
     return JSONResponse({"data": data})
 
 
+@router.get("/api/services/{service_id}/games")
+async def game_catalogue(service_id: str, request: Request,
+                         page: int = Query(1, ge=1, le=50000),
+                         q: str = Query("", max_length=200),
+                         system: str = Query("", max_length=80)):
+    from .integrations.esde import catalogue_page
+    user = request.state.user
+    service = service_store.get_service(service_id)
+    if not service or service["adapter_id"] != "es-de" or not service_store.can_access(service, user):
+        return JSONResponse({"error": "service_not_found"}, status_code=404)
+    if request.headers.get("X-NAS-User-ID", user["id"]) != user["id"]:
+        return JSONResponse({"error": "service_user_mismatch"}, status_code=409)
+    state = coordinator()
+    generation = state.generations.get("local-es-de", 0)
+    key = ("game-page", service_id, service["revision"], user["id"], generation, page, q, system)
+
+    async def scan():
+        # The worker retains its permit through disconnects/timeouts, like the dashboard adapter.
+        async with asyncio.timeout(5):
+            await state.adapters.acquire()
+        try:
+            return await asyncio.to_thread(catalogue_page, service.get("settings") or {}, service_id, page, q, system)
+        finally:
+            state.adapters.release()
+
+    try:
+        job = state.flight(state.adapter_jobs, key, scan, 27)
+        result = await asyncio.wait_for(asyncio.shield(job), timeout=15)
+    except (Busy, TimeoutError, ValueError, OSError, RuntimeError):
+        result = None
+    if auth.session_user(request.cookies.get(auth.SESSION_COOKIE)) != user:
+        return JSONResponse({"error": "unauthorized"}, status_code=401)
+    current = service_store.get_service(service_id)
+    if not same_service_revision(current, service) or not service_store.can_access(current, user):
+        return JSONResponse({"error": "service_not_found"}, status_code=404)
+    if state.generations.get("local-es-de", 0) != generation:
+        return JSONResponse({"error": "service_changed"}, status_code=409)
+    if result is None:
+        return JSONResponse({"error": "game_library_unavailable"}, status_code=503)
+    return JSONResponse(result, headers={"Cache-Control": "private, no-store"})
+
+
+@router.get("/api/services/{service_id}/music-library")
+async def service_music_library(service_id: str, request: Request):
+    from .integrations import music_library, owned_services
+    from .sampling import coordinator
+    user = request.state.user
+    service = service_store.get_service(service_id)
+    session_token = request.cookies.get(auth.SESSION_COOKIE)
+    if (not service or service.get("adapter_id") != "webmusic" or service.get("credential_mode") != "per-user"
+            or not service_store.can_access(service, user)):
+        return JSONResponse({"error": "service_not_found"}, status_code=404)
+    query = request.query_params
+    shelf, off, src = query.get("shelf", "tracks"), query.get("offset", "0"), query.get("source", "")
+    if (set(query) - {"shelf", "offset", "source"} or shelf not in music_library.SHELVES or not off.isascii()
+            or not off.isdecimal() or len(off) > 5 or int(off) > 10000 or not music_library.valid_source(src)
+            or (int(off) and (not src or shelf not in {"tracks", "albums"}))):
+        return JSONResponse({"error": "invalid_library_query"}, status_code=400)
+    if request.headers.get("X-NAS-User-ID", user["id"]) != user["id"]:
+        return JSONResponse({"error": "service_user_mismatch"}, status_code=409)
+    def credentials():
+        return service_store.load_credentials(service_id, user["id"], expected_revision=service["revision"])
+    try:
+        creds = credentials()
+        async with asyncio.timeout(12), coordinator().adapters:
+            if auth.session_user(session_token) != user:
+                return JSONResponse({"error": "unauthorized"}, status_code=401)
+            current = service_store.get_service(service_id)
+            if not same_service_revision(current, service) or not service_store.can_access(current, user) or credentials() != creds:
+                return JSONResponse({"error": "service_changed"}, status_code=409)
+            result = await owned_services.webmusic_data(service, creds, library=(shelf, int(off), src))
+        if auth.session_user(session_token) != user:
+            return JSONResponse({"error": "unauthorized"}, status_code=401)
+        current = service_store.get_service(service_id)
+        if not same_service_revision(current, service) or not service_store.can_access(current, user) or credentials() != creds:
+            return JSONResponse({"error": "service_changed"}, status_code=409)
+    except (ValueError, TimeoutError, service_store.ServiceChanged, service_store.CredentialUnreadable):
+        return JSONResponse({"error": "music_library_unavailable"}, status_code=503)
+    if result.get("page") is None:
+        return JSONResponse({"state": result.get("state") if result.get("state") in {
+            "credentials_required", "invalid_credentials", "http_credentials_blocked"} else "unavailable"})
+    return JSONResponse({"state": "ready", **result["page"]}, headers={"cache-control": "no-store"})
+
+
 @router.get("/api/services/{service_id}/overview")
 async def service_overview(service_id: str, request: Request):
     service = service_store.get_service_for_user(service_id, request.state.user)
@@ -190,3 +275,52 @@ async def service_media(service_id: str, media_id: str, request: Request):
 async def retired_global_media(item_id: str):
     """Legacy shared-key proxies were not instance-authorized; never use them."""
     return Response(status_code=404)
+
+
+@router.get("/api/services/{service_id}/transfer-jobs")
+async def transfer_jobs(service_id: str, request: Request):
+    from .integrations import transfer_browser
+    from .sampling import coordinator
+    user = request.state.user
+    service = service_store.get_service(service_id)
+    if (not service or service.get("adapter_id") not in {"qbittorrent", "aria2"}
+            or not service_store.can_access(service, user)):
+        return JSONResponse({"error": "service_not_found"}, status_code=404)
+    if request.headers.get("X-NAS-User-ID") != user["id"]:
+        return JSONResponse({"error": "service_user_mismatch"}, status_code=409)
+    params = request.query_params
+    kind = params.get("filter", "all")
+    try:
+        if set(params) - {"filter", "cursor"} or len(params.multi_items()) != len(params):
+            raise ValueError()
+        position = transfer_browser.start(service["adapter_id"], kind, params.get("cursor", ""))
+    except ValueError:
+        return JSONResponse({"error": "invalid_transfer_query"}, status_code=400)
+
+    def credentials():
+        return service_store.load_credentials(service_id, user["id"], expected_revision=service["revision"])
+
+    def guard(expected):
+        if auth.session_user(request.cookies.get(auth.SESSION_COOKIE)) != user:
+            return JSONResponse({"error": "unauthorized"}, status_code=401)
+        current = service_store.get_service(service_id)
+        if not same_service_revision(current, service) or not service_store.can_access(current, user):
+            return JSONResponse({"error": "service_not_found"}, status_code=404)
+        if credentials() != expected:
+            return JSONResponse({"error": "service_changed"}, status_code=409)
+
+    try:
+        creds = credentials()
+        async with asyncio.timeout(12), coordinator().adapters:
+            denied = guard(creds)
+            if denied is not None:
+                return denied
+            result = await transfer_browser.page(service, creds, kind, position)
+        denied = guard(creds)
+        if denied is not None:
+            return denied
+    except service_store.ServiceChanged:
+        return JSONResponse({"error": "service_changed"}, status_code=409)
+    except (ValueError, TimeoutError):
+        return JSONResponse({"error": "transfer_jobs_unavailable"}, status_code=503)
+    return JSONResponse(result, headers={"cache-control": "private, no-store"})

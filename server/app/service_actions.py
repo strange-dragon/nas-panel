@@ -37,17 +37,20 @@ class CredentialInput(BaseModel):
 
 
 ProvisionAuthMode = Literal["oidc", "trusted_proxy", "forward_auth", "local"]
+OidcClientAuthMethod = Literal["client_secret_basic", "client_secret_post"]
 
 
 class ProvisionPreviewInput(BaseModel):
     model_config = ConfigDict(strict=True, extra="ignore")
     auth_mode: ProvisionAuthMode = "forward_auth"
+    oidc_client_auth_method: OidcClientAuthMethod | None = None
 
 
 class ProvisionBatchService(BaseModel):
     model_config = ConfigDict(strict=True, extra="forbid")
     service_id: Annotated[str, StringConstraints(min_length=1, max_length=128)]
     auth_mode: ProvisionAuthMode
+    oidc_client_auth_method: OidcClientAuthMethod | None = None
     revision: Annotated[int, Field(ge=1, le=9223372036854775807)]
 
 
@@ -204,7 +207,7 @@ async def preview_service_provisioning(service_id: str, request: Request):
         return JSONResponse({"error": "service_user_mismatch"}, status_code=409)
     try:
         raw = await json_object(request, limit=4096, invalid_shape="provisioning_preview_invalid", allow_empty=True)
-        mode = ProvisionPreviewInput.model_validate(raw).auth_mode
+        draft = ProvisionPreviewInput.model_validate(raw)
     except RequestBodyError as exc:
         return exc.response()
     except ValidationError:
@@ -216,7 +219,8 @@ async def preview_service_provisioning(service_id: str, request: Request):
         return JSONResponse({"error": "service_changed", "message": "服务已变更，请重新打开向导"}, status_code=409)
     try:
         result = service_provisioning.build_preview(
-            current, mode, registered_services=service_store.list_public_routes(),
+            current, draft.auth_mode, registered_services=service_store.list_public_routes(),
+            oidc_client_auth_method=draft.oidc_client_auth_method,
         )
     except ValueError as exc:
         return JSONResponse({"error": "provisioning_preview_invalid", "message": str(exc)}, status_code=400)
@@ -256,6 +260,7 @@ async def preview_batch_provisioning(request: Request):
         try:
             previews.append(service_provisioning.build_preview(
                 selected[item.service_id], item.auth_mode, registered_services=registered,
+                oidc_client_auth_method=item.oidc_client_auth_method,
             ))
         except ValueError as exc:
             return JSONResponse({"error": "provisioning_preview_invalid", "message": str(exc),
@@ -441,17 +446,25 @@ def _managed_content(content: str, kind: str) -> tuple[str, str, str]:
     return ("".join(lines[:first+1]), "".join(lines[first+1:last]).rstrip("\n"), "".join(lines[last:]))
 
 
-def _bundle_candidates(bundle: dict[str, Any], previews: list[dict[str, Any]]) -> tuple[dict[Path, str], list[dict[str, Any]]]:
-    candidates = dict(bundle["files"])
+def _bundle_sections(bundle: dict[str, Any]) -> tuple[dict[str, Path], dict[str, str]]:
     targets = dict(bundle["targets"])
-    errors: list[dict[str, Any]] = []
-    auth_text = candidates[targets["authelia"]]
+    files = bundle["files"]
+    auth_text = files[targets["authelia"]]
     for kind in ("authelia_rules", "authelia_clients"):
         if any(marker in auth_text for marker in _SSO_BUNDLE_MARKERS[kind]):
             targets[kind] = targets["authelia"]
+    return targets, {kind: _managed_content(files[path], kind)[1] for kind, path in targets.items()}
+
+
+def _bundle_candidates(bundle: dict[str, Any], previews: list[dict[str, Any]], *,
+                       remove_id: str | None = None) -> tuple[dict[Path, str], list[dict[str, Any]]]:
+    candidates = dict(bundle["files"])
+    errors: list[dict[str, Any]] = []
     try:
-        previous = {kind: _managed_content(candidates[path], kind)[1] for kind, path in targets.items()}
-        blocks, retained = managed_routes.render(previous, previews)
+        targets, previous = _bundle_sections(bundle)
+        if remove_id is not None:
+            bundle["removed_host"] = managed_routes.route_inventory(previous).get(remove_id)
+        blocks, retained = managed_routes.render(previous, previews, remove_id=remove_id)
         bundle["retained"] = retained
         for kind, path in targets.items():
             before, _, after = _managed_content(candidates[path], kind)
@@ -521,12 +534,12 @@ def _bundle_candidates(bundle: dict[str, Any], previews: list[dict[str, Any]]) -
             if "\t" in block:
                 errors.append(_bundle_error("generated_config_tabs",
                                             f"{kind} 不能包含制表符缩进"))
-        if not blocks["haproxy_backends"].strip() or not blocks["haproxy_frontend"].strip():
+        if (not remove_id or retained) and (not blocks["haproxy_backends"].strip() or not blocks["haproxy_frontend"].strip()):
             errors.append(_bundle_error("generated_config_empty", "HAProxy 生成片段为空"))
     return candidates, errors
 
 
-def _bundle_plan(previews: list[dict[str, Any]]) -> dict[str, Any]:
+def _bundle_plan(previews: list[dict[str, Any]], *, remove_id: str | None = None) -> dict[str, Any]:
     bundle = _load_sso_bundle()
     result: dict[str, Any] = {
         "dry_run": True, "applied": False, "ready": False,
@@ -547,12 +560,14 @@ def _bundle_plan(previews: list[dict[str, Any]]) -> dict[str, Any]:
     }
     if not bundle.get("ready"):
         return result
-    candidates, errors = _bundle_candidates(bundle, previews)
+    candidates, errors = _bundle_candidates(bundle, previews, remove_id=remove_id)
     result["errors"].extend(errors)
     if errors:
         return result
     result["ready"] = True
     result["retained_service_ids"] = bundle.get("retained", [])
+    if remove_id is not None:
+        result["removed_host"] = bundle["removed_host"]
     for path, candidate in candidates.items():
         original = bundle["files"][path]
         result["files"].append({
@@ -591,7 +606,7 @@ def _atomic_bundle_write(path: Path, content: bytes, mode: int) -> None:
 
 
 def _apply_bundle(plan: dict[str, Any], actor_id: str, service_ids: list[str],
-                  previews: list[dict[str, Any]]) -> dict[str, Any]:
+                  previews: list[dict[str, Any]], *, remove_id: str | None = None) -> dict[str, Any]:
     if not plan.get("ready"):
         return plan
     if not config.SSO_APPLY_ENABLED:
@@ -606,7 +621,7 @@ def _apply_bundle(plan: dict[str, Any], actor_id: str, service_ids: list[str],
         plan["errors"] = [*_as_errors(plan.get("errors")), *_as_errors(bundle.get("errors"))]
         plan["ready"] = False
         return plan
-    candidates, errors = _bundle_candidates(bundle, previews)
+    candidates, errors = _bundle_candidates(bundle, previews, remove_id=remove_id)
     if errors:
         plan = dict(plan)
         plan["errors"] = [*_as_errors(plan.get("errors")), *errors]
@@ -632,6 +647,11 @@ def _apply_bundle(plan: dict[str, Any], actor_id: str, service_ids: list[str],
             if expected_sources.get(relative) != hashlib.sha256(original_text.encode("utf-8")).hexdigest():
                 raise ValueError("bundle_changed")
             original = original_text.encode("utf-8")
+            # Re-read the bounded target before replacing it, not just the earlier
+            # in-memory snapshot. Outside writers must still coordinate their own updates.
+            checked, failure = _safe_bundle_path(bundle["root"], relative, max_bytes=_SSO_BUNDLE_MAX_FILE_BYTES)
+            if failure or checked != path or path.read_bytes() != original:
+                raise ValueError("bundle_changed")
             mode = stat.S_IMODE(path.stat().st_mode)
             backups[path] = (original, mode)
             backup_path = backup_dir / path.relative_to(bundle["root"])
@@ -652,7 +672,7 @@ def _apply_bundle(plan: dict[str, Any], actor_id: str, service_ids: list[str],
                           _bundle_error("sso_apply_rolled_back", f"写入失败，已尝试回滚：{type(exc).__name__}")]
         return plan
     service_store.record_audit_event(
-        actor_id, "provision.bundle.apply", None,
+        actor_id, "provision.route.remove" if remove_id else "provision.bundle.apply", None,
         {"service_ids": sorted(service_ids), "backup": str(backup_dir.relative_to(bundle["root"]))},
     )
     plan = dict(plan)
@@ -708,7 +728,8 @@ async def _provision_bundle(request: Request, *, apply_requested: bool) -> JSONR
     for item in items:
         try:
             service = selected[item.service_id]
-            preview = service_provisioning.build_preview(service, item.auth_mode, registered_services=registered)
+            preview = service_provisioning.build_preview(service, item.auth_mode, registered_services=registered,
+                                                         oidc_client_auth_method=item.oidc_client_auth_method)
             if item.auth_mode == "oidc":
                 managed_routes.bind_client(preview, service["public_url"], item.redirect_uri, item.client_secret_hash)
             elif item.redirect_uri or item.client_secret_hash:
@@ -729,6 +750,10 @@ async def _provision_bundle(request: Request, *, apply_requested: bool) -> JSONR
     if plan["ready"] and reviewed != plan["plan_id"]:
         return JSONResponse({"error": "bundle_changed", "message": "请重新预检并确认当前配置版本"}, status_code=409)
     with _SSO_APPLY_LOCK:
+        # A concurrent registry deletion must not be followed by a stale route write.
+        final, _ = service_store.provisioning_snapshot(ids)
+        if any(not final.get(i.service_id) or final[i.service_id]["revision"] != i.revision for i in items):
+            return JSONResponse({"error": "service_changed", "message": "服务已变更，请重新预检"}, status_code=409)
         applied = _apply_bundle(plan, user["id"], ids, previews)
     if applied.get("applied"):
         return JSONResponse(applied)
@@ -778,3 +803,88 @@ async def reload_provision_bundle(request: Request):
         "reload": "systemctl reload haproxy && systemctl reload authelia",
         "message": "NAS Panel 不执行外部命令；请在部署系统中人工校验并重载。",
     }, status_code=409)
+
+
+def _route_inventory() -> dict[str, str]:
+    bundle = _load_sso_bundle()
+    if not bundle.get("configured"):
+        return {}
+    if not bundle.get("ready"):
+        raise ValueError("挂载的 SSO 配置不可用，无法确认路由；请先检查部署配置。")
+    _, previous = _bundle_sections(bundle)
+    return managed_routes.route_inventory(previous)
+
+
+def delete_registry_service(service_id: str, actor_id: str):
+    """Never rewrite mounted files implicitly from a registry delete."""
+    with _SSO_APPLY_LOCK:
+        try:
+            host = _route_inventory().get(service_id)
+        except ValueError as exc:
+            return JSONResponse({"error": "managed_routes_unavailable", "message": str(exc)}, status_code=409)
+        if host:
+            return JSONResponse({"error": "managed_route_present", "message":
+                f"请先在「已管理路由」中预检并移除 {host}，校验与重载后再删除服务。"}, status_code=409)
+        if not service_store.delete_service(service_id, actor_id):
+            return JSONResponse({"error": "service_not_found"}, status_code=404)
+    integration_runtime.clear_service_cache(service_id)
+    return JSONResponse({"ok": True})
+
+
+@router.get("/api/services/provision/bundle/routes")
+async def list_managed_routes(request: Request):
+    user = request.state.user
+    if not is_admin(user):
+        return JSONResponse({"error": "admin_required"}, status_code=403)
+    try:
+        routes = _route_inventory()
+    except ValueError as exc:
+        return JSONResponse({"error": "managed_routes_unavailable", "message": str(exc)}, status_code=409)
+    # Do not return OIDC hashes or config fragments. Include already orphaned
+    # IDs: the registry is not the source of truth about staged files.
+    return {"configured": bool(config.SSO_DEPLOYMENT_ROOT), "routes": [
+        {"service_id": sid, "host": host} for sid, host in sorted(routes.items())
+    ]}
+
+
+@router.post("/api/services/provision/bundle/routes/{service_id}/preview-removal")
+@router.post("/api/services/provision/bundle/routes/{service_id}/remove")
+async def remove_managed_route(service_id: str, request: Request):
+    user = request.state.user
+    if not is_admin(user):
+        return JSONResponse({"error": "admin_required"}, status_code=403)
+    if request.headers.get("X-NAS-User-ID") != user["id"]:
+        return JSONResponse({"error": "service_user_mismatch"}, status_code=409)
+    if not re.fullmatch("[a-f0-9]{32}", service_id):
+        return JSONResponse({"error": "invalid_service_id"}, status_code=400)
+    try:
+        raw = await json_object(request, limit=4096, invalid_shape="invalid_route_removal")
+    except RequestBodyError as exc:
+        return exc.response()
+    writing = request.url.path.endswith("/remove")
+    if (writing and (set(raw) != {"confirm", "plan_id"} or raw.get("confirm") != "REMOVE_ROUTE"
+                     or not isinstance(raw.get("plan_id"), str))) or (not writing and raw):
+        return JSONResponse({"error": "invalid_route_removal",
+                             "message": "必须先预检，再明确确认移除所选路由"}, status_code=400)
+    with _SSO_APPLY_LOCK:
+        if auth.session_user(request.cookies.get(auth.SESSION_COOKIE)) != user:
+            return JSONResponse({"error": "unauthorized"}, status_code=401)
+        plan = _bundle_plan([], remove_id=service_id)
+        if not plan["ready"]:
+            return JSONResponse({"error": "route_removal_unavailable", "message":
+                "；".join(e["message"] for e in plan["errors"]) or "路由无法移除"}, status_code=409)
+        service = service_store.get_service(service_id)
+        revision = service["revision"] if service else None
+        plan["removed_service_id"] = service_id
+        plan["plan_id"] = hashlib.sha256(json.dumps(
+            ["remove-route-v1", service_id, revision, plan["bundle"]["root"], plan["plan_id"]]
+        ).encode()).hexdigest()
+        if not writing:
+            return JSONResponse(plan)
+        if raw["plan_id"] != plan["plan_id"]:
+            return JSONResponse({"error": "bundle_changed", "message": "服务或配置文件已变化，请重新预检"}, status_code=409)
+        applied = _apply_bundle(plan, user["id"], [service_id], [], remove_id=service_id)
+        if not applied["applied"]:
+            return JSONResponse({"error": "route_removal_failed", "message":
+                "；".join(e["message"] for e in applied["errors"]) or "移除失败，请重新预检"}, status_code=409)
+        return JSONResponse(applied)

@@ -130,6 +130,35 @@ class DockerDiscoveryTests(unittest.TestCase):
                              [mapping, dict(mapping, PublicPort=19096)]):
                 self.assertEqual(_docker_service_candidate({**row, "Ports": mappings})["base_url"], "")
 
+    def test_supported_download_and_admin_hints_require_the_right_published_app_port(self):
+        meta = {"org.opencontainers.image.source": "https://github.com/strange-dragon/metaX"}
+        cases = (
+            ("docker.io/superng6/aria2:latest", "aria2", 6800, {}),
+            ("ghcr.io/superng6/aria2:a2b-latest", "aria2", 6800, {}),
+            ("p3terx/aria2-pro:latest", "aria2", 6800, {}),
+            ("ghcr.io/strange-dragon/dockcg:v1.5.15", "dockcg", 5001, {}),
+            ("metax-backend:local", "metax", 18080, meta),
+        )
+        with patch.multiple(docker.config, DOCKER_WEBUI_HOST="192.0.2.1", DOCKER_WEBUI_SCHEME="https"):
+            for image, adapter, port, labels in cases:
+                with self.subTest(image=image):
+                    rpc = {"Type": "tcp", "PrivatePort": port, "PublicPort": 40123, "IP": "0.0.0.0"}
+                    web = dict(rpc, PrivatePort=8080, PublicPort=48080)
+                    row = dict(self._container(labels), Image=image, Ports=[web, rpc])
+                    candidate = _docker_service_candidate(row)
+                    self.assertEqual((candidate["adapter_id"], candidate["port"], candidate["base_url"]),
+                                     (adapter, port, "https://192.0.2.1:40123"))
+                    self.assertIsNone(candidate["public_url"])
+                    for ports in ([web], [dict(rpc, Type="udp")], [dict(rpc, PublicPort=None)]):
+                        self.assertIsNone(_docker_service_candidate(dict(row, Ports=ports)))
+                    ambiguous = _docker_service_candidate(dict(row, Ports=[rpc, dict(rpc, PublicPort=40124)]))
+                    self.assertEqual(ambiguous["base_url"], "")
+                    self.assertIsNone(_docker_service_candidate(dict(row, Labels={**labels, "nas-panel.enable": "false"})))
+            ports = [{"Type": "tcp", "PrivatePort": 18080, "PublicPort": 18080, "IP": "0.0.0.0"}]
+            for image, labels in (("metax-backend:local", {}), ("example.test/metax-backend", meta),
+                                  ("metax-backend", {"org.opencontainers.image.source": meta["org.opencontainers.image.source"] + "-fork"})):
+                self.assertIsNone(_docker_service_candidate(dict(self._container(labels), Image=image, Ports=ports)))
+
     def test_returns_only_labelled_running_service_fields(self):
         result = _docker_service_candidate(self._container({
             "nas-panel.enable": "true",

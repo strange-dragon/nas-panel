@@ -334,7 +334,7 @@ const Group = ({ group, index, total }) => {
       {editing && <GroupEditBar group={group} index={index} total={total} />}
       {!bare && (
         <div className={`px-5 pt-5 ${group.kind === 'services' ? 'mb-3' : ''}`}>
-          <GroupHead title={group.name} action={group.widget === 'activity' ? undefined : group.action} />
+          <GroupHead title={group.name} action={group.widget === 'activity' || (group.widget === 'gameLibrary' && CONFIG.live.mode !== 'mock') ? undefined : group.action} />
         </div>
       )}
       <Comp group={group} />
@@ -575,6 +575,13 @@ const AddCardDialog = ({ state, fallbackFocus, onClose }: AddCardDialogProps) =>
           {/* 卡片类型选择 */}
           {!isService && !type && (
             <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+              {(panel.missingServiceGroups?.(panel.view) ?? []).map((g: Group) => (
+                <button key={g.id} type="button" onClick={() => { panel.restoreServiceGroup(g.id, panel.view); onClose(); }}
+                  className="focus-ring rounded-xl border border-slate-700 px-3 py-3 text-left text-xs text-slate-200">
+                  添加「{g.name}」服务分组
+                  <span className="mt-1 block text-[11px] text-slate-400">只恢复这张卡片，显示已授权的服务，不修改其他布局。</span>
+                </button>
+              ))}
               {types.map((t) => {
                 const m = WIDGET_META[t];
                 return (

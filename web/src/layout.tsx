@@ -2,6 +2,9 @@ import { useLayoutEffect, useMemo, useSyncExternalStore } from 'react';
 import { CONFIG } from './config';
 import { WIDGET_META } from './meta';
 import { createLayoutSync } from './layout-sync';
+import { store } from './store';
+import { widgetServiceCapability, widgetServiceOptions } from './business-data';
+import { planLayoutImport, type LayoutImportPlan } from './layout-transfer';
 import type { Group, Service, Layout } from './types';
 
 const LS_KEY = 'nas-panel:layout:v1';
@@ -273,6 +276,29 @@ function useLayout(userId: string, enabled = true) {
       ...current, services: current.services.filter((s) => s.id !== id),
     }));
 
+    const missingServiceGroups = (view: string) => DEFAULT_LAYOUT.groups.filter(g => g.kind === 'services'
+      && g.view === view && !layout.groups.some(item => item.id === g.id));
+    const restoreServiceGroup = (id: string, view: string) => persist(current => {
+      const template = DEFAULT_LAYOUT.groups.find(g => g.kind === 'services' && g.id === id && g.view === view);
+      return template && !current.groups.some(g => g.id === template.id)
+        ? { ...current, groups: [...current.groups, { ...template }] } : current;
+    });
+
+    const canImportPin = (group: Group) => {
+      if (store.owner !== userId || !group.widget) return false;
+      const cap = widgetServiceCapability(group);
+      const key = WIDGET_META[group.widget as keyof typeof WIDGET_META]?.dataKey;
+      return !!key && widgetServiceOptions(store.get(key)?.instances, store.get('services'), cap)
+        .some(item => item.id === group.serviceInstanceId);
+    };
+    const previewImport = (raw: string) => planLayoutImport(raw, controller.get().layout, CONFIG_REV, canImportPin);
+    const applyImport = (plan: LayoutImportPlan) => {
+      const live = controller.get();
+      if (!['ready','local'].includes(live.phase) || live.layout !== plan.base) throw new Error('当前布局已变动或尚未同步，请重新预览。');
+      if (!plan.layout.groups.every(g => !g.serviceInstanceId || canImportPin(g))) throw new Error('服务权限已变动，请重新预览。');
+      persist(() => plan.layout);
+    };
+
     const reset = () => persist(() => DEFAULT_LAYOUT);
     const isDefault = JSON.stringify(layout.groups) === JSON.stringify(DEFAULT_LAYOUT.groups)
       && JSON.stringify(layout.services) === JSON.stringify(DEFAULT_LAYOUT.services);
@@ -281,10 +307,10 @@ function useLayout(userId: string, enabled = true) {
     return {
       groups, services, addGroup, removeGroup, patchGroup, moveGroup,
       placeGroup, previewPlaceGroup, info, countIn,
-      addService, removeService, reset, exportJSON, isDefault,
+      addService, removeService, reset, exportJSON, isDefault, previewImport, applyImport, missingServiceGroups, restoreServiceGroup,
       sync, retrySync: controller.retry, loadServerLayout: controller.readServer,
     };
-  }, [controller, layout, persist, sync]);
+  }, [controller, layout, persist, sync, userId]);
 
   return api;
 }

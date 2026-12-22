@@ -52,6 +52,7 @@ class AdapterSettingTests(unittest.IsolatedAsyncioTestCase):
             "type": "object", "additionalProperties": False,
             "properties": {
                 "path": {"type": "string", "pattern": r"^/[A-Za-z0-9._~/-]{0,255}$", "default": "/"},
+                "authelia_groups": {"type": "array", "maxItems": 32, "items": {"type": "string", "minLength": 1, "maxLength": 128}},
                 "mapping": {"type": "object", "maxProperties": 16,
                             "additionalProperties": {"type": "string", "pattern": r"^\$\.[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+){0,7}$"}},
             },
@@ -134,6 +135,13 @@ class RestConnectorSettingTests(unittest.TestCase):
             }),
             {"path": "/api/system", "mapping": {"cpu": "$.cpu.percent", "name": "$.service.name"}},
         )
+
+    def test_keeps_only_valid_provision_groups_with_rest_metrics(self):
+        self.assertEqual(validate_settings("rest-http", {"mapping": {"cpu": "$.cpu"}, "authelia_groups": ["family", "family"]}),
+                         {"path": "/", "mapping": {"cpu": "$.cpu"}, "authelia_groups": ["family"]})
+        for groups in ("family", ["family\nadmin"], [" "], [1], ["x"] * 33):
+            with self.assertRaises(ValueError):
+                validate_settings("rest-http", {"authelia_groups": groups})
 
     def test_rejects_paths_and_expressions_that_could_escape_contract(self):
         invalid = (

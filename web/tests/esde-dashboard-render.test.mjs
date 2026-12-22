@@ -38,18 +38,26 @@ test('ES-DE dashboard cards distinguish healthy, no artwork, partial, empty and 
   const noCover = { id: 'esde:missing', title: 'No Cover', img: null, platform: 'snes',
     desc: 'snes · 已游玩 0 次', played: 0, lastplayed: '' };
 
-  const renderCard = (name, data) => {
+  const renderCard = (name, data, pin) => {
     globalThis[fixtureKey] = {
       games: { library: data.library, instances: [{ id: 'esde', name: 'ES-DE', url: '', ...data }] },
       services: [{ id: 'esde', adapter_id: 'es-de', widgets: ['game-library'] }],
     };
-    const group = { id: name, kind: 'widget', widget: name, view: 'games' };
+    const group = { id: name, kind: 'widget', widget: name, view: 'games', serviceInstanceId: pin };
     return renderToStaticMarkup(React.createElement(BusinessScope, { view: 'games' },
       React.createElement(WIDGETS[name], { group })));
   };
 
   const healthy = { state: 'healthy', library: [played, noCover], hero: played, pick: noCover };
+  for (const name of ['gameLibrary', 'gameHero', 'gamePick']) {
+    const missing = renderCard(name, healthy, 'revoked-source');
+    assert.match(missing, /所选服务不可用或无权访问/);
+    assert.doesNotMatch(missing, /Played Game|No Cover|浏览完整游戏库/);
+    assert.match(renderCard(name, healthy, 'esde'), /Played Game|No Cover/);
+  }
   const library = renderCard('gameLibrary', healthy);
+  assert.match(library, /浏览完整游戏库/);
+  assert.match(library, /aria-haspopup="dialog"/);
   assert.match(library, /Played Game/);
   assert.match(library, /No Cover/);
   assert.match(library, /无封面/);

@@ -11,6 +11,7 @@ from hashlib import sha256
 import json
 import math
 import re
+import time
 from typing import Any
 
 import httpx
@@ -224,6 +225,12 @@ def _now_summary(resource: Any, service: dict, user_id: str) -> tuple[list[dict]
         raise RpcError("unhealthy")
     rows = [{"title": _text(track["title"], 120), "artist": _text(track.get("artist"), 100),
              "album": _text(track.get("album"), 120), "playing": body["playing"]}]
+    position, duration = body.get("position"), body.get("duration")
+    if (type(position) in (int, float) and type(duration) in (int, float)
+            and 0 <= position <= duration <= 604800 and duration > 0):
+        # MCP position/duration are seconds, not track-model milliseconds. Preserve the
+        # observation time through cache hits so the browser never restarts a stale clock.
+        rows[0]["timing"] = {"position": position, "duration": duration, "sample_ms": time.time_ns() // 1_000_000}
     media_id = _art_id(track, service, user_id)
     if media_id:
         rows[0]["img"] = f"/api/services/{service['id']}/media/{media_id}"
@@ -299,7 +306,8 @@ def _lyrics_summary(payload: Any, expected: tuple[str, str]) -> list[dict]:
 
 
 async def webmusic_data(service: dict, credentials: dict, *, verify_only: bool = False,
-                        user_id: str = "", artwork_id: str | None = None) -> dict:
+                        user_id: str = "", artwork_id: str | None = None,
+                        library: tuple[str, int, str] | None = None) -> dict:
     result = {"adapter": "webmusic", "state": "credentials_required", "now_state": "unavailable",
               "queue_state": "unavailable", "lyrics_state": "unavailable"}
     token = credentials.get("token")
@@ -345,6 +353,11 @@ async def webmusic_data(service: dict, credentials: dict, *, verify_only: bool =
                     raise RpcError("unhealthy")
                 authenticated = True
                 result.update(state="healthy", account_state="ready")
+                if library is not None:
+                    from .music_library import read_page
+                    async with asyncio.timeout(6):
+                        page = await read_page(call, *library)
+                    return {"state": "ready", "page": page}
                 if artwork_id:
                     # One fixed, read-only MCP call; never accept provider URLs, filesystem paths,
                     # or user-specified arguments. The normal snapshot never includes image bytes.

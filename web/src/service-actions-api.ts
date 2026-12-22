@@ -13,6 +13,7 @@ const previewFields = [
   'haproxy_global', 'haproxy_common', 'haproxy_frontend', 'haproxy_backend',
   'haproxy_authelia_backend', 'authelia_access_control', 'authelia_oidc_client',
 ] as const;
+export type OidcClientAuthMethod = 'client_secret_basic' | 'client_secret_post';
 type ProvisionMode = 'oidc' | 'trusted_proxy' | 'forward_auth' | 'local';
 type RuntimeFile = {
   path: string; kind: string; required: boolean; repository_owned: boolean; purpose: string;
@@ -28,6 +29,7 @@ type RequiredRuntime = {
 };
 export type ProvisionPreview = Record<(typeof previewFields)[number], string> & {
   auth_mode: ProvisionMode;
+  oidc_client_auth_method?: OidcClientAuthMethod;
   service_id: string;
   warnings: string[];
   requires_manual_merge: true;
@@ -81,6 +83,8 @@ export async function saveServiceCredentials(
 
 export function isReviewOnlyPreview(value: unknown): value is ProvisionPreview {
   return object(value) && isMode(value.auth_mode) && typeof value.service_id === 'string'
+    && (value.oidc_client_auth_method === undefined || (value.auth_mode === 'oidc'
+      && (value.oidc_client_auth_method === 'client_secret_basic' || value.oidc_client_auth_method === 'client_secret_post')))
     && value.requires_manual_merge === true && value.applied === false
     && Array.isArray(value.warnings) && value.warnings.every((item: unknown) => typeof item === 'string')
     && object(value.required_runtime)

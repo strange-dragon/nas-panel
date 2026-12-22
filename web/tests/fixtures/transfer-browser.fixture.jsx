@@ -1,0 +1,43 @@
+import React from 'react';
+import {createRoot} from 'react-dom/client';
+import {TransferCard} from '../../src/widgets';
+import {LiveOwnerContext} from '../../src/store';
+const root=createRoot(document.querySelector('#root'));
+const service = {id: 'one', name: 'Test downloader', adapter_id: 'aria2', widgets:['transfer-list']};
+const render = services => root.render(<LiveOwnerContext.Provider value="scope-fixture">
+  <TransferCard services={services} sample={{clients:[]}} pin="one" />
+</LiveOwnerContext.Provider>);
+const text = () => document.body.innerText;
+const button = t => [...document.querySelectorAll('button')].find(b => b.textContent.includes(t));
+async function wait(f) {
+  const start=Date.now();
+  while (Date.now()-start < 10000) {
+    const r=f(); if(r) return r;
+    await new Promise(r=>setTimeout(r,25));
+  }
+  throw Error('timeout: '+text().slice(-400));
+}
+async function run() {
+  render([service, {...service,id:'two',name:'Other downloader'}]);
+  (await wait(()=>button('查看全部任务'))).click();
+  await wait(()=>document.querySelector('dialog:modal') && text().includes('first-task'));
+  if (text().includes('Other downloader')) throw Error('pin escaped');
+  button('下一页').click();
+  await wait(()=>text().includes('second-task') && !text().includes('first-task'));
+  button('上一页').click();
+  await wait(()=>text().includes('first-task'));
+  const select=document.querySelector('select');
+  function filter(name) {select.value=name;select.dispatchEvent(new Event('change',{bubbles:true}));}
+  filter('paused');
+  await wait(()=>text().includes('本段没有匹配项') && !text().includes('first-task'));
+  button('下一页').click();
+  await wait(()=>text().includes('paused-task') && text().includes('已暂停'));
+  filter('error');
+  await wait(()=>text().includes('上游拒绝了当前凭据') && !text().includes('paused-task'));
+  filter('all');
+  await wait(()=>text().includes('first-task'));
+  render([]);
+  await wait(()=>!document.querySelector('dialog') && !text().includes('first-task') && !button('查看全部任务'));
+}
+run().then(()=>fetch('/__done',{method:'POST',body:'pass'}))
+.catch(e=>fetch('/__done',{method:'POST',body:String(e)}));

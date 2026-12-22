@@ -12,6 +12,13 @@ IMAGES = {
     "linuxserver/qbittorrent": ("qbittorrent", 8080),
     "lscr.io/linuxserver/qbittorrent": ("qbittorrent", 8080),
     "ghcr.io/strange-dragon/webmusic": ("webmusic", 7654),
+    # RPC port only; do not treat AriaNg (web) or BitTorrent as the API.
+    "superng6/aria2": ("aria2", 6800),
+    "ghcr.io/superng6/aria2": ("aria2", 6800),
+    "p3terx/aria2-pro": ("aria2", 6800),
+    "ghcr.io/strange-dragon/dockcg": ("dockcg", 5001),
+    # Upstream Compose builds locally; verify its OCI source label below.
+    "metax-backend": ("metax", 18080),
 }
 PORTS = dict(IMAGES.values())
 
@@ -40,6 +47,8 @@ def infer_hint(row):
     repo = match[1]
     if repo.startswith("docker.io/") and repo.count("/") == 2:
         repo = repo[len("docker.io/"):]
+    if repo == "metax-backend" and labels.get("org.opencontainers.image.source") != "https://github.com/strange-dragon/metaX":
+        return None
     product = IMAGES.get(repo)
     if not product or not isinstance(row.get("Ports"), list):
         return None

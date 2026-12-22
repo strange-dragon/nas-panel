@@ -58,6 +58,15 @@ class BusinessRuntimeTests(unittest.IsolatedAsyncioTestCase):
             if route == "/Users/Me":
                 return httpx.Response(200,json={"Id":USER,"Name":"Family"})
             self.assertEqual(route, f"/Users/{USER}/Items")
+            query = req.url.params
+            self.assertEqual((query["Fields"], query["EnableUserData"]), ("Overview", "true"))
+            if query.get("Filters") == "IsPlayed":
+                self.assertEqual((query["Limit"], query["SortBy"], query["SortOrder"]), ("1", "DatePlayed", "Descending"))
+                return httpx.Response(200, json={"Items":[{"Id":"d"*32, "Name":"Older episode", "Type":"Episode",
+                    "SeriesName":"My show", "ParentIndexNumber":2, "IndexNumber":7,
+                    "UserData":{"Played": True, "LastPlayedDate":"2026-03-21T11:30:22Z"}}]})
+            if query.get("Filters") != "IsResumable":
+                self.assertIn("Episode", query["IncludeItemTypes"].split(","))
             return httpx.Response(200,json={"Items":[{"Id":ITEM,"Name":"Movie","ImageTags":{"Primary":"tag"},"UserData":{"PlayedPercentage":45},"Path":"/private"}],"TotalRecordCount":1})
         async def client(*args, **kwargs):
             return httpx.AsyncClient(transport=httpx.MockTransport(handler))
@@ -65,6 +74,10 @@ class BusinessRuntimeTests(unittest.IsolatedAsyncioTestCase):
             result = await runtime._jellyfin(SERVICE, "user")
         self.assertEqual(result["account_state"], "ready")
         self.assertEqual(result["continue"]["progress"], 45)
+        self.assertEqual(result["server"]["id"], SID)
+        self.assertEqual(result["played_state"], "ready")
+        self.assertEqual(result["last_completed"]["title"], "My show · S02E07 · Older episode")
+        self.assertNotEqual(result["continue"]["id"], result["last_completed"]["id"])
         self.assertEqual(result["recent"][0]["img"], f"/api/services/{SID}/media/{ITEM}")
         self.assertNotIn("/private", str(result))
         self.assertNotIn("secret", str(result))
@@ -89,11 +102,13 @@ class BusinessRuntimeTests(unittest.IsolatedAsyncioTestCase):
 
         with patch.object(runtime, "upstream_client", side_effect=client):
             result = await runtime._jellyfin(SERVICE, "user", {"token": "synthetic"})
-        self.assertCountEqual(requests, [None, "IsResumable"])
+        self.assertCountEqual(requests, [None, "IsResumable", "IsPlayed"])
         self.assertEqual(result["account_state"], "partial")
         self.assertEqual(result["recent_state"], "ready")
         self.assertEqual(result["recent"], [])
         self.assertEqual(result["library"], {"media_items": 0})
+        self.assertEqual(result["played_state"], "ready")
+        self.assertIsNone(result["last_completed"])
         self.assertEqual(result["continue_state"], "unreachable")
         self.assertNotIn("continue", result)
 

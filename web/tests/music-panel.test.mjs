@@ -59,3 +59,33 @@ test('unready or malformed music sections are not rendered as live data', async 
   assert.equal(normalizeMusicPanel({ instances: 'invalid' }), null);
   assert.equal(normalizeMusicPanel(null), null);
 });
+
+test('reported time drives bounded progress and selects only timed current lyrics', async t => {
+  const vite = await createServer({server:{middlewareMode:true},appType:'custom'}); t.after(()=>vite.close());
+  const {readTiming, playbackPosition, currentLyric, normalizeMusicPanel} = await vite.ssrLoadModule('/src/music-panel.ts');
+  const timing = {position:10,duration:30,sample_ms:9000};
+  assert.equal(readTiming({...timing, duration:-1}), undefined);
+  assert.equal(readTiming({...timing, position:Infinity}), undefined);
+  assert.equal(playbackPosition(timing,false,11000),10);
+  assert.equal(playbackPosition(timing,true,11000),12);
+  assert.equal(playbackPosition(timing,true,29000),18);
+  assert.equal(playbackPosition(timing,true,3000),10);
+  assert.equal(currentLyric([{startMs:11000},{text:'no timing'},{startMs:16000}],12),0);
+  assert.equal(currentLyric([{startMs:11000}],9),-1);
+  const [s]=normalizeMusicPanel({instances:[{id:'i',name:'Music',state:'ready',now_state:'ready',
+    adapter_id:'webmusic',revision:2,now:{title:'Current',playing:true,timing}}]}).instances;
+  assert.equal(s.adapter_id,'webmusic'); assert.equal(s.revision,2); assert.deepEqual(s.now.timing,timing);
+});
+
+test('real markup shows a progress bar and current lyric rather than mock controls', async t => {
+  const vite = await createServer({server:{middlewareMode:true},appType:'custom'}); t.after(()=>vite.close());
+  const {TrackProgress,LiveLyrics} = await vite.ssrLoadModule('/src/live-music.tsx');
+  const {createElement} = await import('react');
+  const {renderToStaticMarkup} = await import('react-dom/server');
+  const t0 = {position:31.5,duration:95,sample_ms:Date.now()};
+  const progress = renderToStaticMarkup(createElement(TrackProgress,{timing:t0,playing:false}));
+  assert.match(progress,/aria-label="播放进度"/); assert.match(progress,/0:31/); assert.match(progress,/1:35/);
+  const lines = renderToStaticMarkup(createElement(LiveLyrics,{lines:[{text:'past',startMs:10000},
+    {text:'current',translation:'译',startMs:30000},{text:'future',startMs:60000}], timing:t0,playing:false}));
+  assert.match(lines,/aria-current="true"[^>]*><p>current/); assert.match(lines,/译/);
+});

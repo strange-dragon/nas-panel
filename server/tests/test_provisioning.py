@@ -49,6 +49,20 @@ class ProvisioningPreviewTests(unittest.TestCase):
         self.assertIn("REPLACE_WITH_AUTHELIA_CLI_HASH", result["authelia_oidc_client"])
         self.assertNotIn("lua.auth-intercept", result["haproxy_frontend"])
 
+    def test_oidc_client_method_is_explicit_allowlisted_and_never_installation(self):
+        service = self._service()
+        for choice, expected in ((None, "client_secret_basic"), ("client_secret_post", "client_secret_post")):
+            result = build_preview(service, "oidc", oidc_client_auth_method=choice)
+            self.assertEqual(result["oidc_client_auth_method"], expected)
+            self.assertIn(f"token_endpoint_auth_method: {expected}\n", result["authelia_oidc_client"])
+            self.assertIn("pkce_challenge_method: S256", result["authelia_oidc_client"])
+            self.assertTrue(any("不会自动安装" in warning for warning in result["warnings"]))
+            self.assertFalse(result["applied"])
+        for mode, method in (("forward_auth", "client_secret_basic"), ("oidc", "none"),
+                             ("oidc", "client_secret_post\n        public: true")):
+            with self.assertRaisesRegex(ValueError, "客户端认证方式"):
+                build_preview(service, mode, oidc_client_auth_method=method)
+
     def test_yaml_values_are_quoted_and_control_characters_rejected(self):
         service = self._service(name='Media\n      public: true')
         oidc_result = build_preview(service, "oidc")

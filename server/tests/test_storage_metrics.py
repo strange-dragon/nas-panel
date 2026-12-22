@@ -95,21 +95,3 @@ non-mount gibberish
         self.assertEqual(result["pools"][0]["id"], "root")
         self.assertEqual(result["pools"][0]["total"], .02)
         self.assertEqual(result["pools"][0]["used"], .001)
-
-
-    def test_metric_history_returns_real_window_and_preserves_missing_samples(self):
-        now = system.time.time()
-        system._metric_history.clear()
-        system._metric_history.extend([
-            (now - 90, 10, 1.5),
-            (now - 3_700, 20, None),
-            (now - 90_000, 99, 9.9),
-        ])
-        self.assertEqual(system.metric_history("1H")["cpu"], [10])
-        day = system.metric_history("24H")
-        self.assertEqual(day["cpu"], [10, 20])
-        self.assertEqual(day["net"], [1.5])
-        self.assertEqual(day["sampleCount"], 2)
-        self.assertEqual(day["state"], "fresh")
-        with self.assertRaises(ValueError):
-            system.metric_history("2H")

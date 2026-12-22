@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import math
 import time
 from typing import Any
 
@@ -213,7 +214,7 @@ async def snapshot(force: bool = False, *, user: dict[str, Any]) -> dict[str, An
     # Check every instance after all awaited collection, not just immediately after its own I/O.
     services, docker, clients, games = [], [], [], []
     stopped: list[dict] = []
-    media_instances, music_instances, game_instances = [], [], []
+    media_instances, music_instances, game_instances, rest_instances = [], [], [], []
     for sid, service, data in collected:
         adapter = service["adapter_id"]
         current = store.get_service(sid)
@@ -230,6 +231,18 @@ async def snapshot(force: bool = False, *, user: dict[str, Any]) -> dict[str, An
         # reachable Jellyfin server can still have a missing or invalid token;
         # expose that explicitly instead of presenting the card as usable.
         auth_state = account_state in {"credentials_required", "invalid_credentials", "auth_required"}
+        rest_metrics = {}
+        if adapter == "rest-http" and state == "ready":
+            settings = current.get("settings") or {}
+            mapping = settings.get("mapping", {}) if isinstance(settings, dict) else {}
+            values = data.get("data")
+            if isinstance(mapping, dict) and isinstance(values, dict):
+                for key in list(mapping)[:16]:
+                    value = values.get(key)
+                    if isinstance(value, str):
+                        rest_metrics[key] = value[:160]
+                    elif type(value) is int or (type(value) is float and math.isfinite(value)):
+                        rest_metrics[key] = value
         services.append({
             "id": sid, "name": entry["name"], "icon": entry["icon"],
             "url": entry.get("url") or "", "adapter_id": adapter,
@@ -238,14 +251,19 @@ async def snapshot(force: bool = False, *, user: dict[str, Any]) -> dict[str, An
             "favorite": sid in favorites,
             "data_state": account_state or state or "unknown",
             **({"scope": "web_only"} if adapter == "dockcg" else {"scope": "identity_only"} if adapter == "metax" else {}),
-            "status": "auth" if auth_state else {"healthy": "up", "unhealthy": "down", "unreachable": "down"}.get(state, "unknown"),
+            **({"metrics": rest_metrics} if adapter == "rest-http" else {}),
+            "status": "auth" if auth_state else ("up" if adapter == "rest-http" and state == "ready" else {"healthy": "up", "unhealthy": "down", "unreachable": "down"}.get(state, "unknown")),
         })
         # Instances contain only collector-whitelisted fields; never return registry secrets.
         summary = {"id": sid, "name": entry["name"], "url": entry.get("url") or "",
                    "state": data.get("account_state") or state or "unknown"}
+        if adapter == "rest-http":
+            rest_instances.append({**summary, "metrics": rest_metrics})
         if adapter == "jellyfin":
             recent = data.get("recent") or []
             media_instances.append({**summary, "recent": recent,
+                                    "jellyfin_server_id": (data.get("server") or {}).get("id"),
+                                    "last_completed": data.get("last_completed"), "played_state": data.get("played_state"),
                                     "featured": recent[:3], "continue": data.get("continue"),
                                     "recent_state": data.get("recent_state"),
                                     "continue_state": data.get("continue_state"),
@@ -281,7 +299,7 @@ async def snapshot(force: bool = False, *, user: dict[str, Any]) -> dict[str, An
             queue = list(raw_queue) if queue_state == "ready" and isinstance(raw_queue, list) else []
             raw_lyrics = data.get("lyrics")
             lyrics = list(raw_lyrics) if lyrics_state == "ready" and isinstance(raw_lyrics, list) else []
-            music_instances.append({**summary, "now_state": now_state,
+            music_instances.append({**summary, "adapter_id": adapter, "revision": current.get("revision"), "now_state": now_state,
                                     "now": now,
                                     "queue_state": queue_state,
                                     "queue": queue,
@@ -338,6 +356,7 @@ async def snapshot(force: bool = False, *, user: dict[str, Any]) -> dict[str, An
         "games": {"library": games[:100], "instances": game_instances},
         "music": {"instances": music_instances} if music_instances else None,
         "services": services,
+        "rest": {"instances": rest_instances},
         "generatedAt": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
     })
     return result

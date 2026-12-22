@@ -4,6 +4,7 @@ import { AdminAudit } from './admin-audit';
 import { Icon } from './primitives';
 import { useLiveStatus } from './store';
 import type { useLayout } from './layout';
+import { LayoutImport } from './layout-import';
 
 type LayoutStatusProps = Pick<ReturnType<typeof useLayout>, 'sync' | 'retrySync' | 'loadServerLayout'>;
 
@@ -31,7 +32,7 @@ export function LayoutStatus({ sync, retrySync, loadServerLayout }: LayoutStatus
   </div>;
 }
 
-type Props = LayoutStatusProps & {
+type Props = LayoutStatusProps & Pick<ReturnType<typeof useLayout>, 'previewImport' | 'applyImport'> & {
   user: PanelUser; onServices: () => void; onLogout: () => Promise<void>;
   onExport: () => void; onReset: () => void; isDefault: boolean;
 };
@@ -39,6 +40,7 @@ const card = 'rounded-2xl border border-slate-800 bg-slate-900/55 p-5';
 const action = 'focus-ring rounded-xl border border-slate-700 px-3 py-2 text-xs text-slate-300 hover:bg-slate-800 disabled:opacity-40';
 
 type RuntimeValues = {
+  METRICS_HISTORY_ENABLE: boolean;
   WEATHER_ENABLE: boolean;
   WEATHER_LAT: number;
   WEATHER_LON: number;
@@ -50,7 +52,7 @@ type RuntimeValues = {
 };
 
 const DEFAULT_RUNTIME_VALUES: RuntimeValues = {
-  WEATHER_ENABLE: true, WEATHER_LAT: 22.54, WEATHER_LON: 114.06,
+  METRICS_HISTORY_ENABLE: true, WEATHER_ENABLE: true, WEATHER_LAT: 22.54, WEATHER_LON: 114.06,
   WEATHER_CITY: 'Shenzhen, CN', UPDATES_ENABLE: true,
   ESDE_ROOT: '', DOCKER_SNAPSHOT_ENABLE: false, DOCKER_SNAPSHOT_FILE: '',
 };
@@ -58,6 +60,7 @@ const DEFAULT_RUNTIME_VALUES: RuntimeValues = {
 function runtimeValues(raw: unknown): RuntimeValues {
   const value = raw && typeof raw === 'object' ? raw as Partial<RuntimeValues> : {};
   return {
+    METRICS_HISTORY_ENABLE: typeof value.METRICS_HISTORY_ENABLE === 'boolean' ? value.METRICS_HISTORY_ENABLE : DEFAULT_RUNTIME_VALUES.METRICS_HISTORY_ENABLE,
     WEATHER_ENABLE: typeof value.WEATHER_ENABLE === 'boolean' ? value.WEATHER_ENABLE : DEFAULT_RUNTIME_VALUES.WEATHER_ENABLE,
     WEATHER_LAT: typeof value.WEATHER_LAT === 'number' && Number.isFinite(value.WEATHER_LAT) ? value.WEATHER_LAT : DEFAULT_RUNTIME_VALUES.WEATHER_LAT,
     WEATHER_LON: typeof value.WEATHER_LON === 'number' && Number.isFinite(value.WEATHER_LON) ? value.WEATHER_LON : DEFAULT_RUNTIME_VALUES.WEATHER_LON,
@@ -157,6 +160,7 @@ function RuntimeSettingsCard() {
     {error && <p role="alert" className="mt-3 rounded-lg bg-rose-500/10 p-2 text-xs text-rose-200">{error}</p>}
     {message && <p role="status" className="mt-3 rounded-lg bg-emerald-500/10 p-2 text-xs text-emerald-200">{message}</p>}
     <div className="mt-4 grid gap-4 md:grid-cols-2">
+      <label className="flex items-center gap-2 text-xs text-slate-200"><input type="checkbox" checked={values.METRICS_HISTORY_ENABLE} disabled={loading || saving} onChange={event => setValues(current => ({ ...current, METRICS_HISTORY_ENABLE: event.target.checked }))} />后台资源历史（每分钟 CPU / 网络；不轮询磁盘）</label>
       <label className="flex items-center gap-2 text-xs text-slate-200"><input type="checkbox" checked={values.WEATHER_ENABLE} disabled={loading || saving} onChange={event => setValues(current => ({ ...current, WEATHER_ENABLE: event.target.checked }))} />启用天气采集</label>
       <label className="flex items-center gap-2 text-xs text-slate-200"><input type="checkbox" checked={values.UPDATES_ENABLE} disabled={loading || saving} onChange={event => setValues(current => ({ ...current, UPDATES_ENABLE: event.target.checked }))} />显示系统更新提示</label>
       <label className="text-xs text-slate-400">城市显示名<input className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950/70 px-3 py-2 text-sm text-slate-100" maxLength={120} value={values.WEATHER_CITY} disabled={loading || saving} onChange={event => setValues(current => ({ ...current, WEATHER_CITY: event.target.value }))} /></label>
@@ -186,7 +190,7 @@ function RuntimeSettingsCard() {
   </article>;
 }
 
-export function SettingsPage({ user, onServices, onLogout, onExport, onReset, isDefault, sync, retrySync, loadServerLayout }: Props) {
+export function SettingsPage({ user, onServices, onLogout, onExport, onReset, isDefault, sync, retrySync, loadServerLayout, previewImport, applyImport }: Props) {
   const { mode, phase, lastUpdated } = useLiveStatus();
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
@@ -217,10 +221,11 @@ export function SettingsPage({ user, onServices, onLogout, onExport, onReset, is
       </article>
       <article className={card}>
         <h2 className="text-sm font-semibold text-slate-100">个性化布局</h2>
-        <p className="mt-3 text-xs leading-6 text-slate-400">导出或恢复当前账号的卡片布局，不会删除已关联的服务或账号凭据。</p>
+        <p className="mt-3 text-xs leading-6 text-slate-400">导入、导出或恢复当前账号的卡片布局，不会删除已关联的服务或账号凭据。</p>
         <div className="mt-3"><LayoutStatus sync={sync} retrySync={retrySync} loadServerLayout={loadServerLayout} /></div>
         <div className="mt-4 flex flex-wrap gap-2"><button type="button" className={action} onClick={onExport}>导出布局</button>
           <button type="button" className={action} disabled={isDefault} onClick={onReset}>恢复默认布局</button></div>
+        <LayoutImport key={user.id} preview={previewImport} apply={applyImport} enabled={['ready','local'].includes(sync.phase)} />
       </article>
       <article className={card}>
         <h2 className="text-sm font-semibold text-slate-100">服务与权限</h2>

@@ -39,8 +39,10 @@ class SseSessionTests(unittest.IsolatedAsyncioTestCase):
         """Observe individual ASGI response messages; HTTPX buffers open SSE bodies."""
         incoming, outgoing = asyncio.Queue(), asyncio.Queue()
         incoming.put_nowait({"type": "http.request", "body": b"", "more_body": False})
+        # This harness models receive-side http.disconnect (ASGI 2.3);
+        # ASGI 2.4+ signals closed connections through a failing send instead.
         scope = {
-            "type": "http", "asgi": {"version": "3.0", "spec_version": "2.4"},
+            "type": "http", "asgi": {"version": "3.0", "spec_version": "2.3"},
             "http_version": "1.1", "method": "GET", "scheme": "https",
             "path": "/api/stream", "raw_path": b"/api/stream", "query_string": b"", "root_path": "",
             "headers": [(b"host", b"panel.test"), (b"accept", b"text/event-stream"),

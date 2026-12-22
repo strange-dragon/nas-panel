@@ -1,16 +1,22 @@
+import {TrackProgress, LiveLyrics, MusicLibraryBrowser} from './live-music';
 import React, { useContext, useState, useEffect, useRef, useMemo, memo } from 'react';
 import { LiveOwnerContext, useLive, useMode } from './store';
 import { sourceMessage } from './source-status';
 import type { PanelSourceMeta } from './source-status';
 import { summaryHint, summaryPercent, summaryRate } from './public-summary';
+import { HistoryChart, RESOURCE_RANGES, isMetricHistory, type MetricHistory, type ResourceRange } from './metric-history';
 import { formatWeatherMetric, readWeatherCard } from './weather-data';
+import { TransferBrowsers } from './transfer-browser';
 import { activeTransferCount, hasTransferRows, summarizeTransfers, transferStatusLabel } from './transfer-data';
 import { isBirthGender, isBirthSchool, loadBirthProfile, saveBirthProfile } from './profile-api';
 import type { BirthFields } from './profile-api';
 import { widgetServicePin, businessEmpty, serviceStatusLabel, WIDGET_SOURCE_UNAVAILABLE, useBusinessData, useBoundWidgetData } from './business-data';
 import { CONFIG } from './config';
+import { GameCatalogueButton } from './game-catalogue';
 import { AlbumCover } from './album-cover';
+import { JellyfinItemLink, jellyfinItemHref } from './jellyfin-link';
 import { WIDGET_META } from './meta';
+import { RestMetrics, RestMetricSummary } from './rest-metrics';
 import { usePanel } from './sort';
 import { dockcgEntry } from './service-view';
 import { fetchJson } from './service-api';
@@ -103,18 +109,6 @@ const StatusBar = () => {
   );
 };
 
-const RESOURCE_RANGES = ['1H', '24H', '7D'] as const;
-type ResourceRange = typeof RESOURCE_RANGES[number];
-type MetricHistory = { window: ResourceRange; cpu: number[]; net: number[]; sampleCount: number; state: 'fresh' | 'unavailable' };
-const isMetricHistory = (value: unknown): value is MetricHistory => {
-  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
-  const item = value as Record<string, unknown>;
-  return (RESOURCE_RANGES as readonly string[]).includes(item.window as string)
-    && (item.state === 'fresh' || item.state === 'unavailable')
-    && Array.isArray(item.cpu) && item.cpu.every((n) => typeof n === 'number' && Number.isFinite(n))
-    && Array.isArray(item.net) && item.net.every((n) => typeof n === 'number' && Number.isFinite(n))
-    && typeof item.sampleCount === 'number' && Number.isInteger(item.sampleCount) && item.sampleCount >= 0;
-};
 const ResourceRangeButtons = ({ range, setRange }: { range: ResourceRange; setRange: (value: ResourceRange) => void }) => (
   <div className="flex items-center gap-1" role="group" aria-label="资源历史范围">
     {RESOURCE_RANGES.map((r) => <button key={r} type="button" aria-pressed={range === r} onClick={() => setRange(r)}
@@ -130,29 +124,42 @@ const ResourcePanel = ({ group }) => {
   const sys = useLive('system') || {};
   useEffect(() => {
     if (mock) { setHistoryState('ready'); return; }
-    const controller = new AbortController(); setHistory(null); setHistoryState('loading');
-    void fetchJson('/api/metrics?range=' + encodeURIComponent(range), { signal: controller.signal }).then((value) => {
-      if (!isMetricHistory(value)) throw new Error('invalid_metric_history');
-      setHistory(value); setHistoryState(value.state === 'fresh' ? 'ready' : 'empty');
-    }).catch((error: unknown) => {
-      if (controller.signal.aborted) return;
-      const message = error instanceof Error ? error.message : '';
-      setHistoryState(message === 'forbidden' || message === 'HTTP 403' ? 'forbidden' : 'error');
-    });
-    return () => controller.abort();
-  }, [mock, range]);
+    if (sys.restricted) { setHistory(null); setHistoryState('forbidden'); return; }
+    const controller = new AbortController(); let timer: ReturnType<typeof setTimeout>;
+    setHistory(null); setHistoryState('loading');
+    const load = async () => {
+      try {
+        const value = await fetchJson('/api/metrics?range=' + range, { signal: controller.signal });
+        if (controller.signal.aborted) return;
+        if (!isMetricHistory(value, range)) throw new Error('invalid_metric_history');
+        setHistory(value); setHistoryState(value.state === 'fresh' ? 'ready' : 'empty');
+      } catch (error) {
+        if (controller.signal.aborted) return;
+        setHistory(null);
+        const message = error instanceof Error ? error.message : '';
+        if (message === 'forbidden' || message === 'HTTP 403') { setHistoryState('forbidden'); return; }
+        setHistoryState('error');
+      }
+      timer = setTimeout(load, 60000);
+    };
+    void load();
+    return () => { controller.abort(); clearTimeout(timer); };
+  }, [mock, range, sys.restricted]);
   if (sys.restricted) return <div className="p-5"><Empty title="仅管理员可查看资源指标" desc={null} hint={null} /></div>;
   const ram = sys.ram || {}, st = sys.storage || {};
-  const cpu = mock ? (m.cpu || []) : (history?.cpu || []); const net = mock ? (m.net || []) : (history?.net || []);
+  const current = history?.window === range ? history : null;
+  const cpu = mock ? (m.cpu || []) : (current?.bins.cpu || []); const net = mock ? (m.net || []) : (current?.bins.net || []);
   const avg = (a: number[]) => a.length ? Math.round(a.reduce((x, y) => x + y, 0) / a.length) : 0;
   const peak = (a: number[]) => a.length ? Math.round(Math.max(...a)) : 0;
   const ramPct = ram.total ? Math.round((ram.used / ram.total) * 100) : 0; const stPct = st.total ? Math.round((st.used / st.total) * 100) : 0;
-  const historyMessage = historyState === 'loading' ? '正在读取资源历史…' : historyState === 'forbidden' ? '资源历史仅管理员可查看。' : historyState === 'error' ? '资源历史暂时不可用，请稍后重试。' : historyState === 'empty' ? '尚未积累该时间范围的采样。Panel 会在运行后自动记录。' : null;
+  const historyMessage = historyState === 'loading' ? '正在读取资源历史…' : historyState === 'forbidden' ? '资源历史仅管理员可查看。' : historyState === 'error' ? '资源历史暂时不可用，请稍后重试。' : current?.enabled === false ? '后台资源历史已关闭，只展示已保留的采样。' : historyState === 'empty' ? '该范围还没有采样。启用后约一分钟可见首个有效样本。' : null;
   return <div className="flex min-h-0 flex-1 flex-col px-5 pb-5">
-    <div className="mb-1 flex shrink-0 items-center justify-between gap-3"><ResourceRangeButtons range={range} setRange={setRange} />{!mock && <span aria-live="polite" className="text-[10px] text-slate-600">{history?.sampleCount ? history.sampleCount + ' 个采样' : ''}</span>}</div>
+    <div className="mb-1 flex shrink-0 items-center justify-between gap-3"><ResourceRangeButtons range={range} setRange={setRange} />{!mock && <span aria-live="polite" className="text-[10px] text-slate-600">{current?.sampleCount ? current.sampleCount + ' 个分钟样本 · 空白为缺测' : ''}</span>}</div>
+    {current?.capturedAt != null && <div className="text-right text-[10px] text-slate-500">最近采样 {new Date(current.capturedAt * 1000).toLocaleString()}</div>}
+    {current?.storageState === 'memory_only' && <div role="status" className="text-xs text-amber-400">历史存储暂不可用；新样本仅保留在内存中。</div>}
     {historyMessage && <div role={historyState === 'error' ? 'alert' : 'status'} className="mb-3 rounded-lg border border-slate-800 bg-slate-950/30 px-3 py-2 text-[11px] text-slate-500">{historyMessage}</div>}
     <div className="nas-split nas-split-3 grid min-h-0 flex-1 grid-cols-1 gap-5 sm:grid-cols-2 sm:gap-0 sm:divide-x sm:divide-slate-800/70">
-      {[{ key: 'cpu', label: 'CPU 使用率', color: 'var(--accent)', data: cpu, suffix: '%' }, { key: 'net', label: '网络吞吐', color: '#34d399', data: net, suffix: ' MB/s' }].map((s, i) => <div key={s.key} className={'flex min-h-0 flex-col ' + (i === 0 ? 'sm:pr-5' : 'sm:pl-5')}><div className="flex shrink-0 items-baseline justify-between gap-3"><span className="text-[13px] text-slate-300">{s.label}</span><span className="font-mono text-[10px] text-slate-500">{s.data.length ? '均 ' + avg(s.data) + s.suffix + ' · 峰 ' + peak(s.data) + s.suffix : '暂无采样'}</span></div><div className="-mx-1 mt-2 min-h-0 flex-1"><Spark values={s.data} color={s.color} label={s.key} height="100%" /></div></div>)}
+      {[{ key: 'cpu', label: 'CPU 使用率', color: 'var(--accent)', data: cpu, suffix: '%' }, { key: 'net', label: '网络下载速率', color: '#34d399', data: net, suffix: ' MB/s' }].map((s, i) => <div key={s.key} className={'flex min-h-0 flex-col ' + (i === 0 ? 'sm:pr-5' : 'sm:pl-5')}><div className="flex shrink-0 items-baseline justify-between gap-3"><span className="text-[13px] text-slate-300">{s.label}</span><span className="font-mono text-[10px] text-slate-500">{mock ? (s.data.length ? '均 ' + avg(s.data) + s.suffix + ' · 峰 ' + peak(s.data) + s.suffix : '暂无采样') : current?.stats[s.key]?.avg != null ? '均 ' + current.stats[s.key].avg + s.suffix + ' · 峰 ' + current.stats[s.key].peak + s.suffix : '暂无采样'}</span></div><div className="-mx-1 mt-2 min-h-0 flex-1">{mock ? <Spark values={s.data} color={s.color} label={s.key} height="100%" /> : <HistoryChart values={s.data} color={s.color} />}</div>{!mock && <div className="flex justify-between text-[10px] text-slate-500"><span>{{'1H':'1 小时前','24H':'24 小时前','7D':'7 天前'}[range]}</span><span>现在</span></div>}</div>)}
       <div className="nas-only-xl flex min-h-0 flex-col justify-center sm:pl-5"><div className="flex items-baseline justify-between gap-3"><span className="text-[13px] text-slate-300">内存 / 存储</span><span className="font-mono text-[10px] text-slate-500">{sys.cores || '--'} 核 · {sys.temp ?? '--'}°C</span></div><div className="mt-3 space-y-3">{[{ k: 'RAM', p: ramPct, txt: `${ram.used ?? '--'} / ${ram.total ?? '--'} GB`, tone: 'accent' }, { k: '存储', p: stPct, txt: `${st.used ?? '--'} / ${st.total ?? '--'} TB`, tone: 'warn' }].map((x) => <div key={x.k}><div className="flex items-baseline justify-between font-mono text-[10px] text-slate-500"><span>{x.k}</span><span>{x.txt}</span></div><Bar value={x.p} tone={x.tone} className="mt-1.5 h-1" /></div>)}</div></div>
     </div>
   </div>;
@@ -689,6 +696,8 @@ const TransferPanel = ({ group }) => <TransferCard
 export function TransferCard({ sample, services, mock = false, pin = '' }) {
   const { clients, state, active, download, credentialsMissing } = summarizeTransfers(sample, services, mock, pin);
   const hasRows = hasTransferRows(clients);
+  const owner = useContext(LiveOwnerContext);
+  const browse = !mock && owner ? <TransferBrowsers key={owner} owner={owner} services={services} pin={pin} /> : null;
   if (!active && !hasRows) {
     const title = state === 'empty' ? '当前没有活动传输任务'
       : state === 'partial' ? '部分下载数据暂不可用'
@@ -698,7 +707,7 @@ export function TransferCard({ sample, services, mock = false, pin = '' }) {
     const desc = credentialsMissing ? '请在服务中心检查缺少的服务凭据。'
       : state === 'partial' ? '已收到数据的实例没有活动任务。'
       : state === 'not_configured' ? '关联已有支持的下载服务后显示任务进度。' : null;
-    return <div className="px-5 pb-5"><Empty title={title} desc={desc} hint={null} /></div>;
+    return <div className="px-5 pb-5"><Empty title={title} desc={desc} hint={null} />{browse}</div>;
   }
 
   return (
@@ -723,6 +732,7 @@ export function TransferCard({ sample, services, mock = false, pin = '' }) {
           </div>
         ))}
       </div>
+      {browse}
     </div>
   );
 }
@@ -754,6 +764,7 @@ const ServiceGrid = ({ group }) => {
                 </span>
               </span>
             </Tile>
+            {s.adapter_id === 'rest-http' && <RestMetricSummary metrics={s.metrics} />}
           </div>
         ))}
 
@@ -787,7 +798,7 @@ const MediaPartialNotice = ({ state, className = '' }: { state?: string; classNa
     : null;
 
 const FeaturedCarousel = ({ group }) => {
-  const d = useBusinessData(group?.dataKey || 'media');
+  const { data: d, pinned } = useBoundWidgetData(group?.dataKey || 'media', group);
   const items = (d && d.featured) || [];
   const [i, setI] = useState(0);
   const [paused, setPaused] = useState(false);
@@ -800,9 +811,10 @@ const FeaturedCarousel = ({ group }) => {
     return () => clearTimeout(t);
   }, [i, paused, items.length]);
 
-  if (!items.length) return <div className="p-5"><Empty title={businessEmpty(d, "还没有片库数据", d?.recent_state)} desc="最近入库内容由当前 Jellyfin 实例提供。" /></div>;
+  if (!items.length) return <div className="p-5"><Empty title={pinned && !d ? WIDGET_SOURCE_UNAVAILABLE : businessEmpty(d, "还没有片库数据", d?.recent_state)} desc="最近入库内容由当前 Jellyfin 实例提供。" /></div>;
   const activeIndex = Math.min(i, items.length - 1);
   const cur = items[activeIndex];
+  const href = jellyfinItemHref(d, cur);
 
   return (
     <div className="group/carousel relative h-[280px] overflow-hidden sm:h-[340px] lg:h-[400px]"
@@ -829,9 +841,9 @@ const FeaturedCarousel = ({ group }) => {
         </div>
         <p className="mt-2 hidden max-w-lg text-[12px] leading-relaxed text-slate-400 sm:block">{cur.desc}</p>
         <div className="mt-4 flex flex-wrap gap-2.5">
-          {d?.url && <a href={d.url} target="_blank" rel="noopener noreferrer"
+          {href && <a href={href} target="_blank" rel="noopener noreferrer"
             className="focus-ring flex items-center gap-2 rounded-xl bg-white px-4 py-2 text-[13px] font-semibold text-slate-900">
-            <Icon name="play" className="h-3.5 w-3.5" />打开媒体服务
+            <Icon name="play" className="h-3.5 w-3.5" />查看影片详情
           </a>}
         </div>
       </div>
@@ -860,18 +872,23 @@ const FeaturedCarousel = ({ group }) => {
 
 const ContinueWatching = ({ group }) => {
   const { data: d, pinned } = useBoundWidgetData(group?.dataKey || 'media', group);
-  const c = d?.continue;
+  return <ContinueWatchingCard data={d} pinned={pinned} />;
+};
+
+export const ContinueWatchingCard = ({ data: d, pinned = false }) => {
+  const completed = d?.last_completed;
+  const c = d?.continue || completed;
   if (!c) {
-    const title = pinned && !d ? WIDGET_SOURCE_UNAVAILABLE : businessEmpty(d, '没有播放记录', d?.continue_state);
+    const title = pinned && !d ? WIDGET_SOURCE_UNAVAILABLE : businessEmpty(d, '没有播放记录', d?.continue_state === 'ready' ? d?.played_state ?? 'ready' : d?.continue_state);
     return <div className="p-5"><Empty title={title} desc="显示此服务账号的继续观看记录。" /></div>;
   }
   return (
-    <a href={d?.url || "#services"} target={d?.url ? "_blank" : undefined} rel="noopener noreferrer" className="group relative block min-h-[210px] overflow-hidden bg-slate-800">
+    <><JellyfinItemLink library={d} item={c} label={d?.continue ? `在 Jellyfin 中打开 ${c.title} 的续播入口` : `查看最近已看：${c.title}`} className="focus-ring group relative block min-h-[210px] overflow-hidden bg-slate-800">
       {c.img && <img src={c.img} alt={c.title}
         className="absolute inset-0 h-full w-full object-cover opacity-55 transition duration-500 group-hover:scale-[1.03] group-hover:opacity-70" />}
       <div className="absolute inset-0 bg-gradient-to-t from-slate-950 via-slate-950/25 to-transparent" />
       <span className="absolute left-4 top-4 rounded-md bg-black/45 px-2 py-1 text-[10px] font-bold uppercase tracking-widest text-slate-200 backdrop-blur">
-        上次观看
+        {d?.continue ? "继续观看" : "最近已看"}
       </span>
       <MediaPartialNotice state={d?.continue_state ?? d?.state}
         className="absolute left-4 top-12 rounded-md bg-slate-950/70 px-2 py-1 backdrop-blur" />
@@ -882,10 +899,12 @@ const ContinueWatching = ({ group }) => {
       </div>
       <div className="absolute inset-x-0 bottom-0 p-4">
         <div className="text-[15px] font-bold text-white">{c.title}</div>
-        <div className="mt-0.5 text-[11px] text-slate-300">{c.sub}</div>
-        <Bar value={c.progress} className="mt-2 h-1.5" />
+        <div className="mt-0.5 text-[11px] text-slate-300">{d?.continue ? "在 Jellyfin 中选择续播" : "最近一次有播放记录的已看项目"}</div>
+        {d?.continue && <Bar value={c.progress} className="mt-2 h-1.5" />}
       </div>
-    </a>
+    </JellyfinItemLink>
+      {d?.continue && completed && completed.id !== c.id && <JellyfinItemLink library={d} item={completed} className="focus-ring block truncate px-4 py-2 text-xs text-slate-300">最近已看：{completed.title}</JellyfinItemLink>}
+    </>
   );
 };
 
@@ -901,11 +920,11 @@ const RecentPosters = ({ group }) => {
       <MediaPartialNotice state={d?.recent_state ?? d?.state} className="col-span-full px-1" />
       {items.map((item, k) => {
         const row = typeof item === 'string' ? {id: k, title: '海报 ' + (k + 1), img: item} : item;
-        return <a key={row.id} href={d?.url || "#services"} target={d?.url ? "_blank" : undefined} rel="noopener noreferrer"
+        return <JellyfinItemLink key={row.id} library={d} item={row} label={`查看影片详情：${row.title}`}
           className="focus-ring relative block min-h-0 overflow-hidden rounded-lg bg-slate-800">
           {row.img && <img src={row.img} alt={row.title} loading="lazy" className="absolute inset-0 h-full w-full object-cover opacity-80" />}
           <span className="absolute inset-x-0 bottom-0 bg-slate-950/80 p-2 text-xs text-slate-200 truncate">{row.title}</span>
-        </a>;
+        </JellyfinItemLink>;
       })}
     </div>
   );
@@ -917,9 +936,9 @@ const GamePartialNotice = ({ state, grid = false }: { state?: string; grid?: boo
     : null;
 
 const GameHero = ({ group }) => {
-  const d = useBusinessData(group?.dataKey || 'games');
+  const { data: d, pinned } = useBoundWidgetData(group?.dataKey || 'games', group);
   const h = d && d.hero;
-  if (!h) return <div className="p-5"><Empty title={businessEmpty(d, "没有最近游玩记录")} desc="ES-DE gamelist 的最近游玩记录。" /></div>;
+  if (!h) return <div className="p-5"><Empty title={pinned && !d ? WIDGET_SOURCE_UNAVAILABLE : businessEmpty(d, "没有最近游玩记录")} desc="ES-DE gamelist 的最近游玩记录。" /></div>;
   return (
     <div className="relative h-full min-h-[300px] overflow-hidden lg:min-h-0">
       {h.img && <img src={h.img} alt={h.title} className="absolute inset-0 h-full w-full object-cover opacity-70" />}
@@ -940,9 +959,9 @@ const GameHero = ({ group }) => {
 };
 
 const GamePick = ({ group }) => {
-  const d = useBusinessData(group?.dataKey || 'games');
+  const { data: d, pinned } = useBoundWidgetData(group?.dataKey || 'games', group);
   const p = d && d.pick;
-  if (!p) return <div className="p-5"><Empty title={businessEmpty(d, "没有推荐")} desc="每天从当前游戏库稳定选取一款。" /></div>;
+  if (!p) return <div className="p-5"><Empty title={pinned && !d ? WIDGET_SOURCE_UNAVAILABLE : businessEmpty(d, "没有推荐")} desc="每天从当前游戏库稳定选取一款。" /></div>;
   return (
     <div className="flex min-h-0 flex-1 flex-col justify-between p-5">
       <div>
@@ -963,9 +982,11 @@ const GamePick = ({ group }) => {
 
 const GameLibrary = ({ group }) => {
   const { data: d, pinned } = useBoundWidgetData(group?.dataKey || 'games', group);
+  const owner = useContext(LiveOwnerContext);
   const list = (d && d.library) || [];
   if (!list.length) return <div className="p-5"><Empty title={pinned && !d ? WIDGET_SOURCE_UNAVAILABLE : businessEmpty(d, "游戏库是空的")} desc="接入 ES-DE 的 gamelist.xml 后自动填充。" /></div>;
-  return (
+  return (<>
+    {d?.id && CONFIG.live.mode !== 'mock' && <GameCatalogueButton key={JSON.stringify([owner, d.id])} owner={owner} id={d.id} name={d.name} />}
     <div className="nas-poster-grid min-h-0 flex-1 px-5 pb-5">
       <GamePartialNotice state={d?.state} grid />
       {list.map((g) => (
@@ -979,7 +1000,7 @@ const GameLibrary = ({ group }) => {
         </div>
       ))}
     </div>
-  );
+  </>);
 };
 
 export const CurrentMusicTrack = ({ track, instanceId }: {
@@ -1011,6 +1032,8 @@ const MusicPlayer = ({ group }) => {
       : <Empty title={pinned && !d ? WIDGET_SOURCE_UNAVAILABLE : businessEmpty(d,
         d?.now_state === 'ready' ? '当前账号没有正在播放的曲目' : '当前账号的播放状态不可用',
         d?.now_state === 'ready' ? 'ready' : undefined)} desc="仅展示能够确认属于此账号的会话。" hint={null} />}
+    {n?.timing && <TrackProgress timing={n.timing} playing={n.playing===true}/>}
+    {d?.adapter_id === 'webmusic' && <MusicLibraryBrowser id={d.id} revision={d.revision} state={d.state}/>}
     {d?.url && <a href={d.url} target="_blank" rel="noopener noreferrer" className="focus-ring w-max rounded-xl bg-accent px-4 py-2 text-xs font-semibold text-slate-950">打开音乐服务</a>}
   </div>;
   if (!n) return <div className="p-5"><Empty title="没有正在播放" desc="接 YesPlayMusic 或 mpd 后，这里放当前曲目。" /></div>;
@@ -1092,8 +1115,9 @@ type MusicSection = 'queue' | 'lyrics';
 const MUSIC_SECTIONS = [['queue', '队列', 'list'], ['lyrics', '歌词', 'text']] as const;
 
 const MusicQueue = ({ group }) => {
-  const data = useBusinessData(group?.dataKey || 'music');
+  const { data, pinned } = useBoundWidgetData(group?.dataKey || 'music', group);
   const [tab, onTabChange] = useState<MusicSection>('queue');
+  if (pinned && !data) return <div className="p-5"><Empty title={WIDGET_SOURCE_UNAVAILABLE} desc="请重新绑定音乐服务。" hint={null}/></div>;
   return <MusicQueueView data={data} tab={tab} onTabChange={onTabChange} live={CONFIG.live.mode !== 'mock'} />;
 };
 
@@ -1172,6 +1196,8 @@ export const MusicQueueView = ({ data: d, tab, onTabChange, live }: {
               <Empty title="暂无播放队列" desc="当前服务没有可显示的队列。" hint={null} />
             </div>
           )
+        ) : live && lyrics.length ? (
+          <LiveLyrics lines={lyrics} timing={d?.now?.timing} playing={d?.now?.playing===true}/>
         ) : lyrics.length ? (
           <div className="space-y-2 px-1">
             {lyrics.map((line, i) => {
@@ -1197,7 +1223,8 @@ export const MusicQueueView = ({ data: d, tab, onTabChange, live }: {
   );
 };
 const MusicOutput = ({ group }) => {
-  const d = useBusinessData(group?.dataKey || 'music');
+  const {data:d, pinned} = useBoundWidgetData(group?.dataKey || 'music', group);
+  if (pinned && !d) return <div className="p-5"><Empty title={WIDGET_SOURCE_UNAVAILABLE} desc="请重新绑定音乐服务。" hint={null}/></div>;
   const o = (d && d.output) || null;
   if (!o) return <div className="p-5"><Empty title="当前集成不提供输出设备数据" desc="请在音乐服务中查看。" /></div>;
   return (
@@ -1243,6 +1270,7 @@ const WIDGETS = {
   docker:      DockerPanel,
   transfer:    TransferPanel,
   services:    ServiceGrid,
+  restMetrics: RestMetrics,
   weather:     WeatherPanel,
   ziwei:       ZiweiPanel,
   alerts:      AlertsPanel,

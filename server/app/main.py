@@ -4,6 +4,7 @@ from __future__ import annotations
 import asyncio
 import json
 import sqlite3
+import time
 from fastapi import FastAPI, Request, Response, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse, JSONResponse, RedirectResponse, StreamingResponse
 
@@ -19,7 +20,7 @@ from .snapshot import snapshot
 from .sampling import Busy, coordinator
 from .rate_limit import SlidingWindowLimiter
 from .integrations import store as service_store
-from .collectors import system as sysc
+from .metric_history import MetricHistory, WINDOWS
 
 app = FastAPI(title="NAS Panel API", version="1.1.0", docs_url=None, redoc_url=None, openapi_url=None)
 app.include_router(health_router)
@@ -32,21 +33,27 @@ app.include_router(runtime_settings_router)
 
 _REQUEST_LIMITER = SlidingWindowLimiter()
 _RATE_LIMITS = {
+    "transfer_pages": 40,
     "login": 10,
     "discovery": 20,
     "verification": 20,
     "credentials": 30,
+    "music_library": 30,
 }
 
 
 def _rate_limit_bucket(request: Request) -> tuple[str, int] | None:
     path, method = request.url.path, request.method.upper()
-    if path == "/api/auth/login" and method == "GET":
+    if path.startswith("/api/services/") and path.endswith("/transfer-jobs") and method == "GET":
+        bucket = "transfer_pages"
+    elif path == "/api/auth/login" and method == "GET":
         bucket = "login"
     elif path == "/api/services/discover" and method == "POST":
         bucket = "discovery"
     elif path.endswith("/credentials/verify-and-save") and method == "POST":
         bucket = "verification"
+    elif path.startswith("/api/services/") and path.endswith("/music-library") and method == "GET":
+        bucket = "music_library"
     elif path.endswith("/test") and method == "POST":
         bucket = "verification"
     elif path.endswith("/credentials") and method == "PUT":
@@ -67,6 +74,20 @@ async def startup() -> None:
     service_store.initialize_store()
     runtime_settings.initialize_store()
     app.state.readiness = ReadinessProbe(config.AUTH_DB_PATH)
+    history = app.state.metric_history = MetricHistory(config.AUTH_DB_PATH)
+    # No sampler during bootstrap, and no task per user/tab/HTTP request.
+    app.state.metric_task = None
+    if auth.is_configured():
+        await history.restore(int(time.time()))
+        app.state.metric_task = asyncio.create_task(history.run())
+
+
+@app.on_event("shutdown")
+async def stop_metric_history() -> None:
+    task = getattr(app.state, "metric_task", None)
+    if task is not None:
+        app.state.metric_history.stop.set()
+        await task
 
 
 @app.middleware("http")
@@ -202,10 +223,12 @@ async def get_metrics(request: Request):
     if user.get("role") != "admin":
         return JSONResponse({"error": "forbidden"}, status_code=403)
     window = request.query_params.get("range", "1H").upper()
-    try:
-        data = sysc.metric_history(window)
-    except ValueError:
+    if window not in WINDOWS:
         return JSONResponse({"error": "unsupported_metric_range"}, status_code=400)
+    history = getattr(request.app.state, "metric_history", None)
+    if history is None:
+        return JSONResponse({"error": "history_initializing"}, status_code=503)
+    data = {**history.query(window), "enabled": runtime_settings.get_bool("METRICS_HISTORY_ENABLE", config.METRICS_HISTORY_ENABLE)}
     return JSONResponse(data)
 
 async def _shared_snapshot(user: dict):

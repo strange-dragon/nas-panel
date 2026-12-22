@@ -52,7 +52,7 @@ def _list_items(fragment: str, key: str) -> str:
     raise ValueError("Authelia 片段缺少列表")
 
 
-def render(previous: dict[str, str], previews: list[dict]) -> tuple[dict[str, str], list[str]]:
+def _validated_parts(previous: dict[str, str]) -> dict[tuple[str, str], str]:
     parts = {}
     for block in previous.values():
         parsed = _parts(block)
@@ -64,7 +64,28 @@ def render(previous: dict[str, str], previews: list[dict]) -> tuple[dict[str, st
         keys = {kind for owner, kind in parts if owner == sid}
         if keys not in ({"frontend", "backend", "rules"}, {"frontend", "backend", "clients"}):
             raise ValueError("原有路由缺少关联的代理或认证配置，请先检查挂载文件")
-    retained = existing.copy()
+    return parts
+
+
+def route_inventory(previous: dict[str, str]) -> dict[str, str]:
+    routes = {}
+    for (sid, kind), fragment in _validated_parts(previous).items():
+        if kind != "frontend":
+            continue
+        host = re.search(r"hdr\(Host\)\s+-i\s+(\S+)", fragment)
+        if not host or not re.fullmatch(r"[a-zA-Z0-9.-]{1,253}", host[1]):
+            raise ValueError("路由域名无法识别，请检查挂载配置")
+        routes[sid] = host[1]
+    return routes
+
+
+def render(previous: dict[str, str], previews: list[dict], *, remove_id: str | None = None) -> tuple[dict[str, str], list[str]]:
+    parts = _validated_parts(previous)
+    if remove_id is not None:
+        if previews or (remove_id, "frontend") not in parts:
+            raise ValueError("只能移除本次预检所选的已管理路由")
+        parts = {k: v for k, v in parts.items() if k[0] != remove_id}
+    retained = {sid for sid, _ in parts}
     for preview in previews:
         sid = preview["service_id"]
         if not re.fullmatch("[a-f0-9]{32}", sid):
@@ -101,11 +122,25 @@ def render(previous: dict[str, str], previews: list[dict]) -> tuple[dict[str, st
     def seal(body: str) -> str:
         return "# NAS_PANEL_GENERATED " + _hash(body) + "\n" + body if body else ""
 
-    first = previews[0]
+    def prefix(kind: str, field: str) -> str:
+        if previews:
+            return previews[0][field]
+        if not parts:
+            return ""
+        # The whole block has been verified above. Keep its generated shared
+        # preamble unchanged, without deriving it from a possibly deleted row.
+        _, _, body = previous[kind].partition("\n")
+        lines = []
+        for line in body.splitlines():
+            if _ROUTE.fullmatch(line.strip()):
+                break
+            lines.append(line)
+        return "\n".join(lines)
+
     auth = []
     blocks = {
-        "haproxy_frontend": section("frontend", first["haproxy_common"]),
-        "haproxy_backends": section("backend", first["haproxy_authelia_backend"]),
+        "haproxy_frontend": section("frontend", prefix("haproxy_frontend", "haproxy_common")),
+        "haproxy_backends": section("backend", prefix("haproxy_backends", "haproxy_authelia_backend")),
     }
     for kind, heading in (("rules", _RULES), ("clients", _CLIENTS)):
         items = section(kind)
@@ -114,6 +149,9 @@ def render(previous: dict[str, str], previews: list[dict]) -> tuple[dict[str, st
             blocks[name] = items
         elif items:
             auth.extend([heading, items])
+        elif kind == "rules" and _RULES in previous["authelia"]:
+            # Do not drop the default-deny policy when removing its last rule.
+            auth.append(_RULES + " []")
     blocks["authelia"] = "\n".join(auth)
     return {kind: seal(body) for kind, body in blocks.items()}, sorted(retained)
 

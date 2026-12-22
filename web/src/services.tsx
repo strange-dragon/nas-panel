@@ -10,6 +10,7 @@ import { CredentialDraftFields, useCredentialDraft } from './service-credential-
 import type { PanelUser } from './auth';
 import { DockerInventory } from './docker-inventory';
 import { DockerAssociationPanel } from './docker-association';
+import { ManagedRouteCleanup } from './managed-route-cleanup';
 import { BatchProvisionPreview } from './batch-provision-preview';
 import { discoverHttpService, discoverLocalDocker, listRegisteredServices, saveRegisteredService } from './service-api';
 import type { DiscoveryResult, DockerCandidate, ServiceRecord, ServiceUpdate } from './service-api';
@@ -831,7 +832,8 @@ const ServiceCenterAccount = ({ user, registrationRequested, onRegistrationOpene
         allowed_groups: form.visibility === 'groups'
           ? form.allowed_groups.split(',').map((item) => item.trim()).filter(Boolean) : [],
         settings: form.adapter_id === 'rest-http'
-          ? { path: typeof form.settings.path === 'string' ? form.settings.path : '/', mapping: restMapping }
+          ? { path: typeof form.settings.path === 'string' ? form.settings.path : '/', mapping: restMapping,
+              ...(form.visibility === 'members' ? { authelia_groups: form.authelia_groups.split(',').map((item) => item.trim()).filter(Boolean) } : {}) }
           : { ...form.settings,
               ...(form.visibility === 'members' ? { authelia_groups: form.authelia_groups.split(',').map((item) => item.trim()).filter(Boolean) } : {}),
               ...(form.adapter_id === 'es-de' ? { library_subdir: form.library_subdir.trim() || '.' } : {}),
@@ -932,7 +934,7 @@ const ServiceCenterAccount = ({ user, registrationRequested, onRegistrationOpene
     } finally { setSaving(false); }
   };
   const remove = async (service: ServiceRecord) => {
-    if (!window.confirm('确定删除服务「' + service.name + '」？将删除服务记录、凭据和收藏，且无法撤销。')) return;
+    if (!window.confirm('确定删除服务「' + service.name + '」？将删除服务记录、凭据和收藏，且无法撤销。此操作不会重载代理或删除外部路由。')) return;
     setDeleting(service.id); setError('');
     try {
       await api('/api/services/' + encodeURIComponent(service.id), { method: 'DELETE' });
@@ -1089,6 +1091,7 @@ const ServiceCenterAccount = ({ user, registrationRequested, onRegistrationOpene
         </div>
       )}
 
+      {isAdmin && <ManagedRouteCleanup key={'route-cleanup-' + user.id} userId={user.id} services={services} />}
       {isAdmin && <BatchProvisionPreview key={user.id} userId={user.id} services={services}
         allowedModes={service => routeModes(service.adapter_id, integrationMap.get(service.adapter_id)?.auth?.modes || [])}
         renderPreview={preview => <ProvisionFragments preview={preview} />} onRefresh={() => void load()} />}
@@ -1407,7 +1410,7 @@ const ServiceCenterAccount = ({ user, registrationRequested, onRegistrationOpene
                   <dt className="text-slate-500">服务名称</dt><dd className="break-all">{form.name}</dd>
                   <dt className="text-slate-500">集成类型</dt><dd>{integrationMap.get(form.adapter_id)?.name || form.adapter_id}</dd>
                   <dt className="text-slate-500">服务端地址</dt><dd className="break-all">{form.base_url}</dd>
-                  <dt className="text-slate-500">打开地址</dt><dd className="break-all">{form.adapter_id === 'metax' ? '无（仅后端监测）' : form.public_url || (form.adapter_id === 'es-de' ? '无（本地游戏库）' : '默认地址')}</dd>
+                  <dt className="text-slate-500">打开地址</dt><dd className="break-all">{form.adapter_id === 'metax' ? '无（仅后端监测）' : form.public_url || (form.adapter_id === 'es-de' ? '无（本地游戏库）' : form.adapter_id === 'aria2' ? '无（可另填现有下载 WebUI）' : '默认地址')}</dd>
                   <dt className="text-slate-500">可见范围</dt><dd>{visibilityLabel(form.visibility)}{form.visibility === 'groups' ? ' · ' + form.allowed_groups : ''}</dd>
                   <dt className="text-slate-500">账号模式</dt><dd>{form.adapter_id === 'metax' ? '无需账号' : form.credential_mode === 'per-user' ? '每用户独立' : '共享'}</dd>
                   <dt className="text-slate-500">Panel 后端探测</dt><dd>{discovery?.requestedUrl === form.base_url ? (discovery.reachable ? '已响应（不代表浏览器可打开，也不代表凭据有效）' : '未响应') : '尚未探测'}</dd>

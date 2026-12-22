@@ -68,6 +68,14 @@ class ServiceStoreTests(unittest.TestCase):
         self.assertEqual(store.load_credentials(sid, self.admin["id"]), {})
         self.assertTrue(store.save_credentials(sid, self.admin["id"], {"token":"valid"}, self.admin["id"]))
 
+    def test_aria2_rpc_is_not_a_default_browser_link(self):
+        data = {"adapter_id": "aria2", "name": "Downloads", "base_url": "https://rpc.test:46800"}
+        service = store.create_service(data, self.admin["id"])
+        self.assertEqual(service["base_url"], data["base_url"])
+        self.assertEqual(service["url"], "")
+        changed = store.update_service(service["id"], {"public_url": "https://downloads.test"}, self.admin["id"])
+        self.assertEqual(changed["url"], "https://downloads.test")
+
     def test_default_is_per_user_and_inline_credentials_are_rejected(self):
         service=store.create_service({"name":"Private Media","base_url":"https://media.example.com"},"admin-1")
         self.assertEqual(service["credential_mode"],"per-user")

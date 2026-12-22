@@ -12,7 +12,7 @@ import os
 import re
 import stat
 import time
-from collections import deque
+from threading import Lock
 from typing import Any
 
 import psutil
@@ -27,38 +27,80 @@ HISTORY = 40
 _cpu_hist: list[int] = []
 _net_hist: list[float] = []
 
-# Long-range charts are served from a bounded in-process ring buffer. We retain
-# one point every 15 seconds for up to seven days, rather than fabricating
-# longer windows by stretching the short live series.
-_METRIC_INTERVAL = 15.0
-_METRIC_RETENTION = 7 * 24 * 60 * 60
-_metric_history: deque[tuple[float, int | None, float | None]] = deque(
-    maxlen=int(_METRIC_RETENTION / _METRIC_INTERVAL) + 1
-)
-_metric_last_tick = 0.0
-_prev_cpu: tuple[int, int] | None = None  # (idle, total) 累计节拍
-_prev_net: tuple[dict[str, tuple[int, int]], float] | None = None  # counters by NIC, monotonic time
+class RateCounters:
+    """Independent deltas for dashboard refreshes and regular one-minute history."""
+    def __init__(self):
+        self.cpu = None
+        self.net = None
+
+    def read_cpu(self) -> int | None:
+        """CPU 使用率。psutil.cpu_times_percent 内部已做增量，但为贴合原语义用 cpu_times 差分。"""
+        try:
+            t = psutil.cpu_times()
+            idle = t.idle + getattr(t, "iowait", 0)
+            total = sum(t) - getattr(t, "guest", 0) - getattr(t, "guest_nice", 0)
+        except Exception:
+            self.cpu = None
+            return None
+        cur = (idle, total)
+        if self.cpu is None:
+            self.cpu = cur
+            return None
+        d_idle = cur[0] - self.cpu[0]
+        d_total = cur[1] - self.cpu[1]
+        self.cpu = cur
+        if not 0 <= d_idle <= d_total or d_total <= 0:
+            return None
+        return max(0, min(100, round((1 - d_idle / d_total) * 100)))
+
+
+    def read_net(self) -> dict[str, float] | None:
+        """Read the selected NICs (or the old non-loopback total) without inventing rates."""
+        try:
+            counters = psutil.net_io_counters(pernic=True, nowrap=False)
+            names = config.NET_INTERFACES or tuple(name for name in counters if name != "lo")
+            # A missing selection never silently switches to a different device or to a bridge.
+            if not names or any(name not in counters for name in names):
+                self.net = None
+                return None
+            current = {name: (counters[name].bytes_recv, counters[name].bytes_sent) for name in names}
+            if any(type(value) is not int or value < 0 for pair in current.values() for value in pair):
+                self.net = None
+                return None
+        except Exception:
+            self.net = None
+            return None
+
+        tick = time.monotonic()
+        previous = self.net
+        self.net = (current, tick)
+        if previous is None:
+            return None
+        last, when = previous
+        elapsed = tick - when
+        if elapsed <= 0 or current.keys() != last.keys():
+            return None
+        deltas = [(rx - last[name][0], tx - last[name][1]) for name, (rx, tx) in current.items()]
+        # A reset on one NIC makes this interval invalid even if another NIC masks it in the total.
+        if any(rx < 0 or tx < 0 for rx, tx in deltas):
+            return None
+        down = sum(rx for rx, _ in deltas) / MB / elapsed
+        up = sum(tx for _, tx in deltas) / MB / elapsed
+        return {"down": round(down, 1), "up": round(up, 1)}
+
+_live_rates = RateCounters()
+_cpu_lock = Lock()
+_net_lock = Lock()
 
 
 def read_cpu() -> int | None:
-    """CPU 使用率。psutil.cpu_times_percent 内部已做增量，但为贴合原语义用 cpu_times 差分。"""
-    global _prev_cpu
-    try:
-        t = psutil.cpu_times()
-        idle = int(t.idle + getattr(t, "iowait", 0))
-        total = int(sum(t)) or 1
-    except Exception:
-        return None
-    cur = (idle, total)
-    if _prev_cpu is None:
-        _prev_cpu = cur
-        return None
-    d_idle = cur[0] - _prev_cpu[0]
-    d_total = cur[1] - _prev_cpu[1]
-    _prev_cpu = cur
-    if d_total <= 0:
-        return None
-    return max(0, min(100, round((1 - d_idle / d_total) * 100)))
+    with _cpu_lock:
+        return _live_rates.read_cpu()
+
+
+def read_net() -> dict[str, float] | None:
+    with _net_lock:
+        return _live_rates.read_net()
 
 
 def read_mem() -> dict[str, float] | None:
@@ -68,41 +110,6 @@ def read_mem() -> dict[str, float] | None:
     except Exception:
         return None
 
-
-def read_net() -> dict[str, float] | None:
-    """Read the selected NICs (or the old non-loopback total) without inventing rates."""
-    global _prev_net
-    try:
-        counters = psutil.net_io_counters(pernic=True, nowrap=False)
-        names = config.NET_INTERFACES or tuple(name for name in counters if name != "lo")
-        # A missing selection never silently switches to a different device or to a bridge.
-        if not names or any(name not in counters for name in names):
-            _prev_net = None
-            return None
-        current = {name: (counters[name].bytes_recv, counters[name].bytes_sent) for name in names}
-        if any(type(value) is not int or value < 0 for pair in current.values() for value in pair):
-            _prev_net = None
-            return None
-    except Exception:
-        _prev_net = None
-        return None
-
-    tick = time.monotonic()
-    previous = _prev_net
-    _prev_net = (current, tick)
-    if previous is None:
-        return None
-    last, when = previous
-    elapsed = tick - when
-    if elapsed <= 0 or current.keys() != last.keys():
-        return None
-    deltas = [(rx - last[name][0], tx - last[name][1]) for name, (rx, tx) in current.items()]
-    # A reset on one NIC makes this interval invalid even if another NIC masks it in the total.
-    if any(rx < 0 or tx < 0 for rx, tx in deltas):
-        return None
-    down = sum(rx for rx, _ in deltas) / MB / elapsed
-    up = sum(tx for _, tx in deltas) / MB / elapsed
-    return {"down": round(down, 1), "up": round(up, 1)}
 
 _SKIP_MNTS = ("/snap", "/var/lib/docker", "/proc", "/sys", "/dev")
 _LOCAL_FS = {"ext4", "btrfs", "xfs", "zfs", "f2fs", "apfs", "ntfs", "fuseblk"}
@@ -252,7 +259,6 @@ def read_temp() -> float | None:
 
 
 def push_history(cpu: int | None, net: dict[str, float] | None) -> None:
-    global _metric_last_tick
     if cpu is not None:
         _cpu_hist.append(cpu)
         if len(_cpu_hist) > HISTORY:
@@ -261,35 +267,6 @@ def push_history(cpu: int | None, net: dict[str, float] | None) -> None:
         _net_hist.append(net["down"])
         if len(_net_hist) > HISTORY:
             _net_hist.pop(0)
-
-    now = time.time()
-    if now - _metric_last_tick >= _METRIC_INTERVAL:
-        _metric_history.append((now, cpu, net.get("down") if net else None))
-        _metric_last_tick = now
-
-
-def metric_history(window: str = "1H", limit: int = 180) -> dict[str, Any]:
-    """Return real bounded history for the requested window.
-
-    Missing samples remain missing instead of being converted to zero. The
-    endpoint is read-only and only exposes CPU/network series.
-    """
-    seconds = {"1H": 60 * 60, "24H": 24 * 60 * 60, "7D": 7 * 24 * 60 * 60}.get(window)
-    if seconds is None:
-        raise ValueError("unsupported metric window")
-    now = time.time()
-    rows = [row for row in _metric_history if now - row[0] <= seconds]
-    if len(rows) > limit:
-        step = (len(rows) - 1) / (limit - 1)
-        rows = [rows[round(index * step)] for index in range(limit)]
-    return {
-        "window": window,
-        "capturedAt": rows[-1][0] if rows else None,
-        "cpu": [row[1] for row in rows if row[1] is not None],
-        "net": [row[2] for row in rows if row[2] is not None],
-        "sampleCount": len(rows),
-        "state": "fresh" if rows else "unavailable",
-    }
 
 
 def cpu_history() -> list[int]:
