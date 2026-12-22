@@ -63,6 +63,11 @@ class PanelBackupTests(unittest.TestCase):
         with closing(sqlite3.connect(self.db)) as writer:
             self.assertEqual(writer.execute("PRAGMA journal_mode=WAL").fetchone(), ("wal",))
             writer.execute("PRAGMA wal_autocheckpoint=0")
+            # Keep an actual WAL read transaction open while the independent
+            # auth/store connections commit. An idle connection alone need not
+            # retain the WAL file, depending on SQLite checkpoint/close timing.
+            writer.execute("BEGIN")
+            writer.execute("SELECT count(*) FROM services").fetchone()
             token = auth.create_session(self.user, "test-oidc-id-token")
             service_id = store.create_service(
                 {"name": "Fixture", "base_url": "https://media.example.test", "adapter_id": "jellyfin"},

@@ -200,6 +200,11 @@ def _validate_credential_combination(adapter_id: str, clean: dict[str, str], man
         raise ValueError("请填写一种完整账号凭据组合，避免同时提供多个 Token 或账号模式")
     if adapter_id in {"aria2", "webmusic"} and not clean["token"].strip():
         raise ValueError("请填写有效的 Token")
+    if adapter_id == "webmusic":
+        if clean["token"].strip().startswith("ypm_api_"):
+            raise ValueError("不能将原生 API Token 用作 MCP 凭据")
+        if "native_token" in clean and not re.fullmatch(r"ypm_api_[A-Za-z0-9_-]{43}", clean["native_token"]):
+            raise ValueError("原生 Token 格式不正确；不能使用 MCP 凭据")
     if adapter_id == "aria2" and clean["token"].startswith("token:"):
         raise ValueError("RPC Secret 不应包含 token: 前缀")
 
@@ -889,8 +894,8 @@ def delete_credentials(service_id: str, user_id: str, actor_id: str,
     return save_credentials(service_id, user_id, {}, actor_id, expected_revision=expected_revision)
 
 
-def load_credentials(service_id: str, user_id: str | None = None,
-                     *, expected_revision: int | None = None) -> dict[str, str]:
+def _load_service_slot(service_id: str, user_id: str | None,
+                       expected_revision: int | None, *, native: bool = False) -> dict[str, str]:
     # Same transaction snapshot for revision, mode and ciphertext.
     with closing(_connect()) as db, db:
         db.execute("BEGIN")
@@ -898,9 +903,23 @@ def load_credentials(service_id: str, user_id: str | None = None,
         if not service: return {}
         if expected_revision is not None and service["revision"] != expected_revision:
             raise ServiceChanged("服务已变更，请重新采集")
+        if native and (service["adapter_id"] != "webmusic" or service["credential_mode"] != "per-user"): return {}
         if service["credential_mode"] != "shared" and not user_id: return {}
         ciphertext, scope = _credential_slot(db, service, user_id or "")
-    return {} if ciphertext is None else _decode_credentials(ciphertext, service_id, scope)
+    values = {} if ciphertext is None else _decode_credentials(ciphertext, service_id, scope)
+    if service["adapter_id"] == "webmusic":
+        token = values.pop("native_token", None)
+        if native: return {"native_token": token} if token else {}
+    return values
+
+def load_credentials(service_id: str, user_id: str | None = None,
+                     *, expected_revision: int | None = None) -> dict[str, str]:
+    return _load_service_slot(service_id, user_id, expected_revision)
+
+
+def load_music_native_token(service_id: str, user_id: str, *, expected_revision: int) -> str | None:
+    return _load_service_slot(service_id, user_id, expected_revision, native=True).get("native_token")
+
 
 def delete_service(service_id: str, actor_id: str) -> bool:
     with _connect() as db:

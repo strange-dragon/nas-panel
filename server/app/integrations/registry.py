@@ -116,7 +116,7 @@ _MANIFESTS: tuple[dict[str, Any], ...] = (
         "name": "webMusic",
         "version": "1.0.0",
         "category": "music",
-        "description": "strange-dragon/webMusic：每用户 MCP Token，读取当前播放、队列、歌词和曲库，不共享 Token。已授权且实际播放器声明支持时，可播放、暂停、定位、切换相邻曲目、设置音量和循环；未声明的功能仍需打开 webMusic。",
+        "description": "strange-dragon/webMusic：每用户 MCP Token，读取当前播放、队列、歌词和曲库，不共享 Token。已授权且实际播放器声明支持时，可播放、暂停、定位、切换相邻曲目、设置音量和循环；可选绑定个人原生 API Token，在独立账号队列中选曲及切换随机模式。",
         "implementation": "ready",
         "detection": ["GET /api/version"],
         "health_check": {"method": "GET", "path": "/api/version", "expected_status": [200]},
@@ -226,7 +226,8 @@ _CREDENTIAL_FIELDS = {
     "qbittorrent": [{"key": "username", "label": "用户名", "secret": False},
                     {"key": "password", "label": "密码", "secret": True}],
     "aria2": [{"key": "token", "label": "RPC Secret（不含 token: 前缀）", "secret": True}],
-    "webmusic": [{"key": "token", "label": "当前 webMusic 账号 MCP Bearer Token", "secret": True}],
+    "webmusic": [{"key": "token", "label": "当前 webMusic 账号 MCP Bearer Token", "secret": True},
+                 {"key": "native_token", "label": "额外授权：普通账号原生 API Token（账号级）", "secret": True}],
     "opensubsonic": [{"key": "api_key", "label": "API Key（或使用账号密码）", "secret": True},
                      {"key": "token", "label": "兼容 API Token（替代 API Key）", "secret": True},
                      {"key": "username", "label": "用户名", "secret": False},
@@ -238,7 +239,7 @@ _CREDENTIAL_COMBINATIONS = {
     "jellyfin": (("token",), ("api_key",)),
     "qbittorrent": (("username", "password"),),
     "aria2": (("token",),),
-    "webmusic": (("token",),),
+    "webmusic": (("token",), ("token", "native_token")),
     "opensubsonic": (("api_key",), ("token",), ("username", "password")),
 }
 _DATA_FIELDS = {

@@ -1,0 +1,79 @@
+import React,{useEffect,useRef,useState} from 'react';
+import {fetchJson,object} from './service-api';
+
+const states:Record<string,string>={
+  not_configured:'未启用。可在服务中心的个人凭据中选择额外的原生 API Token；不影响已有 MCP 控制。',
+  not_authorized:'原生 Token 不能使用管理员账号，或该账号无权访问。原有 MCP 控制不受影响。',
+  invalid_credentials:'原生 API Token 已失效，请到服务中心重新绑定。',
+  unsupported:'当前版本或播放器不支持原生队列控制，请打开 webMusic 操作。',
+  no_player:'此原生账号没有活跃的播放设备。',empty:'此账号的播放队列为空。',
+  too_large:'队列超过读取上限，请在 webMusic 中操作。',invalid_control:'选曲参数无效，请刷新队列。',
+  http_credentials_blocked:'账号级 Token 仅通过 HTTPS 发送。',busy:'播放器正处理其他操作，请稍后刷新队列。',
+  target_changed:'队列、播放设备或凭据已变更。请刷新后重新选曲。',
+  intent_conflict:'此操作编号已被使用，未重发。请刷新队列。',unchanged:'随机模式已是所选状态。',
+  applied:'webMusic 已更新播放队列；这不代表设备已经发出声音。',
+  unknown:'未能确认操作结果，不会自动重发。请先刷新队列核对当前状态。',unavailable:'暂时无法读取该账号的队列。'
+};
+type Row={index:number;title:string};
+type Queue={count:number;page:number;index:number;shuffle:boolean;account:string;accountId:number;rows:Row[];ticket:string};
+function parse(x:unknown):Queue|null{
+  if(!object(x)||x.state!=='ready'||typeof x.account!=='string'||!x.account||x.account.length>64||
+    typeof x.accountId!=='number'||!Number.isSafeInteger(x.accountId)||x.accountId<1||typeof x.ticket!=='string'||
+    x.ticket.length>96||!x.ticket||typeof x.shuffle!=='boolean')return null;
+  const {count,page,index,rows}=x;
+  if(typeof count!=='number'||!Number.isSafeInteger(count)||count<1||count>10000||typeof page!=='number'||
+    !Number.isSafeInteger(page)||page<0||page*40>=count||typeof index!=='number'||!Number.isSafeInteger(index)||
+    index<0||index>=count||!Array.isArray(rows)||rows.length!==Math.min(40,count-page*40)||
+    !rows.every((r,i)=>object(r)&&r.index===page*40+i&&typeof r.title==='string'&&r.title.length<=240))return null;
+  return {count,page,index,rows:rows as Row[],account:x.account,accountId:x.accountId,ticket:x.ticket,shuffle:x.shuffle};
+}
+const status=(x:unknown,fallback:string)=>object(x)&&typeof x.state==='string'&&Object.prototype.hasOwnProperty.call(states,x.state)?x.state:fallback;
+
+export function NativeQueue({id,rev,owner}:{id:string;rev:number;owner:string}){
+  const [q,setQ]=useState<Queue|null>(null), [message,setMessage]=useState(''), [busy,setBusy]=useState(false);
+  const [pageInput,setPageInput]=useState('');
+  const ref=useRef<AbortController|null>(null), alive=useRef(false);
+  useEffect(()=>{alive.current=true;return()=>{alive.current=false;ref.current?.abort();};},[]);
+  async function call(page?:number,intent?:{action:'playQueueAt'|'setShuffle';index?:number;enabled?:boolean}){
+    if(ref.current||(!q&&intent))return;
+    const control=new AbortController();ref.current=control;setBusy(true);setQ(null);setMessage('');
+    try{
+      const headers={'X-NAS-User-ID':owner,'X-NAS-Service-Revision':String(rev)};
+      const base='/api/services/'+encodeURIComponent(id)+'/music-control/native/';
+      let x:unknown;
+      if(intent){
+        const bytes=crypto.getRandomValues(new Uint8Array(16));
+        const intentId=Array.from(bytes,b=>b.toString(16).padStart(2,'0')).join('');
+        x=await fetchJson(base+'intent',{signal:control.signal,headers,method:'POST',body:JSON.stringify({...intent,intentId,ticket:q!.ticket})});
+      }else x=await fetchJson(base+'queue'+(page===undefined?'':'?page='+page),{signal:control.signal,headers});
+      if(!alive.current||control.signal.aborted)return;
+      const applied=intent&&object(x)&&x.state==='applied';
+      const value=applied&&object(x)?parse(x.queue):intent?null:parse(x);
+      if(value){setQ(value);setPageInput('');}
+      if(intent||!value)setMessage(status(x,intent?'unknown':'unavailable'));
+    }catch{if(alive.current&&!control.signal.aborted)setMessage(intent?'unknown':'unavailable');}
+    finally{ref.current=null;if(alive.current&&!control.signal.aborted)setBusy(false);}
+  }
+  return <section aria-label="原生账号队列" className="space-y-2 border-t border-slate-800 pt-3 text-xs">
+    <button type="button" className="focus-ring text-accent" disabled={busy} onClick={()=>void call()}>读取原生账号队列</button>
+    {busy&&<p role="status">正在联系 webMusic。</p>}
+    {message&&<p role="status">{states[message]}</p>}
+    {q&&<>
+      <p>原生账号：{q.account}（#{q.accountId}）。以下操作只影响这个账号的队列，与上方 MCP 账号可能不同。</p>
+      <p>共 {q.count} 首，当前第 {q.index+1} 首。随机播放：{q.shuffle?'开':'关'}。</p>
+      <button type="button" className="focus-ring text-accent" onClick={()=>void call(undefined,{action:'setShuffle',enabled:!q.shuffle})}>{q.shuffle?'关闭随机播放':'开启随机播放'}</button>
+      <ol start={q.page*40+1} className="max-h-64 overflow-y-auto">{q.rows.map(row=>
+        <li key={row.index}><button type="button" className="focus-ring w-full break-words py-1 text-left" aria-current={row.index===q.index?'true':undefined}
+          onClick={()=>void call(undefined,{action:'playQueueAt',index:row.index})}>{row.index+1}. {row.title}{row.index===q.index?'（当前）':''}</button></li>)}</ol>
+      <nav aria-label="原生队列分页" className="flex flex-wrap items-center gap-3">
+        <button type="button" disabled={q.page===0} onClick={()=>void call(q.page-1)}>上一页</button>
+        <span>{q.page+1} / {Math.ceil(q.count/40)}</span>
+        <button type="button" disabled={(q.page+1)*40>=q.count} onClick={()=>void call(q.page+1)}>下一页</button>
+        {q.count>80&&<><label>跳到第 <input aria-label="跳至队列页码" type="number" min={1} max={Math.ceil(q.count/40)}
+          className="w-16 rounded bg-slate-900 p-1" value={pageInput} onChange={e=>setPageInput(e.target.value)}/> 页</label>
+          <button type="button" disabled={!/^\d{1,3}$/.test(pageInput)||Number(pageInput)<1||Number(pageInput)>Math.ceil(q.count/40)}
+            onClick={()=>void call(Number(pageInput)-1)}>跳转</button></>}
+      </nav>
+    </>}
+  </section>;
+}

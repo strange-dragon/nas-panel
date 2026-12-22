@@ -16,7 +16,7 @@ export function useCredentialDraft(account: string, serviceId: string | undefine
     setDraft(previous => previous.scope === scope ? previous : { scope, choiceId: '', values: {} });
   }, [scope]);
   const activeId = draft.scope === scope ? draft.choiceId : '';
-  const choice = choices.length === 1 ? choices[0] : choices.find(item => item.id === activeId);
+  const choice = choices.length === 1 ? choices[0] : choices.find(item => item.id === (activeId || (adapter === 'webmusic' ? 'token' : '')));
   const values = draft.scope === scope && (draft.choiceId === choice?.id || (draft.choiceId === '' && choices.length === 1))
     ? draft.values : {};
   const credentials = selectedCredentials(choice, values);
@@ -57,6 +57,7 @@ export function CredentialDraftFields({ draft, disabled, onEdit }: {
       </select>
     </div>}
     {choice && <p className="text-[11px] leading-5 text-slate-400">选择一种凭据类型，并填写该类型的所有必填字段。</p>}
+    {choice?.fields.some(f => f.key === 'native_token') && <p role="note" className="text-xs text-amber-200">这是独立的账号级授权，不受 MCP 只读和播放开关控制。原生 API Token 可访问其账号的其他 API。仅使用 HTTPS 和普通账号，建议在 webMusic 新建专用、短期 Token；不要使用管理员 Token。面板只读取这个账号并在它的队列中选曲或切换随机。两个 Token 可以属于不同账号。改回仅 MCP 并保存，即可移除面板保存的原生 Token；要彻底撤销，请在 webMusic 删除它。</p>}
     {choice?.fields.map(field => <label key={field.key} className="block">
       <span className="mb-1.5 block text-slate-400">{field.label}</span>
       <input type={field.secret ? 'password' : 'text'} autoComplete={field.secret ? 'new-password' : 'off'}

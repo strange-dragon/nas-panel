@@ -1,0 +1,160 @@
+"""Real Panel ASGI middleware, sessions, encrypted per-user storage; synthetic upstream only."""
+import json
+from pathlib import Path
+from tempfile import TemporaryDirectory
+import time
+import unittest
+from unittest.mock import patch, AsyncMock
+
+import httpx
+from app import auth, config, main, music_native_queue as n
+from app.integrations import store, runtime
+from app.rate_limit import SlidingWindowLimiter
+
+class NativeQueueContract(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        self.root = Path(self.enterContext(TemporaryDirectory()))
+        self.enterContext(patch.multiple(config,AUTH_DB_PATH=self.root/"panel.db",SESSION_SECRET="test"*12,
+                              SERVICE_ENCRYPTION_KEY="not-a-real-key"*4,PANEL_PUBLIC_ORIGIN="https://panel.test"))
+        self.enterContext(patch.object(auth,"is_configured",return_value=True))
+        self.enterContext(patch.object(main,"_REQUEST_LIMITER",new=SlidingWindowLimiter()))
+        await main.startup()
+        self.users=[{"id":c*64,"role":"member","groups":[]} for c in "ab"]
+        self.cookies=[auth.create_session(user,"") for user in self.users]
+        self.admin={"id":"d"*64,"role":"admin","groups":[]}
+        self.svc=store.create_service({"name":"music","adapter_id":"webmusic","base_url":"https://music.test","public_url":"https://music.test","visibility":"members"},self.admin["id"])
+        self.sid=self.svc["id"];self.rev=self.svc["revision"]
+        self.tokens=["ypm_api_"+c*43 for c in "ab"]; self.rows=[{"source":"local","id":"https://media.invalid/"+str(i),"name":"track "+str(i),"url":"https://secret.test/stream.mp3?token=noexport"} for i in range(97)]
+        self.rows[51]["name"]="https://private.test/hidden.mp3"
+        self.post=[]; self.calls=[];self.version=2;self.revision=100;self.index=55;self.shuffle=False
+        self.authz=True;self.member=True;self.after=None;self.ambiguous=False
+        self.panel=httpx.AsyncClient(base_url="https://panel.test",transport=httpx.ASGITransport(app=main.app))
+        self.addAsyncCleanup(self.panel.aclose)
+        async def client(base,**kwargs):
+            self.assertEqual(base,"https://music.test");self.assertIn(kwargs["limit"],{8192,n.MAX_BODY})
+            self.assertTrue(kwargs["credentials"])
+            return httpx.AsyncClient(transport=httpx.MockTransport(self.upstream),follow_redirects=False)
+        self.enterContext(patch.object(n,"upstream_client",new=client))
+        for i in range(2): self.save(i,{"token":"mcp-of-other-"+str(i),"native_token":self.tokens[i]})
+    def save(self,i,creds):
+        uid=self.users[i]["id"]
+        self.assertTrue(store.save_credentials(self.sid,uid,creds,uid,expected_revision=self.rev))
+        self.rev+=1
+    def session(self):
+        return {"authorityVersion":self.version,"activeDeviceId":"device00","revision":self.revision,
+                "leaseExpiresAt":int(time.time()*1000)+20000,"snapshot":{"index":self.index,"tracks":self.rows,"shuffle":self.shuffle}}
+    def upstream(self,req):
+        token=req.headers["authorization"].removeprefix("Bearer ");i=self.tokens.index(token)
+        route=req.url.path;self.calls.append((route,i))
+        self.assertNotIn("cookie",req.headers);self.assertEqual(req.url.host,"music.test")
+        if route=="/api/v1/me":
+            self.assertEqual(req.method,"GET")
+            if not self.authz:return httpx.Response(401)
+            return httpx.Response(200,json={"user":{"id":i+1,"name":"native-"+str(i),"isAdmin":not self.member}},
+                                  headers={"Set-Cookie":"ypm_session=never_forward; Path=/"})
+        self.assertEqual(req.headers["x-ypm-account"],str(i+1))
+        if route=="/api/v1/playback/session":
+            self.assertEqual(req.method,"GET");r=self.session()
+            if self.after:self.after(route)
+            return httpx.Response(200,json={"session":r})
+        self.assertEqual((route,req.method),("/api/v1/playback/authority/intent","POST"))
+        body=json.loads(req.content);self.post.append(body)
+        self.assertEqual(set(body),{"action","payload","expectedRevision","intentId"})
+        self.assertEqual(self.revision,body["expectedRevision"])
+        self.assertNotIn("deviceId",body)
+        if self.ambiguous:raise httpx.ReadTimeout("synthetic",request=req)
+        self.revision+=1
+        if body["action"]=="playQueueAt":self.index=body["payload"]["index"]
+        else:self.shuffle=body["payload"]["enabled"]
+        if self.after:self.after(route)
+        return httpx.Response(200,json={"session":self.session(),"transition":{"seek":False}})
+    async def req(self,route="queue",body=None,i=0,rev=None):
+        url="/api/services/"+self.sid+"/music-control/native/"+route
+        headers={"Cookie":auth.SESSION_COOKIE+"="+self.cookies[i],"Origin":"https://panel.test",
+                 "X-NAS-User-ID":self.users[i]["id"],"X-NAS-Service-Revision":str(self.rev if rev is None else rev)}
+        return await (self.panel.post(url,headers=headers,json=body) if body is not None else self.panel.get(url,headers=headers))
+    def intent(self,q,**kw):
+        return {"intentId":"a"*32,"ticket":q["ticket"],"action":"playQueueAt","index":56,**kw}
+    async def test_long_queue_current_page_bounds_identity_and_projection(self):
+        r=await self.req();q=r.json()
+        self.assertEqual(r.status_code,200);self.assertEqual(q["account"],"native-0")
+        self.assertEqual((q["index"],q["page"],q["count"],len(q["rows"])),(55,1,97,40))
+        self.assertEqual(q["rows"][11]["title"],"未命名曲目");self.assertNotIn("https:",r.text);self.assertNotIn("ypm_api",r.text)
+        self.assertEqual(r.headers["cache-control"],"no-store")
+        self.assertEqual((await self.req("queue?page=2")).json()["rows"][-1]["index"],96)
+        for route in ("queue?page=-1","queue?page=250","queue?url=anything","queue?page=0&page=1"):
+            self.assertEqual((await self.req(route)).status_code,400)
+        for index in (-1,0,39,80,True,"50"):
+            self.assertEqual((await self.req("intent",self.intent(q,index=index))).json()["state"],"invalid_control")
+        self.assertFalse(self.post)
+        b=self.intent(q)
+        self.assertEqual((await self.req("intent",b,1)).json()["state"],"target_changed")
+        self.assertEqual((await self.req("intent",b)).json()["state"],"applied")
+        self.assertEqual((await self.req("intent",b)).json()["state"],"target_changed");self.assertEqual(len(self.post),1)
+        q=(await self.req()).json()
+        self.assertEqual((await self.req("intent",{"ticket":q["ticket"],"action":"setShuffle","enabled":True,"intentId":"b"*32})).json()["state"],"applied")
+        self.assertTrue(self.shuffle);self.assertEqual(len(self.post),2)
+    async def test_same_revision_different_track_identity_or_stale_revision(self):
+        q=(await self.req()).json();self.rows[56]["id"]="different"
+        self.assertEqual((await self.req("intent",self.intent(q))).json()["state"],"target_changed")
+        q=(await self.req()).json();self.revision+=1
+        self.assertEqual((await self.req("intent",self.intent(q))).json()["state"],"target_changed")
+        self.assertFalse(self.post)
+    async def test_not_configured_invalid_admin_old_empty_oversize_no_downgrade(self):
+        self.member=False;self.assertEqual((await self.req()).json()["state"],"not_authorized");self.member=True
+        self.authz=False;self.assertEqual((await self.req()).json()["state"],"invalid_credentials");self.authz=True
+        self.version=1;self.assertEqual((await self.req()).json()["state"],"unsupported")
+        self.version=2;self.rows=[];self.assertEqual((await self.req()).json()["state"],"empty")
+        self.rows=[{}]*10001;self.assertEqual((await self.req()).json()["state"],"too_large")
+        self.save(0,{"token":"only-mcp"});calls=len(self.calls)
+        self.assertEqual((await self.req()).json()["state"],"not_configured")
+        self.assertEqual(calls,len(self.calls));self.assertFalse(self.post)
+    async def test_ambiguous_response_one_post_stable_id_no_automatic_retry(self):
+        q=(await self.req()).json();b=self.intent(q);self.ambiguous=True
+        self.assertEqual((await self.req("intent",b)).json()["state"],"unknown");self.assertEqual(len(self.post),1)
+        self.assertEqual((await self.req("intent",b)).json()["state"],"unknown");self.assertEqual(len(self.post),2)
+        self.assertEqual(self.post[0],self.post[1]);self.assertNotEqual(self.post[0]["intentId"],b["intentId"])
+    async def test_revoke_before_and_after_write_blocks_data_and_no_retry(self):
+        q=(await self.req()).json()
+        self.after=lambda route:self.save(0,{"token":"mcp"}) if route.endswith("/session") else None
+        self.assertEqual((await self.req("intent",self.intent(q))).status_code,409);self.assertFalse(self.post)
+        self.save(0,{"token":"mcp","native_token":self.tokens[0]});self.after=None
+        q=(await self.req()).json()
+        self.after=lambda route:self.save(0,{"token":"mcp"}) if route.endswith("/intent") else None
+        r=await self.req("intent",self.intent(q))
+        self.assertEqual((r.status_code,r.json()),(409,{"error":"service_changed"}));self.assertEqual(len(self.post),1)
+    async def test_mcp_and_secret_storage_separation_verified_optin(self):
+        uid=self.users[0]["id"];self.assertEqual(store.load_credentials(self.sid,uid),{"token":"mcp-of-other-0"})
+        self.assertNotIn(self.tokens[0].encode(),(self.root/"panel.db").read_bytes())
+        for bad in ({"token":self.tokens[0]},{"token":"mcp","native_token":"mcp"},{"native_token":self.tokens[0]}):
+            with self.assertRaises(ValueError):store.validate_draft_credentials("webmusic",bad)
+        method=AsyncMock(return_value="verified")
+        headers={"Cookie":auth.SESSION_COOKIE+"="+self.cookies[0],"Origin":"https://panel.test","X-NAS-User-ID":uid}
+        creds={"token":"only-MCP","native_token":self.tokens[1]}
+        refused=await self.panel.put("/api/services/"+self.sid+"/credentials",headers=headers,json={"revision":self.rev,"credentials":creds})
+        self.assertEqual((refused.status_code,refused.json()["error"]),(400,"native_token_requires_verification"))
+        self.assertNotIn(self.tokens[1],refused.text)
+        self.member=False
+        with patch.object(runtime,"verify_draft_credentials",new=method):
+            denied=await self.panel.post("/api/services/"+self.sid+"/credentials/verify-and-save",headers=headers,json={"revision":self.rev,"credentials":creds})
+        self.assertFalse(denied.json()["saved"]);self.assertEqual(store.get_service(self.sid)["revision"],self.rev)
+        self.member=True
+        with patch.object(runtime,"verify_draft_credentials",new=method):
+            r=await self.panel.post("/api/services/"+self.sid+"/credentials/verify-and-save",headers=headers,json={"revision":self.rev,"credentials":creds})
+        self.assertTrue(r.json()["saved"]);self.rev+=1;self.assertEqual(method.await_args.args[2],{"token":"only-MCP"})
+        self.assertNotIn(self.tokens[1],r.text)
+        self.assertEqual((await self.req()).json()["account"],"native-1")
+        self.save(0,{"token":"only-MCP"});self.assertIsNone(store.load_music_native_token(self.sid,uid,expected_revision=self.rev))
+
+    async def test_mismatched_success_receipt_never_confirms_other_track(self):
+        q=(await self.req()).json()
+        self.after=lambda route:self.rows[56].update(id="other-synthetic-track") if route.endswith("/intent") else None
+        self.assertEqual((await self.req("intent",self.intent(q))).json(),{"state":"unknown"})
+        self.assertEqual(len(self.post),1)
+
+    async def test_plain_http_blocked_even_when_other_credentials_allowed(self):
+        uid=self.users[0]["id"]
+        with patch.object(store,"get_service",return_value={**self.svc,"base_url":"http://music.test","revision":self.rev}):
+            self.assertEqual((await self.req()).json(),{"state":"http_credentials_blocked"})
+        self.assertEqual(await n.verify_native_token("http://music.test",self.tokens[0],lambda:None),"http_credentials_blocked")
+        self.assertEqual(self.calls,[])

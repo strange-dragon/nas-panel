@@ -13,6 +13,7 @@ import time
 import uuid
 from pathlib import Path
 from typing import Annotated, Any, Literal
+from urllib.parse import urlsplit
 
 from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse
@@ -136,6 +137,9 @@ async def put_service_credentials(service_id: str, request: Request):
         draft = CredentialInput.model_validate(data)
     except ValidationError:
         return invalid_credentials()
+    if service["adapter_id"] == "webmusic" and draft.credentials.get("native_token"):
+        return JSONResponse({"error":"native_token_requires_verification",
+                             "message":"账号级 Token 必须通过 HTTPS 验证普通账号后才能保存。"},status_code=400)
     try:
         if not service_store.save_credentials(service_id, user["id"], draft.credentials, user["id"],
                                               expected_revision=service["revision"]):
@@ -180,11 +184,20 @@ async def verify_and_save_credentials(service_id: str, request: Request):
     current = service_store.get_service(service_id)
     if not current or current["revision"] != service["revision"] or not service_store.can_access(current, user):
         return JSONResponse({"error": "service_changed", "message": "服务已变更，请重新打开向导"}, status_code=409)
+    if service["adapter_id"] == "webmusic" and "native_token" in credentials and urlsplit(service["base_url"]).scheme != "https":
+        return JSONResponse({"ok":False,"verification":"http_credentials_blocked","saved":False})
     evidence: dict = {}
     if service["adapter_id"]=="qbittorrent":
         state=await integration_runtime.verify_draft_credentials(service,user,credentials,evidence=evidence)
     else:
-        state = await integration_runtime.verify_draft_credentials(service, user, credentials)
+        mcp_or_other = {key: value for key, value in credentials.items() if key != "native_token"}
+        state = await integration_runtime.verify_draft_credentials(service, user, mcp_or_other)
+    if state == "verified" and service["adapter_id"] == "webmusic" and "native_token" in credentials:
+        from .music_native_queue import verify_native_token, guard
+        if denied := guard(request, service_id, user, service["revision"]):
+            return denied
+        state = await verify_native_token(service["base_url"], credentials["native_token"],
+                                         lambda: guard(request, service_id, user, service["revision"]))
     if auth.session_user(request.cookies.get(auth.SESSION_COOKIE)) != user:
         return JSONResponse({"error": "unauthorized"}, status_code=401)
     current = service_store.get_service(service_id)
