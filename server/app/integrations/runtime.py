@@ -312,7 +312,7 @@ def _qbit_summary(state: dict[str, Any], torrents: list[dict[str, Any]]) -> dict
     }
 
 
-async def _qbittorrent(service: dict[str, Any], user_id: str, credentials: dict[str, str] | None = None, *, activity_sample: bool = False) -> dict[str, Any]:
+async def _qbittorrent(service: dict[str, Any], user_id: str, credentials: dict[str, str] | None = None, *, activity_sample: bool = False, probe_version: bool = False) -> dict[str, Any]:
     if credentials is None:
         credentials = store.load_credentials(service["id"], user_id, expected_revision=service["revision"])
     if credentials and credentials_blocked(_base(service)):
@@ -346,6 +346,16 @@ async def _qbittorrent(service: dict[str, Any], user_id: str, credentials: dict[
                     not isinstance(row, dict) or not isinstance(row.get("state"), str) for row in torrents.values()):
                 return {"adapter": "qbittorrent", "state": "unhealthy"}
             summary = _qbit_summary(state, list(torrents.values()))
+            if probe_version:
+                # Explicit credential validation only, not every dashboard poll.
+                try:
+                    async with asyncio.timeout(1.0):
+                        version_response = await client.get(base + "/api/v2/app/version",headers=headers)
+                    matched, version, _ = detector.fingerprint("qbittorrent",version_response.status_code,version_response.headers.get("content-type","").split(";")[0].lower(),version_response.text)
+                    if matched and version:
+                        summary["server"]["version"] = version
+                except (httpx.HTTPError,TimeoutError,ValueError):
+                    pass
             if activity_sample:
                 observed = {}
                 for torrent_id, row in torrents.items():
@@ -464,6 +474,8 @@ async def _opensubsonic(service: dict[str, Any], user_id: str, credentials: dict
             return {
                 "adapter": "opensubsonic",
                 "state": "healthy",
+                **({"server": {"product": "navidrome", **({"version": ping["serverVersion"][:80]} if isinstance(ping.get("serverVersion"), str) else {})}}
+                   if ping.get("type") == "navidrome" else {}),
                 "account_state": "ready" if albums_state == "ready" else "partial",
                 "albums_state": albums_state,
                 "now_state": "ready" if isinstance(entries, list) else "unavailable",
@@ -566,7 +578,7 @@ async def opensubsonic_artwork(service: dict[str, Any], user: dict[str, Any], me
 
 
 async def verify_draft_credentials(service: dict[str, Any], user: dict[str, Any],
-                                   credentials: dict[str, str]) -> str:
+                                   credentials: dict[str, str], *, evidence: dict | None = None) -> str:
     """Read-only upstream validation; never persist, cache or expose draft credentials/data."""
     adapter = service["adapter_id"]
     methods = {"jellyfin": _jellyfin, "qbittorrent": _qbittorrent, "opensubsonic": _opensubsonic, "rest-http": _rest_http}
@@ -588,13 +600,20 @@ async def verify_draft_credentials(service: dict[str, Any], user: dict[str, Any]
     if not store.can_access(service, user):
         return "unavailable"
     try:
-        data = await asyncio.wait_for(methods[adapter](service, user["id"], credentials), 15)
+        if adapter=="qbittorrent" and evidence is not None:
+            data=await asyncio.wait_for(_qbittorrent(service,user["id"],credentials,probe_version=True),15)
+        else:
+            data = await asyncio.wait_for(methods[adapter](service, user["id"], credentials), 15)
     except (ValueError, TypeError, AttributeError, httpx.HTTPError, TimeoutError):
         return "unavailable"
     state = data.get("account_state") or data.get("state")
     if state in {"unsupported","http_credentials_blocked"}:
         return state
     if state == "ready" or (adapter == "qbittorrent" and state == "healthy"):
+        if evidence is not None and adapter=="qbittorrent":
+            version=(data.get("server") or {}).get("version")
+            if isinstance(version,str) and detector._VERSION.fullmatch(version) and len(version)<=80:
+                evidence["observed_version"]=version
         return "verified"
     return state if state in {"invalid_credentials", "credentials_required", "partial",
                               "unhealthy", "unreachable", "unavailable"} else "unavailable"
@@ -779,6 +798,11 @@ async def _collect_generic_http(service: dict[str, Any], user_id: str, revision:
     }
 
 
+async def _collect_ziwei(service: dict[str, Any], user_id: str, revision: int) -> dict[str, Any]:
+    probe=await detector.probe_service(service["base_url"],"ziwei",verify_selected=True)
+    return {"adapter":"ziwei","state":probe["health_state"],"status_code":probe.get("status_code"),"scope":"identity_only"}
+
+
 def _rest_value(payload: Any, expression: str) -> Any:
     if not isinstance(expression, str) or not expression.startswith("$."):
         return None
@@ -889,6 +913,7 @@ def _register_builtin_runtime_adapters() -> None:
     _RUNTIME_ADAPTERS.register("metax", _collect_metax)
     _RUNTIME_ADAPTERS.register("generic-http", _collect_generic_http)
     _RUNTIME_ADAPTERS.register("rest-http", _collect_rest_http)
+    _RUNTIME_ADAPTERS.register("ziwei", _collect_ziwei)
 
 
 _register_builtin_runtime_adapters()

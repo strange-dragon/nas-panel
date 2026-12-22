@@ -37,6 +37,17 @@ test('service actions never report saving or applying a malformed result', async
   const before = mocks.mock.callCount();
   await assert.rejects(api.previewServiceConfig('same-user', service, 'other'), /有效的认证模式/);
   assert.equal(mocks.mock.callCount(), before);
+  const bridgeRuntime={activation:'deployment_operator_only',shared_gateway_once:true,requires_native_validation:true,
+    service_revision:7,strategy:'qbittorrent_native_basic',panel_environment:{NASP_BRIDGE_ENABLED:'1'},
+    haproxy_environment:{},private_backend:'backend be_nasp_broker',panel_access_rule:'policy: two_factor',note:'review only'};
+  const bridgePreview={...preview,auth_mode:'session_bridge',required_runtime:{...preview.required_runtime,bridge:bridgeRuntime}};
+  mocks.mock.mockImplementation(async () => Response.json({preview:bridgePreview}));
+  assert.deepEqual(await api.previewServiceConfig('same-user',service,'session_bridge'),bridgePreview);
+  mocks.mock.mockImplementation(async () => Response.json({preview:{...bridgePreview,required_runtime:{
+    ...bridgePreview.required_runtime,bridge:{...bridgeRuntime,service_revision:8}}}}));
+  await assert.rejects(api.previewServiceConfig('same-user',service,'session_bridge'),/操作返回的格式无效/);
+  mocks.mock.mockImplementation(async () => Response.json({preview:{...bridgePreview,required_runtime:preview.required_runtime}}));
+  await assert.rejects(api.previewServiceConfig('same-user',service,'session_bridge'),/操作返回的格式无效/);
   mocks.mock.mockImplementation(async () => Response.json({ preview: { ...preview, applied: true } }));
   await assert.rejects(api.previewServiceConfig('same-user', service, 'oidc'), /操作返回的格式无效/);
   mocks.mock.mockImplementation(async () => Response.json({ ok: true, saved: true, verification: 'verified' }));

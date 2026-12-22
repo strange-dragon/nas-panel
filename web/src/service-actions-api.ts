@@ -6,7 +6,7 @@ import type { SetupVerification } from './service-setup-state';
 type ServiceCredentialRevision = Pick<ServiceRecord, 'id' | 'revision'>;
 type Draft = Record<string, string>;
 type VerificationResult =
-  | { saved: true; verification: 'verified'; service: ServiceRecord }
+  | { saved: true; observed_version?: string; verification: 'verified'; service: ServiceRecord }
   | { saved: false; verification: Exclude<SetupVerification, 'verified'> };
 
 const previewFields = [
@@ -14,14 +14,21 @@ const previewFields = [
   'haproxy_authelia_backend', 'authelia_access_control', 'authelia_oidc_client',
 ] as const;
 export type OidcClientAuthMethod = 'client_secret_basic' | 'client_secret_post';
-type ProvisionMode = 'oidc' | 'trusted_proxy' | 'forward_auth' | 'local';
+type ProvisionMode = 'oidc' | 'trusted_proxy' | 'forward_auth' | 'local' | 'session_bridge';
 type RuntimeFile = {
   path: string; kind: string; required: boolean; repository_owned: boolean; purpose: string;
 };
 type RuntimeMount = {
   source: string; target: string; read_only: boolean; owner_action: string;
 };
+type BridgeRuntime = {
+  activation:'deployment_operator_only'; shared_gateway_once:true; requires_native_validation:true; service_revision:number;
+  strategy:'webmusic_personal_session'|'qbittorrent_native_basic'|'qbittorrent_legacy_session';
+  panel_environment:Record<string,string>; haproxy_environment:Record<string,string>;
+  private_backend:string; panel_access_rule:string; note:string;
+};
 type RequiredRuntime = {
+  bridge?:BridgeRuntime;
   applied: false; managed_by: string; required_files: RuntimeFile[]; mounts: RuntimeMount[];
   haproxy: { minimum_version: string; required_features: string[] };
   authelia: { required: boolean; forward_auth_endpoint: string | null; config_managed_externally: boolean };
@@ -50,7 +57,7 @@ function isVerification(value: unknown): value is SetupVerification {
 }
 
 function isMode(value: unknown): value is ProvisionMode {
-  return value === 'oidc' || value === 'trusted_proxy' || value === 'forward_auth' || value === 'local';
+  return value === 'oidc' || value === 'trusted_proxy' || value === 'forward_auth' || value === 'local' || value === 'session_bridge';
 }
 
 export async function verifyServiceCredentials(
@@ -66,7 +73,8 @@ export async function verifyServiceCredentials(
   }
   if (data.saved === true && data.ok === true && data.verification === 'verified'
       && isService(data.service) && data.service.id === service.id && data.service.revision > service.revision) {
-    return { saved: true, verification: data.verification, service: data.service };
+    return { saved: true, verification: data.verification, service: data.service,
+      ...(typeof data.observed_version==='string'&&data.observed_version.length<=80?{observed_version:data.observed_version}:{}) };
   }
   return invalidResponse();
 }
@@ -81,6 +89,15 @@ export async function saveServiceCredentials(
   if (!object(data) || data.ok !== true || typeof data.credentials_configured !== 'boolean') return invalidResponse();
 }
 
+function isBridgeRuntime(value:unknown):value is BridgeRuntime {
+  const strings=(input:unknown)=>object(input)&&Object.values(input).every(v=>typeof v==='string');
+  return object(value)&&value.activation==='deployment_operator_only'&&value.shared_gateway_once===true
+    &&value.requires_native_validation===true&&Number.isSafeInteger(value.service_revision)&&Number(value.service_revision)>0
+    &&['webmusic_personal_session','qbittorrent_native_basic','qbittorrent_legacy_session'].includes(String(value.strategy))
+    &&strings(value.panel_environment)&&strings(value.haproxy_environment)
+    &&typeof value.private_backend==='string'&&typeof value.panel_access_rule==='string'&&typeof value.note==='string';
+}
+
 export function isReviewOnlyPreview(value: unknown): value is ProvisionPreview {
   return object(value) && isMode(value.auth_mode) && typeof value.service_id === 'string'
     && (value.oidc_client_auth_method === undefined || (value.auth_mode === 'oidc'
@@ -89,6 +106,7 @@ export function isReviewOnlyPreview(value: unknown): value is ProvisionPreview {
     && Array.isArray(value.warnings) && value.warnings.every((item: unknown) => typeof item === 'string')
     && object(value.required_runtime)
     && value.required_runtime.applied === false
+    && (value.auth_mode==='session_bridge' ? isBridgeRuntime(value.required_runtime.bridge) : value.required_runtime.bridge===undefined)
     && typeof value.required_runtime.managed_by === 'string'
     && Array.isArray(value.required_runtime.required_files)
     && Array.isArray(value.required_runtime.mounts)
@@ -111,6 +129,7 @@ export async function previewServiceConfig(
     body: JSON.stringify({ auth_mode: mode }),
   });
   if (!object(data) || !isReviewOnlyPreview(data.preview) ||
-      data.preview.service_id !== service.id || data.preview.auth_mode !== mode) return invalidResponse();
+      data.preview.service_id !== service.id || data.preview.auth_mode !== mode ||
+      (mode==='session_bridge' && data.preview.required_runtime.bridge?.service_revision!==service.revision)) return invalidResponse();
   return data.preview;
 }

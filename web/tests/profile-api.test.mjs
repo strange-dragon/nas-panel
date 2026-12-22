@@ -32,3 +32,26 @@ test('birth profile API normalizes date, validates input and binds saves to the 
     await assert.rejects(loadBirthProfile(signal), /生辰配置格式无效/);
   }
 });
+
+test('registered provider is scoped to current user and exact reviewed revision',async t=>{
+  const server=await createServer({server:{middlewareMode:true,hmr:false},appType:'custom'});
+  t.after(()=>server.close());
+  const {loadBirthProfile,loadZiweiProviders,saveBirthProfile}=await server.ssrLoadModule('/src/profile-api.ts');
+  const user='a'.repeat(64),id='b'.repeat(32),signal=new AbortController().signal;
+  const fields={date:'2000-02-29',hour:4,gender:'女',sihua:'feixing'};
+  const provider={provider_mode:'registered',provider_id:id,provider_revision:7};
+  const headers={'X-NAS-User-ID':user};
+  const f=t.mock.method(globalThis,'fetch',async(path,init)=>{
+    if(path.endsWith('ziwei-providers'))return Response.json({providers:[{id,revision:7,name:'Chart'}],deployment_available:false},{headers});
+    if(init.method==='PUT'){
+      assert.deepEqual(JSON.parse(init.body),{...fields,...provider});
+      return Response.json({ok:true});
+    }
+    return Response.json({...fields,configured:true,...provider},{headers});
+  });
+  assert.deepEqual(await loadZiweiProviders(user,signal),{providers:[{id,revision:7,name:'Chart'}],deploymentAvailable:false});
+  assert.deepEqual((await loadBirthProfile(signal)).provider,provider);
+  await saveBirthProfile(user,fields,provider);
+  f.mock.mockImplementation(async()=>Response.json({providers:[{id,revision:7,name:'Chart'}],deployment_available:false},{headers:{'X-NAS-User-ID':'c'.repeat(64)}}));
+  await assert.rejects(loadZiweiProviders(user,signal),/读取紫微服务列表失败/);
+});

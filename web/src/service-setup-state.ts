@@ -60,3 +60,12 @@ export function routeModes(adapter: string, modes: string[]): string[] {
   return adapter === 'docker' || adapter === 'es-de' || adapter === 'aria2' || adapter === 'dockcg' || adapter === 'metax' ? [] :
     modes.filter(mode => ['forward_auth', 'oidc', 'trusted_proxy', 'local'].includes(mode));
 }
+
+
+// Single-instance gateway preview is deliberately not offered by the legacy
+// batch writer. qBittorrent's exact version is verified again on the server.
+export function singleRouteModes(adapter: string, modes: string[], visibility: string): string[] {
+  const ordinary=routeModes(adapter,modes);
+  return adapter==='webmusic'||(adapter==='qbittorrent'&&visibility==='admin')
+    ? ['session_bridge',...ordinary] : ordinary;
+}

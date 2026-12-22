@@ -22,7 +22,7 @@ const labels:Record<string,string> = {
   accepted_by_player:'播放页面已接受指令；这不代表设备已经发出声音。',
   rejected:'这条指令已被拒绝，未执行。', expired_before_claim:'指令已过期，没有播放页面领取。'
 };
-type Action='play'|'pause'|'seekTo';
+type Action='play'|'pause'|'seekTo'|'setVolume'|'setRepeat'|'selectPrevious'|'selectNext';
 type Target={player:string;actions:Action[];durationMs:number;serverTimeMs:number;ticket:string;sample:number};
 type Intent={id:string;time:number};
 const pattern=/^[0-9]{13}-[0-9a-f]{32}$/;
@@ -37,7 +37,7 @@ function remember(key:string, value:Intent|null){
 }
 function parseTarget(x:unknown):Target|null{
   if(!object(x) || x.state!=='ready' || typeof x.player!=='string' || !x.player || x.player.length>64 ||
-    !Array.isArray(x.actions) || !x.actions.length || x.actions.length>3 || !x.actions.every(a=>['play','pause','seekTo'].includes(a)) ||
+    !Array.isArray(x.actions) || !x.actions.length || x.actions.length>7 || !x.actions.every(a=>['play','pause','seekTo','setVolume','setRepeat','selectPrevious','selectNext'].includes(a)) ||
     typeof x.durationMs!=='number'||!Number.isInteger(x.durationMs)||x.durationMs<0||x.durationMs>604800000 ||
     typeof x.serverTimeMs!=='number'||!Number.isInteger(x.serverTimeMs)|| x.serverTimeMs<1e12 || x.serverTimeMs>=1e13 ||
     typeof x.ticket!=='string'||!x.ticket||x.ticket.length>600)return null;
@@ -88,16 +88,18 @@ function useCommands(id:string,rev:number,owner:string) {
     try{const x=await call('target');if(active.current){const t=parseTarget(x);setTarget(t);setStatus(t?'':valueState(x));}}
     catch{if(active.current)setStatus('unavailable');}finally{unlock();}
   };
-  const send=async(action:Action,positionMs?:number)=>{
+  const send=async(action:Action,value?:number|string)=>{
     if(!target||pending.current||!target.actions.includes(action)||locked.current)return;
     if(performance.now()-target.sample>30000){setTarget(null);setStatus('target_changed');return;}
-    if(action==='seekTo' && (positionMs===undefined||!Number.isInteger(positionMs)||positionMs<0||positionMs>target.durationMs))return;
+    if(action==='seekTo' && (typeof value!=='number'||!Number.isInteger(value)||value<0||value>target.durationMs))return;
+    if(action==='setVolume' && (typeof value!=='number'||!Number.isInteger(value)||value<0||value>100))return;
+    if(action==='setRepeat' && (typeof value!=='string'||!['off','one','all'].includes(value)))return;
     if(!lock())return;
     let i:Intent;
     try{i={id:newId(target),time:Date.now()};}catch{unlock();setStatus('unavailable');return;}
     save(i);setTarget(null);setStatus('sending');let s='unknown';
     try{const x=await call('commands',{method:'POST',body:JSON.stringify({intentId:i.id,ticket:target.ticket,action,
-        ...(action==='seekTo'?{positionMs}: {})})});
+        ...(action==='seekTo'?{positionMs:value}: action==='setVolume'?{volumePercent:value}:action==='setRepeat'?{repeatMode:value}:{})})});
       if(active.current)s=receive(x,i);
     }catch{if(active.current)setStatus('unknown');}finally{unlock();}
     // A missing submit response can conceal a delivered command: only GET, never POST.
@@ -109,7 +111,7 @@ function useCommands(id:string,rev:number,owner:string) {
 }
 export function MusicControlView({id,rev,owner}:{id:string;rev:number;owner:string}){
   const c=useCommands(id,rev,owner);
-  const [sec,setSec]=useState(''),[forget,setForget]=useState(false);
+  const [sec,setSec]=useState(''),[forget,setForget]=useState(false),[volume,setVolume]=useState(''),[repeat,setRepeat]=useState('');
   const position=sec.trim()!==''&&Number.isFinite(Number(sec))?Math.round(Number(sec)*1000):-1;
   return <section aria-label="个人播放控制" className="space-y-2 border-t border-slate-800 pt-3 text-xs">
     <button type="button" className="focus-ring text-accent" disabled={c.busy} onClick={()=>{setSec('');setForget(false);void c.read();}}>
@@ -118,9 +120,17 @@ export function MusicControlView({id,rev,owner}:{id:string;rev:number;owner:stri
       <div className="flex flex-wrap items-center gap-3">
         {c.target.actions.includes('play')&&<button type="button" disabled={c.busy} onClick={()=>void c.send('play')}>播放</button>}
         {c.target.actions.includes('pause')&&<button type="button" disabled={c.busy} onClick={()=>void c.send('pause')}>暂停</button>}
+        {c.target.actions.includes('selectPrevious')&&<button type="button" disabled={c.busy} onClick={()=>void c.send('selectPrevious')}>上一首</button>}
+        {c.target.actions.includes('selectNext')&&<button type="button" disabled={c.busy} onClick={()=>void c.send('selectNext')}>下一首</button>}
         {c.target.actions.includes('seekTo')&&<><label>跳至（秒） <input type="number" step="0.1" min="0" max={c.target.durationMs/1000}
           className="w-20 rounded bg-slate-900 p-1" value={sec} onChange={e=>setSec(e.target.value)}/></label>
           <button type="button" disabled={c.busy||position<0||position>c.target.durationMs} onClick={()=>void c.send('seekTo',position)}>定位</button></>}
+        {c.target.actions.includes('setVolume')&&<><label>音量（%） <input type="number" step="1" min="0" max="100" aria-label="设置音量"
+          className="w-20 rounded bg-slate-900 p-1" value={volume} onChange={e=>setVolume(e.target.value)}/></label>
+          <button type="button" disabled={c.busy||!volume.trim()||!Number.isInteger(Number(volume))||Number(volume)<0||Number(volume)>100} onClick={()=>void c.send('setVolume',Number(volume))}>设置音量</button></>}
+        {c.target.actions.includes('setRepeat')&&<><label>循环 <select aria-label="循环模式" value={repeat} onChange={e=>setRepeat(e.target.value)} className="rounded bg-slate-900 p-1">
+          <option value="">选择模式</option><option value="off">不循环</option><option value="all">列表循环</option><option value="one">单曲循环</option></select></label>
+          <button type="button" disabled={c.busy||!repeat} onClick={()=>void c.send('setRepeat',repeat)}>设置循环</button></>}
       </div></div>}
     {c.status&&<p role="status">{labels[c.status]||labels.unknown}</p>}
     {c.intent&&!c.status&&<p role="status">上次操作的结果尚未确认；可查询回执。</p>}

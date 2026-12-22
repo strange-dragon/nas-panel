@@ -528,10 +528,15 @@ class DashboardACLTests(unittest.TestCase):
             self.assertEqual(store.load_credentials(sid, self.member["id"])["password"], "old-secret")
             self.assertEqual(store.get_service(sid)["revision"], rev)
             self.assertEqual(verify.await_args.args[2], payload["credentials"])
-            verify.return_value = "verified"
+            async def verified(service,user,credentials,*,evidence=None):
+                self.assertIsNotNone(evidence)
+                evidence["observed_version"]="v5.2.0"
+                return "verified"
+            verify.side_effect=verified
             response = self.client.post(url, headers=headers, json=payload)
             self.assertEqual(response.status_code, 200)
             self.assertTrue(response.json()["saved"])
+            self.assertEqual(response.json()["observed_version"],"v5.2.0")
             self.assertEqual(response.json()["service"]["revision"], rev + 1)
             self.assertNotIn("new-secret", response.text)
             self.assertEqual(store.load_credentials(sid, self.member["id"])["password"], "new-secret")
@@ -562,16 +567,22 @@ class DashboardACLTests(unittest.TestCase):
         headers = {"origin": config.PANEL_PUBLIC_ORIGIN, "X-NAS-User-ID": self.member["id"]}
         def payload():
             return {"revision":store.get_service(sid)["revision"], "credentials":{"username":"draft","password":"secret"}}
-        async def change(service,user,credentials):
+        async def change(service,user,credentials,*,evidence=None):
+            evidence["observed_version"]="v5.2.0"
             store.update_service(sid, {"name":"Updated"}, self.admin["id"])
             return "verified"
         with patch.object(runtime,"verify_draft_credentials",side_effect=change):
-            self.assertEqual(self.client.post(url, headers=headers, json=payload()).status_code,409)
-        async def revoke(service,user,credentials):
+            result=self.client.post(url, headers=headers, json=payload())
+            self.assertEqual(result.status_code,409)
+            self.assertNotIn("observed_version",result.json())
+        async def revoke(service,user,credentials,*,evidence=None):
+            evidence["observed_version"]="v5.2.0"
             auth.revoke_session(token)
             return "verified"
         with patch.object(runtime,"verify_draft_credentials",side_effect=revoke):
-            self.assertEqual(self.client.post(url, headers=headers, json=payload()).status_code,401)
+            result=self.client.post(url, headers=headers, json=payload())
+            self.assertEqual(result.status_code,401)
+            self.assertNotIn("observed_version",result.json())
         self.assertEqual(store.load_credentials(sid,self.member["id"]),{})
 
     def test_setup_test_and_preview_reject_stale_revision_before_work(self):

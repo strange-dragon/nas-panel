@@ -69,6 +69,29 @@ class MusicControlTests(IsolatedAsyncioTestCase):
         self.target=(await self.request()).json()
         return {"intentId":self.intent,"action":action,"ticket":self.target["ticket"],**({"positionMs":1400} if action=="seekTo" else {})}
 
+    async def test_new_absolute_controls_only_when_advertised_and_boundary_checked(self):
+        legacy=(await self.request()).json()
+        self.assertEqual((await self.request("commands",body={"intentId":self.intent,"ticket":legacy["ticket"],"action":"setVolume","volumePercent":30})).json()["state"],"target_changed")
+        def upgraded(req):
+            self.assertEqual(req.url.params.get("controlCapabilities"),"volume,repeat")
+            self.assertEqual(req.url.params.get("controlAdjacent"),"1")
+            return httpx.Response(200,json={"version":1,"state":"ready","target":self.ticket_target,"serverTimeMs":int(time.time()*1000),
+              "actions":["play","pause","seekTo","setVolume","setRepeat","selectNext"],"player":"Fixture","durationMs":12000})
+        self.override=upgraded
+        target=(await self.request()).json()
+        self.override=None
+        for action, field, value in (("setVolume","volumePercent",30),("setRepeat","repeatMode","one")):
+            intent=str(int(time.time()*1000))+"-"+("02"*16 if action=="setVolume" else "03"*16)
+            payload={"intentId":intent,"action":action,"ticket":target["ticket"],field:value}
+            self.assertEqual((await self.request("commands",body=payload)).json()["state"],"receipt")
+            for invalid in (False,101,"invalid"):
+                self.assertEqual((await self.request("commands",body={**payload,field:invalid})).json()["state"],"invalid_control")
+        adjacent={"intentId":str(int(time.time()*1000))+"-"+"04"*16,"action":"selectNext","ticket":target["ticket"]}
+        self.assertEqual((await self.request("commands",body={**adjacent,"index":22})).json()["state"],"invalid_control")
+        self.assertEqual((await self.request("commands",body={**adjacent,"action":"selectPrevious"})).json()["state"],"target_changed")
+        self.assertEqual((await self.request("commands",body=adjacent)).json()["state"],"receipt")
+        self.assertEqual({r["action"] for r in self.written.values()},{"setVolume","setRepeat","selectNext"})
+
     async def test_roundtrip_scoped_idempotency_synthetic_and_receipt(self):
         args=await self.args()
         self.assertNotIn("must-not-leak",str(self.target));self.assertEqual(self.target["player"],"家庭播放器")

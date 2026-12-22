@@ -107,6 +107,25 @@ def initialize_store() -> None:
                 FOREIGN KEY (service_id) REFERENCES services(id) ON DELETE CASCADE
             )
         """)
+        # Browser login credentials use a separate encrypted purpose/row;
+        # never reuse read-only collection or MCP credentials implicitly.
+        db.execute("""
+            CREATE TABLE IF NOT EXISTS browser_service_bindings (
+                service_id TEXT NOT NULL, user_id TEXT NOT NULL,
+                target_hash TEXT NOT NULL, revision INTEGER NOT NULL,
+                ciphertext TEXT NOT NULL, account_hash TEXT,
+                PRIMARY KEY (service_id, user_id),
+                FOREIGN KEY (service_id) REFERENCES services(id) ON DELETE CASCADE
+            )
+        """)
+        browser_columns = {row["name"] for row in db.execute("PRAGMA table_info(browser_service_bindings)")}
+        if "account_hash" not in browser_columns:
+            # Only a previous non-released broker candidate could have this
+            # table. Do not migrate old unverifiable records into active bindings.
+            db.execute("ALTER TABLE browser_service_bindings ADD COLUMN account_hash TEXT")
+            db.execute("DELETE FROM browser_service_bindings")
+        db.execute("""CREATE UNIQUE INDEX IF NOT EXISTS browser_binding_one_account
+                      ON browser_service_bindings(service_id,account_hash) WHERE account_hash IS NOT NULL""")
         db.execute("""
             CREATE TABLE IF NOT EXISTS service_favorites (
                 user_id TEXT NOT NULL, service_id TEXT NOT NULL,
@@ -498,7 +517,7 @@ def _row(row: sqlite3.Row) -> dict[str, Any]:
     return {
         "id": row["id"], "slug": row["slug"], "name": row["name"], "icon": row["icon"],
         "adapter_id": row["adapter_id"], "base_url": row["base_url"],
-        "public_url": row["public_url"] or None, "url": "" if row["adapter_id"] == "metax" else row["public_url"] or ("" if row["adapter_id"] in {"docker", "es-de", "aria2"} else row["base_url"]),
+        "public_url": row["public_url"] or None, "url": "" if row["adapter_id"] in {"metax","ziwei"} else row["public_url"] or ("" if row["adapter_id"] in {"docker", "es-de", "aria2"} else row["base_url"]),
         "visibility": row["visibility"], "allowed_groups": json.loads(row["allowed_groups_json"]),
         "settings": json.loads(row["settings_json"]), "credential_mode": mode,
         "credentials_configured": bool(row["shared_credentials_ciphertext"]) if mode == "shared" and "shared_credentials_ciphertext" in row.keys() else False,
@@ -545,7 +564,12 @@ def for_user(service: dict[str, Any], user: dict[str, Any], *,
         result.pop("created_by", None)
         result.pop("allowed_groups", None)
         # Never expose an internal service hostname to ordinary users.
-        result["url"] = service.get("public_url") or ""
+        result["url"] = "" if service.get("adapter_id")=="ziwei" else service.get("public_url") or ""
+    from .bridge_activation import launch_path
+    path = launch_path(service,user)
+    if path:
+        result["browser_bridge"] = True
+        result["url"] = path
     return result
 
 def _validate_import_target(adapter_id: str, settings: dict[str, Any]) -> None:
@@ -572,9 +596,11 @@ def create_service(data: dict[str, Any], actor_id: str) -> dict[str, Any]:
     if visibility not in _VISIBILITIES: raise ValueError("visibility 只能是 admin、members 或 groups")
     if adapter_id in {"docker", "dockcg"} and visibility != "admin":
         raise ValueError("Docker Engine 与 Dockcg 管理入口仅允许管理员访问")
+    if adapter_id=="ziwei" and (public_url or not base_url.startswith("https://")):
+        raise ValueError("紫微个人资料服务必须使用 HTTPS 内部地址，不提供公开浏览器地址")
     if adapter_id == "metax" and (visibility != "admin" or public_url):
         raise ValueError("metaX 仅允许管理员监测，不提供浏览器打开地址")
-    if adapter_id != "es-de" and visibility != "admin" and not public_url:
+    if adapter_id not in {"es-de","ziwei"} and visibility != "admin" and not public_url:
         raise ValueError("向成员或用户组开放服务时，必须设置浏览器可访问的 public_url")
     credential_mode = str(data.get("credential_mode") or manifest.get("default_credential_mode") or "per-user")
     allowed_modes = manifest.get("credential_modes", ["per-user", "shared"])
@@ -600,6 +626,13 @@ def create_service(data: dict[str, Any], actor_id: str) -> dict[str, Any]:
                {"adapter_id": adapter_id, "visibility": visibility, "credential_mode": credential_mode})
         row = db.execute("SELECT * FROM services WHERE id=?", (identifier,)).fetchone()
     return _row(row)
+
+def list_ziwei_provider_records(user:dict) -> list[dict]:
+    """Internal scoped API-only registry view; no credentials or raw client projection."""
+    with _connect() as db:
+        return [service for row in db.execute("SELECT * FROM services WHERE adapter_id='ziwei' ORDER BY name COLLATE NOCASE LIMIT 128")
+                if can_access(service:=_row(row),user)]
+
 
 def list_public_routes() -> list[dict[str, Any]]:
     """Read only candidate route declarations; no credentials or settings."""
@@ -745,9 +778,11 @@ def update_service(service_id: str, data: dict[str, Any], actor_id: str) -> dict
     if visibility not in _VISIBILITIES: raise ValueError("visibility 只能是 admin、members 或 groups")
     if merged["adapter_id"] in {"docker", "dockcg"} and visibility != "admin":
         raise ValueError("Docker Engine 与 Dockcg 管理入口仅允许管理员访问")
+    if merged["adapter_id"]=="ziwei" and (public_url or not base_url.startswith("https://")):
+        raise ValueError("紫微个人资料服务必须使用 HTTPS 内部地址，不提供公开浏览器地址")
     if merged["adapter_id"] == "metax" and (visibility != "admin" or public_url):
         raise ValueError("metaX 仅允许管理员监测，不提供浏览器打开地址")
-    if merged["adapter_id"] != "es-de" and visibility != "admin" and not public_url:
+    if merged["adapter_id"] not in {"es-de","ziwei"} and visibility != "admin" and not public_url:
         raise ValueError("向成员或用户组开放服务时，必须设置浏览器可访问的 public_url")
     credential_mode = str(merged["credential_mode"])
     if credential_mode not in _CREDENTIAL_MODES or credential_mode not in manifest.get("credential_modes", ["per-user", "shared"]):
@@ -778,6 +813,8 @@ def update_service(service_id: str, data: dict[str, Any], actor_id: str) -> dict
         row = db.execute("SELECT * FROM services WHERE id=?", (service_id,)).fetchone()
         if not row or row["revision"] != current["revision"]:
             raise ServiceChanged("服务已变更，请刷新后重试")
+        if reset or public_url != current["public_url"]:
+            db.execute("DELETE FROM browser_service_bindings WHERE service_id=?", (service_id,))
         if reset:
             db.execute("DELETE FROM service_user_credentials WHERE service_id=?", (service_id,))
             db.execute("""UPDATE services SET shared_credentials_ciphertext=NULL, credentials_ciphertext=NULL
@@ -874,6 +911,7 @@ def delete_service(service_id: str, actor_id: str) -> bool:
         db.execute("DELETE FROM service_favorites WHERE service_id=?", (service_id,))
         db.execute("DELETE FROM services WHERE id=?", (service_id,))
         db.execute("DELETE FROM service_user_credentials WHERE service_id=?", (service_id,))
+        db.execute("DELETE FROM browser_service_bindings WHERE service_id=?", (service_id,))
         _audit(db, actor_id, "service.delete", service_id)
     return True
 

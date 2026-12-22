@@ -118,3 +118,30 @@ test('deployment separates preflight from reviewed writes and refuses raw secret
   fetch.mock.mockImplementation(async () => Response.json({ ready: false, errors: [{ message: '旧管理区' }] }));
   await assert.rejects(checkBundle('admin', items, signal), /旧管理区/);
 });
+
+test('bridge batch requires exact combined revisions and cannot use the legacy apply writer',async t=>{
+  const vite=await createServer({server:{middlewareMode:true,hmr:false},appType:'custom'});
+  t.after(()=>vite.close());
+  const {loadBatchPlan,checkBundle}=await vite.ssrLoadModule('/src/batch-provision-preview.tsx');
+  const service_id='a'.repeat(32),revision=4;
+  const choices=[{service_id,revision,auth_mode:'session_bridge'}];
+  const runtime={activation:'deployment_operator_only',shared_gateway_once:true,requires_native_validation:true,
+    service_revision:revision,strategy:'webmusic_personal_session',panel_environment:{},haproxy_environment:{},
+    private_backend:'backend be_nasp_broker',panel_access_rule:'policy: two_factor',note:'review'};
+  const preview={service_id,auth_mode:'session_bridge',applied:false,requires_manual_merge:true,
+    warnings:[],haproxy_global:'',haproxy_common:'',haproxy_frontend:'',haproxy_backend:'',
+    haproxy_authelia_backend:'',authelia_access_control:'',authelia_oidc_client:'',
+    required_runtime:{applied:false,managed_by:'deployment_operator',required_files:[],mounts:[],
+      haproxy:{required_features:[]},authelia:{},reload:{manual_only:true,validate:'validate',reload:'reload'},bridge:runtime}};
+  const combined={applied:false,requires_manual_merge:true,service_revisions:{[service_id]:revision},
+    haproxy_global:'global',haproxy_frontend:'frontend rules',haproxy_backends:'backend rules',
+    authelia_access_control:'rules',panel_environment:{},haproxy_environment:{}};
+  const payload={previews:[preview],applied:false,requires_manual_merge:true,combined_bridge:combined};
+  const fetch=t.mock.method(globalThis,'fetch',async()=>Response.json(payload));
+  const signal=new AbortController().signal;
+  assert.deepEqual(await loadBatchPlan('admin',choices,signal),{previews:[preview],combined});
+  await assert.rejects(checkBundle('admin',choices,signal),/旧部署写入器/);
+  assert.equal(fetch.mock.callCount(),1);
+  fetch.mock.mockImplementation(async()=>Response.json({...payload,combined_bridge:{...combined,service_revisions:{[service_id]:5}}}));
+  await assert.rejects(loadBatchPlan('admin',choices,signal),/格式无效/);
+});

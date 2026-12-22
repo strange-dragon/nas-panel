@@ -10,7 +10,7 @@ from pydantic import ValidationError
 from starlette.concurrency import run_in_threadpool
 
 from . import auth, config, layout_storage, profile
-from .integrations import store as service_store
+from .integrations import store as service_store, ziwei_provider
 from .contracts import BirthInput, LayoutInput, RequestBodyError, json_object
 
 router = APIRouter()
@@ -125,7 +125,17 @@ async def put_layout(request: Request):
 @router.get("/api/profile/birth")
 async def get_birth(request: Request):
     user_id = request.state.user["id"]
-    return JSONResponse(profile.load(user_id), headers={"X-NAS-User-ID": user_id})
+    loaded=profile.load(user_id)
+    loaded.pop("provider_endpoint_digest",None)
+    return JSONResponse(loaded, headers={"X-NAS-User-ID": user_id,"Cache-Control":"no-store"})
+
+@router.get("/api/profile/ziwei-providers")
+async def ziwei_providers(request: Request):
+    user=request.state.user
+    if auth.session_user(request.cookies.get(auth.SESSION_COOKIE))!=user:
+        return JSONResponse({"error":"unauthorized"},status_code=401)
+    return JSONResponse({"providers":ziwei_provider.choices(user),"deployment_available":bool(ziwei_provider.deployment_digest())},
+                        headers={"Cache-Control":"no-store","X-NAS-User-ID":user["id"]})
 
 
 @router.put("/api/profile/birth")
@@ -143,7 +153,8 @@ async def put_birth(request: Request):
     if auth.session_user(request.cookies.get(auth.SESSION_COOKIE)) != user:
         return JSONResponse({"error": "unauthorized"}, status_code=401)
     try:
-        saved = profile.save(data.model_dump(), user["id"])
+        saved = profile.save(ziwei_provider.bind_profile(data.model_dump(),user), user["id"])
+        saved.pop("provider_endpoint_digest",None)
     except ValueError as exc:
         return JSONResponse({"error": "invalid_birth_profile", "message": str(exc)}, status_code=400)
     except OSError:

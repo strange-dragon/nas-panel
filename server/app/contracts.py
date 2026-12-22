@@ -87,3 +87,6 @@ class BirthInput(BaseModel):
     hour: Annotated[int, Field(ge=0, le=12)]
     gender: Literal["男", "女"]
     sihua: Literal["feixing", "quanshu", "zhongzhou"]
+    provider_id: Annotated[str, Field(pattern=r"^[a-f0-9]{32}$")] | None = None
+    provider_revision: Annotated[int, Field(ge=1, le=9007199254740991)] | None = None
+    provider_mode: Literal["registered","deployment"] | None = None

@@ -132,14 +132,11 @@ def _public_network_summary(observation: Observation) -> dict[str, Any]:
     return {"state": "ready", **{key: round(float(value), 1) for key, value in values.items()}}
 
 
-async def _host_snapshot(user: dict[str, Any]) -> dict[str, Any]:
+async def _host_snapshot(user: dict[str, Any], *, ziwei_available:bool=False) -> dict[str, Any]:
     # Status metadata is projected alongside values, never a shared assembled view.
     state = coordinator()
     async def own_ziwei():
-        if not zwc.is_configured():
-            return "disabled", None
-        return await state.sample("ziwei", lambda: zwc.read_ziwei(user["id"]), 0,
-                                  ("unavailable", None), user_id=user["id"])
+        return await zwc.read_for_user(user,state,registered_available=ziwei_available)
 
     calls = [state.observe("weather", wxc.read_weather, 600, stale_for=1800, enabled=runtime_settings.get_bool("WEATHER_ENABLE", config.WEATHER_ENABLE)),
              own_ziwei()]
@@ -212,7 +209,7 @@ async def snapshot(force: bool = False, *, user: dict[str, Any]) -> dict[str, An
             # A failed service must not break the dashboard or expose upstream error details.
             data = {"state": "unavailable"}
         return sid, service, data
-    result, rows = await asyncio.gather(_host_snapshot(user), asyncio.gather(*(collect(e) for e in entries)))
+    result, rows = await asyncio.gather(_host_snapshot(user,ziwei_available=any(e.get("adapter_id")=="ziwei" for e in entries)), asyncio.gather(*(collect(e) for e in entries)))
     collected = [item for item in rows if item is not None]
 
     # Check every instance after all awaited collection, not just immediately after its own I/O.

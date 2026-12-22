@@ -9,6 +9,7 @@ import { useDragSort, PanelCtx, SortCtx, DragBar, H_NEIGHBOR } from './sort';
 import { useInputMode, useInput } from './input';
 import { Icon } from './primitives';
 import { ServiceCenter } from './services';
+import { BrowserBridgeLaunchPage } from './browser-bridge-launch';
 import { LayoutStatus, SettingsPage } from './settings';
 import { navigatePanel, panelView } from './panel-navigation';
 import { CardRenameDialog } from './card-rename-dialog';
@@ -396,6 +397,11 @@ const App = () => {
     </AuthScreen>;
   }
 
+  // Exact, local app-launch route, only server-projected reviewed service
+  // records can activate a bridge. Never drive a destination from the URL.
+  const launch = /^\/bridge-launch\/([0-9a-f]{32})$/.exec(window.location.pathname);
+  if (launch) return suspended ? <AuthScreen><p>正在重新验证登录状态…</p></AuthScreen> :
+    <BrowserBridgeLaunchPage enabled={true} userId={auth.user.id} serviceId={launch[1]}/>;
   // Keep same-account edits mounted but invisible and inaccessible until the
   // server verifies the session. A different user mounts a fresh workspace.
   return <>

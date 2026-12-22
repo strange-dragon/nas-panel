@@ -55,6 +55,19 @@ def save(data: dict, user_id: str) -> dict[str, Any]:
     if not ok:
         raise ValueError(error)
     saved = {"date":str(data["date"]).strip(),"hour":int(data["hour"]),"gender":data["gender"],"sihua":data["sihua"],"configured":True}
+    # Only the authenticated profile route may supply the validated selection.
+    # Legacy callers changing birth fields keep any existing provider binding.
+    if data.get("provider_mode") in {"registered","deployment"}:
+        saved["provider_mode"]=data["provider_mode"]
+        if data["provider_mode"]=="registered":
+            saved["provider_id"]=data["provider_id"]
+            saved["provider_revision"]=data["provider_revision"]
+        else:
+            saved["provider_endpoint_digest"]=data["provider_endpoint_digest"]
+    else:
+        previous=load(user_id)
+        for field in ("provider_mode","provider_id","provider_revision","provider_endpoint_digest"):
+            if field in previous:saved[field]=previous[field]
     path = _path(user_id)
     path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
     try:

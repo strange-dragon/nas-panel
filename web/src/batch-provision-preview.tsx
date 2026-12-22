@@ -7,13 +7,14 @@ const modes = {
   oidc: '原生 OIDC',
   trusted_proxy: '可信代理身份头',
   local: '保留应用本地登录',
+  session_bridge: '原生会话接入（只读组合）',
 } as const;
 type Mode = keyof typeof modes;
 type Choice = { service_id: string; revision: number; auth_mode: Mode; oidc_client_auth_method?: OidcClientAuthMethod };
 function matchesChoice(choice: Choice, preview: ProvisionPreview | undefined): boolean {
   if (choice.oidc_client_auth_method !== undefined && choice.oidc_client_auth_method !== 'client_secret_basic'
       && choice.oidc_client_auth_method !== 'client_secret_post') return false;
-  return !!preview && preview.auth_mode === choice.auth_mode && (choice.auth_mode === 'oidc'
+  return !!preview && preview.auth_mode === choice.auth_mode && (choice.auth_mode!=='session_bridge'||preview.required_runtime.bridge?.service_revision===choice.revision) && (choice.auth_mode === 'oidc'
     ? (preview.oidc_client_auth_method ?? 'client_secret_basic') === (choice.oidc_client_auth_method ?? 'client_secret_basic')
     : !choice.oidc_client_auth_method && !preview.oidc_client_auth_method);
 }
@@ -50,7 +51,23 @@ export function BatchReviewDownload({ review }: { review: string | null }) {
     下载核对清单（不含配置和地址）</a>;
 }
 
-export async function loadBatchPreview(userId: string, services: Choice[], signal: AbortSignal) {
+type CombinedBridge = {
+  applied:false; requires_manual_merge:true; service_revisions:Record<string,number>;
+  haproxy_global:string; haproxy_frontend:string; haproxy_backends:string; authelia_access_control:string;
+  panel_environment:Record<string,string>; haproxy_environment:Record<string,string>;
+};
+const combinedFields=['haproxy_global','haproxy_frontend','haproxy_backends','authelia_access_control'] as const;
+function isCombinedBridge(raw:unknown,services:Choice[]):raw is CombinedBridge {
+  const expected=services.filter(s=>s.auth_mode==='session_bridge');
+  const strings=(v:unknown)=>object(v)&&Object.values(v).every(i=>typeof i==='string');
+  if(!object(raw)||raw.applied!==false||raw.requires_manual_merge!==true||!object(raw.service_revisions))return false;
+  const revisions=raw.service_revisions;
+  return expected.length>0&&Object.keys(revisions).length===expected.length
+    &&expected.every(s=>revisions[s.service_id]===s.revision)
+    &&combinedFields.every(key=>typeof raw[key]==='string')
+    &&strings(raw.panel_environment)&&strings(raw.haproxy_environment);
+}
+export async function loadBatchPlan(userId: string, services: Choice[], signal: AbortSignal) {
   if (!services.length || services.length > 20 || new Set(services.map(s => s.service_id)).size !== services.length) {
     throw new Error('请选择 1–20 个不同的服务');
   }
@@ -61,10 +78,16 @@ export async function loadBatchPreview(userId: string, services: Choice[], signa
       && raw.previews.length === services.length && raw.previews.every(isReviewOnlyPreview)) {
     const returned = new Map(raw.previews.map(p => [p.service_id, p]));
     if (returned.size === services.length && services.every(s => matchesChoice(s, returned.get(s.service_id)))) {
-      return raw.previews as ProvisionPreview[];
+      const hasBridge=services.some(s=>s.auth_mode==='session_bridge');
+      if(hasBridge ? isCombinedBridge(raw.combined_bridge,services) : raw.combined_bridge===undefined)
+        return {previews: raw.previews as ProvisionPreview[],combined:hasBridge?raw.combined_bridge as CombinedBridge:null};
     }
   }
   throw new Error('批量预览返回的格式无效');
+}
+
+export async function loadBatchPreview(userId:string, services:Choice[], signal:AbortSignal) {
+  return (await loadBatchPlan(userId,services,signal)).previews;
 }
 
 type OidcFields = { redirect_uri: string; client_secret_hash: string };
@@ -74,6 +97,7 @@ type Plan = { id: string; changed: string[]; retained: number; canApply: boolean
 export async function checkBundle(userId: string, services: BundleChoice[], signal: AbortSignal, reviewed?: string): Promise<Plan> {
   if (reviewed !== undefined && !/^[a-f0-9]{64}$/.test(reviewed)) throw new Error('请先预检配置');
   for (const service of services) {
+    if(service.auth_mode==='session_bridge')throw new Error('中间层暂不允许通过旧部署写入器应用');
     if (service.auth_mode === 'oidc' && (!/^\$pbkdf2-sha512\$[1-9]\d{0,8}\$[A-Za-z0-9./+_-]{8,128}={0,2}\$[A-Za-z0-9./+_-]{40,128}={0,2}$/.test(service.client_secret_hash || '') || !service.redirect_uri)) {
       throw new Error('请填写应用回调地址和 Authelia 生成的哈希，勿粘贴明文密钥');
     }
@@ -165,7 +189,7 @@ export function BatchProvisionPreview({ userId, services, allowedModes, renderPr
   onRefresh: () => void;
 }) {
   const [choices, setChoices] = useState<Choice[]>([]);
-  const [result, setResult] = useState<{ previews: ProvisionPreview[]; review: string | null } | null>(null);
+  const [result, setResult] = useState<{ previews: ProvisionPreview[]; review: string | null; combined:CombinedBridge|null } | null>(null);
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
   const active = useRef<AbortController | null>(null);
@@ -193,8 +217,8 @@ export function BatchProvisionPreview({ userId, services, allowedModes, renderPr
     setError('');
     setResult(null);
     try {
-      const previews = await loadBatchPreview(userId, choices, controller.signal);
-      if (active.current === controller) setResult({ previews, review: batchReviewText(choices, previews) });
+      const {previews,combined} = await loadBatchPlan(userId, choices, controller.signal);
+      if (active.current === controller) setResult({ previews, combined, review: batchReviewText(choices, previews) });
     } catch (err) {
       if (active.current === controller) setError(err instanceof Error ? err.message : '暂时无法生成批量预览');
     } finally {
@@ -263,7 +287,12 @@ export function BatchProvisionPreview({ userId, services, allowedModes, renderPr
     {!stale && result && <div className="mt-3 space-y-2">
       <p role="status" className="text-xs text-slate-400">已生成 {result.previews.length} 份只读模板</p>
       <BatchReviewDownload review={result.review} />
-      <BundleControls userId={userId} choices={choices} services={services} />
+      {result.combined ? <details open className="rounded-lg border border-slate-800 p-2">
+        <summary className="focus-ring cursor-pointer text-xs">中间层组合配置（共享网关只生成一次）</summary>
+        <p className="mt-2 text-xs text-amber-300">仅审核，不允许旧部署写入器应用。需完整校验外部代理配置；其余原生认证服务保留独立预览。</p>
+        {combinedFields.map(k=><div key={k} className="mt-2"><p className="text-xs text-slate-400">{k}</p><pre className="max-h-56 overflow-auto rounded bg-black/30 p-2 text-xs">{result.combined?.[k]}</pre></div>)}
+        <pre className="mt-2 max-h-56 overflow-auto rounded bg-black/30 p-2 text-xs">{JSON.stringify({panel_environment:result.combined.panel_environment,haproxy_environment:result.combined.haproxy_environment},null,2)}</pre>
+      </details> : <BundleControls userId={userId} choices={choices} services={services} />}
       {result.previews.map(preview => <details key={preview.service_id} className="rounded-lg border border-slate-800 p-2">
         <summary className="focus-ring cursor-pointer text-xs">{eligible.find(({ s }) => s.id === preview.service_id)?.s.name}</summary>
         <p className="mt-1 break-all text-xs text-slate-400">服务 ID：{preview.service_id}</p>

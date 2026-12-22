@@ -106,7 +106,12 @@ def _required_runtime(auth_mode: str) -> dict[str, Any]:
 
 def build_preview(service: dict[str, Any], auth_mode: str = "forward_auth", *,
                   registered_services: Iterable[dict[str, Any]] = (),
-                  oidc_client_auth_method: str | None = None) -> dict[str, Any]:
+                  oidc_client_auth_method: str | None = None,
+                  reviewed_qbit_version: str | None = None) -> dict[str, Any]:
+    if auth_mode == "session_bridge":
+        if oidc_client_auth_method is not None:
+            raise ValueError("会话中间层不使用应用 OIDC 客户端")
+        return _bridge_preview(service,registered_services=registered_services,reviewed_qbit_version=reviewed_qbit_version)
     if auth_mode not in _AUTH_MODES:
         raise ValueError("auth_mode 必须是 oidc、trusted_proxy、forward_auth 或 local")
     if oidc_client_auth_method is not None and (
@@ -301,4 +306,154 @@ def build_preview(service: dict[str, Any], auth_mode: str = "forward_auth", *,
         "applied": False,
         "required_runtime": required_runtime,
         "warnings": warnings,
+    }
+
+
+def _bridge_preview(service: dict[str, Any], *, registered_services: Iterable[dict[str, Any]],
+                    reviewed_qbit_version: str | None) -> dict[str, Any]:
+    """Formal single-instance preview. Never grants activation or writes files.
+
+    The shared Panel gateway is deliberately a separate fragment from the app
+    rules. The old managed-bundle writer cannot validate this new trust boundary.
+    """
+    from .bridge_proxy_plan import build_preview as proxy_plan
+    from .browser_session import BrowserSessionError, qbit_stable_version, qbit_native_basic_supported
+    adapter=service.get("adapter_id")
+    if adapter not in {"webmusic","qbittorrent"}:
+        raise ValueError("此服务没有受支持的 WebUI 会话适配")
+    if not config.SESSION_COOKIE_SECURE:
+        raise ValueError("中间层必须使用安全 HTTPS Panel 会话")
+    revision=service.get("revision")
+    if type(revision) is not int or not 0<revision<2**53:
+        raise ValueError("必须确认当前服务配置版本")
+    if adapter=="qbittorrent":
+        if service.get("visibility")!="admin":
+            raise ValueError("qBittorrent 共享 WebUI 必须限制为管理员")
+        if not qbit_stable_version(reviewed_qbit_version):
+            raise ValueError("请在配置向导重新验证账号与 qBittorrent 稳定版本")
+    elif reviewed_qbit_version is not None:
+        raise ValueError("版本证据只适用于 qBittorrent")
+    # Reuse exact host, upstream, duplicate-domain and group validation.
+    base=build_preview(service,"local",registered_services=registered_services)
+    _, panel_host=_host_label(config.PANEL_PUBLIC_ORIGIN)
+    _, app_host=_host_label(service["public_url"])
+    domain=config.AUTHELIA_COOKIE_DOMAIN
+    if not domain or not panel_host.endswith("."+domain):
+        raise ValueError("Panel 与服务必须使用同一受信 Authelia Cookie 域")
+    backend="be_nasp_"+str(service["id"])
+    try:
+        plan=proxy_plan(service,config.PANEL_PUBLIC_ORIGIN,authelia_backend="be_authelia",
+                        broker_backend="be_nasp_broker",app_backend=backend)
+    except BrowserSessionError:
+        raise ValueError("中间层需要独立且相同父域的 HTTPS 子域名") from None
+    from .upstream import credentials_blocked
+    normalized_upstream=normalize_service_url(service["base_url"])
+    if credentials_blocked(normalized_upstream):
+        raise ValueError("中间层传输凭据，必须使用 HTTPS 或已明确配置的受信 HTTP 网段")
+    upstream=urlsplit(normalized_upstream)
+    if upstream.hostname in {panel_host,app_host,_safe_hostname(config.OIDC_ISSUER_URL)}:
+        raise ValueError("中间层上游必须是独立内部应用地址，不能回到公开代理")
+    endpoint=f"[{upstream.hostname}]" if ":" in (upstream.hostname or "") else upstream.hostname
+    endpoint+=":"+str(upstream.port or (443 if upstream.scheme=="https" else 80))
+    tls=""
+    if upstream.scheme=="https":
+        tls=f" ssl verify required ca-file /etc/ssl/certs/ca-certificates.crt verifyhost {upstream.hostname}"
+        if ":" not in (upstream.hostname or ""):
+            tls+=f" sni str({upstream.hostname}) check-sni {upstream.hostname}"
+    runtime=base["required_runtime"]
+    runtime["haproxy"]["minimum_version"]="3.0"
+    runtime["reload"]={
+        "manual_only":True,
+        "validate":"haproxy -c -f <haproxy-config>; authelia config validate --config <authelia-config>",
+        "reload":"restart Authelia if its configuration changed; gracefully reload HAProxy after validation",
+        "note":"仅部署操作员执行。保留原始文件并在失败时回滚；Panel 不执行外部命令。",
+    }
+    runtime["bridge"]={
+        "activation":"deployment_operator_only",
+        "shared_gateway_once":True,
+        "requires_native_validation":True,
+        "service_revision":revision,
+        "strategy":("webmusic_personal_session" if adapter=="webmusic" else
+                    "qbittorrent_native_basic" if qbit_native_basic_supported(reviewed_qbit_version) else "qbittorrent_legacy_session"),
+        "panel_environment": {
+            "NASP_BRIDGE_ENABLED":"1",
+            "NASP_BRIDGE_GATEWAY_SECRET":"<deployment-owned independent secret, at least 32 ASCII characters>",
+            "NASP_BRIDGE_TRUSTED_PEERS":"<exact HAProxy peer IP /32 or /128>",
+            "NASP_BRIDGE_REVIEWED_REVISIONS":json.dumps({service["id"]:revision}),
+            **({"NASP_BRIDGE_QBIT_VERSIONS":json.dumps({service["id"]:reviewed_qbit_version})} if adapter=="qbittorrent" else {}),
+        },
+        "haproxy_environment":{"NASP_BRIDGE_GATEWAY_SECRET":"<same deployment-owned secret>"},
+        "private_backend":"backend be_nasp_broker\n    mode http\n    server nas_panel nas-panel:8788 check\n",
+        "panel_access_rule":(
+            f"    - domain: {panel_host}\n"
+            "      resources: ['^/api/browser-bridge/(bind|start|unbind|status/[a-f0-9]{32})$']\n"
+            "      policy: two_factor\n"
+        ),
+        "note":"共享 Panel 控制路由/访问规则/私有 backend 只配置一次；服务版本 JSON 合并后由部署操作员审核。"
+    }
+    if adapter=="qbittorrent":
+        runtime["bridge"]["qbit_webui_requirements"]={
+            "server_domains":[upstream.hostname,app_host],
+            "host_validation":True,"csrf_protection":True,"authentication_bypass":False,
+            "note":"必须明确允许内部服务器名与公开业务子域。不要关闭 Host/CSRF 或启用本机/网段免认证。"
+        }
+    base.update({
+        "auth_mode":"session_bridge",
+        "haproxy_common":base["haproxy_common"]+"\n    # Shared bridge gateway: once, before generic Panel backend selection.\n"+
+            "\n".join("    "+line for line in plan["panel_gateway_rules"])+"\n",
+        "haproxy_frontend":"\n".join("    "+line for line in plan["app_frontend_rules"])+"\n",
+        "haproxy_backend":"\n".join([f"backend {backend}","    mode http",
+            *["    "+line for line in plan["business_backend_response_rules"]],
+            f"    server application {endpoint} check"+tls])+"\n",
+        "warnings":[
+            "此为经过原生组件测试的中间层配置预览，尚未应用；需要完整代理配置校验和真实浏览器验收。",
+            "每个服务独立子域；在通用 Panel 路由前插入共享 gateway 一次，将业务域加入默认拒绝的允许列表。"
+            "请删除同一实例旧的代理路由，避免规则重叠。",
+            "Authelia 中为共享 Panel 控制路径添加一次专用规则，并合并业务域规则；不能覆盖现有 OIDC 或其他规则。",
+            "请隔离上游网络、仅信任准确 HAProxy 对端 IP，秘密仅注入部署环境。不要将私有授权端点直接暴露。",
+            "目前此模式只支持独立审查预览，不允许旧版批量写入器直接应用。"
+        ],
+    })
+    return base
+
+
+def combine_bridge_previews(previews: list[dict[str,Any]]) -> dict[str,Any] | None:
+    """Deduplicate the real shared gateway and retain per-app policy.
+
+    This is a staged review bundle, never a live configuration overwrite.
+    Ordinary OIDC/header previews are kept separate.
+    """
+    bridge=sorted((p for p in previews if p["auth_mode"]=="session_bridge"),key=lambda x:x["service_id"])
+    if not bridge:
+        return None
+    first=bridge[0]
+    runtime=first["required_runtime"]["bridge"]
+    versions={}
+    revisions={}
+    rules=[]
+    for preview in bridge:
+        item=preview["required_runtime"]["bridge"]
+        if (preview["haproxy_common"]!=first["haproxy_common"]
+            or preview["haproxy_authelia_backend"]!=first["haproxy_authelia_backend"]
+            or item["private_backend"]!=runtime["private_backend"]
+            or item["panel_access_rule"]!=runtime["panel_access_rule"]
+            or preview["service_id"] in revisions):
+            raise ValueError("共享网关不一致，请重新生成全部服务预览")
+        revisions[preview["service_id"]]=item["service_revision"]
+        if "NASP_BRIDGE_QBIT_VERSIONS" in item["panel_environment"]:
+            versions.update(json.loads(item["panel_environment"]["NASP_BRIDGE_QBIT_VERSIONS"]))
+        _,marker,body=preview["authelia_access_control"].partition("  rules:\n")
+        if not marker or not body:
+            raise ValueError("缺少独立服务访问控制规则")
+        rules.append(body)
+    env={**runtime["panel_environment"],"NASP_BRIDGE_REVIEWED_REVISIONS":json.dumps(revisions,sort_keys=True)}
+    env.pop("NASP_BRIDGE_QBIT_VERSIONS",None)
+    if versions: env["NASP_BRIDGE_QBIT_VERSIONS"]=json.dumps(versions,sort_keys=True)
+    return {
+        "applied":False,"requires_manual_merge":True,"service_revisions":revisions,
+        "haproxy_global":first["haproxy_global"],
+        "haproxy_frontend":first["haproxy_common"]+"\n"+"\n".join(p["haproxy_frontend"] for p in bridge),
+        "haproxy_backends":first["haproxy_authelia_backend"]+"\n"+runtime["private_backend"]+"\n"+"\n".join(p["haproxy_backend"] for p in bridge),
+        "authelia_access_control":"access_control:\n  default_policy: deny\n  rules:\n"+runtime["panel_access_rule"]+"".join(rules),
+        "panel_environment":env,"haproxy_environment":runtime["haproxy_environment"],
     }

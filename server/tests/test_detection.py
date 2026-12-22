@@ -50,6 +50,14 @@ class DetectionTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result["adapter_id"], "opensubsonic")
         self.assertEqual(result["health_state"], "auth_required")
 
+    async def test_navidrome_product_evidence_is_exact_and_not_a_claim_of_sso(self):
+        for value in ("navidrome", "other", None):
+            response={"status":"failed","version":"1.16.1","serverVersion":"0.65.0 (fixture)","type":value,"error":{"code":40}}
+            result=await self.probe(lambda req:httpx.Response(200,json={"subsonic-response":response}),"opensubsonic",True)
+            self.assertTrue(result["matched"])
+            self.assertEqual(result.get("product"),"navidrome" if value=="navidrome" else None)
+            self.assertEqual(result["health_state"],"auth_required")
+
     async def test_selected_adapter_only_probes_own_endpoint(self):
         requested = []
         def handler(req):

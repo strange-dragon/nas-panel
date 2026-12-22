@@ -9,7 +9,7 @@ import { HistoryChart, RESOURCE_RANGES, isMetricHistory, type MetricHistory, typ
 import { formatWeatherMetric, readWeatherCard } from './weather-data';
 import { TransferBrowsers } from './transfer-browser';
 import { activeTransferCount, hasTransferRows, summarizeTransfers, transferStatusLabel } from './transfer-data';
-import { isBirthGender, isBirthSchool, loadBirthProfile, saveBirthProfile } from './profile-api';
+import { isBirthGender, isBirthSchool, loadBirthProfile, loadZiweiProviders, saveBirthProfile, type ZiweiProvider, type ProviderSelection } from './profile-api';
 import type { BirthFields } from './profile-api';
 import { widgetServicePin, businessEmpty, serviceStatusLabel, WIDGET_SOURCE_UNAVAILABLE, useBusinessData, useBoundWidgetData } from './business-data';
 import { CONFIG } from './config';
@@ -259,13 +259,23 @@ const BirthDialog = ({ owner, onClose }: { owner: string; onClose: () => void })
   const [form, setForm] = useState<BirthDraft | null>(null);
   const [err, setErr] = useState('');
   const [saving, setSaving] = useState(false);
+  const [providers,setProviders]=useState<ZiweiProvider[]>([]);
+  const [deploymentAvailable,setDeploymentAvailable]=useState(false);
+  const [selection,setSelection]=useState('');
   const active = useRef(false);
   useEffect(() => {
     active.current = true;
     const controller = new AbortController();
-    loadBirthProfile(controller.signal).then((profile) => {
+    Promise.all([loadBirthProfile(controller.signal),loadZiweiProviders(owner,controller.signal)]).then(([profile,available]) => {
       if (controller.signal.aborted) return;
       if (profile.userId !== owner) throw new Error('登录账号已变化，请重新打开配置');
+      setProviders(available.providers);setDeploymentAvailable(available.deploymentAvailable);
+      const existing=profile.provider;
+      if(existing?.provider_mode==='registered'&&available.providers.some(p=>p.id===existing.provider_id&&p.revision===existing.provider_revision))
+        setSelection(existing.provider_id);
+      else if(existing?.provider_mode==='deployment'&&available.deploymentAvailable)setSelection('deployment');
+      else if(!existing&&available.deploymentAvailable&&!available.providers.length)setSelection('deployment');
+      else setSelection('');
       setForm(profile.fields ?? { date: '', hour: null, gender: '', sihua: '' });
     }).catch((error: unknown) => {
       if (!controller.signal.aborted) setErr(error instanceof Error ? error.message : '读取生辰配置失败');
@@ -273,10 +283,14 @@ const BirthDialog = ({ owner, onClose }: { owner: string; onClose: () => void })
     return () => { active.current = false; controller.abort(); };
   }, [owner]);
   const save = async () => {
-    if (!form || !form.date || form.hour === null || !form.gender || !form.sihua || saving) return;
+    if (!form || !form.date || form.hour === null || !form.gender || !form.sihua || saving || !selection) return;
+    const selected=providers.find(p=>p.id===selection);
+    const provider:ProviderSelection|null=selection==='deployment'&&deploymentAvailable?{provider_mode:'deployment'}
+      :selected?{provider_mode:'registered',provider_id:selected.id,provider_revision:selected.revision}:null;
+    if(!provider){setErr('请选择可用紫微服务');return;}
     setSaving(true); setErr('');
     try {
-      await saveBirthProfile(owner, { date: form.date, hour: form.hour, gender: form.gender, sihua: form.sihua });
+      await saveBirthProfile(owner, { date: form.date, hour: form.hour, gender: form.gender, sihua: form.sihua },provider);
       if (active.current) window.location.reload();
     } catch (error) {
       if (active.current) {
@@ -291,12 +305,19 @@ const BirthDialog = ({ owner, onClose }: { owner: string; onClose: () => void })
         <div className="mb-4 flex items-center justify-between">
           <div>
             <div className="font-serif text-[17px] font-bold tracking-widest text-amber-400/90">我的生辰</div>
-            <div className="mt-1 text-[11px] text-amber-700/70">资料保存在面板；排盘时会发送给已接入的紫微服务。</div>
+            <div className="mt-1 text-[11px] text-amber-700/70">资料保存在面板；确认后只向所选服务发送排盘资料。服务修订变化时需重新确认。</div>
           </div>
           <button onClick={onClose} className="rounded-lg px-2 py-1 text-amber-700/70 hover:bg-amber-900/20 hover:text-amber-300" aria-label="关闭">✕</button>
         </div>
         {!form ? <div className="py-6 text-center text-[12px] text-amber-700/60">{err || '加载中…'}</div> : (
           <div className="space-y-4">
+            <label className="block"><span className="mb-1.5 block text-[11px] tracking-wider text-amber-700/70">接收生辰的紫微服务</span>
+              <select aria-label="接收生辰的紫微服务" className="nas-birth-input w-full rounded-xl" value={selection} onChange={e=>setSelection(e.target.value)}>
+                <option value="">请选择并确认</option>
+                {providers.map(p=><option key={p.id} value={p.id}>{p.name}（配置版本 {p.revision}）</option>)}
+                {deploymentAvailable&&<option value="deployment">部署时配置的紫微服务</option>}
+              </select>
+            </label>
             <label className="block">
               <span className="mb-1.5 block text-[11px] tracking-wider text-amber-700/70">公历生日</span>
               <input type="date" value={form.date} onChange={(e) => setForm({ ...form, date: e.target.value })}
@@ -331,7 +352,7 @@ const BirthDialog = ({ owner, onClose }: { owner: string; onClose: () => void })
             {err && <div className="rounded-lg border border-rose-900/40 bg-rose-950/30 px-3 py-2 text-[11px] text-rose-300">{err}</div>}
             <div className="flex justify-end gap-2 pt-1">
               <button onClick={onClose} className="rounded-xl border border-slate-700/60 px-4 py-2 text-[12px] text-slate-300 hover:border-slate-500">取消</button>
-              <button onClick={save} disabled={saving || !form.date || form.hour === null || !form.gender || !form.sihua} className="rounded-xl bg-amber-600/90 px-5 py-2 text-[12px] font-medium text-slate-950 hover:bg-amber-500 disabled:opacity-50">{saving ? '保存中…' : '保存并重排'}</button>
+              <button onClick={save} disabled={saving || !selection || !form.date || form.hour === null || !form.gender || !form.sihua} className="rounded-xl bg-amber-600/90 px-5 py-2 text-[12px] font-medium text-slate-950 hover:bg-amber-500 disabled:opacity-50">{saving ? '保存中…' : '保存并重排'}</button>
             </div>
           </div>
         )}
@@ -342,9 +363,10 @@ const BirthDialog = ({ owner, onClose }: { owner: string; onClose: () => void })
 
 export function ZiweiAvailability({ state, onConfigure }: { state?: unknown; onConfigure?: () => void }) {
   const title = state === 'disabled' ? '尚未接入紫微服务'
+    : state === 'provider_required' ? '请确认紫微排盘服务'
     : state === 'profile_required' ? '填写我的生辰后查看排盘'
     : state === 'unavailable' ? '紫微排盘暂不可用' : '等待紫微数据';
-  const canConfigure = onConfigure && (state === 'profile_required' || state === 'unavailable');
+  const canConfigure = onConfigure && (state === 'provider_required' || state === 'profile_required' || state === 'unavailable');
   return <div className="p-5">
     <Empty title={title} desc={state === 'disabled' ? '接入后才需要填写个人资料。' : null} hint={null} />
     {canConfigure && <button type="button" onClick={onConfigure}
@@ -367,13 +389,13 @@ const ZiweiAccountPanel = ({ group, owner }: { group?: Group; owner: string | nu
   const z = dataKey === 'ziwei' && !demo && state !== 'fresh' ? null : received;
   const [showBirth, setShowBirth] = useState(false);
   const openBirth = owner && !demo && dataKey === 'ziwei'
-    && (state === 'profile_required' || state === 'unavailable' || state === 'fresh')
+    && (state === 'provider_required' || state === 'profile_required' || state === 'unavailable' || state === 'fresh')
     ? () => setShowBirth(true) : undefined;
   const dialog = owner && showBirth && openBirth
     ? <BirthDialog owner={owner} onClose={() => setShowBirth(false)} /> : null;
   if (!z) {
     return <><ZiweiAvailability state={state} onConfigure={openBirth} />
-      {(state === 'profile_required' || state === 'unavailable') && dialog}</>;
+      {(state === 'provider_required' || state === 'profile_required' || state === 'unavailable') && dialog}</>;
   }
   const good = z.good || [], bad = z.bad || [];
   const detail = z.detail || null;

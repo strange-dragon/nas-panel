@@ -1,0 +1,23 @@
+import assert from 'node:assert/strict';
+import {test} from 'node:test';
+import React from 'react';
+import {renderToStaticMarkup} from 'react-dom/server';
+import {createServer} from 'vite';
+test('native recommendation is gated by product/version and never represents configured SSO',async t=>{
+  const v=await createServer({server:{middlewareMode:true,hmr:false},appType:'custom'});
+  t.after(()=>v.close());
+  const {authAdvice}=await v.ssrLoadModule('/src/auth-strategy.ts');
+  for(const version of ['5.2.0','v5.3.0','6.0.0'])assert.equal(authAdvice('qbittorrent',version).method,'basic_auth');
+  assert.equal(authAdvice('qbittorrent','5.1.4').method,'session_bridge');
+  for(const version of [null,'5.2.0-beta1','5.2','bad'])assert.equal(authAdvice('qbittorrent',version).method,'native_login');
+  assert.equal(authAdvice('jellyfin','10.11.0').method,'oidc_plugin');
+  assert.equal(authAdvice('opensubsonic','1.16.1').method,'native_login');
+  assert.equal(authAdvice('opensubsonic','0.55.1','navidrome').method,'trusted_header');
+  assert.equal(authAdvice('webmusic','3.11.0').method,'session_bridge');
+  assert.equal(authAdvice('aria2','1.37.0').method,'rpc_only');
+  assert.equal(authAdvice('unknown','5.2.0').method,'native_login');
+  assert.equal(authAdvice('qbittorrent','5.2.0').verified,false);
+  const {AuthStrategyHint}=await v.ssrLoadModule('/src/auth-strategy-view.tsx');
+  const html=renderToStaticMarkup(React.createElement(AuthStrategyHint,{adapter:'qbittorrent',version:'5.2.0'}));
+  assert.match(html,/HTTP Basic Auth/);assert.match(html,/未验证免二次登录/);
+});

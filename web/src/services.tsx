@@ -1,3 +1,4 @@
+import {AuthStrategyHint} from './auth-strategy-view';
 import { ICON_PICKER } from './meta';
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { transferStatusLabel } from './transfer-data';
@@ -6,7 +7,7 @@ import { AlbumCover } from './album-cover';
 import { dockerBrowserReuse, serviceBrowserTarget } from './first-use';
 import { categoryLabels, filterServices, hiddenCreatedService, serviceCardAuth, serviceCollectionHealth, serviceManualHealth } from './service-view';
 import { serviceDiagnosticHint } from './service-diagnostics';
-import { routeModes, verificationLabel, type CredentialField, type SetupVerification } from './service-setup-state';
+import { singleRouteModes, verificationLabel, type CredentialField, type SetupVerification } from './service-setup-state';
 import { CredentialDraftFields, useCredentialDraft } from './service-credential-fields';
 import type { PanelUser } from './auth';
 import { DockerInventory } from './docker-inventory';
@@ -313,6 +314,11 @@ const ProvisionFragments = ({ preview }: { preview: ProvisionPreview }) => (
                           <div><div className="mb-1 text-[10px] text-slate-400">HAProxy global（仅配置一次）</div><pre className="max-h-32 overflow-auto rounded-lg border border-slate-800 bg-black/30 p-3 text-[10px] leading-5 text-slate-300">{preview.haproxy_global}</pre></div><div><div className="mb-1 text-[10px] text-slate-400">HAProxy frontend 公共头部（仅配置一次）</div><pre className="max-h-48 overflow-auto rounded-lg border border-slate-800 bg-black/30 p-3 text-[10px] leading-5 text-slate-300">{preview.haproxy_common}</pre></div><div><div className="mb-1 text-[10px] text-slate-400">HAProxy frontend 服务路由</div><pre className="max-h-48 overflow-auto rounded-lg border border-slate-800 bg-black/30 p-3 text-[10px] leading-5 text-slate-300">{preview.haproxy_frontend}</pre></div><div><div className="mb-1 text-[10px] text-slate-400">HAProxy backend 服务上游</div><pre className="max-h-40 overflow-auto rounded-lg border border-slate-800 bg-black/30 p-3 text-[10px] leading-5 text-slate-300">{preview.haproxy_backend}</pre></div><div><div className="mb-1 text-[10px] text-slate-400">Authelia backend（仅配置一次）</div><pre className="max-h-32 overflow-auto rounded-lg border border-slate-800 bg-black/30 p-3 text-[10px] leading-5 text-slate-300">{preview.haproxy_authelia_backend}</pre></div>
                           {preview.authelia_access_control && <div><div className="mb-1 text-[10px] text-slate-400">Authelia access_control 片段</div><pre className="max-h-40 overflow-auto rounded-lg border border-slate-800 bg-black/30 p-3 text-[10px] leading-5 text-slate-300">{preview.authelia_access_control}</pre></div>}
                           {preview.authelia_oidc_client && <div><div className="mb-1 text-[10px] text-slate-400">Authelia OIDC Client 片段</div><pre className="max-h-56 overflow-auto rounded-lg border border-slate-800 bg-black/30 p-3 text-[10px] leading-5 text-slate-300">{preview.authelia_oidc_client}</pre></div>}
+                          {preview.required_runtime.bridge && <>
+                            <div><div className="mb-1 text-[10px] text-slate-400">共享 Panel 控制路径规则（Authelia，仅一次）</div><pre className="max-h-40 overflow-auto rounded-lg border border-slate-800 bg-black/30 p-3 text-[10px] leading-5 text-slate-300">{preview.required_runtime.bridge.panel_access_rule}</pre></div>
+                            <div><div className="mb-1 text-[10px] text-slate-400">共享私有中间层 backend（HAProxy，仅一次）</div><pre className="max-h-40 overflow-auto rounded-lg border border-slate-800 bg-black/30 p-3 text-[10px] leading-5 text-slate-300">{preview.required_runtime.bridge.private_backend}</pre></div>
+                            <p className="text-[10px] text-slate-400">部署审核版本：{preview.required_runtime.bridge.service_revision} · {preview.required_runtime.bridge.strategy}</p>
+                          </>}
                           <p className="text-[10px] text-slate-500">状态：待人工合并 · 未应用</p>
                         </div>
 );
@@ -335,10 +341,11 @@ export function ServiceSetup({ initial, integration, user, trigger, fallbackFocu
   const [error, setError] = useState('');
   const [connection, setConnection] = useState<string | null>(null);
   const [verification, setVerification] = useState<SetupVerification | null>(null);
+  const [observedVersion,setObservedVersion]=useState<string|undefined>();
   const draft = useCredentialDraft(user.id, service.id, service.adapter_id, integration);
   const fields = integration?.credential_fields || [];
-  const modes = routeModes(service.adapter_id, integration?.auth.modes || []);
-  const [mode, setMode] = useState(modes.includes('forward_auth') ? 'forward_auth' : modes[0] || '');
+  const modes = singleRouteModes(service.adapter_id, integration?.auth.modes || [], service.visibility);
+  const [mode, setMode] = useState(service.adapter_id==='webmusic' ? 'session_bridge' : modes.includes('forward_auth') ? 'forward_auth' : modes[0] || '');
   const [preview, setPreview] = useState<ProvisionPreview | null>(null);
   useLayoutEffect(() => {
     const dialog = modal.current;
@@ -377,10 +384,13 @@ export function ServiceSetup({ initial, integration, user, trigger, fallbackFocu
     if (!draft.ready) { setError(draft.problem); return; }
     return run(async () => {
       setVerification(null);
+      setObservedVersion(undefined);
       const result = await verifyServiceCredentials(user.id, service, draft.credentials);
       setVerification(result.verification);
       if (result.saved) {
-        setService(result.service); draft.reset(); setPreview(null); onChanged();
+        setService(result.service); setObservedVersion(result.observed_version);
+        if(result.service.adapter_id==='qbittorrent'&&result.service.visibility==='admin'&&result.observed_version&&/^v?\d{1,4}\.\d{1,4}\.\d{1,4}$/.test(result.observed_version))setMode('session_bridge');
+        draft.reset(); setPreview(null); onChanged();
       }
     });
   };
@@ -433,6 +443,7 @@ export function ServiceSetup({ initial, integration, user, trigger, fallbackFocu
             </> : <p>此集成不需要采集账号，可直接进入下一步。</p>}
           </>}
           {step === 2 && <>
+            <AuthStrategyHint adapter={service.adapter_id} version={observedVersion}/>
             <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-2 rounded-xl border border-slate-800 p-3">
               <dt className="text-slate-500">连接</dt><dd>{connection ? healthLabel(connection) : '本次未检测'}</dd>
               <dt className="text-slate-500">账号</dt><dd>{fields.length ? stateText : '不需要采集账号'}</dd>
@@ -443,7 +454,7 @@ export function ServiceSetup({ initial, integration, user, trigger, fallbackFocu
               <label className="block"><span className="mb-1 block text-slate-400">认证方式</span>
                 <select aria-label="认证方式" value={mode} disabled={busy} onChange={e => { setMode(e.target.value); setPreview(null); setError(''); }}
                   className="h-9 w-full rounded-lg border border-slate-700 bg-slate-950 px-3">
-                  {modes.map(item => <option key={item} value={item}>{({forward_auth:'Forward Auth',oidc:'原生 OIDC',trusted_proxy:'可信代理身份头',local:'保留应用本地登录'} as Record<string,string>)[item]}</option>)}
+                  {modes.map(item => <option key={item} value={item}>{({forward_auth:'Forward Auth',oidc:'原生 OIDC',trusted_proxy:'可信代理身份头',local:'保留应用本地登录',session_bridge:'原生会话接入（独立预览）'} as Record<string,string>)[item]}</option>)}
                 </select>
               </label>
               <button type="button" disabled={busy} onClick={() => void generate()} className={setupPrimary}>{busy ? '生成中…' : '生成配置预览'}</button>
@@ -660,7 +671,7 @@ const ServiceCenterAccount = ({ user, registrationRequested, onRegistrationOpene
   }, [credentialService]);
   const [loadingDetails, setLoadingDetails] = useState(false);
   const [detailsError, setDetailsError] = useState('');
-  const [provisionMode, setProvisionMode] = useState<'forward_auth' | 'oidc' | 'trusted_proxy' | 'local'>('forward_auth');
+  const [provisionMode, setProvisionMode] = useState<'forward_auth' | 'oidc' | 'trusted_proxy' | 'local' | 'session_bridge'>('forward_auth');
   const [provisionPreview, setProvisionPreview] = useState<ProvisionPreview | null>(null);
   const [provisionLoading, setProvisionLoading] = useState(false);
 
@@ -790,9 +801,10 @@ const ServiceCenterAccount = ({ user, registrationRequested, onRegistrationOpene
     return '';
   };
   const validatePermissions = () => {
+    if (form.adapter_id === 'ziwei' && (form.public_url.trim() || !form.base_url.trim().startsWith('https://'))) return '紫微个人资料服务必须使用 HTTPS 内部地址，不提供公开浏览器地址。';
     if (form.adapter_id === 'metax' && (form.visibility !== 'admin' || form.public_url.trim())) return 'metaX 仅允许管理员监测，不提供浏览器打开地址。';
     if (form.adapter_id === 'dockcg' && form.visibility !== 'admin') return '管理入口仅允许管理员访问。';
-    if (form.adapter_id !== 'es-de' && form.visibility !== 'admin' && !form.public_url.trim()) return '向成员开放时必须设置浏览器访问地址。';
+    if (!['es-de','ziwei'].includes(form.adapter_id) && form.visibility !== 'admin' && !form.public_url.trim()) return '向成员开放时必须设置浏览器访问地址。';
     if (form.public_url.trim()) {
       try {
         const url = new URL(form.public_url.trim());
@@ -883,8 +895,8 @@ const ServiceCenterAccount = ({ user, registrationRequested, onRegistrationOpene
     const controller = new AbortController();
     detailRequest.current = controller;
     setDetailsService(service);
-    const modes = integrationMap.get(service.adapter_id)?.auth?.modes || [];
-    setProvisionMode((modes.includes('forward_auth') ? 'forward_auth' : (modes.find(m => m !== 'none') || 'local')) as typeof provisionMode);
+    const modes = singleRouteModes(service.adapter_id,integrationMap.get(service.adapter_id)?.auth?.modes || [],service.visibility);
+    setProvisionMode((service.adapter_id==='webmusic' ? 'session_bridge' : modes.includes('forward_auth') ? 'forward_auth' : (modes.find(m => m !== 'none') || 'local')) as typeof provisionMode);
     setServiceData(null);
     setProvisionPreview(null);
     setProvisionLoading(false);
@@ -902,12 +914,12 @@ const ServiceCenterAccount = ({ user, registrationRequested, onRegistrationOpene
   const previewProvisioning = async (service: ServiceRecord) => {
     const signal = detailRequest.current?.signal;
     if (!signal || signal.aborted) return;
-    setProvisionLoading(true); setProvisionPreview(null); setError('');
+    setProvisionLoading(true); setProvisionPreview(null); setDetailsError('');
     try {
       const preview = await previewServiceConfig(user.id, service, provisionMode, signal);
       if (!signal.aborted) setProvisionPreview(preview);
     } catch (e) {
-      if (!signal.aborted) setError(e instanceof Error ? e.message : '生成代理配置失败');
+      if (!signal.aborted) setDetailsError(e instanceof Error ? e.message : '生成代理配置失败');
     } finally {
       if (!signal.aborted) setProvisionLoading(false);
     }
@@ -1101,7 +1113,7 @@ const ServiceCenterAccount = ({ user, registrationRequested, onRegistrationOpene
 
       {isAdmin && <ManagedRouteCleanup key={'route-cleanup-' + user.id} userId={user.id} services={services} />}
       {isAdmin && <BatchProvisionPreview key={user.id} userId={user.id} services={services}
-        allowedModes={service => routeModes(service.adapter_id, integrationMap.get(service.adapter_id)?.auth?.modes || [])}
+        allowedModes={service => singleRouteModes(service.adapter_id, integrationMap.get(service.adapter_id)?.auth?.modes || [],service.visibility)}
         renderPreview={preview => <ProvisionFragments preview={preview} />} onRefresh={() => void load()} />}
 
       {detailsService && (
@@ -1147,15 +1159,16 @@ const ServiceCenterAccount = ({ user, registrationRequested, onRegistrationOpene
                     <span className="text-[10px] text-slate-600">{integrationMap.get(detailsService.adapter_id)?.name || detailsService.adapter_id}</span>
                   </div>
                   <ServiceDiagnosticHint state={serviceData.state} mode={detailsService.credential_mode} isAdmin={isAdmin} />
+                  {isAdmin && <AuthStrategyHint adapter={detailsService.adapter_id} version={serviceData.server?.version} confirmedProduct={serviceData.server?.product}/>}
                   <ManifestWidgetRenderer instanceId={detailsService.id} widgets={integrationMap.get(detailsService.adapter_id)?.default_widgets || []} definitions={integrationMap.get(detailsService.adapter_id)?.widget_definitions} data={serviceData} />
-                  {isAdmin && !['docker', 'es-de', 'aria2', 'dockcg', 'metax'].includes(detailsService.adapter_id) && (
+                  {isAdmin && !['docker', 'es-de', 'aria2', 'dockcg', 'metax','ziwei'].includes(detailsService.adapter_id) && (
                     <section className="space-y-3 rounded-xl border border-slate-800 bg-slate-950/40 p-3">
                       <div className="flex flex-wrap items-center gap-2">
                         <span className="mr-auto text-[11px] font-medium text-slate-300">认证与反向代理配置</span>
                         <select value={provisionMode} onChange={(event) => { setProvisionMode(event.target.value as typeof provisionMode); setProvisionPreview(null); }}
                           className="h-8 rounded-lg border border-slate-700 bg-slate-900 px-2 text-[10px] text-slate-300">
-                          {(integrationMap.get(detailsService.adapter_id)?.auth?.modes || []).filter(mode => mode !== 'none').map(mode => (
-                            <option key={mode} value={mode}>{({forward_auth: 'Forward Auth', oidc: '原生 OIDC', trusted_proxy: '可信代理身份头', local: '保留应用本地登录'} as Record<string, string>)[mode]}</option>
+                          {singleRouteModes(detailsService.adapter_id,integrationMap.get(detailsService.adapter_id)?.auth?.modes || [],detailsService.visibility).map(mode => (
+                            <option key={mode} value={mode}>{({forward_auth: 'Forward Auth', oidc: '原生 OIDC', trusted_proxy: '可信代理身份头', local: '保留应用本地登录', session_bridge: '原生会话接入（独立预览）'} as Record<string, string>)[mode]}</option>
                           ))}
                         </select>
                         <button type="button" onClick={() => void previewProvisioning(detailsService)} disabled={provisionLoading}
@@ -1310,6 +1323,7 @@ const ServiceCenterAccount = ({ user, registrationRequested, onRegistrationOpene
                   </span>
                 )}
               </div>
+              {discovery?.requestedUrl === form.base_url && discovery.matched && !discovery.requires_confirmation && <AuthStrategyHint adapter={discovery.adapter_id} version={discovery.version} confirmedProduct={discovery.product}/>}
               {discovery?.requestedUrl === form.base_url && !discovery.requires_confirmation && discovery.matched && integrationMap.has(discovery.adapter_id) && discovery.adapter_id !== form.adapter_id && (
                 <button type="button" onClick={() => setForm(current => ({ ...current, adapter_id: discovery.adapter_id, ...(discovery.adapter_id === 'metax' ? {visibility: 'admin' as const, public_url: ''} : discovery.adapter_id === 'dockcg' ? {visibility: 'admin' as const} : {}), credential_mode: integrationMap.get(discovery.adapter_id)?.default_credential_mode || 'per-user' }))}
                   className="focus-ring rounded-lg border border-accent/30 px-3 py-2 text-left text-xs text-accent">采用识别结果：{integrationMap.get(discovery.adapter_id)?.name}</button>
@@ -1399,7 +1413,7 @@ const ServiceCenterAccount = ({ user, registrationRequested, onRegistrationOpene
                   setForm((current) => ({
                     ...current,
                     adapter_id: adapterId,
-                    ...(adapterId === 'metax' ? {visibility: 'admin' as const, public_url: ''} : adapterId === 'dockcg' ? {visibility: 'admin' as const} : {}),
+                    ...(adapterId === 'metax' ? {visibility: 'admin' as const, public_url: ''} : adapterId==='ziwei' ? {public_url:''} : adapterId === 'dockcg' ? {visibility: 'admin' as const} : {}),
                     base_url: adapterId === 'docker' ? 'docker://local' : adapterId === 'es-de' ? 'esde://local'
                       : (['docker', 'es-de'].includes(current.adapter_id) ? '' : current.base_url),
                     credential_mode: manifest?.default_credential_mode || 'per-user',
@@ -1418,13 +1432,14 @@ const ServiceCenterAccount = ({ user, registrationRequested, onRegistrationOpene
               {form.adapter_id === 'dockcg' && <p className="text-xs text-slate-400">仅管理员可见；请在原管理页面登录。Panel 不保存管理账号，不检查 Docker daemon 或远端 Agent，不生成反代。</p>}
               {form.adapter_id === 'aria2' && <p className="text-xs text-amber-400">RPC Secret 可访问整个 Aria2 实例。仅向允许查看全部任务的成员授权；浏览器打开地址请填写现有下载 WebUI，不要公开 RPC 端口。</p>}
               {form.adapter_id === 'webmusic' && <p className="text-xs text-slate-400">在 webMusic 的设置 → MCP Server 启用并复制当前账号 Token；浏览器在线时读取播放状态。</p>}
-              {form.adapter_id !== 'metax' && <label className="block">
+              {form.adapter_id==='ziwei'&&<p className="text-xs text-slate-400">API 专用关联，不公开 WebUI。允许访问的成员需在紫微卡片单独确认此实例，才会发送自己的生辰。</p>}
+              {!['metax','ziwei'].includes(form.adapter_id) && <label className="block">
                 <span className="mb-1.5 block text-[11px] text-slate-400">浏览器打开地址（可选）</span>
                 <input value={form.public_url} onChange={(e) => updateForm('public_url', e.target.value)} type="url"
                   placeholder={form.adapter_id === 'es-de' ? '可留空，仅显示游戏库' : '留空则使用服务端地址'} className="h-10 w-full rounded-xl border border-slate-700 bg-slate-950/60 px-3 font-mono text-[12px] text-slate-100 outline-none focus:border-accent/60" />
                 <span className="mt-1 block text-[10px] leading-5 text-slate-400">{form.adapter_id === 'es-de' ? '从本地游戏库读取数据，无需 WebUI。' : '填写你在当前浏览器通常用来打开这个 WebUI 的地址。向成员或用户组开放时必填；仅管理员可见且留空时，可尝试服务端地址。'}</span>
               </label>}
-              <DockerBrowserAddressReuse form={form} onUse={address => updateForm('public_url', address)} />
+              {form.adapter_id!=='ziwei'&&<DockerBrowserAddressReuse form={form} onUse={address => updateForm('public_url', address)} />}
               {browserTarget && <a href={browserTarget.url} target="_blank" rel="noopener noreferrer" className="focus-ring inline-block rounded-lg border border-slate-700 px-3 py-2 text-xs text-slate-200">
                 {browserTarget.source === 'explicit' ? '在浏览器试开 WebUI（新标签页）' : '在浏览器试开服务端地址（新标签页）'}
               </a>}
@@ -1471,7 +1486,7 @@ const ServiceCenterAccount = ({ user, registrationRequested, onRegistrationOpene
                   <dt className="text-slate-500">服务名称</dt><dd className="break-all">{form.name}</dd>
                   <dt className="text-slate-500">集成类型</dt><dd>{integrationMap.get(form.adapter_id)?.name || form.adapter_id}</dd>
                   <dt className="text-slate-500">服务端地址</dt><dd className="break-all">{form.base_url}</dd>
-                  <dt className="text-slate-500">打开地址</dt><dd className="break-all">{form.adapter_id === 'metax' ? '无（仅后端监测）' : form.public_url || (form.adapter_id === 'es-de' ? '无（本地游戏库）' : form.adapter_id === 'aria2' ? '无（可另填现有下载 WebUI）' : '默认地址')}</dd>
+                  <dt className="text-slate-500">打开地址</dt><dd className="break-all">{['metax','ziwei'].includes(form.adapter_id) ? '无（仅后端 API）' : form.public_url || (form.adapter_id === 'es-de' ? '无（本地游戏库）' : form.adapter_id === 'aria2' ? '无（可另填现有下载 WebUI）' : '默认地址')}</dd>
                   <dt className="text-slate-500">可见范围</dt><dd>{visibilityLabel(form.visibility)}{form.visibility === 'groups' ? ' · ' + form.allowed_groups : ''}</dd>
                   <dt className="text-slate-500">账号模式</dt><dd>{form.adapter_id === 'metax' ? '无需账号' : form.credential_mode === 'per-user' ? '每用户独立' : '共享'}</dd>
                   <dt className="text-slate-500">Panel 后端探测</dt><dd>{discovery?.requestedUrl === form.base_url ? (discovery.reachable ? '已响应（不代表浏览器可打开，也不代表凭据有效）' : '未响应') : '尚未探测'}</dd>

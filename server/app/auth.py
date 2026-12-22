@@ -139,6 +139,8 @@ def initialize_store() -> None:
         columns = {row["name"] for row in db.execute("PRAGMA table_info(auth_sessions)").fetchall()}
         if "id_token_ciphertext" not in columns:
             db.execute("ALTER TABLE auth_sessions ADD COLUMN id_token_ciphertext TEXT")
+        if "bridge_identity_ciphertext" not in columns:
+            db.execute("ALTER TABLE auth_sessions ADD COLUMN bridge_identity_ciphertext TEXT")
         db.execute("CREATE TABLE IF NOT EXISTS oidc_flows (state_hash TEXT PRIMARY KEY, nonce TEXT NOT NULL, verifier TEXT NOT NULL, next_path TEXT NOT NULL, created_at INTEGER NOT NULL)")
         db.execute("DELETE FROM auth_sessions WHERE expires_at <= ?", (int(time.time()),))
         db.execute("DELETE FROM oidc_flows WHERE created_at <= ?", (int(time.time()) - FLOW_TTL,))
@@ -148,18 +150,77 @@ def initialize_store() -> None:
         pass
 
 
-def create_session(user: dict[str, Any], id_token: str) -> str:
+def _bridge_identity_cipher() -> Fernet:
+    key = hmac.new(config.SESSION_SECRET.encode("utf-8"), b"panel-bridge-identity-v1",
+                   hashlib.sha256).digest()
+    return Fernet(base64.urlsafe_b64encode(key))
+
+
+def bridge_identity_from_verified_claims(claims: dict[str, Any]) -> dict[str, str] | None:
+    """No fallback from email, name, group, or subject to a proxy username."""
+    issuer, subject, username = (claims.get(k) for k in ("iss", "sub", "preferred_username"))
+    if (not isinstance(issuer, str) or not issuer or issuer != config.OIDC_ISSUER_URL
+            or not isinstance(subject, str) or not subject or len(subject) > 1024
+            or not isinstance(username, str) or not username or len(username) > 160
+            or any(ord(c) < 33 or ord(c) == 127 for c in username)):
+        return None
+    return {"issuer": issuer, "subject": subject, "preferred_username": username}
+
+
+def create_session(user: dict[str, Any], id_token: str, *,
+                   verified_bridge_identity: dict[str, str] | None = None) -> str:
     token = secrets.token_urlsafe(48)
     now = int(time.time())
     encrypted_id_token = _token_cipher().encrypt(id_token.encode("utf-8")).decode("ascii")
+    digest = _hash(token)
+    encrypted_identity = None
+    if verified_bridge_identity is not None:
+        identity = bridge_identity_from_verified_claims({
+            "iss": verified_bridge_identity.get("issuer"), "sub": verified_bridge_identity.get("subject"),
+            "preferred_username": verified_bridge_identity.get("preferred_username")
+        })
+        if identity is not None:
+            uid = hashlib.sha256((identity["issuer"] + "\x00" + identity["subject"]).encode()).hexdigest()
+            if uid == user.get("id") and identity["preferred_username"] == user.get("username"):
+                encrypted_identity = _bridge_identity_cipher().encrypt(
+                    json.dumps({**identity,"session":digest}).encode("utf-8")).decode("ascii")
     with _db() as db:
         db.execute(
             """INSERT INTO auth_sessions
-               (token_hash, user_json, created_at, expires_at, id_token_ciphertext)
-               VALUES (?, ?, ?, ?, ?)""",
-            (_hash(token), json.dumps(user, ensure_ascii=False), now, now + config.SESSION_TTL_SECONDS, encrypted_id_token),
+               (token_hash, user_json, created_at, expires_at, id_token_ciphertext, bridge_identity_ciphertext)
+               VALUES (?, ?, ?, ?, ?, ?)""",
+            (digest, json.dumps(user, ensure_ascii=False), now, now + config.SESSION_TTL_SECONDS,
+             encrypted_id_token, encrypted_identity),
         )
     return token
+
+
+def session_bridge_identity_by_digest(digest: str) -> dict[str, str] | None:
+    """Internal only: encrypted OIDC subject evidence for a current session.
+
+    Existing/legacy sessions or OIDC providers with no exact verified username
+    do not have a bridge identity. They continue to work normally in Panel.
+    """
+    user = session_user_by_digest(digest)
+    if user is None:
+        return None
+    with _db(read_only=True) as db:
+        row = db.execute("""SELECT bridge_identity_ciphertext,expires_at FROM auth_sessions
+                            WHERE token_hash=?""", (digest,)).fetchone()
+    if not row or not row["bridge_identity_ciphertext"] or row["expires_at"] <= int(time.time()):
+        return None
+    try:
+        raw = json.loads(_bridge_identity_cipher().decrypt(row["bridge_identity_ciphertext"].encode("ascii")))
+        if not isinstance(raw, dict) or raw.get("session") != digest:
+            return None
+        identity = bridge_identity_from_verified_claims({"iss":raw.get("issuer"),"sub":raw.get("subject"),
+                        "preferred_username":raw.get("preferred_username")})
+        if identity is None:
+            return None
+        uid = hashlib.sha256((identity["issuer"] + "\x00" + identity["subject"]).encode()).hexdigest()
+        return identity if uid == user.get("id") and identity["preferred_username"] == user.get("username") else None
+    except (InvalidToken, ValueError, TypeError, AttributeError):
+        return None
 
 
 def session_logout_hint(token: str | None) -> str | None:
@@ -199,14 +260,25 @@ async def end_session_url(token: str | None) -> str | None:
 def session_user(token: str | None, *, read_only: bool = False) -> dict[str, Any] | None:
     if not token or len(token) > 256:
         return None
+    return session_user_by_digest(_hash(token), read_only=read_only)
+
+
+def session_user_by_digest(digest: str, *, read_only: bool = True) -> dict[str, Any] | None:
+    """Internal lookup for an already authenticated, opaque server-side capability.
+
+    The peppered database digest is not accepted by any browser API. No token,
+    identity proof or secret should be returned to an untrusted caller.
+    """
+    if not isinstance(digest, str) or len(digest) != 64 or any(c not in "0123456789abcdef" for c in digest):
+        return None
     now = int(time.time())
     with _db(read_only=read_only) as db:
-        row = db.execute("SELECT user_json, expires_at FROM auth_sessions WHERE token_hash=?", (_hash(token),)).fetchone()
+        row = db.execute("SELECT user_json, expires_at FROM auth_sessions WHERE token_hash=?", (digest,)).fetchone()
         if not row:
             return None
         if int(row["expires_at"]) <= now:
             if not read_only:
-                db.execute("DELETE FROM auth_sessions WHERE token_hash=?", (_hash(token),))
+                db.execute("DELETE FROM auth_sessions WHERE token_hash=?", (digest,))
             return None
     try:
         user = json.loads(row["user_json"])
@@ -441,7 +513,7 @@ async def begin_login(next_path: str = "/") -> tuple[str, str]:
     return meta["authorization_endpoint"] + "?" + urlencode(params), state
 
 
-async def finish_login(code: str, state: str, state_cookie: str | None) -> tuple[dict[str, Any], str, str]:
+async def finish_login(code: str, state: str, state_cookie: str | None) -> tuple[dict[str, Any], str, str, dict[str, str] | None]:
     if not code or not state or not state_cookie or not hmac.compare_digest(state, state_cookie):
         raise AuthError("oidc_state_invalid", "登录状态校验失败，请重新登录", 400)
     flow = _consume_flow(state)
@@ -471,7 +543,7 @@ async def finish_login(code: str, state: str, state_cookie: str | None) -> tuple
         access_token = tokens.get("access_token") if isinstance(tokens, dict) else None
         userinfo = await fetch_userinfo(meta, access_token)
         claims = merge_userinfo_claims(claims, userinfo)
-    return build_user(claims), flow["next_path"], id_token
+    return build_user(claims), flow["next_path"], id_token, bridge_identity_from_verified_claims(claims)
 
 
 def cookie_options() -> dict[str, Any]:

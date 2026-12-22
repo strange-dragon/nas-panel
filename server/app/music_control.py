@@ -19,7 +19,7 @@ from .integrations.upstream import credentials_blocked, upstream_client
 from .sampling import coordinator
 
 router = APIRouter(prefix="/api/services/{service_id}/music-control")
-ACTIONS = {"play", "pause", "seekTo"}
+ACTIONS = {"play", "pause", "seekTo", "setVolume", "setRepeat", "selectPrevious", "selectNext"}
 STATUSES = {"pending", "claimed", "accepted_by_player", "rejected", "expired_before_claim", "unknown"}
 INTENT = re.compile(r"[0-9]{13}-[0-9a-f]{32}")
 TARGET = re.compile(r"[A-Za-z0-9_-]{32}")
@@ -48,7 +48,8 @@ def _command(scope, req):
     if not isinstance(req, dict) or not isinstance(req.get("action"), str) or req["action"] not in ACTIONS:
         raise ValueError("invalid_command")
     action = req["action"]
-    if set(req) != ({"ticket", "intentId", "action"} | ({"positionMs"} if action == "seekTo" else set())):
+    extra={"seekTo":"positionMs","setVolume":"volumePercent","setRepeat":"repeatMode"}.get(action)
+    if set(req) != ({"ticket","intentId","action"} | ({extra} if extra else set())):
         raise ValueError("invalid_command")
     i, ticket = req["intentId"], req["ticket"]
     if not isinstance(i, str) or not INTENT.fullmatch(i) or not isinstance(ticket, str) or len(ticket) > 600:
@@ -65,6 +66,16 @@ def _command(scope, req):
         if type(p) is not int or not 0 <= p <= duration:
             raise ValueError("invalid_command")
         args["positionMs"] = p
+    elif action == "setVolume":
+        value=req["volumePercent"]
+        if type(value) is not int or not 0<=value<=100:
+            raise ValueError("invalid_command")
+        args["volumePercent"]=value
+    elif action == "setRepeat":
+        value=req["repeatMode"]
+        if not isinstance(value,str) or value not in {"off","all","one"}:
+            raise ValueError("invalid_command")
+        args["repeatMode"]=value
     return args
 
 
@@ -76,7 +87,7 @@ def _target(scope, raw):
     if raw.get("state") != "ready":
         return {"state": "unavailable"}
     t, a, d, now, player = (raw.get(k) for k in ("target", "actions", "durationMs", "serverTimeMs", "player"))
-    if (not isinstance(t, str) or not TARGET.fullmatch(t) or not isinstance(a, list) or not a or len(a) > 3 or
+    if (not isinstance(t, str) or not TARGET.fullmatch(t) or not isinstance(a, list) or not a or len(a) > len(ACTIONS) or
             not all(isinstance(x, str) and x in ACTIONS for x in a) or len(set(a)) != len(a) or
             type(now) is not int or not 10**12 <= now < 10**13 or not isinstance(player, str) or not 0 < len(player) <= 64 or
             not player.isprintable()):
@@ -162,7 +173,7 @@ async def _run(request: Request, sid, op, i=None, args=None):
                         pass
                     res = await client.post(url, json=cmd, headers=headers, extensions={"trace": no_alternate})
                 else:
-                    res = await client.get(url, headers=headers)
+                    res = await client.get(url, headers=headers, params={"controlCapabilities":"volume,repeat","controlAdjacent":"1"} if op=="target" else None)
         try:
             raw = res.json()
         except (ValueError, UnicodeError):

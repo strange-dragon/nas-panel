@@ -22,6 +22,7 @@ export interface ServiceRecord {
   allowed_groups?: string[];
   credential_mode: 'per-user' | 'shared';
   credentials_configured: boolean;
+  browser_bridge?: boolean;
   health: HealthStatus;
   settings?: Record<string, unknown>;
 }
@@ -46,6 +47,7 @@ export type DiscoveryResult = {
   adapter_id: string;
   matched: boolean;
   version: string | null;
+  product?: "navidrome";
   title: string | null;
 };
 
@@ -89,6 +91,7 @@ export function isService(value: unknown): value is ServiceRecord {
     && (value.visibility === 'admin' || value.visibility === 'members' || value.visibility === 'groups')
     && (value.credential_mode === 'per-user' || value.credential_mode === 'shared')
     && typeof value.credentials_configured === 'boolean'
+    && (value.browser_bridge === undefined || typeof value.browser_bridge === 'boolean')
     && (value.allowed_groups === undefined || allStrings(value.allowed_groups))
     && (value.settings === undefined || object(value.settings))
     && typeof health.state === 'string' && numberOrNull(health.status_code)
@@ -112,7 +115,7 @@ function isDockerCandidate(value: unknown): value is DockerCandidate {
 function isDiscovery(value: unknown): value is DiscoveryResult {
   return object(value) && typeof value.reachable === 'boolean' && typeof value.requires_confirmation === 'boolean'
     && typeof value.adapter_id === 'string' && typeof value.matched === 'boolean'
-    && stringOrNull(value.version) && stringOrNull(value.title);
+    && stringOrNull(value.version) && (value.product === undefined || value.product === "navidrome") && stringOrNull(value.title);
 }
 
 export async function fetchJson(path: string, init: RequestInit = {}): Promise<unknown> {

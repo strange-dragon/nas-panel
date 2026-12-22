@@ -192,6 +192,15 @@ async def probe_service(value: Any, adapter_hint: str | None = None, *, verify_s
     from .upstream import upstream_client
     from .registry import get_manifest
     base = normalize_service_url(value)
+    if adapter_hint=="ziwei":
+        # Explicitly selected API-only provider: generic reachability, no
+        # personal birth query or product fingerprint on registration.
+        result=await probe_service(base,"generic-http",verify_selected=True)
+        result.update(adapter_id="ziwei",matched=False,requires_confirmation=True)
+        result["health_state"]="healthy" if result["reachable"] and result["status_code"] in (200,204,404) else result["health_state"]
+        if result["health_state"]=="healthy":result.pop("error",None)
+        result["warning"]="只检测 API 地址可达，不发送生辰，也不自动认定为紫微产品。"
+        return result
     if adapter_hint and adapter_hint not in _HTTP_ADAPTERS:
         raise ValueError("该适配器不是 HTTP 服务，请使用对应的专用检测")
     candidates = (adapter_hint or "generic-http",) if verify_selected else tuple(candidate for candidate in _HTTP_ADAPTERS if candidate != "aria2" or adapter_hint == "aria2")
@@ -237,6 +246,12 @@ async def probe_service(value: Any, adapter_hint: str | None = None, *, verify_s
             if matched and candidate != "generic-http":
                 result.update(adapter_id=candidate, confidence=0.85 if candidate == "dockcg" else 0.95, version=version,
                               matched=True, requires_confirmation=False)
+                if candidate == "opensubsonic":
+                    # The official Navidrome response uses the exact type value.
+                    # This is capability advice, never a trusted identity or SSO proof.
+                    info = json.loads(body).get("subsonic-response", {})
+                    if info.get("type") == "navidrome":
+                        result["product"] = "navidrome"
                 break
             if candidate == "generic-http" and matched:
                 result.update(confidence=0.5, matched=True)

@@ -34,6 +34,10 @@ app.include_router(service_runtime_router)
 app.include_router(music_control_router)
 app.include_router(runtime_settings_router)
 
+# Experimental route composition; opt-in is disabled in all default deployments.
+from .integrations.bridge_activation import install_router
+install_router(app)
+
 _REQUEST_LIMITER = SlidingWindowLimiter()
 _RATE_LIMITS = {
     "recommendations": 20,
@@ -201,12 +205,12 @@ async def auth_callback(request: Request):
         response.headers["cache-control"] = "no-store"
         return response
     try:
-        user, next_path, id_token = await auth.finish_login(
+        user, next_path, id_token, bridge_identity = await auth.finish_login(
             request.query_params.get("code", ""),
             request.query_params.get("state", ""),
             request.cookies.get(auth.FLOW_COOKIE),
         )
-        token = auth.create_session(user, id_token)
+        token = auth.create_session(user, id_token, verified_bridge_identity=bridge_identity)
     except auth.AuthError:
         response = RedirectResponse("/?auth_error=login_failed", status_code=303)
         auth.clear_cookies(response)
@@ -345,7 +349,7 @@ _ASSET_SUFFIXES = {".js", ".css", ".png", ".jpg", ".jpeg", ".webp", ".gif", ".sv
 
 @app.get("/{full_path:path}")
 async def spa(full_path: str):
-    if full_path == "api" or full_path.startswith("api/"):
+    if full_path == "api" or full_path.startswith(("api/", "internal/browser-bridge/")):
         return JSONResponse({"error": "not_found"}, status_code=404)
     if "\\" in full_path or any(part.startswith(".") for part in full_path.split("/") if part):
         return Response(status_code=404)

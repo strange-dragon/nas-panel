@@ -5,7 +5,7 @@ import unittest
 from unittest.mock import patch
 from app import config
 
-from app.integrations.provisioning import build_preview
+from app.integrations.provisioning import build_preview, combine_bridge_previews
 
 
 class ProvisioningPreviewTests(unittest.TestCase):
@@ -102,6 +102,40 @@ class ProvisioningPreviewTests(unittest.TestCase):
         self.assertIn("add-header Set-Cookie", result["haproxy_backend"])
         self.assertIn("del-header Remote-User", result["haproxy_common"])
         self.assertIn("http-request deny if protected_jellyfin !", result["haproxy_frontend"])
+
+
+    def test_formal_bridge_separates_shared_gateway_from_independent_apps(self):
+        music=self._service(id="a"*32,revision=7,adapter_id="webmusic",slug="music",base_url="https://music.internal.test",
+                            public_url="https://music.example.com")
+        qb=self._service(id="b"*32,revision=8,adapter_id="qbittorrent",slug="qb",base_url="https://qb.internal.test",
+                         public_url="https://qb.example.com",visibility="admin")
+        with patch.multiple(config,PANEL_PUBLIC_ORIGIN="https://panel.example.com",SESSION_COOKIE_SECURE=True):
+            m=build_preview(music,"session_bridge")
+            q=build_preview(qb,"session_bridge",reviewed_qbit_version="v5.3.1")
+            old=build_preview(qb,"session_bridge",reviewed_qbit_version="v5.1.0")
+            self.assertEqual(m["haproxy_common"],q["haproxy_common"])
+            self.assertEqual(m["required_runtime"]["bridge"]["panel_access_rule"],q["required_runtime"]["bridge"]["panel_access_rule"])
+            self.assertEqual(q["required_runtime"]["bridge"]["strategy"],"qbittorrent_native_basic")
+            self.assertEqual(old["required_runtime"]["bridge"]["strategy"],"qbittorrent_legacy_session")
+            self.assertEqual(m["required_runtime"]["bridge"]["strategy"],"webmusic_personal_session")
+            self.assertIn("nasp_gateway_control",m["haproxy_common"])
+            self.assertNotIn("nasp_gateway_control",m["haproxy_frontend"])
+            self.assertNotIn("music.example.com",q["haproxy_frontend"])
+            self.assertIn("backend be_nasp_"+qb["id"],q["haproxy_backend"])
+            self.assertIn("del-header Set-Cookie",q["haproxy_backend"])
+            combined=combine_bridge_previews([q,m])
+            self.assertEqual(combined,combine_bridge_previews([m,q]))
+            self.assertEqual(combined["haproxy_frontend"].count("acl nasp_gateway_panel "),1)
+            self.assertEqual(combined["haproxy_backends"].count("backend be_nasp_broker\n"),1)
+            self.assertEqual(combined["authelia_access_control"].count("domain: panel.example.com"),1)
+            self.assertEqual(combined["service_revisions"],{"a"*32:7,"b"*32:8})
+            self.assertFalse(combined["applied"])
+            self.assertFalse(m["applied"])
+            for bad,version in [(qb,None),(qb,"5.3.1-beta"),({**qb,"visibility":"members"},"5.3.1"),
+                                ({**music,"base_url":"https://music.example.com"},None),
+                                ({**music,"revision":0},None),(self._service(revision=7),None)]:
+                with self.subTest(bad=bad,version=version),self.assertRaises(ValueError):
+                    build_preview(bad,"session_bridge",reviewed_qbit_version=version)
 
 if __name__ == "__main__":
     unittest.main()

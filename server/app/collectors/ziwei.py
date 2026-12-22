@@ -14,6 +14,8 @@ API 强制的 limitations 一并透传，前端必须展示（不可剔除）。
 from __future__ import annotations
 
 import json
+import asyncio
+import logging
 import time
 from threading import Lock
 from datetime import date as _date
@@ -30,6 +32,11 @@ _RETRY_TTL = 60.0
 _MAX_USERS = 32
 _MAX_RESPONSE = 512 * 1024
 _cache_lock = Lock()
+# The legacy daily API carries private birth fields in its query string.
+# The default HTTP client request logger must not record that query.
+for _logger_name in ("httpx","httpcore"):
+    _logger=logging.getLogger(_logger_name)
+    _logger.setLevel(max(logging.WARNING,_logger.level))
 
 
 def _cache_key(p: dict, today: str) -> str:
@@ -65,6 +72,12 @@ def read_ziwei(user_id: str) -> tuple[str, dict[str, Any] | None]:
         with _cache_lock:
             _cache.pop(user_id, None)
         return "profile_required", None
+    if p.get("provider_mode")=="registered":
+        return "provider_required",None
+    if p.get("provider_mode")=="deployment":
+        from ..integrations.ziwei_provider import deployment_digest
+        if p.get("provider_endpoint_digest")!=deployment_digest():
+            return "provider_required",None
     today = _date.today().isoformat()
     key = (url, _cache_key(p, today))
     now = time.monotonic()
@@ -81,6 +94,8 @@ def read_ziwei(user_id: str) -> tuple[str, dict[str, Any] | None]:
     # configured endpoint must never publish or cache the old response.
     current = profile.load(user_id)
     if (not current.get("configured") or _daily_url(config.ZIWEI_API) != url
+            or current.get("provider_mode")!=p.get("provider_mode")
+            or current.get("provider_endpoint_digest")!=p.get("provider_endpoint_digest")
             or _cache_key(current, _date.today().isoformat()) != key[1]):
         return "unavailable", None
     with _cache_lock:
@@ -90,6 +105,78 @@ def read_ziwei(user_id: str) -> tuple[str, dict[str, Any] | None]:
         while len(_cache) > _MAX_USERS:
             _cache.pop(next(iter(_cache)))
     return result
+
+
+async def read_for_user(user:dict, state, *,registered_available:bool|None=None) -> tuple[str,dict[str,Any]|None]:
+    """Registered endpoints only receive the current user's birth after consent.
+    Legacy deployment config remains compatible; no fallback from a stale
+    registered selection to a different target.
+    """
+    from ..integrations import store, ziwei_provider
+    from ..integrations.upstream import upstream_client
+    uid=user.get("id")
+    if not uid:return "disabled",None
+    # Reuse the dashboard's already ACL-filtered registry list. The common
+    # no-provider case does not open a profile or query SQLite every poll.
+    if registered_available is False and not is_configured():
+        with _cache_lock:_cache.pop(uid,None)
+        return "disabled",None
+    p=await asyncio.to_thread(profile.load,uid)
+    if p.get("provider_mode")!="registered":
+        if is_configured():
+            return await state.sample("ziwei",lambda:read_ziwei(uid),0,("unavailable",None),user_id=uid)
+        if registered_available is True or (registered_available is None and await asyncio.to_thread(ziwei_provider.choices,user)):
+            return ("provider_required" if p.get("configured") else "profile_required"),None
+        return "disabled",None
+    sid=p.get("provider_id");rev=p.get("provider_revision")
+    if not isinstance(sid,str) or type(rev) is not int:return "provider_required",None
+    base=ziwei_provider.registered(store.get_service(sid),user,rev)
+    if not base:
+        with _cache_lock:_cache.pop(uid,None)
+        return "provider_required",None
+    if not p.get("configured"):return "profile_required",None
+    today=_date.today().isoformat()
+    url=base+"/api/daily"
+    key=(url, _cache_key(p,today), sid, rev)
+    now=time.monotonic()
+    with _cache_lock:
+        cached=_cache.get(uid)
+        if cached and cached["key"]==key and now<cached["expires"]:
+            _cache[uid]=_cache.pop(uid)
+            return cached["result"]
+        _cache.pop(uid,None)
+
+    def current():
+        updated=profile.load(uid)
+        return (updated.get("provider_mode")=="registered" and updated.get("provider_id")==sid
+                and updated.get("provider_revision")==rev and updated.get("configured")
+                and _cache_key(updated,_date.today().isoformat())==key[1]
+                and ziwei_provider.registered(store.get_service(sid),user,rev)==base)
+
+    async def fetch():
+        if not await asyncio.to_thread(current):return "provider_required",None
+        # The official legacy chart endpoint is GET; never log the sensitive
+        # query string or response. The existing pinned connector refuses
+        # redirects, disallowed DNS/IPs, compression and oversized replies.
+        try:
+            async with await upstream_client(base,timeout=httpx.Timeout(6,connect=3),limit=_MAX_RESPONSE,credentials=True) as client:
+                r=await client.get(url,params={"date":p["date"],"hour":p["hour"],"gender":p["gender"],
+                    "sihua":p["sihua"],"targetDate":today})
+                r.raise_for_status()
+                result=_parse_chart(r.json(),url,p,today)
+        except (httpx.HTTPError,ValueError,TypeError,AttributeError,RecursionError):
+            result=("unavailable",None)
+        if not await asyncio.to_thread(current):return "provider_required",None
+        with _cache_lock:
+            _cache.pop(uid,None)
+            _cache[uid]={"key":key,"expires":time.monotonic()+(_TTL if result[0]=="fresh" else _RETRY_TTL),"result":result}
+            while len(_cache)>_MAX_USERS:_cache.pop(next(iter(_cache)))
+        return result
+    try:
+        task=state.flight(state.personal_jobs,("ziwei_registered",uid,sid,rev,key[1]),fetch,8)
+        return await asyncio.wait_for(asyncio.shield(task),config.PANEL_COLLECTION_BUDGET)
+    except Exception:
+        return "unavailable",None
 
 
 def _fetch_chart(url: str, p: dict, today: str) -> tuple[str, dict[str, Any] | None]:

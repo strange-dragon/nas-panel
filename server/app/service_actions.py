@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import hashlib
+from collections import OrderedDict
 import json
 import os
 import re
@@ -42,8 +43,37 @@ OidcClientAuthMethod = Literal["client_secret_basic", "client_secret_post"]
 
 class ProvisionPreviewInput(BaseModel):
     model_config = ConfigDict(strict=True, extra="ignore")
-    auth_mode: ProvisionAuthMode = "forward_auth"
+    auth_mode: Literal["oidc", "trusted_proxy", "forward_auth", "local", "session_bridge"] = "forward_auth"
     oidc_client_auth_method: OidcClientAuthMethod | None = None
+
+
+# Version evidence is short-lived and bound to the exact authenticated
+# session and committed service revision. Never trust a browser-supplied
+# version for selecting the native qBittorrent authentication protocol.
+_QBIT_REVIEW: OrderedDict[tuple[str,str,int], tuple[float,str]] = OrderedDict()
+_QBIT_REVIEW_LOCK=threading.Lock()
+
+
+def _remember_qbit_version(token: str, service_id: str, revision: int, version: str) -> None:
+    from .integrations.browser_session import qbit_stable_version
+    if not qbit_stable_version(version):
+        return
+    key=(auth._hash(token),service_id,revision)
+    with _QBIT_REVIEW_LOCK:
+        _QBIT_REVIEW[key]=(time.monotonic()+900,version)
+        _QBIT_REVIEW.move_to_end(key)
+        while len(_QBIT_REVIEW)>256:
+            _QBIT_REVIEW.popitem(last=False)
+
+
+def _reviewed_qbit_version(token: str, service_id: str, revision: int) -> str | None:
+    key=(auth._hash(token),service_id,revision)
+    with _QBIT_REVIEW_LOCK:
+        item=_QBIT_REVIEW.get(key)
+        if item and item[0]>time.monotonic():
+            return item[1]
+        _QBIT_REVIEW.pop(key,None)
+        return None
 
 
 class ProvisionBatchService(BaseModel):
@@ -54,9 +84,13 @@ class ProvisionBatchService(BaseModel):
     revision: Annotated[int, Field(ge=1, le=9223372036854775807)]
 
 
+class BatchPreviewService(ProvisionBatchService):
+    auth_mode: Literal["oidc","trusted_proxy","forward_auth","local","session_bridge"]
+
+
 class ProvisionBatchInput(BaseModel):
     model_config = ConfigDict(strict=True, extra="forbid")
-    services: Annotated[list[ProvisionBatchService], Field(min_length=1, max_length=20)]
+    services: Annotated[list[BatchPreviewService], Field(min_length=1, max_length=20)]
 
 
 class DeploymentService(ProvisionBatchService):
@@ -146,7 +180,11 @@ async def verify_and_save_credentials(service_id: str, request: Request):
     current = service_store.get_service(service_id)
     if not current or current["revision"] != service["revision"] or not service_store.can_access(current, user):
         return JSONResponse({"error": "service_changed", "message": "服务已变更，请重新打开向导"}, status_code=409)
-    state = await integration_runtime.verify_draft_credentials(service, user, credentials)
+    evidence: dict = {}
+    if service["adapter_id"]=="qbittorrent":
+        state=await integration_runtime.verify_draft_credentials(service,user,credentials,evidence=evidence)
+    else:
+        state = await integration_runtime.verify_draft_credentials(service, user, credentials)
     if auth.session_user(request.cookies.get(auth.SESSION_COOKIE)) != user:
         return JSONResponse({"error": "unauthorized"}, status_code=401)
     current = service_store.get_service(service_id)
@@ -165,8 +203,16 @@ async def verify_and_save_credentials(service_id: str, request: Request):
         return unreadable_credentials()
     except ValueError:
         return JSONResponse({"error": "credential_storage_failed"}, status_code=400)
+    saved_service = service_store.get_service_for_user(service_id, user)
+    if auth.session_user(request.cookies.get(auth.SESSION_COOKIE)) != user:
+        return JSONResponse({"error": "unauthorized"}, status_code=401)
+    if not saved_service or saved_service["revision"] != service["revision"] + 1:
+        return JSONResponse({"error": "service_changed", "message": "服务已变更，请重新打开向导"}, status_code=409)
+    if service["adapter_id"]=="qbittorrent" and is_admin(user) and "observed_version" in evidence:
+        _remember_qbit_version(request.cookies[auth.SESSION_COOKIE],service_id,saved_service["revision"],evidence["observed_version"])
     return JSONResponse({"ok": True, "verification": "verified", "saved": True,
-                         "service": service_store.get_service_for_user(service_id, user)})
+                         "service": saved_service,
+                         **({"observed_version": evidence["observed_version"]} if "observed_version" in evidence else {})})
 
 
 @router.delete("/api/services/{service_id}/credentials")
@@ -221,6 +267,8 @@ async def preview_service_provisioning(service_id: str, request: Request):
         result = service_provisioning.build_preview(
             current, draft.auth_mode, registered_services=service_store.list_public_routes(),
             oidc_client_auth_method=draft.oidc_client_auth_method,
+            **({"reviewed_qbit_version":_reviewed_qbit_version(request.cookies[auth.SESSION_COOKIE], service_id,current["revision"])}
+               if draft.auth_mode=="session_bridge" and current["adapter_id"]=="qbittorrent" else {}),
         )
     except ValueError as exc:
         return JSONResponse({"error": "provisioning_preview_invalid", "message": str(exc)}, status_code=400)
@@ -261,11 +309,18 @@ async def preview_batch_provisioning(request: Request):
             previews.append(service_provisioning.build_preview(
                 selected[item.service_id], item.auth_mode, registered_services=registered,
                 oidc_client_auth_method=item.oidc_client_auth_method,
+                **({"reviewed_qbit_version":_reviewed_qbit_version(request.cookies[auth.SESSION_COOKIE],item.service_id,item.revision)}
+                   if item.auth_mode=="session_bridge" and selected[item.service_id]["adapter_id"]=="qbittorrent" else {}),
             ))
         except ValueError as exc:
             return JSONResponse({"error": "provisioning_preview_invalid", "message": str(exc),
                                  "service_id": item.service_id}, status_code=400)
-    return JSONResponse({"applied": False, "requires_manual_merge": True, "previews": previews})
+    try:
+        combined=service_provisioning.combine_bridge_previews(previews)
+    except ValueError as exc:
+        return JSONResponse({"error":"provisioning_preview_invalid","message":str(exc)},status_code=400)
+    return JSONResponse({"applied": False, "requires_manual_merge": True, "previews": previews,
+                         **({"combined_bridge":combined} if combined else {})})
 
 
 # Explicit mounted-bundle SSO deployment.  This is deliberately separate from
@@ -582,8 +637,8 @@ def _bundle_plan(previews: list[dict[str, Any]], *, remove_id: str | None = None
     result["reload_required"] = any(item["changed"] for item in result["files"])
     result["reload"] = {
         "manual_only": True,
-        "validate": "haproxy -c -f <haproxy-config> && authelia validate-config --config <authelia-config>",
-        "reload": "systemctl reload haproxy && systemctl reload authelia",
+        "validate": "haproxy -c -f <haproxy-config> && authelia config validate --config <authelia-config>",
+        "reload": "systemctl restart authelia && systemctl reload haproxy",
         "note": "NAS Panel 不执行外部命令；apply 成功后请由部署系统按审计结果执行固定命令。",
     }
     return result
@@ -798,10 +853,10 @@ async def reload_provision_bundle(request: Request):
         "manual_only": True,
         "validation": {
             "haproxy": "haproxy -c -f <haproxy-config>",
-            "authelia": "authelia validate-config --config <authelia-config>",
+            "authelia": "authelia config validate --config <authelia-config>",
         },
-        "reload": "systemctl reload haproxy && systemctl reload authelia",
-        "message": "NAS Panel 不执行外部命令；请在部署系统中人工校验并重载。",
+        "reload": "systemctl restart authelia && systemctl reload haproxy",
+        "message": "NAS Panel 不执行外部命令；先校验两份配置。Authelia 配置变更需按部署方式重启，HAProxy 使用已配置的平滑重载；下述 systemctl 仅适用于对应 systemd 服务。",
     }, status_code=409)
 
 

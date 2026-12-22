@@ -72,6 +72,43 @@ class ServiceActionContracts(unittest.IsolatedAsyncioTestCase):
         self.credentials = self.url + "/credentials"
         self.preview = self.url + "/provision/preview"
 
+    async def test_bridge_preview_requires_current_server_verified_qbit_version_and_never_batch_applies(self):
+        with patch.multiple(config,PANEL_PUBLIC_ORIGIN="https://panel.example.test",
+                            OIDC_ISSUER_URL="https://auth.example.test",AUTHELIA_COOKIE_DOMAIN="example.test",
+                            SESSION_COOKIE_SECURE=True):
+            h={**self.headers[0],"origin":config.PANEL_PUBLIC_ORIGIN}
+            q=store.create_service({"adapter_id":"qbittorrent","name":"QB","base_url":"https://qb.internal.test",
+                                   "public_url":"https://qb.example.test","visibility":"admin"},self.users[0]["id"])
+            base="/api/services/"+q["id"]
+            mode={"auth_mode":"session_bridge","reviewed_qbit_version":"v5.3.1"}
+            r=await self.client.post(base+"/provision/preview",headers=h,json=mode)
+            self.assertEqual(r.status_code,400,r.text)
+            async def verified(service,user,credentials,*,evidence):
+                evidence["observed_version"]="v5.3.1"
+                return "verified"
+            with patch.object(service_actions.integration_runtime,"verify_draft_credentials",side_effect=verified):
+                r=await self.client.post(base+"/credentials/verify-and-save",headers=h,json={
+                    "revision":q["revision"],"credentials":{"username":"test","password":"test-password"}})
+            self.assertEqual(r.status_code,200,r.text)
+            revision=r.json()["service"]["revision"]
+            r=await self.client.post(base+"/provision/preview",headers=h,json=mode)
+            self.assertEqual(r.status_code,200,r.text)
+            self.assertEqual(r.json()["preview"]["required_runtime"]["bridge"]["strategy"],"qbittorrent_native_basic")
+            self.assertNotIn("test-password",r.text)
+            another={**h,"cookie":f"{auth.SESSION_COOKIE}={auth.create_session(self.users[0],'')}"}
+            r=await self.client.post(base+"/provision/preview",headers=another,json=mode)
+            self.assertEqual(r.status_code,400,r.text)
+            payload={"services":[{"service_id":q["id"],"revision":revision,"auth_mode":"session_bridge"}]}
+            r=await self.client.post("/api/services/provision/batch-preview",headers=h,json=payload)
+            self.assertEqual(r.status_code,200,r.text)
+            self.assertFalse(r.json()["combined_bridge"]["applied"])
+            self.assertEqual(r.json()["combined_bridge"]["service_revisions"],{q["id"]:revision})
+            r=await self.client.post("/api/services/provision/bundle/preflight",headers=h,json=payload)
+            self.assertEqual(r.status_code,400,r.text)
+            store.update_service(q["id"],{"name":"Changed"},self.users[0]["id"])
+            r=await self.client.post(base+"/provision/preview",headers=h,json=mode)
+            self.assertEqual(r.status_code,400,r.text)
+
     async def test_malformed_credentials_are_not_returned_or_passed_to_verification(self):
         verify = AsyncMock()
         revision = self.service["revision"]

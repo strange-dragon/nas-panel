@@ -5,7 +5,7 @@ import { createServer } from 'vite';
 test('setup validation rejects incomplete or ambiguous credentials and non-HTTP routes', async () => {
   const server = await createServer({server:{middlewareMode:true,hmr:false},optimizeDeps:{noDiscovery:true,include:[]},appType:'custom'});
   try {
-    const {credentialProblem,routeModes,verificationLabel} = await server.ssrLoadModule('/src/service-setup-state.ts');
+    const {credentialProblem,routeModes,singleRouteModes,verificationLabel} = await server.ssrLoadModule('/src/service-setup-state.ts');
     assert.equal(credentialProblem('jellyfin',{token:'draft',api_key:''}),'');
     assert.notEqual(credentialProblem('jellyfin',{token:'draft',api_key:'other'}),'');
     assert.notEqual(credentialProblem('qbittorrent',{password:'draft'}),'');
@@ -22,6 +22,10 @@ test('setup validation rejects incomplete or ambiguous credentials and non-HTTP 
     assert.deepEqual(routeModes('aria2',['local','forward_auth']),[]);
     assert.deepEqual(routeModes('docker',['local','forward_auth']),[]);
     assert.deepEqual(routeModes('jellyfin',['oidc','none','local']),['oidc','local']);
+    assert.deepEqual(singleRouteModes('webmusic',['local','oidc'],'members'),['session_bridge','local','oidc']);
+    assert.deepEqual(singleRouteModes('qbittorrent',['local'],'admin'),['session_bridge','local']);
+    assert.deepEqual(singleRouteModes('qbittorrent',['local'],'members'),['local']);
+    assert.deepEqual(routeModes('webmusic',['session_bridge','local']),['local']);
     assert.match(verificationLabel.invalid_credentials,/未保存/);
   } finally { await server.close(); }
 });

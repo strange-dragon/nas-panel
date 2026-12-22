@@ -25,7 +25,7 @@ export function dockerBrowserReuse(form: {
 }): string | null {
   const url = form.dockerWebUiUrl;
   if (!url || form.base_url.trim() !== url || form.public_url.trim()
-      || ['aria2', 'metax', 'docker', 'es-de'].includes(form.adapter_id)) return null;
+      || ['aria2', 'metax', 'docker', 'es-de','ziwei'].includes(form.adapter_id)) return null;
   return serviceBrowserTarget({ ...form, public_url: url }) ? url : null;
 }
 
