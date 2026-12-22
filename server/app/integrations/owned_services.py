@@ -316,7 +316,7 @@ def _lyrics_summary(payload: Any, expected: tuple[str, str]) -> list[dict]:
 
 async def webmusic_data(service: dict, credentials: dict, *, verify_only: bool = False,
                         user_id: str = "", artwork_id: str | None = None,
-                        library: tuple[str, int, str] | None = None, activity_sample: bool = False,
+                        library: tuple[str, int, str] | tuple[str, int, str, str] | None = None, activity_sample: bool = False,
                         on_partial: Callable[[dict], None] | None = None) -> dict:
     result = {"adapter": "webmusic", "state": "credentials_required", "now_state": "unavailable",
               "queue_state": "unavailable", "lyrics_state": "unavailable"}
@@ -366,7 +366,8 @@ async def webmusic_data(service: dict, credentials: dict, *, verify_only: bool =
                 if library is not None:
                     from .music_library import read_page
                     async with asyncio.timeout(6):
-                        page = await read_page(call, *library)
+                        scope = (user_id, service.get("id"), service.get("revision")) if user_id else None
+                        page = await read_page(call, *library, scope=scope)
                     return {"state": "ready", "page": page}
                 if artwork_id:
                     # One fixed, read-only MCP call; never accept provider URLs, filesystem paths,

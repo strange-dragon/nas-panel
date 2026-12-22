@@ -87,3 +87,73 @@ class MusicLibraryTests(IsolatedAsyncioTestCase):
         self.assertEqual(json.loads(resp.body),{"state":"ready","source":"local","items":[{"title":"Recent","artist":""}],
                          "next_offset":None,"limited":False})
         self.assertEqual(seen,["initialize","notifications/initialized","tools/call","delete"])
+
+    async def test_playlist_detail_entry_uses_current_account_list_and_only_fixed_read_tools(self):
+        from contextlib import ExitStack
+        from app import main
+        from app.rate_limit import SlidingWindowLimiter
+        source, private_id = 'local', 'private-id-A'
+        member = {"id":"alice","role":"member"}
+        service = {"id":"music","name":"Music","base_url":"https://music.invalid","adapter_id":"webmusic",
+                   "revision":7,"credential_mode":"per-user"}
+        calls, creds = [], {"token":"synthetic-token"}
+        listing = [{'id':private_id,'name':'我的歌单','cover':'https://secret.invalid'}]
+        detail = {"source": source, "id":private_id,"name":"我的歌单","owner":"private-account",
+                  "trackCount":0,"tracks":[]}
+        def upstream(request):
+            self.assertEqual(request.url.path, '/mcp')
+            self.assertEqual(request.headers["authorization"],'Bearer synthetic-token')
+            if request.method == "DELETE": return httpx.Response(200)
+            rpc = json.loads(request.content)
+            if rpc["method"] == "initialize":
+                return httpx.Response(200,headers={"Mcp-Session-Id":"test"},json={"jsonrpc":"2.0","id":"initialize",
+                    "result":{"protocolVersion":"2025-03-26","serverInfo":{"name":"webMusic","version":"1-web"}}})
+            if rpc["method"] == "notifications/initialized": return httpx.Response(202)
+            self.assertEqual(rpc["method"],"tools/call")
+            tool,args=rpc['params']['name'],rpc['params']['arguments'];calls.append((tool,args))
+            if tool == 'list_playlists':return self.response({'source':source,'playlists':listing})
+            self.assertEqual(tool,'get_playlist');self.assertEqual(args,{'source':source,'id':private_id,'limit':101})
+            return self.response(detail)
+        async def client(base,**kw):
+            self.assertEqual(base,service['base_url']);self.assertTrue(kw['credentials'])
+            return httpx.AsyncClient(transport=httpx.MockTransport(upstream))
+        with ExitStack() as mocks:
+            def mock(obj,name,**kw):return mocks.enter_context(patch.object(obj,name,**kw))
+            mock(routes.config,'SESSION_SECRET',new='test-secret-only'*3)
+            mock(routes.auth,'is_configured',return_value=True)
+            mock(routes.auth,'session_user',side_effect=lambda cookie:dict(member) if cookie=='session' else None)
+            mock(routes.service_store,'get_service',side_effect=lambda sid:{**service,'id':sid})
+            mock(routes.service_store,'can_access',return_value=True)
+            mock(routes.service_store,'load_credentials',side_effect=lambda *a,**kw:dict(creds))
+            mock(owned,'upstream_client',new=client)
+            mock(main,'_REQUEST_LIMITER',new=SlidingWindowLimiter())
+            async with httpx.AsyncClient(base_url='https://panel.test',transport=httpx.ASGITransport(app=main.app),
+                                         cookies={routes.auth.SESSION_COOKIE:'session'}) as panel:
+                async def get(params,sid='music',rev=None):
+                    return await panel.get('/api/services/'+sid+'/music-library',params=params,
+                        headers={'X-NAS-User-ID':member['id'],'X-NAS-Service-Revision':str(rev or service['revision'])})
+                res=await get({'shelf':'playlists'}); self.assertEqual(res.status_code,200);self.assertNotIn(private_id,res.text)
+                self.assertNotIn('secret.invalid',res.text);item=res.json()['items'][0]
+                self.assertEqual(set(item),{'title','artist','detail_ref'});ref=item['detail_ref'];self.assertRegex(ref,r'^[0-9a-f]{64}$')
+                q={'shelf':'playlists','source':source,'detail_ref':ref}
+                res=await get(q);self.assertEqual(res.json(),{'state':'ready','source':source,'items':[],'limited':False,'next_offset':None})
+                self.assertEqual([x[0] for x in calls],['list_playlists','list_playlists','get_playlist'])
+                detail['tracks']=[{'id':'hidden','source':'local','title':'Song','artist':'Artist','url':'https://private.invalid'}]*101
+                detail['trackCount']=151
+                res=await get(q);self.assertEqual(len(res.json()['items']),100);self.assertTrue(res.json()['limited'])
+                self.assertEqual(res.json()['items'][0],{'title':'Song','artist':'Artist'})
+                self.assertNotIn('hidden',res.text);self.assertNotIn('private.invalid',res.text)
+                for field,wrong in [('id','another'),('source','another'),('tracks','invalid')]:
+                    previous=detail[field];detail[field]=wrong
+                    self.assertEqual((await get(q)).json(),{'state':'unavailable'});detail[field]=previous
+                count=len(calls);self.assertEqual((await get({**q,'detail_ref':'invalid'})).status_code,400)
+                self.assertEqual((await get({**q,'offset':1})).status_code,400)
+                self.assertEqual((await get(q,rev=4)).status_code,409);self.assertEqual(len(calls),count)
+                details_so_far=sum(t=='get_playlist' for t,_ in calls)
+                member['id']='bob';self.assertEqual((await get(q)).json()['state'],'unavailable');member['id']='alice'
+                self.assertEqual((await get(q,sid='another')).json()['state'],'unavailable')
+                service['revision']=8;self.assertEqual((await get(q)).json()['state'],'unavailable');service['revision']=7
+                listing.clear();self.assertEqual((await get(q)).json()['state'],'unavailable')
+                self.assertEqual(sum(t=='get_playlist' for t,_ in calls),details_so_far)
+                listing.append({'name':'Legacy without ID'})
+                self.assertNotIn('detail_ref',(await get({'shelf':'playlists'})).json()['items'][0])

@@ -216,12 +216,17 @@ async def service_music_library(service_id: str, request: Request):
         return JSONResponse({"error": "service_not_found"}, status_code=404)
     query = request.query_params
     shelf, off, src = query.get("shelf", "tracks"), query.get("offset", "0"), query.get("source", "")
-    if (set(query) - {"shelf", "offset", "source"} or shelf not in music_library.SHELVES or not off.isascii()
+    ref = query.get("detail_ref", "")
+    if (set(query) - {"shelf", "offset", "source", "detail_ref"} or shelf not in music_library.SHELVES or not off.isascii()
             or not off.isdecimal() or len(off) > 5 or int(off) > 10000 or not music_library.valid_source(src)
-            or (int(off) and (not src or shelf not in {"tracks", "albums"}))):
+            or (int(off) and (not src or shelf not in {"tracks", "albums"}))
+            or ("detail_ref" in query and (shelf != "playlists" or not src or not music_library.valid_ref(ref)))):
         return JSONResponse({"error": "invalid_library_query"}, status_code=400)
     if request.headers.get("X-NAS-User-ID", user["id"]) != user["id"]:
         return JSONResponse({"error": "service_user_mismatch"}, status_code=409)
+    revision = request.headers.get("X-NAS-Service-Revision")
+    if (revision is not None or ref) and revision != str(service["revision"]):
+        return JSONResponse({"error": "service_changed"}, status_code=409)
     def credentials():
         return service_store.load_credentials(service_id, user["id"], expected_revision=service["revision"])
     try:
@@ -232,7 +237,7 @@ async def service_music_library(service_id: str, request: Request):
             current = service_store.get_service(service_id)
             if not same_service_revision(current, service) or not service_store.can_access(current, user) or credentials() != creds:
                 return JSONResponse({"error": "service_changed"}, status_code=409)
-            result = await owned_services.webmusic_data(service, creds, library=(shelf, int(off), src))
+            result = await owned_services.webmusic_data(service, creds, user_id=user["id"], library=(shelf, int(off), src, ref))
         if auth.session_user(session_token) != user:
             return JSONResponse({"error": "unauthorized"}, status_code=401)
         current = service_store.get_service(service_id)

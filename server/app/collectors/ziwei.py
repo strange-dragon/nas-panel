@@ -18,7 +18,7 @@ import asyncio
 import logging
 import time
 from threading import Lock
-from datetime import date as _date
+from datetime import datetime, timedelta, timezone
 from typing import Any
 from urllib.parse import urlsplit
 
@@ -37,6 +37,14 @@ _cache_lock = Lock()
 for _logger_name in ("httpx","httpcore"):
     _logger=logging.getLogger(_logger_name)
     _logger.setLevel(max(logging.WARNING,_logger.level))
+
+
+_BEIJING = timezone(timedelta(hours=8))
+
+
+def _chart_day() -> str:
+    """Ming's national standard-time chart day, independent of Panel host TZ."""
+    return datetime.now(_BEIJING).date().isoformat()
 
 
 def _cache_key(p: dict, today: str) -> str:
@@ -78,12 +86,14 @@ def read_ziwei(user_id: str) -> tuple[str, dict[str, Any] | None]:
         from ..integrations.ziwei_provider import deployment_digest
         if p.get("provider_endpoint_digest")!=deployment_digest():
             return "provider_required",None
-    today = _date.today().isoformat()
+    today = _chart_day()
     key = (url, _cache_key(p, today))
     now = time.monotonic()
     with _cache_lock:
         cached = _cache.get(user_id)
         if cached and cached["key"] == key and now < cached["expires"]:
+            if _chart_day() != today:
+                return "unavailable", None
             # Move the current user's record to the end of the bounded LRU.
             _cache[user_id] = _cache.pop(user_id)
             return cached["result"]
@@ -96,9 +106,11 @@ def read_ziwei(user_id: str) -> tuple[str, dict[str, Any] | None]:
     if (not current.get("configured") or _daily_url(config.ZIWEI_API) != url
             or current.get("provider_mode")!=p.get("provider_mode")
             or current.get("provider_endpoint_digest")!=p.get("provider_endpoint_digest")
-            or _cache_key(current, _date.today().isoformat()) != key[1]):
+            or _cache_key(current, _chart_day()) != key[1]):
         return "unavailable", None
     with _cache_lock:
+        if _chart_day() != today:
+            return "unavailable", None
         _cache.pop(user_id, None)
         _cache[user_id] = {"key": key, "expires": time.monotonic() + (
             _TTL if result[0] == "fresh" else _RETRY_TTL), "result": result}
@@ -124,7 +136,11 @@ async def read_for_user(user:dict, state, *,registered_available:bool|None=None)
     p=await asyncio.to_thread(profile.load,uid)
     if p.get("provider_mode")!="registered":
         if is_configured():
-            return await state.sample("ziwei",lambda:read_ziwei(uid),0,("unavailable",None),user_id=uid)
+            today = _chart_day()
+            # A new-day reader must not join a previous-day personal job still in flight.
+            result = await state.sample(f"ziwei:{today}",lambda:read_ziwei(uid),0,("unavailable",None),user_id=uid)
+            # The sampler may resume after midnight even for a prior cache hit.
+            return ("unavailable",None) if result[0]=="fresh" and _chart_day()!=today else result
         if registered_available is True or (registered_available is None and await asyncio.to_thread(ziwei_provider.choices,user)):
             return ("provider_required" if p.get("configured") else "profile_required"),None
         return "disabled",None
@@ -135,13 +151,14 @@ async def read_for_user(user:dict, state, *,registered_available:bool|None=None)
         with _cache_lock:_cache.pop(uid,None)
         return "provider_required",None
     if not p.get("configured"):return "profile_required",None
-    today=_date.today().isoformat()
+    today=_chart_day()
     url=base+"/api/daily"
     key=(url, _cache_key(p,today), sid, rev)
     now=time.monotonic()
     with _cache_lock:
         cached=_cache.get(uid)
         if cached and cached["key"]==key and now<cached["expires"]:
+            if _chart_day()!=today:return "unavailable",None
             _cache[uid]=_cache.pop(uid)
             return cached["result"]
         _cache.pop(uid,None)
@@ -150,11 +167,12 @@ async def read_for_user(user:dict, state, *,registered_available:bool|None=None)
         updated=profile.load(uid)
         return (updated.get("provider_mode")=="registered" and updated.get("provider_id")==sid
                 and updated.get("provider_revision")==rev and updated.get("configured")
-                and _cache_key(updated,_date.today().isoformat())==key[1]
+                and _cache_key(updated,today)==key[1]
                 and ziwei_provider.registered(store.get_service(sid),user,rev)==base)
 
     async def fetch():
         if not await asyncio.to_thread(current):return "provider_required",None
+        if _chart_day()!=today:return "unavailable",None
         # The official legacy chart endpoint is GET; never log the sensitive
         # query string or response. The existing pinned connector refuses
         # redirects, disallowed DNS/IPs, compression and oversized replies.
@@ -167,14 +185,17 @@ async def read_for_user(user:dict, state, *,registered_available:bool|None=None)
         except (httpx.HTTPError,ValueError,TypeError,AttributeError,RecursionError):
             result=("unavailable",None)
         if not await asyncio.to_thread(current):return "provider_required",None
+        if _chart_day()!=today:return "unavailable",None
         with _cache_lock:
+            if _chart_day()!=today:return "unavailable",None
             _cache.pop(uid,None)
             _cache[uid]={"key":key,"expires":time.monotonic()+(_TTL if result[0]=="fresh" else _RETRY_TTL),"result":result}
             while len(_cache)>_MAX_USERS:_cache.pop(next(iter(_cache)))
         return result
     try:
         task=state.flight(state.personal_jobs,("ziwei_registered",uid,sid,rev,key[1]),fetch,8)
-        return await asyncio.wait_for(asyncio.shield(task),config.PANEL_COLLECTION_BUDGET)
+        result = await asyncio.wait_for(asyncio.shield(task),config.PANEL_COLLECTION_BUDGET)
+        return ("unavailable",None) if result[0]=="fresh" and _chart_day()!=today else result
     except Exception:
         return "unavailable",None
 

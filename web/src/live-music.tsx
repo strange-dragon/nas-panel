@@ -49,41 +49,56 @@ export function LiveLyrics({lines, timing, playing}: {lines:Line[]; timing?:Play
 
 const shelves = {recent:'最近播放', tracks:'曲库歌曲', albums:'曲库专辑', playlists:'歌单'} as const;
 type Shelf = keyof typeof shelves;
-type Page = {source:string; items:{title:string; artist:string}[]; next_offset:number|null; limited:boolean};
+type Page = {source:string; items:{title:string; artist:string; detail_ref?:string}[]; next_offset:number|null; limited:boolean};
 function parsePage(v:any): Page {
   if (v?.state !== 'ready') throw new Error(v?.state === 'credentials_required' ? '请先配置个人凭据。'
     : v?.state === 'invalid_credentials' ? '个人凭据无效。' : '当前来源不支持此列表，或 webMusic 播放页面不在线。');
   if (typeof v.source !== 'string' || !v.source || v.source.length>120 || !Array.isArray(v.items)
       || v.items.length>100 || !v.items.every((x:any) => x && typeof x.title==='string' && x.title.length<=160
-      && typeof x.artist==='string' && x.artist.length<=120) || !(v.next_offset===null || Number.isSafeInteger(v.next_offset)
+      && typeof x.artist==='string' && x.artist.length<=120 && (x.detail_ref === undefined ||
+        typeof x.detail_ref === 'string' && /^[a-f0-9]{64}$/.test(x.detail_ref))) || !(v.next_offset===null || Number.isSafeInteger(v.next_offset)
       && v.next_offset>0 && v.next_offset<=10000) || typeof v.limited!=='boolean') throw new Error('列表响应无法识别。');
   return v;
 }
 
-function LibraryView({id, owner, initialShelf}: {id:string;owner:string;initialShelf?:Shelf}) {
-  const [query, setQuery] = useState<{shelf:Shelf; offset:number; source:string; previous:number[]}|null>(initialShelf ? {shelf:initialShelf,offset:0,source:"",previous:[]} : null);
-  const [page,setPage]=useState<Page|null>(null), [error,setError]=useState('');
+type Query = {shelf:Shelf; offset:number; source:string; previous:number[]; detail?:{ref:string; title:string}};
+function LibraryView({id, owner, revision, initialShelf}: {id:string;owner:string;revision?:number;initialShelf?:Shelf}) {
+  const [query, setQuery] = useState<Query|null>(initialShelf ? {shelf:initialShelf,offset:0,source:"",previous:[]} : null);
+  // A response belongs to a specific selection even before React runs effect cleanup.
+  const [result,setResult]=useState<{query:Query;page?:Page;error?:string}|null>(null);
+  const page = result?.query === query ? result?.page : null;
+  const error = result?.query === query ? result?.error : '';
   useEffect(() => {
     if (!query) return;
     const abort = new AbortController();
     const params = new URLSearchParams({shelf:query.shelf,offset:String(query.offset),source:query.source});
+    if (query.detail) params.set('detail_ref',query.detail.ref);
+    const headers:Record<string,string> = {'X-NAS-User-ID':owner};
+    if (Number.isSafeInteger(revision)) headers['X-NAS-Service-Revision'] = String(revision);
     void fetchJson('/api/services/'+encodeURIComponent(id)+'/music-library?'+params, {
-      signal:abort.signal,headers:{'X-NAS-User-ID':owner}
-    }).then(parsePage).then(p=>{ if (!abort.signal.aborted) setPage(p); })
-      .catch(e=>{ if (!abort.signal.aborted) setError(e instanceof Error ? e.message : '读取失败'); });
+      signal:abort.signal,headers
+    }).then(parsePage).then(p=>{
+        if (query.source && p.source !== query.source) throw new Error('来源已变更，请重新打开列表。');
+        if (!abort.signal.aborted) setResult({query,page:p});
+      })
+      .catch(e=>{ if (!abort.signal.aborted) setResult({query,error:e instanceof Error ? e.message : '读取失败'}); });
     return () => abort.abort();
-  },[query,id,owner]);
-  const show=(q:typeof query)=>{ setError(''); setPage(null); setQuery(q); };
+  },[query,id,owner,revision]);
+  const show=(q:typeof query)=>{ setResult(null); setQuery(q); };
   return <section aria-label="音乐库" className="space-y-2 border-t border-slate-800 pt-3">
     <div className="flex flex-wrap gap-3">{(Object.keys(shelves) as Shelf[]).map(shelf=>
       <button key={shelf} type="button" aria-pressed={shelf===query?.shelf} className="focus-ring text-xs text-accent"
         onClick={()=>show({shelf,offset:0,source:'',previous:[]})}>{shelves[shelf]}</button>)}</div>
     {query && <><button type="button" className="text-xs text-slate-400" onClick={()=>show(null)}>收起列表</button>
+      {query.detail && <div className="flex items-center gap-3"><button type="button" className="focus-ring text-xs text-accent"
+        onClick={()=>show({...query,detail:undefined})}>返回歌单列表</button><h3 className="text-sm">{query.detail.title}</h3></div>}
       {error ? <p role="status">{error}</p> : !page ? <p role="status">正在读取…</p> :
-      <><p className="text-xs text-slate-400">{shelves[query.shelf]} · {page.source} · {page.items.length} 项{page.limited && '（已达读取上限）'}</p>
-      {!page.items.length && <p>没有更多项目</p>}
+      <><p className="text-xs text-slate-400">{query.detail ? '歌单曲目' : shelves[query.shelf]} · {page.source} · {page.items.length} 项{page.limited && (query.detail ? '（仅显示部分曲目）' : '（已达读取上限）')}</p>
+      {!page.items.length && <p>{query.detail ? page.limited ? '来源未返回可展示曲目' : '歌单暂无曲目' : '没有更多项目'}</p>}
       <ol className="max-h-60 space-y-1 overflow-y-auto scroll-thin" start={query.offset+1}>{page.items.map((row,i)=>
-        <li className="text-sm" key={i}>{row.title}{row.artist && <span className="text-slate-400"> · {row.artist}</span>}</li>)}</ol>
+        <li className="text-sm" key={i}>{query.shelf==='playlists' && !query.detail && row.detail_ref && Number.isSafeInteger(revision)
+          ? <button type="button" className="focus-ring text-left text-accent" onClick={()=>show({...query,source:page.source,
+            detail:{ref:row.detail_ref!,title:row.title}})}>{row.title}</button> : row.title}{row.artist && <span className="text-slate-400"> · {row.artist}</span>}</li>)}</ol>
       <nav aria-label="音乐库翻页" className="flex gap-4 text-xs">{query.previous.length>0 && <button type="button" onClick={()=>
         show({...query,source:page.source,offset:query.previous[query.previous.length-1],previous:query.previous.slice(0,-1)})}>上一页</button>}
       {page.next_offset !== null && <button type="button" onClick={()=>
@@ -93,5 +108,5 @@ function LibraryView({id, owner, initialShelf}: {id:string;owner:string;initialS
 export function MusicLibraryBrowser({id,revision,state,initialShelf}: {id:string; revision?:number;state:string;initialShelf?:Shelf}) {
   const owner=useContext(LiveOwnerContext);
   if (!owner || !id || !['ready','healthy'].includes(state)) return null;
-  return <LibraryView key={JSON.stringify([owner,id,revision])} id={id} owner={owner} initialShelf={initialShelf}/>;
+  return <LibraryView key={JSON.stringify([owner,id,revision])} id={id} owner={owner} revision={revision} initialShelf={initialShelf}/>;
 }
