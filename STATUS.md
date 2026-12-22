@@ -853,3 +853,7 @@
 ### R13 / R28 · 审查修复后的浏览器复验
 
 - 修复 Docker 关联测试夹具的重复变量声明与模拟凭据路由命名，未改产品代码。使用 Chrome for Testing 146.0.7680.80，Docker 关联、音乐状态切换、窄屏下载列表三条浏览器用例全部通过，前端类型检查通过。凭据和播放数据为合成响应，真实 FreeP、Authelia 登录、webMusic 取数及 NAS 均未验收；未发布镜像。
+
+### R13 / R28 · 已关联 webMusic 的鉴权到真实 Panel API 回归
+
+- 扩展服务路由测试：以合成 Docker 建议创建实际 SQLite 注册实例；未配置凭据时不访问上游；管理员通过真实凭据验证保存路由（无效 token 不保存），真实 webMusic MCP 适配器经 HTTP MockTransport 完成 initialize、资源读取、歌词与会话关闭；实际 `/api/panel` 返回同实例曲目、队列、歌词，非授权成员不可读且不触发采集。15/15 服务路由测试本地通过。无真实 Docker、媒体上游、Authelia 或 NAS；未改生产代码或发布镜像。

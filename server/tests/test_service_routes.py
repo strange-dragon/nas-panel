@@ -272,6 +272,105 @@ class ServiceRouteContracts(unittest.IsolatedAsyncioTestCase):
                     self.assertIsNone(refreshed.json()["music"])
                     upstream.assert_awaited_once()
 
+
+    async def test_docker_linked_webmusic_authenticated_mcp_reaches_dashboard(self):
+        import json
+        from app.integrations import owned_services as owned
+        self.enterContext(patch.object(config, "SERVICE_ENCRYPTION_KEY", "fixture-encryption-key-" + "x" * 32))
+
+        candidate = {
+            "container_id": "abc123", "name": "Linked fixture",
+            "adapter_id": "webmusic", "base_url": "https://music.private.test",
+            "public_url": None,
+        }
+        seen = []
+        track = {"source": "local", "id": "42", "title": "Authenticated fixture track"}
+        def handler(req):
+            self.assertEqual(str(req.url), "https://music.private.test/mcp")
+            token = req.headers["Authorization"]
+            if token == "Bearer rejected-fixture-token":
+                seen.append("rejected")
+                return httpx.Response(401)
+            self.assertEqual(token, "Bearer accepted-fixture-token")
+            if req.method == "DELETE":
+                self.assertEqual(req.headers["Mcp-Session-Id"], "fixture-session")
+                seen.append("delete")
+                return httpx.Response(200)
+            self.assertEqual(req.method, "POST")
+            body = json.loads(req.content)
+            method = body["method"]
+            seen.append(method)
+            def rpc(value, **kwargs):
+                return httpx.Response(200, json={"jsonrpc": "2.0", "id": body["id"], "result": value}, **kwargs)
+            if method == "initialize":
+                return rpc({"protocolVersion": "2025-03-26",
+                            "serverInfo": {"name": "webMusic", "version": "3.0.0-web"}},
+                           headers={"Mcp-Session-Id": "fixture-session"})
+            self.assertEqual(req.headers["Mcp-Session-Id"], "fixture-session")
+            if method == "notifications/initialized":
+                return httpx.Response(202)
+            if method == "resources/read":
+                uri = body["params"]["uri"]
+                if uri == "ypm://now-playing":
+                    data = {"hasQueue": True, "playing": True, "queueLength": 2, "track": track}
+                else:
+                    self.assertEqual(uri, "ypm://queue")
+                    data = {"total": 2, "tracks": [{**track, "current": True},
+                            {"source": "local", "id": "43", "title": "Next fixture track"}]}
+                return rpc({"contents": [{"uri": uri, "mimeType": "application/json", "text": json.dumps(data)}]})
+            self.assertEqual(method, "tools/call")
+            self.assertEqual(body["params"], {"name": "get_lyrics",
+                "arguments": {"format": "lines", "source": "local", "id": "42"}})
+            return rpc({"content": [{"type": "text", "text": json.dumps({
+                "source": "local", "id": "42", "lines": [{"text": "Fixture lyric", "startMs": 1000}]
+            })}]})
+
+        async def upstream(*args, **kwargs):
+            return httpx.AsyncClient(transport=httpx.MockTransport(handler))
+        with patch.object(service_routes, "dockc_discover_web_services", return_value={"available": True, "services": [candidate]}), patch.object(
+                owned, "upstream_client", side_effect=upstream), patch.object(
+                dashboard, "_host_snapshot", new=AsyncMock(return_value={"storage": {}, "updates": None})):
+            base = "/api/services/discover/docker"
+            # Authenticate through real Panel session and persist the actual association.
+            found = await self.client.get(base, headers=self.headers[0])
+            self.assertEqual(found.status_code, 200, found.text)
+            self.assertEqual(found.json()["services"][0]["container_id"], candidate["container_id"])
+            linked = await self.client.post(base + "/register", headers=self.headers[0],
+                json={"container_ids": [candidate["container_id"]], "confirm": True})
+            self.assertEqual(linked.status_code, 200, linked.text)
+            self.assertEqual(linked.json()["plans"][0]["result"], "created")
+            [record] = (await self.client.get("/api/services", headers=self.headers[0])).json()["services"]
+            service_id = record["id"]
+            url = "/api/services/" + service_id + "/credentials/verify-and-save"
+            initial = await self.client.get("/api/panel?fresh=1", headers=self.headers[0])
+            [instance] = initial.json()["music"]["instances"]
+            self.assertEqual((instance["id"], instance["state"]), (service_id, "credentials_required"))
+            self.assertIsNone(instance["now"])
+            self.assertEqual(seen, [])
+            draft = {"revision": record["revision"], "credentials": {"token": "accepted-fixture-token"}}
+            denied = await self.client.post(url, headers=self.headers[1], json=draft)
+            self.assertEqual(denied.status_code, 404)
+            self.assertEqual(seen, [])
+            invalid = await self.client.post(url, headers=self.headers[0], json={**draft,
+                "credentials": {"token": "rejected-fixture-token"}})
+            self.assertFalse(invalid.json()["saved"], invalid.text)
+            self.assertEqual(seen, ["rejected"])
+            verified = await self.client.post(url, headers=self.headers[0], json=draft)
+            self.assertTrue(verified.json()["saved"], verified.text)
+            panel = await self.client.get("/api/panel?fresh=1", headers=self.headers[0])
+            self.assertEqual(panel.status_code, 200, panel.text)
+            [instance] = panel.json()["music"]["instances"]
+            self.assertEqual(instance["id"], service_id)
+            self.assertEqual(instance["now"]["title"], track["title"])
+            self.assertEqual(instance["queue"][1]["title"], "Next fixture track")
+            self.assertEqual(instance["lyrics"][0]["text"], "Fixture lyric")
+            self.assertNotIn("fixture-token", panel.text)
+            self.assertEqual(seen, ["rejected", "initialize", "notifications/initialized", "delete",
+                "initialize", "notifications/initialized", "resources/read", "resources/read", "tools/call", "delete"])
+            member = await self.client.get("/api/panel?fresh=1", headers=self.headers[1])
+            self.assertIsNone(member.json()["music"])
+            self.assertEqual(seen.count("initialize"), 2)
+
     async def test_docker_association_preview_requires_admin_and_registration_confirmation(self):
         candidate = {
             "container_id": "abc123",
