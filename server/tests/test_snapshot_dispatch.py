@@ -161,3 +161,19 @@ class SnapshotDispatchTests(IsolatedAsyncioTestCase):
             self.assertEqual(subsonic["lyrics_state"], "manifest_only")
             self.assertEqual(subsonic["queue"], [])
             self.assertEqual(subsonic["lyrics"], [])
+
+    async def test_activity_uses_rechecked_acl_not_initial_entries(self):
+        user={"id":"u"*64,"role":"member","groups":[]}
+        initial={"id":"qbit","name":"Private downloader","revision":1,"icon":"box","adapter_id":"qbittorrent"}
+        async def collect(service,current_user,**kwargs):
+            return {"adapter":"qbittorrent","state":"healthy","recent":[]}
+        with patch.object(snapshot.store,"list_services",return_value=[initial]), \
+             patch.object(snapshot.store,"get_service",side_effect=[initial,None]), \
+             patch.object(snapshot.store,"can_access",return_value=True), \
+             patch.object(snapshot.store,"collection_activity",return_value=[]) as activity, \
+             patch.object(snapshot,"_host_snapshot",new=AsyncMock(return_value=HOST)), \
+             patch.object(snapshot.runtime,"collect_service_data",new=AsyncMock(side_effect=collect)):
+            result=await snapshot.snapshot(user=user)
+        self.assertEqual(result["services"],[])
+        self.assertEqual(result["activity"],[])
+        activity.assert_called_once_with(user, visible_services=[])

@@ -478,7 +478,8 @@ class DashboardACLTests(unittest.TestCase):
                 with self.assertRaises(store.ServiceChanged):
                     await runtime.collect_service_data(service, self.member)
                 fresh = store.get_service(sid)
-                async def change(*args):
+                async def change(*args, **kwargs):
+                    self.assertTrue(kwargs.get("activity_sample"))
                     store.save_credentials(sid, self.member["id"], {}, self.member["id"])
                     return {"state": "healthy", "recent": [{"name": "stale"}]}
                 collect.side_effect = change

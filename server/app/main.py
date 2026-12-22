@@ -14,6 +14,7 @@ from .health import PROBE_PATHS, ReadinessProbe, router as health_router
 from .user_routes import router as user_router
 from .service_routes import router as service_router
 from .service_actions import router as service_actions_router
+from .music_control import router as music_control_router
 from .service_runtime_routes import router as service_runtime_router
 from .runtime_settings_routes import router as runtime_settings_router
 from .snapshot import snapshot
@@ -29,6 +30,7 @@ app.include_router(user_router)
 app.include_router(service_router)
 app.include_router(service_actions_router)
 app.include_router(service_runtime_router)
+app.include_router(music_control_router)
 app.include_router(runtime_settings_router)
 
 _REQUEST_LIMITER = SlidingWindowLimiter()
@@ -40,12 +42,16 @@ _RATE_LIMITS = {
     "verification": 20,
     "credentials": 30,
     "music_library": 30,
+    "music_control_read": 60,
+    "music_control_write": 15,
 }
 
 
 def _rate_limit_bucket(request: Request) -> tuple[str, int] | None:
     path, method = request.url.path, request.method.upper()
-    if path.startswith("/api/services/") and path.endswith("/movie-recommendations") and method == "GET":
+    if path.startswith("/api/services/") and "/music-control/" in path and method in {"GET", "POST"}:
+        bucket = "music_control_write" if method == "POST" else "music_control_read"
+    elif path.startswith("/api/services/") and path.endswith("/movie-recommendations") and method == "GET":
         bucket = "recommendations"
     elif path.startswith("/api/services/") and path.endswith("/transfer-jobs") and method == "GET":
         bucket = "transfer_pages"

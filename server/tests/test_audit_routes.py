@@ -247,7 +247,10 @@ class AuditRoutesTests(unittest.IsolatedAsyncioTestCase):
                 INSERT INTO service_audit_events(actor_id, action, service_id, details_json, created_at)
                 VALUES (?, 'service.delete', NULL, '{}', 124)
             """, (self.admin["id"],))
-            replies = await asyncio.wait_for(asyncio.gather(*(self.get_audit(self.admin_token) for _ in range(5))), timeout=1)
+            # The writer remains uncommitted until all readers return. The guard
+            # detects a real blocked reader without benchmarking a loaded CI host.
+            replies = await asyncio.wait_for(asyncio.gather(*(self.get_audit(self.admin_token) for _ in range(5))), timeout=5)
+            self.assertTrue(writer.in_transaction)
             for response in replies:
                 self.assertEqual(response.status_code, 200)
                 self.assertEqual([e["id"] for e in response.json()["events"]], ["1"])

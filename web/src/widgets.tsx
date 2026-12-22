@@ -1,3 +1,4 @@
+import {MusicControlPanel} from './music-control';
 import {TrackProgress, LiveLyrics, MusicLibraryBrowser} from './live-music';
 import React, { useContext, useState, useEffect, useRef, useMemo, memo } from 'react';
 import { LiveOwnerContext, useLive, useMode } from './store';
@@ -1039,6 +1040,7 @@ const MusicPlayer = ({ group }) => {
         d?.now_state === 'ready' ? '当前账号没有正在播放的曲目' : '当前账号的播放状态不可用',
         d?.now_state === 'ready' ? 'ready' : undefined)} desc="仅展示能够确认属于此账号的会话。" hint={null} />}
     {n?.timing && <TrackProgress timing={n.timing} playing={n.playing===true}/>}
+    {d?.adapter_id === 'webmusic' && <MusicControlPanel id={d.id} revision={d.revision}/>}
     {d?.adapter_id === 'webmusic' && <MusicLibraryBrowser id={d.id} revision={d.revision} state={d.state}/>}
     {d?.url && <a href={d.url} target="_blank" rel="noopener noreferrer" className="focus-ring w-max rounded-xl bg-accent px-4 py-2 text-xs font-semibold text-slate-950">打开音乐服务</a>}
   </div>;

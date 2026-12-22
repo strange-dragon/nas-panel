@@ -21,6 +21,8 @@ _CREDENTIAL_MODES = {"per-user", "shared"}
 HEALTH_STATES = frozenset({"healthy", "unhealthy", "auth_required", "redirect", "unknown"})
 _COLLECTION_STATUS: dict[tuple[str, str], dict[str, Any]] = {}
 _COLLECTION_STATUS_LIMIT = 256
+_DOWNLOAD_OBSERVATIONS: dict[tuple[str, str], tuple[int, dict[str, bool]]] = {}
+_DOWNLOAD_IDS_LIMIT = 128
 _COLLECTION_EVENTS: deque[dict[str, Any]] = deque(maxlen=512)
 _COLLECTION_PENDING: deque[dict[str, Any]] = deque(maxlen=512)
 _COLLECTION_RETENTION = 7 * 86400
@@ -297,6 +299,7 @@ async def restore_collection_events(now: int) -> None:
     """Only hydrate bounded history at process startup; never restore current health."""
     global _COLLECTION_PRUNE_AT
     _COLLECTION_STATUS.clear()
+    _DOWNLOAD_OBSERVATIONS.clear()
     _COLLECTION_EVENTS.clear()
     _COLLECTION_PENDING.clear()
     _COLLECTION_PRUNE_AT = None
@@ -325,6 +328,9 @@ def _write_collection_events(now: int, batch: list[dict[str, Any]]) -> int | Non
 async def flush_collection_events(now: int) -> None:
     """Batch writes on the existing metric maintenance tick; no DB write per poll."""
     global _COLLECTION_PRUNE_AT
+    # The metric flush can await I/O before this callback; do not classify
+    # transitions recorded in that interval as future-dated and drop them.
+    now = max(now, int(time.time()))
     if not _COLLECTION_PENDING and (_COLLECTION_PRUNE_AT is None or _COLLECTION_PRUNE_AT > now):
         return
     batch = list(_COLLECTION_PENDING)
@@ -337,6 +343,35 @@ async def flush_collection_events(now: int) -> None:
     remaining = [e for e in _COLLECTION_PENDING if e["id"] not in flushed]
     _COLLECTION_PENDING.clear()
     _COLLECTION_PENDING.extend(remaining)
+
+
+def record_download_observation(service_id: str, revision: int, user_id: str, sample: dict[str, bool] | None) -> None:
+    """Observe only same-ID transitions between consecutive successful samples.
+
+    The bounded task IDs never leave memory. No event for first sample, removed
+    rows, error/partial status, account changes, or newly discovered completed tasks.
+    """
+    if not user_id:
+        return
+    key = (service_id, user_id)
+    if sample is None:
+        _DOWNLOAD_OBSERVATIONS.pop(key, None)
+        return
+    current = {k: v for k, v in sample.items() if isinstance(k, str) and len(k) <= 64 and type(v) is bool}
+    current = dict(sorted(current.items())[:_DOWNLOAD_IDS_LIMIT])
+    previous = _DOWNLOAD_OBSERVATIONS.pop(key, None)
+    _DOWNLOAD_OBSERVATIONS[key] = (revision, current)
+    while len(_DOWNLOAD_OBSERVATIONS) > _COLLECTION_STATUS_LIMIT:
+        _DOWNLOAD_OBSERVATIONS.pop(next(iter(_DOWNLOAD_OBSERVATIONS)))
+    if previous is None or previous[0] != revision:
+        return
+    if not any(value and previous[1].get(task_id) is False for task_id, value in current.items()):
+        return
+    event = {"id": "collection-" + uuid.uuid4().hex, "service_id": service_id, "user_id": user_id,
+             "revision": revision, "previous_state": None, "state": "download_completed", "status_code": None,
+             "at": int(time.time())}
+    _COLLECTION_EVENTS.append(event)
+    _COLLECTION_PENDING.append(event)
 
 
 def collection_activity(user: dict[str, Any], *, limit: int = 8,
@@ -362,7 +397,11 @@ def collection_activity(user: dict[str, Any], *, limit: int = 8,
         name = service[0]
         state = event.get("state")
         previous = event.get("previous_state")
-        if state == "healthy":
+        if state == "download_completed":
+            tone = "ok"
+            title = f"{name} 下载完成"
+            meta = "观察到已有任务由未完成转为完成（仅已采集任务）"
+        elif state == "healthy":
             tone = "ok"
             title = f"{name} 已恢复" if previous and previous != "healthy" else f"{name} 采集正常"
             meta = "服务数据已更新"

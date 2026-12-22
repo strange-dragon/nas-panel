@@ -289,7 +289,7 @@ def _qbit_summary(state: dict[str, Any], torrents: list[dict[str, Any]]) -> dict
     }
 
 
-async def _qbittorrent(service: dict[str, Any], user_id: str, credentials: dict[str, str] | None = None) -> dict[str, Any]:
+async def _qbittorrent(service: dict[str, Any], user_id: str, credentials: dict[str, str] | None = None, *, activity_sample: bool = False) -> dict[str, Any]:
     if credentials is None:
         credentials = store.load_credentials(service["id"], user_id, expected_revision=service["revision"])
     if credentials and credentials_blocked(_base(service)):
@@ -322,7 +322,22 @@ async def _qbittorrent(service: dict[str, Any], user_id: str, credentials: dict[
             if not isinstance(torrents, dict) or not isinstance(state, dict) or any(
                     not isinstance(row, dict) or not isinstance(row.get("state"), str) for row in torrents.values()):
                 return {"adapter": "qbittorrent", "state": "unhealthy"}
-            return _qbit_summary(state, list(torrents.values()))
+            summary = _qbit_summary(state, list(torrents.values()))
+            if activity_sample:
+                observed = {}
+                for torrent_id, row in torrents.items():
+                    if not isinstance(torrent_id, str) or not re.fullmatch(r"[0-9a-fA-F]{40,64}", torrent_id):
+                        continue
+                    progress = row.get("progress")
+                    task_state = row.get("state")
+                    if type(progress) not in (int, float) or not 0 <= progress <= 1:
+                        continue
+                    if progress == 1 and task_state in {"uploading", "stalledUP", "forcedUP", "queuedUP", "pausedUP", "stoppedUP"}:
+                        observed[torrent_id.lower()] = True
+                    elif progress < 1 and task_state in {"downloading", "stalledDL", "forcedDL", "queuedDL", "pausedDL", "stoppedDL"}:
+                        observed[torrent_id.lower()] = False
+                summary["_download_observation"] = dict(sorted(observed.items())[:128])
+            return summary
         except httpx.HTTPError:
             return {"adapter": "qbittorrent", "state": "unreachable"}
         except (ValueError, TypeError, OverflowError):
@@ -596,6 +611,20 @@ async def collect_service_data(service: dict[str, Any], user: dict[str, Any], re
                 async with asyncio.timeout_at(deadline):
                     result = await _collect_uncached(service, user_id, revision)
             check_current()
+            # Private transition evidence is removed before the result enters any API/cache.
+            if service["adapter_id"] in {"qbittorrent", "aria2"}:
+                sample = result.pop("_download_observation", None)
+                if service["adapter_id"] == "aria2" and result.get("state") == "healthy":
+                    sample = {}
+                    for row in result.get("recent") or []:
+                        task_id, task_status = row.get("id"), row.get("status")
+                        if not isinstance(task_id, str) or not re.fullmatch(r"[0-9a-fA-F]{16}", task_id):
+                            continue
+                        if task_status == "complete":
+                            sample[task_id.lower()] = True
+                        elif task_status in {"active", "waiting", "paused"} and type(row.get("progress")) is int and row["progress"] < 100:
+                            sample[task_id.lower()] = False
+                store.record_download_observation(service_id, revision, user_id, sample if result.get("state") == "healthy" else None)
             return _save_cache(service_id, user_id, revision, result)
         finally:
             state.adapters.release()
@@ -605,6 +634,9 @@ async def collect_service_data(service: dict[str, Any], user: dict[str, Any], re
         result = await asyncio.wait_for(asyncio.shield(task), timeout=_COLLECTION_LIMIT)
     except (Busy, TimeoutError):
         result = {"adapter": service["adapter_id"], "state": "unavailable"}
+        check_current()
+        if service["adapter_id"] in {"qbittorrent", "aria2"}:
+            store.record_download_observation(service_id, revision, user_id, None)
     check_current()
     store.record_collection_status(service_id, revision, result, user_id=user_id)
     return dict(result)
@@ -615,7 +647,7 @@ async def _collect_jellyfin(service: dict[str, Any], user_id: str, revision: int
 
 
 async def _collect_qbittorrent(service: dict[str, Any], user_id: str, revision: int) -> dict[str, Any]:
-    return await _qbittorrent(service, user_id)
+    return await _qbittorrent(service, user_id, activity_sample=True)
 
 
 async def _collect_opensubsonic(service: dict[str, Any], user_id: str, revision: int) -> dict[str, Any]:

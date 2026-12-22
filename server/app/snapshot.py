@@ -213,6 +213,7 @@ async def snapshot(force: bool = False, *, user: dict[str, Any]) -> dict[str, An
 
     # Check every instance after all awaited collection, not just immediately after its own I/O.
     services, docker, clients, games = [], [], [], []
+    authorized_activity_entries = []
     stopped: list[dict] = []
     media_instances, music_instances, game_instances, rest_instances = [], [], [], []
     for sid, service, data in collected:
@@ -223,6 +224,7 @@ async def snapshot(force: bool = False, *, user: dict[str, Any]) -> dict[str, An
                 not store.can_access(current, user)):
             continue
         entry = store.for_user(current, user)
+        authorized_activity_entries.append(entry)
         state = data.get("state") or (entry.get("health") or {}).get("state")
         manifest = registry.get_manifest(adapter) or {}
         view = manifest.get("dashboard_view", "home")
@@ -351,7 +353,7 @@ async def snapshot(force: bool = False, *, user: dict[str, Any]) -> dict[str, An
     pools = result["storage"].get("pools") or []
     result.update({
         "docker": docker, "transfers": {"clients": clients},
-        "activity": store.collection_activity(user, visible_services=entries),
+        "activity": store.collection_activity(user, visible_services=authorized_activity_entries),
         "alerts": _build_alerts(pools, stopped, result["updates"]),
         "media": {"instances": media_instances} if media_instances else None,
         "games": {"library": games[:100], "instances": game_instances},
