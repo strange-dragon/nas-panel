@@ -1,3 +1,4 @@
+import { validGroupMembers } from './service-groups';
 import { WIDGET_META } from './meta';
 import type { Group, Layout } from './types';
 
@@ -16,7 +17,8 @@ const has = (obj: object, key: string) => Object.prototype.hasOwnProperty.call(o
 
 export type LayoutImportPlan = { base: Layout; layout: Layout; added: number; removed: number; skipped: number };
 
-export function planLayoutImport(raw: string, current: Layout, version: number, canPin: (g: Group) => boolean): LayoutImportPlan {
+export function planLayoutImport(raw: string, current: Layout, version: number, canPin: (g: Group) => boolean,
+  canUseService: (id: string) => boolean = () => false): LayoutImportPlan {
   if (new TextEncoder().encode(raw).length > IMPORT_BYTES) fail('布局文件超过 1 MiB。');
   let v: unknown;
   try { v = JSON.parse(raw); } catch { fail('文件不是有效的 JSON。'); }
@@ -25,7 +27,7 @@ export function planLayoutImport(raw: string, current: Layout, version: number, 
   if (v.rev !== undefined && (!Number.isSafeInteger(v.rev) || Number(v.rev) < 0 || Number(v.rev) > version)) fail('不支持此布局版本。');
   const ids = new Set<string>();
   const groups: Group[] = v.groups.map((item: unknown) => {
-    if (!record(item) || !only(item, ['id','view','zone','name','kind','span','rows','order','widget','dataKey','action','serviceInstanceId'])
+    if (!record(item) || !only(item, ['id','view','zone','name','kind','span','rows','order','widget','dataKey','action','serviceInstanceId','serviceIds'])
         || !identifier(item.id) || !label(item.name) || (typeof item.view !== 'string' || !views.includes(item.view)) || (typeof item.zone !== 'string' || !zones.includes(item.zone))
         || (item.kind !== 'widget' && item.kind !== 'services')) throw new Error('卡片包含不支持的字段、页面或类型。');
     if (ids.has(item.id)) fail('布局含重复卡片 ID。');
@@ -55,6 +57,11 @@ export function planLayoutImport(raw: string, current: Layout, version: number, 
       if (!record(a) || !only(a, ['label','href']) || !label(a.label)
           || (a.href !== undefined && (typeof a.href !== 'string' || !['#home','#media','#music','#games','#settings','#services'].includes(a.href)))) throw new Error('不支持此卡片操作或外部链接。');
       g.action = { label: a.label, ...(typeof a.href === 'string' ? {href:a.href} : {}) };
+    }
+    if (item.serviceIds !== undefined) {
+      if (g.kind !== 'services' || !validGroupMembers(item.serviceIds)) throw new Error('自选服务分组格式无效。');
+      if (!item.serviceIds.every(canUseService)) throw new Error('分组内含当前账号不可用的服务。未导入任何卡片。');
+      g.serviceIds = [...item.serviceIds];
     }
     if (item.serviceInstanceId !== undefined) {
       if (!identifier(item.serviceInstanceId)) throw new Error('卡片服务绑定无效。');

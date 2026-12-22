@@ -1,6 +1,6 @@
 """SQLite-backed service instances, isolated credentials and access policies."""
 from __future__ import annotations
-import base64, hashlib, hmac, json, re, sqlite3, time, uuid
+import asyncio, base64, hashlib, hmac, json, logging, re, sqlite3, time, uuid
 from collections import deque
 from contextlib import closing
 from pathlib import Path
@@ -13,12 +13,22 @@ from .registry import get_manifest
 
 _STORE_SCHEMA_VERSION = 1
 
+# Service form IDs are local, bundled icons; no supplied HTML, URL or asset loading.
+_SERVICE_ICONS = frozenset("box film music image folder shield activity download globe layers database terminal "
+                           "server cpu harddrive play radio clock grid cloud star heart volume list gamepad tv".split())
 _VISIBILITIES = {"admin", "members", "groups"}
 _CREDENTIAL_MODES = {"per-user", "shared"}
 HEALTH_STATES = frozenset({"healthy", "unhealthy", "auth_required", "redirect", "unknown"})
-_COLLECTION_STATUS: dict[str, dict[str, Any]] = {}
+_COLLECTION_STATUS: dict[tuple[str, str], dict[str, Any]] = {}
 _COLLECTION_STATUS_LIMIT = 256
 _COLLECTION_EVENTS: deque[dict[str, Any]] = deque(maxlen=512)
+_COLLECTION_PENDING: deque[dict[str, Any]] = deque(maxlen=512)
+_COLLECTION_RETENTION = 7 * 86400
+_COLLECTION_PRUNE_AT: int | None = None
+_COLLECTION_STATES = frozenset("healthy unhealthy unknown auth_required redirect unreachable unavailable invalid_config "
+    "invalid_response invalid_credentials credentials_required http_credentials_blocked partial empty "
+    "personal_account_required restricted stale".split())
+log = logging.getLogger(__name__)
 _CLEAR_HEALTH = """health_state='unknown', health_status_code=NULL, health_checked_at=NULL,
                    health_last_success_at=NULL, health_error=NULL"""
 
@@ -101,6 +111,20 @@ def initialize_store() -> None:
                 FOREIGN KEY (service_id) REFERENCES services(id) ON DELETE CASCADE
             )
         """)
+        db.execute("""
+            CREATE TABLE IF NOT EXISTS panel_game_favorites (
+                service_id TEXT NOT NULL, user_id TEXT NOT NULL, library TEXT NOT NULL, game_id TEXT NOT NULL,
+                PRIMARY KEY (service_id, user_id, library, game_id)
+            ) WITHOUT ROWID
+        """)
+        db.execute("""
+            CREATE TABLE IF NOT EXISTS panel_collection_events (
+                id TEXT PRIMARY KEY, service_id TEXT NOT NULL, user_id TEXT NOT NULL,
+                revision INTEGER NOT NULL, previous_state TEXT, state TEXT NOT NULL,
+                status_code INTEGER, at INTEGER NOT NULL
+            )
+        """)
+        db.execute("CREATE INDEX IF NOT EXISTS panel_collection_events_at ON panel_collection_events(at)")
         db.execute("""
             CREATE TABLE IF NOT EXISTS service_audit_events (
                 id INTEGER PRIMARY KEY AUTOINCREMENT, actor_id TEXT NOT NULL,
@@ -217,30 +241,38 @@ def record_audit_event(actor_id: str, action: str, service_id: str | None = None
         _audit(db, actor_id, action, service_id, details)
 
 
-def record_collection_status(service_id: str, revision: int, result: dict[str, Any]) -> None:
-    """Record the latest in-memory collection result without writing on every poll."""
+def record_collection_status(service_id: str, revision: int, result: dict[str, Any], *, user_id: str) -> None:
+    """Record account-scoped state, never another user’s credential or playback status."""
+    if not user_id:
+        return
+    key = (service_id, user_id)
     state = result.get("state") or result.get("account_state") or "unknown"
-    if state in {"ready", "healthy"}:
+    if isinstance(state, str) and state in {"ready", "healthy"}:
         state = "healthy"
-    elif not isinstance(state, str) or not state:
+    elif not isinstance(state, str) or state not in _COLLECTION_STATES:
         state = "unknown"
     status = result.get("status_code")
     if type(status) is not int or not 100 <= status <= 599:
         status = None
     now = int(time.time())
-    previous = _COLLECTION_STATUS.get(service_id)
+    previous = _COLLECTION_STATUS.get(key)
+    if previous and previous.get("revision") != revision:
+        previous = None
     last_success = now if state == "healthy" else (previous or {}).get("last_success_at")
     if (previous is None or previous.get("revision") != revision or previous.get("state") != state):
-        _COLLECTION_EVENTS.append({
+        event = {
             "id": "collection-" + uuid.uuid4().hex,
             "service_id": service_id,
+            "user_id": user_id,
             "revision": revision,
             "previous_state": previous.get("state") if previous else None,
             "state": state,
             "status_code": status,
             "at": now,
-        })
-    _COLLECTION_STATUS[service_id] = {
+        }
+        _COLLECTION_EVENTS.append(event)
+        _COLLECTION_PENDING.append(event)
+    _COLLECTION_STATUS[key] = {
         "revision": revision, "state": state, "status_code": status,
         "checked_at": now, "last_success_at": last_success,
         "error": None if state == "healthy" else state,
@@ -249,24 +281,85 @@ def record_collection_status(service_id: str, revision: int, result: dict[str, A
         _COLLECTION_STATUS.pop(next(iter(_COLLECTION_STATUS)))
 
 
+
+def _read_collection_events(now: int):
+    uri = f"{config.AUTH_DB_PATH.absolute().as_uri()}?mode=ro"
+    with closing(sqlite3.connect(uri, uri=True, timeout=.25)) as db:
+        db.row_factory = sqlite3.Row
+        rows = db.execute("SELECT * FROM panel_collection_events WHERE at BETWEEN ? AND ? ORDER BY at DESC,rowid DESC LIMIT 512",
+                          (now - _COLLECTION_RETENTION, now)).fetchall()
+        stale = db.execute("SELECT 1 FROM panel_collection_events WHERE at < ? OR at > ? LIMIT 1",
+                           (now - _COLLECTION_RETENTION, now)).fetchone() is not None
+    return list(reversed([dict(r) for r in rows])), stale
+
+
+async def restore_collection_events(now: int) -> None:
+    """Only hydrate bounded history at process startup; never restore current health."""
+    global _COLLECTION_PRUNE_AT
+    _COLLECTION_STATUS.clear()
+    _COLLECTION_EVENTS.clear()
+    _COLLECTION_PENDING.clear()
+    _COLLECTION_PRUNE_AT = None
+    try:
+        rows, stale = await asyncio.to_thread(_read_collection_events, now)
+    except (OSError, sqlite3.Error):
+        log.warning("Collection history unavailable; keeping in-memory activity")
+        return
+    _COLLECTION_EVENTS.extend(rows)
+    _COLLECTION_PRUNE_AT = now if stale else (rows[0]["at"] + _COLLECTION_RETENTION + 1 if rows else None)
+
+
+def _write_collection_events(now: int, batch: list[dict[str, Any]]) -> int | None:
+    with closing(sqlite3.connect(str(config.AUTH_DB_PATH), timeout=.25)) as db, db:
+        db.executemany("""INSERT OR IGNORE INTO panel_collection_events
+            (id,service_id,user_id,revision,previous_state,state,status_code,at)
+            SELECT :id,:service_id,:user_id,:revision,:previous_state,:state,:status_code,:at
+            WHERE EXISTS (SELECT 1 FROM services WHERE services.id=:service_id AND services.revision=:revision)""", batch)
+        db.execute("DELETE FROM panel_collection_events WHERE at < ? OR at > ?", (now - _COLLECTION_RETENTION, now))
+        db.execute("""DELETE FROM panel_collection_events WHERE rowid IN
+            (SELECT rowid FROM panel_collection_events ORDER BY at DESC,rowid DESC LIMIT -1 OFFSET 512)""")
+        first = db.execute("SELECT MIN(at) FROM panel_collection_events").fetchone()[0]
+    return first + _COLLECTION_RETENTION + 1 if first is not None else None
+
+
+async def flush_collection_events(now: int) -> None:
+    """Batch writes on the existing metric maintenance tick; no DB write per poll."""
+    global _COLLECTION_PRUNE_AT
+    if not _COLLECTION_PENDING and (_COLLECTION_PRUNE_AT is None or _COLLECTION_PRUNE_AT > now):
+        return
+    batch = list(_COLLECTION_PENDING)
+    try:
+        _COLLECTION_PRUNE_AT = await asyncio.to_thread(_write_collection_events, now, batch)
+    except (OSError, sqlite3.Error):
+        log.warning("Collection history could not be saved; retaining bounded in-memory activity")
+        return
+    flushed = {e["id"] for e in batch}
+    remaining = [e for e in _COLLECTION_PENDING if e["id"] not in flushed]
+    _COLLECTION_PENDING.clear()
+    _COLLECTION_PENDING.extend(remaining)
+
+
 def collection_activity(user: dict[str, Any], *, limit: int = 8,
                        visible_services: list[dict[str, Any]] | None = None) -> list[dict[str, Any]]:
     """Return bounded, ACL-filtered collection state transitions for the activity card.
 
-    Collection events are deliberately in-memory: they are a presentation aid, not
-    an audit log. Only services already visible to the caller are projected.
+    Collection events are bounded recent history, not an audit or business event log. Only services already visible to the caller are projected.
     """
     if type(limit) is not int or limit < 1:
         return []
     visible = visible_services if visible_services is not None else list_services(user)
-    names = {str(item.get("id")): str(item.get("name") or "服务")
+    names = {str(item.get("id")): (str(item.get("name") or "服务"), item.get("revision"))
              for item in visible if isinstance(item, dict) and item.get("id")}
     result: list[dict[str, Any]] = []
+    now = int(time.time())
     for event in reversed(_COLLECTION_EVENTS):
-        service_id = str(event.get("service_id") or "")
-        name = names.get(service_id)
-        if not name:
+        if not now - _COLLECTION_RETENTION <= event.get("at", 0) <= now:
             continue
+        service_id = str(event.get("service_id") or "")
+        service = names.get(service_id)
+        if not service or event.get("user_id") != user.get("id") or event.get("revision") != service[1]:
+            continue
+        name = service[0]
         state = event.get("state")
         previous = event.get("previous_state")
         if state == "healthy":
@@ -293,8 +386,8 @@ def collection_activity(user: dict[str, Any], *, limit: int = 8,
     return result
 
 
-def _collection_view(service_id: str, revision: int) -> dict[str, Any] | None:
-    value = _COLLECTION_STATUS.get(service_id)
+def _collection_view(service_id: str, revision: int, user_id: str) -> dict[str, Any] | None:
+    value = _COLLECTION_STATUS.get((service_id, user_id))
     if not value or value.get("revision") != revision:
         return None
     return dict(value)
@@ -309,10 +402,7 @@ def _health_view(row: sqlite3.Row) -> dict[str, Any]:
     probe = {"state": state, "status_code": status if type(status) is int and 100 <= status <= 599 else None,
              "checked_at": row["health_checked_at"], "last_success_at": row["health_last_success_at"],
              "error": error}
-    collection = _collection_view(row["id"], row["revision"]) if "revision" in row.keys() else None
-    # Preserve the historical shape until a real collection has occurred; add the
-    # explicit split fields only when they carry useful runtime information.
-    return {**probe, **({"last_probe": dict(probe), "last_collection": collection} if collection else {})}
+    return probe
 
 
 def _row(row: sqlite3.Row) -> dict[str, Any]:
@@ -350,6 +440,11 @@ def _has_credentials(service_id: str, service: dict[str, Any], user_id: str) -> 
 def for_user(service: dict[str, Any], user: dict[str, Any], *,
              credentials_configured: bool | None = None) -> dict[str, Any]:
     result = dict(service)
+    # Internal rows contain only shared probe health. Collection status is scoped to this account.
+    collection = _collection_view(service["id"], service["revision"], str(user.get("id") or ""))
+    if collection:
+        probe = dict(service.get("health") or {})
+        result["health"] = {**probe, "last_probe": probe, "last_collection": collection}
     # list_services supplies this bit in one batch query. Keep the fallback for
     # single-service callers so the public helper remains backwards compatible.
     result["credentials_configured"] = (
@@ -370,8 +465,8 @@ def create_service(data: dict[str, Any], actor_id: str) -> dict[str, Any]:
         raise ValueError("服务账号凭据必须通过独立的 credentials API 保存")
     name = str(data.get("name") or "").strip()
     if not name or len(name) > 100: raise ValueError("name 必须为 1 至 100 个字符")
-    icon = str(data.get("icon") or "box").strip()
-    if not re.fullmatch(r"[A-Za-z0-9_-]{1,40}", icon): raise ValueError("icon 格式无效")
+    icon = data.get("icon", "box")
+    if not isinstance(icon, str) or icon not in _SERVICE_ICONS: raise ValueError("请选择内置服务图标")
     adapter_id = str(data.get("adapter_id") or "generic-http").strip()
     manifest = get_manifest(adapter_id)
     if manifest is None: raise ValueError("未知的 integration adapter")
@@ -480,6 +575,42 @@ def set_favorite(service_id: str, user: dict[str, Any], favorite: bool) -> bool:
                        (user["id"], service_id))
     return True
 
+_GAME_FAVORITE_LIMIT = 1024
+
+
+def game_favorites(service_id, user_id, scope):
+    with closing(_connect()) as db:
+        return frozenset(r["game_id"] for r in db.execute(
+            "SELECT game_id FROM panel_game_favorites WHERE service_id=? AND user_id=? AND library=? LIMIT ?",
+            (service_id, user_id, scope, _GAME_FAVORITE_LIMIT)))
+
+
+def set_game_favorite(service, user, token, scope, game_id, favorite):
+    """Only a panel preference: never open an ES-DE file for writing."""
+    from .. import auth
+    args = (service["id"], user["id"], scope)
+    with closing(_connect()) as db, db:
+        db.execute("PRAGMA busy_timeout=200")
+        db.execute("BEGIN IMMEDIATE")
+        if auth.session_user(token, read_only=True) != user:
+            return "unauthorized"
+        row = db.execute("SELECT * FROM services WHERE id=?", (service["id"],)).fetchone()
+        if not row or row["revision"] != service["revision"] or row["adapter_id"] != "es-de" or not can_access(_row(row), user):
+            return "service_changed"
+        if favorite:
+            # Bound a user's preferences per service, including any previously selected libraries.
+            # Returning to a library restores its favorites; nothing is inherited by a new root.
+            n = db.execute("SELECT count(*) FROM panel_game_favorites WHERE service_id=? AND user_id=? AND NOT (library=? AND game_id=?)",
+                           (*args, game_id)).fetchone()[0]
+            if n >= _GAME_FAVORITE_LIMIT:
+                return "game_favorite_limit"
+            db.execute("INSERT OR IGNORE INTO panel_game_favorites VALUES (?,?,?,?)", (*args, game_id))
+        else:
+            db.execute("DELETE FROM panel_game_favorites WHERE service_id=? AND user_id=? AND library=? AND game_id=?",
+                       (*args, game_id))
+    return "ok"
+
+
 def get_service(service_id: str) -> dict[str, Any] | None:
     with _connect() as db:
         row = db.execute("SELECT * FROM services WHERE id=?", (service_id,)).fetchone()
@@ -505,8 +636,10 @@ def update_service(service_id: str, data: dict[str, Any], actor_id: str) -> dict
         if key in data: merged[key] = data[key]
     name = str(merged["name"]).strip()
     if not name or len(name) > 100: raise ValueError("name 必须为 1 至 100 个字符")
-    icon = str(merged["icon"]).strip()
-    if not re.fullmatch(r"[A-Za-z0-9_-]{1,40}", icon): raise ValueError("icon 格式无效")
+    icon = merged["icon"]
+    # An older identifier is inert in the renderer; an unrelated edit must not erase it.
+    if icon != current["icon"] and (not isinstance(icon, str) or icon not in _SERVICE_ICONS):
+        raise ValueError("请选择内置服务图标")
     manifest = get_manifest(str(merged["adapter_id"]))
     if manifest is None: raise ValueError("未知的 integration adapter")
     base_url = _service_base_url(str(merged["adapter_id"]), merged["base_url"])
@@ -632,6 +765,8 @@ def delete_service(service_id: str, actor_id: str) -> bool:
     with _connect() as db:
         db.execute("BEGIN IMMEDIATE")
         if not db.execute("SELECT 1 FROM services WHERE id=?", (service_id,)).fetchone(): return False
+        db.execute("DELETE FROM panel_game_favorites WHERE service_id=?", (service_id,))
+        db.execute("DELETE FROM panel_collection_events WHERE service_id=?", (service_id,))
         db.execute("DELETE FROM service_favorites WHERE service_id=?", (service_id,))
         db.execute("DELETE FROM services WHERE id=?", (service_id,))
         db.execute("DELETE FROM service_user_credentials WHERE service_id=?", (service_id,))

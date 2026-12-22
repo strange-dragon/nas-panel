@@ -9,7 +9,7 @@ import { test } from 'node:test';
 import react from '@vitejs/plugin-react';
 import { createServer } from 'vite';
 
-const chrome = ['/usr/bin/google-chrome', '/usr/bin/chromium', '/usr/bin/chromium-browser'].find(existsSync);
+const chrome = [process.env.NAS_TEST_CHROME, '/usr/bin/google-chrome', '/usr/bin/chromium', '/usr/bin/chromium-browser'].find(p => p && existsSync(p));
 const browser = new URL('./fixtures/docker-association.browser.mjs', import.meta.url);
 const userId = 'docker-ui-fixture';
 const root = '/api/services/discover/docker';

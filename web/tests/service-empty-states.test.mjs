@@ -197,11 +197,12 @@ test('Jellyfin cards retain available rows and show only the relevant partial or
     group: { kind: 'widget', widget, dataKey: 'media' },
   }));
   fixture({ recent_state: 'partial', continue_state: 'ready' });
-  for (const widget of ['carousel', 'posters']) {
-    const html = render(widget);
+  {
+    const html = render('posters');
     assert.match(html, /入库样片/);
     assert.match(html, /部分媒体库数据无法读取/);
   }
+  assert.doesNotMatch(render('carousel'), /入库样片/);
   const ready = render('continue');
   assert.match(ready, /观看样片/);
   assert.doesNotMatch(ready, /部分媒体库数据无法读取/);
@@ -212,6 +213,6 @@ test('Jellyfin cards retain available rows and show only the relevant partial or
 
   fixture({ recent_state: 'ready', recent: [], featured: [], continue_state: 'partial' });
   assert.match(render('posters'), /没有最近入库内容/);
-  assert.match(render('carousel'), /还没有片库数据/);
+  assert.doesNotMatch(render('carousel'), /入库样片/); // Recommendations cannot fall back to recent additions.
   assert.match(render('continue'), /部分媒体库数据无法读取/);
 });

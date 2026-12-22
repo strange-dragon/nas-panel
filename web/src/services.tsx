@@ -1,3 +1,4 @@
+import { ICON_PICKER } from './meta';
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { transferStatusLabel } from './transfer-data';
 import { Icon } from './primitives';
@@ -38,13 +39,14 @@ type Integration = {
   credential_combinations?: string[][];
 };
 type ServiceForm = {
+  icon: string;
   name: string; base_url: string; public_url: string; adapter_id: string;
   dockerWebUiUrl?: string; // Local registration draft, not part of the persisted service.
   visibility: 'admin' | 'members' | 'groups'; allowed_groups: string; authelia_groups: string;
   library_subdir: string; credential_mode: 'per-user' | 'shared'; settings: Record<string, unknown>;
 };
 const emptyForm: ServiceForm = {
-  name: '', base_url: '', public_url: '', adapter_id: 'generic-http',
+  name: '', icon: 'box', base_url: '', public_url: '', adapter_id: 'generic-http',
   visibility: 'admin', allowed_groups: '', authelia_groups: '', library_subdir: '.', credential_mode: 'per-user', settings: {},
 };
 
@@ -737,7 +739,7 @@ const ServiceCenterAccount = ({ user, registrationRequested, onRegistrationOpene
     setStep(0); setFormError('');
     setEditingRecord(service); setEditingId(service.id);
     setForm({
-      name: service.name, base_url: service.base_url || '', public_url: service.public_url || '',
+      name: service.name, icon: service.icon || 'box', base_url: service.base_url || '', public_url: service.public_url || '',
       adapter_id: service.adapter_id, visibility: service.visibility,
       allowed_groups: (service.allowed_groups || []).join(', '),
       authelia_groups: Array.isArray(service.settings?.authelia_groups) ? service.settings.authelia_groups.join(', ') : '',
@@ -838,7 +840,7 @@ const ServiceCenterAccount = ({ user, registrationRequested, onRegistrationOpene
               ...(form.visibility === 'members' ? { authelia_groups: form.authelia_groups.split(',').map((item) => item.trim()).filter(Boolean) } : {}),
               ...(form.adapter_id === 'es-de' ? { library_subdir: form.library_subdir.trim() || '.' } : {}),
             },
-        icon: 'box', credential_mode: form.credential_mode,
+        icon: form.icon, credential_mode: form.credential_mode,
         ...(editingRecord ? { revision: editingRecord.revision, confirm_credentials_reset: reset } : {}),
       };
       const service = await saveRegisteredService(user.id, editingId, payload);
@@ -1241,6 +1243,14 @@ const ServiceCenterAccount = ({ user, registrationRequested, onRegistrationOpene
                 <span className="mb-1.5 block text-[11px] text-slate-400">服务名称</span>
                 <input value={form.name} onChange={(e) => updateForm('name', e.target.value)} maxLength={100}
                   placeholder="例如 Jellyfin" className="h-10 w-full rounded-xl border border-slate-700 bg-slate-950/60 px-3 text-[13px] text-slate-100 outline-none focus:border-accent/60" />
+              </label>
+              <label className="flex items-center gap-2 text-xs text-slate-300">
+                <Icon name={form.icon} className="h-5 w-5 text-accent" />服务图标
+                <select aria-label="服务图标" value={form.icon} onChange={e=>updateForm('icon',e.target.value)}
+                  className="focus-ring rounded-lg border border-slate-700 bg-slate-950 px-2 py-1.5">
+                  {!ICON_PICKER.includes(form.icon) && <option value={form.icon}>保留原图标</option>}
+                  {ICON_PICKER.map(icon=><option key={icon} value={icon}>{icon}</option>)}
+                </select>
               </label>
               {form.adapter_id !== 'es-de' && <>
               <label className="block">

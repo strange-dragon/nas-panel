@@ -23,8 +23,9 @@ log = logging.getLogger(__name__)
 
 
 class MetricHistory:
-    def __init__(self, path: Path):
+    def __init__(self, path: Path, *, maintenance=None):
         self.path = path
+        self.maintenance = maintenance
         self.rows: dict[int, Row] = {}
         self.pending: dict[int, Row] = {}
         self.cache = {}
@@ -136,6 +137,8 @@ class MetricHistory:
         if tick >= self.next_flush:
             self.next_flush = tick + FLUSH_INTERVAL
             await self.flush(now)
+            if self.maintenance is not None:
+                await self.maintenance(now)
 
     async def run(self):
         # No catch-up loop after a suspend, missed interval or slow I/O.
@@ -145,7 +148,10 @@ class MetricHistory:
                 await asyncio.wait_for(self.stop.wait(), PERIOD)
             except TimeoutError:
                 pass
-        await self.flush(int(time.time()))
+        now = int(time.time())
+        await self.flush(now)
+        if self.maintenance is not None:
+            await self.maintenance(now)
 
     def query(self, window: str, now: int | None = None):
         seconds, count = WINDOWS[window]

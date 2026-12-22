@@ -1,0 +1,35 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import React from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
+import { createServer } from 'vite';
+
+test('personal assignment never grants access or silently falls through to automatic groups', async t => {
+  const vite=await createServer({server:{middlewareMode:true,hmr:false},optimizeDeps:{noDiscovery:true,include:[]},appType:'custom'});
+  t.after(()=>vite.close());
+  const {selectGroupServices:rows, validGroupMembers:valid}=await vite.ssrLoadModule('/src/service-groups.ts');
+  const {planLayoutImport:plan}=await vite.ssrLoadModule('/src/layout-transfer.ts');
+  const {ServiceGroupPicker}=await vite.ssrLoadModule('/src/service-group-picker.tsx');
+  const {formatPanelClock}=await vite.ssrLoadModule('/src/local-clock.tsx');
+  const {Icon,ICON_PATHS}=await vite.ssrLoadModule('/src/primitives.tsx');
+  const {ICON_PICKER}=await vite.ssrLoadModule('/src/meta.ts');
+  const items=[{id:'a',name:'One',group:'media'},{id:'b',name:'Two',favorite:true,group:'music'}];
+  assert.deepEqual(rows({id:'apps'},items).map(s=>s.id),['b','a']);
+  assert.deepEqual(rows({id:'media'},items),[items[0]]);
+  assert.deepEqual(rows({id:'apps',serviceIds:[]},items),[]);
+  assert.deepEqual(rows({id:'apps',serviceIds:['not-granted','a']},items),[items[0]]);
+  assert.deepEqual(rows({id:'apps',serviceIds:{}},items),[]);
+  assert.equal(valid(['a','a']),false);assert.equal(valid(['https://example.invalid']),false);
+  const group={kind:'services',name:'Custom',id:'g-saved',view:'home',zone:'side',serviceIds:['a']};
+  const base={rev:5,groups:[],services:[]};
+  const raw=JSON.stringify({...base,groups:[group]});
+  assert.deepEqual(plan(raw,base,5,()=>false,id=>id==='a').layout.groups,[group]);
+  assert.throws(()=>plan(raw,base,5,()=>false,()=>false),/不可用/);
+  const html=renderToStaticMarkup(React.createElement(ServiceGroupPicker,{visible:items,ids:['a','private-id'],onChange(){}}));
+  assert.match(html,/One/);assert.match(html,/Two/);assert.match(html,/移除 1 个不可用/);assert.doesNotMatch(html,/private-id/);
+  assert.match(formatPanelClock(new Date(2026,11,22,0,5)).day,/星期二/);
+  assert.equal(formatPanelClock(new Date(2026,11,22,0,5)).time,'00:05');
+  assert.equal(formatPanelClock(new Date(2026,11,22,0,6)).time,'00:06');
+  for(const id of ICON_PICKER) assert.ok(Object.hasOwn(ICON_PATHS,id),id);
+  assert.equal(renderToStaticMarkup(React.createElement(Icon,{name:'constructor'})),renderToStaticMarkup(React.createElement(Icon,{name:'box'})));
+});

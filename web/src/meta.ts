@@ -1,10 +1,11 @@
 const WIDGET_META = {
+  localClock: { label: '日期与时钟', icon: 'clock', desc: '本设备当前日期、星期与时间，自动更新', name: '日期与时钟', dataKey: '', zones: ['side','primary','full'], spanMax: 2, rowsMax: 1 },
   statusbar: { label: '主机状态条', icon: 'server',    desc: 'CPU、内存、存储、网络横向一条',    name: '系统状态', dataKey: 'system',    zones: ['full'], spanMax: 4, rowsMax: 1, autoHeight: true },
   resource:  { label: '资源监控',   icon: 'activity',  desc: 'CPU 与网络的历史折线',              name: '资源监控', dataKey: 'monitor',   zones: ['primary', 'side'], spanMax: 4, rowsMax: 1 },
   docker:    { label: '容器列表',   icon: 'box',       desc: '端口、CPU 与内存、运行状态',        name: 'Docker 服务', dataKey: 'docker', zones: ['primary', 'side'], spanMax: 3, rowsMax: 2 },
   transfer:  { label: '下载进度',   icon: 'download',  desc: '两级客户端任务与实时速率',          name: '下载入库', dataKey: 'transfers', zones: ['primary', 'side'], spanMax: 2, rowsMax: 1 },
   storage:   { label: '存储池',     icon: 'harddrive', desc: '按卷显示容量与阈值告警',            name: '存储池',   dataKey: 'storage',   zones: ['primary', 'side'], spanMax: 3, rowsMax: 1 },
-  activity:  { label: '最近活动',   icon: 'clock',     desc: '活动时间线（尚未接入真实数据）',          name: '最近活动', dataKey: 'activity',  zones: ['primary', 'side'], spanMax: 2, rowsMax: 1 },
+  activity:  { label: '最近活动',   icon: 'clock',     desc: '当前账号的服务采集状态变化',          name: '最近活动', dataKey: 'activity',  zones: ['primary', 'side'], spanMax: 2, rowsMax: 1 },
 
   weather:   { label: '天气',       icon: 'cloud',     desc: '温度、湿度与空气质量',              name: '天气',     dataKey: 'weather',   zones: ['primary', 'side'], spanMax: 3, rowsMax: 1, tint: 'indigo' },
   ziwei:     { label: '紫微斗数',   icon: 'star',      desc: '今日星象与宜忌',                    name: '紫微斗数', dataKey: 'ziwei',     zones: ['primary', 'side'], spanMax: 3, rowsMax: 1, bare: true, tint: 'amber' },

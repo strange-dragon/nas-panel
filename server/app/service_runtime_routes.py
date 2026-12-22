@@ -2,6 +2,9 @@
 from __future__ import annotations
 
 import asyncio
+import re
+import sqlite3
+from typing import Literal
 
 from fastapi import APIRouter, Query, Request, Response
 from fastapi.responses import JSONResponse
@@ -109,35 +112,36 @@ async def service_data(service_id: str, request: Request):
     return JSONResponse({"data": data})
 
 
-@router.get("/api/services/{service_id}/games")
-async def game_catalogue(service_id: str, request: Request,
-                         page: int = Query(1, ge=1, le=50000),
-                         q: str = Query("", max_length=200),
-                         system: str = Query("", max_length=80)):
-    from .integrations.esde import catalogue_page
+async def _game_request(service_id, request, key, read, *, favorite=None):
+    from .integrations import esde
     user = request.state.user
     service = service_store.get_service(service_id)
     if not service or service["adapter_id"] != "es-de" or not service_store.can_access(service, user):
         return JSONResponse({"error": "service_not_found"}, status_code=404)
-    if request.headers.get("X-NAS-User-ID", user["id"]) != user["id"]:
+    if request.headers.get("X-NAS-User-ID", user["id"] if favorite is None else "") != user["id"]:
         return JSONResponse({"error": "service_user_mismatch"}, status_code=409)
     state = coordinator()
     generation = state.generations.get("local-es-de", 0)
-    key = ("game-page", service_id, service["revision"], user["id"], generation, page, q, system)
+    key = ("game-read", service_id, service["revision"], user["id"], generation, *key)
+
+    def collect():
+        settings = service.get("settings") or {}
+        scope = esde.library_scope(settings)
+        return scope, read(service, scope, user)
 
     async def scan():
         # The worker retains its permit through disconnects/timeouts, like the dashboard adapter.
         async with asyncio.timeout(5):
             await state.adapters.acquire()
         try:
-            return await asyncio.to_thread(catalogue_page, service.get("settings") or {}, service_id, page, q, system)
+            return await asyncio.to_thread(collect)
         finally:
             state.adapters.release()
 
     try:
         job = state.flight(state.adapter_jobs, key, scan, 27)
         result = await asyncio.wait_for(asyncio.shield(job), timeout=15)
-    except (Busy, TimeoutError, ValueError, OSError, RuntimeError):
+    except (Busy, TimeoutError, ValueError, OSError, RuntimeError, sqlite3.Error):
         result = None
     if auth.session_user(request.cookies.get(auth.SESSION_COOKIE)) != user:
         return JSONResponse({"error": "unauthorized"}, status_code=401)
@@ -148,7 +152,56 @@ async def game_catalogue(service_id: str, request: Request,
         return JSONResponse({"error": "service_changed"}, status_code=409)
     if result is None:
         return JSONResponse({"error": "game_library_unavailable"}, status_code=503)
-    return JSONResponse(result, headers={"Cache-Control": "private, no-store"})
+    scope, data = result
+    if data is None:
+        return JSONResponse({"error": "game_not_found"}, status_code=404)
+    stamp = esde.source_stamp(service, scope)
+    if (favorite is not None or "X-Game-Source" in request.headers) and request.headers.get("X-Game-Source") != stamp:
+        return JSONResponse({"error": "service_changed"}, status_code=409)
+    if favorite is not None:
+        try:
+            outcome = service_store.set_game_favorite(service, user, request.cookies.get(auth.SESSION_COOKIE),
+                                                       scope, data["id"], favorite)
+        except (OSError, sqlite3.Error):
+            return JSONResponse({"error": "game_preferences_unavailable"}, status_code=503)
+        if outcome != "ok":
+            return JSONResponse({"error": outcome}, status_code=401 if outcome == "unauthorized" else 409)
+        data = {"id": data["id"], "favorite": favorite}
+    return JSONResponse({**data, "source": stamp}, headers={"Cache-Control": "private, no-store"})
+
+
+@router.get("/api/services/{service_id}/games")
+async def game_catalogue(service_id: str, request: Request,
+                         page: int = Query(1, ge=1, le=50000),
+                         q: str = Query("", max_length=200), system: str = Query("", max_length=80),
+                         view: Literal["all", "favorites", "recent"] = "all"):
+    from .integrations import esde
+    def read(service, scope, user):
+        ids = service_store.game_favorites(service_id, user["id"], scope)
+        return esde.catalogue_page(service.get("settings") or {}, service_id, page, q, system, view, ids)
+    return await _game_request(service_id, request, ("page", page, q, system, view), read)
+
+
+@router.get("/api/services/{service_id}/games/{game_id}")
+async def esde_detail(service_id: str, game_id: str, request: Request):
+    from .integrations import esde
+    if not re.fullmatch("[0-9a-f]{32}", game_id):
+        return JSONResponse({"error": "game_not_found"}, status_code=404)
+    def read(service, scope, user):
+        game = esde.game_detail(service.get("settings") or {}, service_id, game_id)
+        return {**game, "favorite": game_id in service_store.game_favorites(service_id, user["id"], scope)} if game else None
+    return await _game_request(service_id, request, ("detail", game_id), read)
+
+
+@router.put("/api/services/{service_id}/games/{game_id}/favorite")
+@router.delete("/api/services/{service_id}/games/{game_id}/favorite")
+async def esde_favorite(service_id: str, game_id: str, request: Request):
+    from .integrations import esde
+    if not re.fullmatch("[0-9a-f]{32}", game_id):
+        return JSONResponse({"error": "game_not_found"}, status_code=404)
+    def read(service, scope, user):
+        return esde.game_detail(service.get("settings") or {}, service_id, game_id, metadata=False)
+    return await _game_request(service_id, request, ("check", game_id), read, favorite=request.method == "PUT")
 
 
 @router.get("/api/services/{service_id}/music-library")
@@ -324,3 +377,47 @@ async def transfer_jobs(service_id: str, request: Request):
     except (ValueError, TimeoutError):
         return JSONResponse({"error": "transfer_jobs_unavailable"}, status_code=503)
     return JSONResponse(result, headers={"cache-control": "private, no-store"})
+
+
+@router.get("/api/services/{service_id}/movie-recommendations")
+async def movie_recommendations(service_id: str, request: Request):
+    from .integrations import jellyfin_recommendations as recs
+    user = request.state.user
+    service = service_store.get_service(service_id)
+    if not service or service["adapter_id"] != "jellyfin" or not service_store.can_access(service, user):
+        return JSONResponse({"error": "service_not_found"}, status_code=404)
+    if request.headers.get("X-NAS-User-ID") != user["id"]:
+        return JSONResponse({"error": "service_user_mismatch"}, status_code=409)
+    if request.headers.get("X-NAS-Service-Revision") != str(service["revision"]):
+        return JSONResponse({"error": "service_changed"}, status_code=409)
+    if request.query_params:
+        return JSONResponse({"error": "no_query_parameters_supported"}, status_code=400)
+    if service["credential_mode"] != "per-user":
+        return JSONResponse({"state": "personal_account_required"})
+
+    def guard():
+        if auth.session_user(request.cookies.get(auth.SESSION_COOKIE)) != user:
+            return JSONResponse({"error": "unauthorized"}, status_code=401)
+        current = service_store.get_service(service_id)
+        if not same_service_revision(current, service) or not service_store.can_access(current, user):
+            return JSONResponse({"error": "service_not_found"}, status_code=404)
+
+    coord = coordinator()
+    async def collect():
+        async with asyncio.timeout(12), coord.adapters:
+            denied = guard()
+            if denied is not None:
+                return None
+            creds = service_store.load_credentials(service_id, user["id"], expected_revision=service["revision"])
+            return await recs.read(service, user["id"], creds)
+
+    try:
+        # Identical concurrent card loads share work only within the same user and revision.
+        job = coord.flight(coord.adapter_jobs, ("recommendations", service_id, user["id"], service["revision"]), collect, 27)
+        result = await asyncio.shield(job)
+    except (Busy, TimeoutError, ValueError, service_store.ServiceChanged):
+        result = None
+    denied = guard()
+    if denied is not None:
+        return denied
+    return JSONResponse(result or {"state": "unavailable"}, headers={"cache-control": "private, no-store"})

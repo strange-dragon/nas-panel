@@ -33,6 +33,7 @@ app.include_router(runtime_settings_router)
 
 _REQUEST_LIMITER = SlidingWindowLimiter()
 _RATE_LIMITS = {
+    "recommendations": 20,
     "transfer_pages": 40,
     "login": 10,
     "discovery": 20,
@@ -44,7 +45,9 @@ _RATE_LIMITS = {
 
 def _rate_limit_bucket(request: Request) -> tuple[str, int] | None:
     path, method = request.url.path, request.method.upper()
-    if path.startswith("/api/services/") and path.endswith("/transfer-jobs") and method == "GET":
+    if path.startswith("/api/services/") and path.endswith("/movie-recommendations") and method == "GET":
+        bucket = "recommendations"
+    elif path.startswith("/api/services/") and path.endswith("/transfer-jobs") and method == "GET":
         bucket = "transfer_pages"
     elif path == "/api/auth/login" and method == "GET":
         bucket = "login"
@@ -74,11 +77,13 @@ async def startup() -> None:
     service_store.initialize_store()
     runtime_settings.initialize_store()
     app.state.readiness = ReadinessProbe(config.AUTH_DB_PATH)
-    history = app.state.metric_history = MetricHistory(config.AUTH_DB_PATH)
+    history = app.state.metric_history = MetricHistory(config.AUTH_DB_PATH, maintenance=service_store.flush_collection_events)
     # No sampler during bootstrap, and no task per user/tab/HTTP request.
     app.state.metric_task = None
     if auth.is_configured():
-        await history.restore(int(time.time()))
+        now = int(time.time())
+        await service_store.restore_collection_events(now)
+        await history.restore(now)
         app.state.metric_task = asyncio.create_task(history.run())
 
 

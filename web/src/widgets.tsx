@@ -14,9 +14,14 @@ import { widgetServicePin, businessEmpty, serviceStatusLabel, WIDGET_SOURCE_UNAV
 import { CONFIG } from './config';
 import { GameCatalogueButton } from './game-catalogue';
 import { AlbumCover } from './album-cover';
+import { recommendationMessage, useRecommendations } from './jellyfin-recommendations';
 import { JellyfinItemLink, jellyfinItemHref } from './jellyfin-link';
 import { WIDGET_META } from './meta';
+import { LocalClock } from './local-clock';
+import { selectGroupServices, validGroupMembers } from './service-groups';
+import { ServiceGroupPicker } from './service-group-picker';
 import { RestMetrics, RestMetricSummary } from './rest-metrics';
+import { DockerListButton, AlertDetailsCard } from './home-detail-dialogs';
 import { usePanel } from './sort';
 import { dockcgEntry } from './service-view';
 import { fetchJson } from './service-api';
@@ -494,27 +499,11 @@ const ZiweiAccountPanel = ({ group, owner }: { group?: Group; owner: string | nu
 };
 
 const AlertsPanel = ({ group }) => {
-  const list = useLive(group?.dataKey || 'alerts') || [];
-  return (
-    <div className="flex min-h-0 flex-1 flex-col px-5 pb-5">
-      {list.length === 0 ? (
-        <div className="flex items-center gap-2 py-3 text-[12px] text-emerald-400/90">
-          <Icon name="checkCircle" className="h-4 w-4" />没有待处理项
-        </div>
-      ) : (
-        <ul className="flex flex-1 flex-col justify-between gap-2.5">
-          {list.map((a) => (
-            <li key={a.id} className="flex items-start gap-2 text-[12px] leading-relaxed">
-              <Icon name={a.tone === 'warn' ? 'alert' : 'clock'}
-                className={`mt-0.5 h-3.5 w-3.5 shrink-0 ${a.tone === 'warn' ? 'text-amber-400' : 'text-slate-500'}`} />
-              <span className="min-w-0 flex-1 text-slate-400">{a.title}</span>
-              <span className="shrink-0 font-mono text-[10px] text-slate-600">{a.act}</span>
-            </li>
-          ))}
-        </ul>
-      )}
-    </div>
-  );
+  const list = useLive(group?.dataKey || 'alerts');
+  const services = useLive('services');
+  const updates = useLive('updates');
+  const panel = usePanel();
+  return <AlertDetailsCard sample={list} services={services} updates={updates} editing={!!panel?.edit}/>;
 };
 
 const StoragePanel = ({ group }) => {
@@ -625,7 +614,10 @@ export function DockerCard({ sample, services, editing = false, mock = false }: 
     <div className="p-5 pt-4">
       <div className="mb-1 flex items-baseline justify-between gap-2 text-[11px] text-slate-500">
         <span>{partial ? '部分容器数据 · ' : ''}已返回 {rows.length} 个，其中 {running} 个运行</span>
-        {manageLink || (rows.length > DOCKER_ROWS && <span className="font-mono text-[10px] text-slate-600">显示前 {DOCKER_ROWS}</span>)}
+        <div className="flex shrink-0 flex-wrap items-center justify-end gap-2">
+          {manageLink}
+          {rows.length > DOCKER_ROWS && <DockerListButton rows={rows} partial={partial} editing={editing} />}
+        </div>
       </div>
       <div className="nas-row-head hidden grid-cols-[minmax(0,1fr)_5rem_4rem_5rem_3rem] items-center gap-4 border-b border-slate-800/80 py-2 text-[11px] font-medium text-slate-500 sm:grid">
         <span>服务</span><span className="text-right">端口</span>
@@ -644,7 +636,7 @@ export function DockerCard({ sample, services, editing = false, mock = false }: 
                 <Icon name="box" className={`h-3.5 w-3.5 shrink-0 ${bad ? 'text-rose-400' : 'text-slate-500'}`} />
                 <span className="truncate">{r.name}</span>
               </span>
-              <span className="nas-wide hidden w-16 text-right font-mono text-[11px] text-slate-500 sm:block">:{r.port}</span>
+              <span className="nas-wide hidden w-16 text-right font-mono text-[11px] text-slate-500 sm:block">{r.port == null ? '—' : `:${r.port}`}</span>
               <span className="nas-compact text-right font-mono text-[11px] text-slate-500 sm:hidden">{cpu} · {mem}</span>
               <span className="nas-wide hidden text-right font-mono text-[11px] text-slate-300 sm:block">{cpu}</span>
               <span className="nas-wide hidden text-right font-mono text-[11px] text-slate-300 sm:block">{mem}</span>
@@ -741,14 +733,20 @@ const ServiceGrid = ({ group }) => {
   const panel = usePanel();
   const live = useLive('services');
   const services = live || (CONFIG.live.mode === 'mock' ? CONFIG.services : []);
-  const items = services.filter((s) => group.id === 'apps' || s.group === group.id)
-    .slice().sort((a, b) => Number(!!b.favorite) - Number(!!a.favorite));
+  const items = selectGroupServices<typeof services[number]>(group, services);
+  const manual = group.serviceIds !== undefined;
   const editing = !!(panel && panel.edit);
 
   return (
     <div className="px-5 pb-5">
       {/* auto-fill：窄容器自然退化为单列列表，宽容器自动多列，不用为每个分组单独调列数 */}
-      {!items.length && <Empty title="没有已授权的服务" desc="在服务中心关联已有服务后自动显示。" hint={null} />}
+      {manual && editing && <details className="mb-3 text-xs text-accent"><summary>编辑分组服务</summary>
+        <ServiceGroupPicker visible={live ?? (CONFIG.live.mode === 'mock' ? CONFIG.services : undefined)}
+          ids={validGroupMembers(group.serviceIds) ? group.serviceIds : []}
+          onChange={ids=>panel.patchGroup(group.id,{serviceIds:ids})} />
+      </details>}
+      {!items.length && <Empty title={manual ? '分组中暂无可显示的服务' : '没有已授权的服务'}
+        desc={manual ? '编辑分组可选择当前账号已获授权的服务。' : '在服务中心关联已有服务后自动显示。'} hint={null} />}
       <div className="nas-svc-grid grid grid-cols-[repeat(auto-fill,minmax(9rem,1fr))] gap-2.5">
         {items.map((s) => (
           <div key={s.id} className="relative min-w-0">
@@ -799,7 +797,10 @@ const MediaPartialNotice = ({ state, className = '' }: { state?: string; classNa
 
 const FeaturedCarousel = ({ group }) => {
   const { data: d, pinned } = useBoundWidgetData(group?.dataKey || 'media', group);
-  const items = (d && d.featured) || [];
+  const owner = useContext(LiveOwnerContext);
+  const mock = CONFIG.live.mode === 'mock';
+  const {feed, retry} = useRecommendations(mock ? null : d, owner);
+  const items = mock ? d?.featured ?? [] : feed.items;
   const [i, setI] = useState(0);
   const [paused, setPaused] = useState(false);
   const reduce = useRef(false);
@@ -811,7 +812,12 @@ const FeaturedCarousel = ({ group }) => {
     return () => clearTimeout(t);
   }, [i, paused, items.length]);
 
-  if (!items.length) return <div className="p-5"><Empty title={pinned && !d ? WIDGET_SOURCE_UNAVAILABLE : businessEmpty(d, "还没有片库数据", d?.recent_state)} desc="最近入库内容由当前 Jellyfin 实例提供。" /></div>;
+  if (!items.length) return <div className="p-5">
+    <Empty title={!d ? (pinned ? WIDGET_SOURCE_UNAVAILABLE : businessEmpty(d, '尚无推荐来源')) : recommendationMessage(feed.state)}
+      desc="推荐来自当前 Jellyfin 账号；最近添加的影片在下方单独展示。" />
+    {d && !mock && feed.state === 'unavailable' && <button type="button" className="focus-ring rounded text-xs text-accent"
+      onClick={retry}>重新读取推荐</button>}
+  </div>;
   const activeIndex = Math.min(i, items.length - 1);
   const cur = items[activeIndex];
   const href = jellyfinItemHref(d, cur);
@@ -832,7 +838,7 @@ const FeaturedCarousel = ({ group }) => {
         <span className="inline-flex w-max items-center gap-1.5 rounded-md border border-accent/25 bg-accent/10 px-2.5 py-1 text-[10px] font-bold uppercase tracking-widest text-accent backdrop-blur-sm">
           <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-accent" />{cur.tag}
         </span>
-        <MediaPartialNotice state={d?.recent_state ?? d?.state} className="mt-2" />
+        <MediaPartialNotice state={mock ? undefined : feed.state} className="mt-2" />
         <h2 className="mt-3 text-[22px] font-bold leading-tight tracking-tight text-white md:text-[32px]">{cur.title}</h2>
         <div className="mt-2 flex items-center gap-2.5 text-[11px] text-slate-300 md:text-[12px]">
           <span className="font-semibold text-amber-400">{cur.rating != null ? '★ ' + cur.rating : ''}</span>
@@ -1263,6 +1269,7 @@ const AlbumRow = ({ group }) => {
 };
 
 const WIDGETS = {
+  localClock:  LocalClock,
   statusbar:   StatusBar,
   resource:    ResourcePanel,
   storage:     StoragePanel,

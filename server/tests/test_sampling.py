@@ -115,15 +115,24 @@ class SamplingTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(self.counts["slow"], 1)
 
     async def test_slow_disk_not_restarted_or_waited_on_per_client(self):
-        finish = threading.Event()
+        # Warm only the independent fast source before using the deliberately tiny
+        # 50ms collection budget; unrelated thread scheduling on CI is not a disk test.
+        warmed = await sampling.coordinator().observe("admin-fast", snapshot._fast_host, 3, stale_for=30)
+        self.assertEqual(warmed.state, "fresh")
+        finish, disk_finished = threading.Event(), threading.Event()
         def disk():
             self.counts["blocked_disk"] += 1
-            finish.wait(1)
+            # Keep the worker blocked until the requests return. This is a causal
+            # concurrency check, not a sub-second benchmark of a shared CI host.
+            finish.wait(10)
+            disk_finished.set()
             return {"pools": [{"id": "p", "name": "p", "used": 1, "total": 2}]}
         with patch.object(snapshot.sysc, "read_storage", disk), patch.object(config, "PANEL_COLLECTION_BUDGET", .05), \
                 patch.object(runtime, "_collect_uncached", return_value={"state":"healthy"}):
             try:
-                rows = await asyncio.wait_for(asyncio.gather(self.get(), self.get()), .9)
+                rows = await asyncio.wait_for(asyncio.gather(self.get(), self.get()), 5)
+                self.assertFalse(disk_finished.is_set(), "HTTP clients waited for the blocked disk worker")
+                self.assertEqual(self.counts["blocked_disk"], 1)
                 self.assertTrue(all(r["storage"]["pools"] == [] for r in rows))
                 self.assertTrue(all(r["system"]["host"] == "private-host" for r in rows))
                 self.assertTrue(all("storage" not in r["system"] for r in rows))
@@ -239,7 +248,8 @@ class SamplingTests(unittest.IsolatedAsyncioTestCase):
 
         with patch.object(runtime, "_collect_uncached", collector):
             await runtime.collect_service_data(self.service, self.users[0])
-        service = store.get_service(self.service["id"])
+        service = store.get_service_for_user(self.service["id"], self.users[0])
+        self.assertNotIn("last_collection", store.get_service_for_user(self.service["id"], self.users[1])["health"])
         self.assertEqual(service["health"]["state"], "unknown")
         self.assertIsNone(service["health"]["checked_at"])
         self.assertEqual(service["health"]["last_collection"]["state"], "healthy")

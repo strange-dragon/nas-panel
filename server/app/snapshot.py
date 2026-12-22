@@ -264,7 +264,8 @@ async def snapshot(force: bool = False, *, user: dict[str, Any]) -> dict[str, An
             media_instances.append({**summary, "recent": recent,
                                     "jellyfin_server_id": (data.get("server") or {}).get("id"),
                                     "last_completed": data.get("last_completed"), "played_state": data.get("played_state"),
-                                    "featured": recent[:3], "continue": data.get("continue"),
+                                    "recommendation_revision": service.get("revision"),
+                                    "recommendation_scope": service.get("credential_mode"), "continue": data.get("continue"),
                                     "recent_state": data.get("recent_state"),
                                     "continue_state": data.get("continue_state"),
                                     "library": data.get("library")})

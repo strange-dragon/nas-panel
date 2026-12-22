@@ -91,7 +91,7 @@ test('history-only, real empty, upstream failure, partial and pinned views have 
 
 // Run against the React-rendered card and its actual Tailwind CSS. A Chromium
 // binary is optional locally; the hosted Ubuntu runner provides Google Chrome.
-const chrome = ['/usr/bin/google-chrome', '/usr/bin/chromium', '/usr/bin/chromium-browser'].find(existsSync);
+const chrome = [process.env.NAS_TEST_CHROME, '/usr/bin/google-chrome', '/usr/bin/chromium', '/usr/bin/chromium-browser'].find(p => p && existsSync(p));
 test('narrow-browser disclosure reveals the last status, scrolls into view, and collapses again', { skip: !chrome }, async t => {
   const dir = await mkdtemp(join(tmpdir(), 'nas-panel-transfer-ui-'));
   t.after(() => rm(dir, { recursive: true, force: true }));

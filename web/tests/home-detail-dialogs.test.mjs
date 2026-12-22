@@ -1,0 +1,28 @@
+import assert from 'node:assert/strict';
+import {test} from 'node:test';
+import React from 'react';
+import {renderToStaticMarkup} from 'react-dom/server';
+import {createServer} from 'vite';
+test('home cards expose only returned Docker entries and never fake an alert action', async t=>{
+ const server=await createServer({server:{middlewareMode:true,hmr:false},optimizeDeps:{noDiscovery:true,include:[]},appType:'custom'});
+ t.after(()=>server.close());
+ const {dockerPage,AlertDetailsCard}=await server.ssrLoadModule('/src/home-detail-dialogs.tsx');
+ const {DockerCard}=await server.ssrLoadModule('/src/widgets.tsx');
+ const rows=Array.from({length:53},(_,i)=>({id:'safe:'+i,name:'container-'+i,state:i%2?'running':'exited'}));
+ assert.equal(dockerPage(rows,'','all',3).items.length,13);
+ assert.equal(dockerPage(rows,'container-52','stopped').items[0].name,'container-52');
+ assert.equal(dockerPage(rows,'container-52','running').total,0);
+ const render=(Comp,props)=>renderToStaticMarkup(React.createElement(Comp,props));
+ const html=render(DockerCard,{sample:[...rows,{id:'revoked:1',name:'secret-item',state:'running'}],services:[{id:'safe',adapter_id:'docker',data_state:'partial'}]});
+ assert.match(html,/查看全部/);
+ assert.match(html,/已返回 53 个/);
+ assert.doesNotMatch(html,/secret-item|container-52/);
+ assert.doesNotMatch(render(DockerCard,{sample:rows,services:[{id:'safe',adapter_id:'docker',data_state:'healthy'}],editing:true}),/查看全部/);
+ assert.match(render(AlertDetailsCard,{sample:undefined}),/等待告警数据/);
+ assert.match(render(AlertDetailsCard,{sample:[]}),/没有待处理项/);
+ const all=Array.from({length:6},(_,i)=>({id:String(i),key:'系统',title:'Fixture alert '+i,tone:'warn',act:'升级'}));
+ const alerts=render(AlertDetailsCard,{sample:all});
+ assert.match(alerts,/处理建议/);
+ assert.match(alerts,/查看全部 6 项/);
+ assert.doesNotMatch(alerts,/Fixture alert 5|>升级</);
+});

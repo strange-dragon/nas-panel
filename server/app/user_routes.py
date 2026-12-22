@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from pathlib import Path
+import re
 
 from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse
@@ -52,6 +53,15 @@ async def get_layout(request: Request):
     return await run_in_threadpool(read)
 
 
+def _valid_members(group: dict) -> bool:
+    if "serviceIds" not in group:
+        return True
+    ids = group["serviceIds"]
+    return (group.get("kind") == "services" and isinstance(ids, list) and len(ids) <= 64
+            and all(isinstance(s, str) and re.fullmatch(r"[A-Za-z0-9_-]{1,128}", s) for s in ids)
+            and len(set(ids)) == len(ids))
+
+
 def _bindings(data: dict) -> set[tuple[str, str, str, str]]:
     # Stored layouts can contain historical extension fields. Compare only well-formed
     # pins, not arbitrary nested values. A revoked, unchanged pin may remain inert.
@@ -59,6 +69,10 @@ def _bindings(data: dict) -> set[tuple[str, str, str, str]]:
         (str(g.get("id", "")), str(g.get("widget", "")), str(g.get("dataKey", "")), pin)
         for g in (data.get("groups") or []) if isinstance(g, dict)
         and isinstance(pin := g.get("serviceInstanceId"), str) and pin
+    } | {
+        (str(g.get("id", "")), "@service-group", "", sid)
+        for g in (data.get("groups") or []) if isinstance(g, dict) and _valid_members(g)
+        for sid in g.get("serviceIds", [])
     }
 
 
@@ -74,6 +88,8 @@ async def put_layout(request: Request):
         return exc.response()
     except ValidationError:
         return JSONResponse({"error": "groups/services required"}, status_code=400)
+    if not all(_valid_members(group) for group in data["groups"]):
+        return _layout_reply({"error": "invalid_service_group"}, user["id"], status=400)
     expected = request.headers.get("If-Match")
     if expected is None:
         return _layout_reply({"error": "layout_revision_required"}, user["id"], status=428)

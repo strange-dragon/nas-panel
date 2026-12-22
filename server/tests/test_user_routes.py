@@ -60,6 +60,39 @@ class UserRouteContracts(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await self.put_layout(0, {**layout, "groups": [renamed]})).status_code, 200)
         self.assertEqual((await self.put_layout(0, {**layout, "groups": [renamed, {**group, "id": "new"}]})).status_code, 403)
 
+    async def test_personal_service_group_cannot_assign_or_expose_ungranted_services(self):
+        service = store.create_service({"name": "Media", "adapter_id": "jellyfin",
+                          "base_url": "https://nas.test", "visibility": "admin"}, "admin")
+        group = {"id": "g-personal", "kind": "services", "name": "My picks", "serviceIds": [service["id"]]}
+        payload = {"groups": [group], "services": []}
+        self.assertEqual((await self.put_layout(0, payload)).status_code, 403)
+        for bad in ({"bad": True}, [service["id"]] * 2, "one", ["https://outside.test"], [{}], ["x"] * 65):
+            self.assertEqual((await self.put_layout(0, {**payload, "groups": [{**group, "serviceIds": bad}]})).status_code, 400)
+        store.update_service(service["id"], {"visibility": "members", "public_url": "https://video.test"}, "admin")
+        self.assertEqual((await self.put_layout(0, payload)).status_code, 200)
+        self.assertIsNone((await self.client.get("/api/layout", headers=self.headers[1])).json()["groups"])
+        store.update_service(service["id"], {"visibility": "admin"}, "admin")
+        self.assertEqual((await self.put_layout(1, payload)).status_code, 403)
+        self.assertEqual((await self.put_layout(0, {**payload, "groups": [{**group, "name": "Renamed"}]})).status_code, 200)
+        self.assertEqual((await self.put_layout(0, {**payload, "groups": [{**group, "serviceIds": []}]})).status_code, 200)
+
+    async def test_service_icons_require_admin_and_bundled_assets(self):
+        admin = {"id": "a" * 64, "role": "admin", "groups": []}
+        admin_headers = {"origin": config.PANEL_PUBLIC_ORIGIN, "X-NAS-User-ID": admin["id"],
+                         "cookie": f"{auth.SESSION_COOKIE}={auth.create_session(admin, '')}"}
+        service = store.create_service({"name": "Icon", "base_url": "https://service.test", "icon": "film"}, admin["id"])
+        endpoint = "/api/services/" + service["id"]
+        self.assertEqual((await self.client.patch(endpoint, headers=self.headers[0], json={"icon": "music"})).status_code, 403)
+        for invalid in ("constructor", "https://outside.test/icon", "<svg/>", "notBundled"):
+            self.assertEqual((await self.client.patch(endpoint, headers=admin_headers, json={"icon": invalid})).status_code, 400)
+        self.assertEqual((await self.client.patch(endpoint, headers=admin_headers, json={"icon": "music"})).status_code, 200)
+        self.assertEqual(store.get_service(service["id"])["icon"], "music")
+        # Legacy string remains when an admin changes only the display name.
+        with store._connect() as db:
+            db.execute("UPDATE services SET icon='oldIcon' WHERE id=?", (service["id"],))
+            db.commit()
+        self.assertEqual(store.update_service(service["id"], {"name": "Retitled"}, admin["id"])["icon"], "oldIcon")
+
     async def test_layout_rejects_wrong_shapes_without_overwriting(self):
         empty = {"groups": [], "services": []}
         self.assertEqual((await self.put_layout(0, empty)).status_code, 200)

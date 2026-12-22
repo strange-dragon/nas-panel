@@ -250,16 +250,21 @@ class RuntimeAdapterTests(unittest.TestCase):
                                         "visibility": "members"}, self.admin["id"])
         hidden = store.create_service({"name": "Admin Media", "base_url": "http://admin.internal",
                                        "adapter_id": "jellyfin"}, self.admin["id"])
-        store.record_collection_status(visible["id"], visible["revision"], {"state": "healthy", "status_code": 200})
+        store.record_collection_status(visible["id"], visible["revision"], {"state": "healthy", "status_code": 200}, user_id=self.member["id"])
         # Repeating the same state is coalesced instead of filling the activity feed.
-        store.record_collection_status(visible["id"], visible["revision"], {"state": "healthy", "status_code": 200})
-        store.record_collection_status(visible["id"], visible["revision"], {"state": "unreachable", "status_code": 503})
-        store.record_collection_status(hidden["id"], hidden["revision"], {"state": "healthy", "status_code": 200})
+        store.record_collection_status(visible["id"], visible["revision"], {"state": "healthy", "status_code": 200}, user_id=self.member["id"])
+        store.record_collection_status(visible["id"], visible["revision"], {"state": "unreachable", "status_code": 503}, user_id=self.member["id"])
+        store.record_collection_status(hidden["id"], hidden["revision"], {"state": "healthy", "status_code": 200}, user_id=self.admin["id"])
+        store.record_collection_status(visible["id"], visible["revision"], {"state": "credentials_required"}, user_id=self.admin["id"])
 
         member_events = store.collection_activity(self.member, visible_services=store.list_services(self.member))
         self.assertEqual(len(member_events), 2)
         self.assertTrue(all("Admin Media" not in event["title"] for event in member_events))
         self.assertEqual(member_events[0]["tone"], "warn")
+        self.assertEqual(store.get_service_for_user(visible["id"], self.member)["health"]["last_collection"]["state"], "unreachable")
+        self.assertEqual(store.get_service_for_user(visible["id"], self.admin)["health"]["last_collection"]["state"], "credentials_required")
+        self.assertNotIn("last_collection", store.get_service(visible["id"])["health"])
+        self.assertFalse(any("unreachable" in e["title"] or e["tone"] == "warn" for e in store.collection_activity(self.admin)))
         self.assertEqual(store.collection_activity(self.member, limit=1,
                                                    visible_services=store.list_services(self.member))[0]["tone"], "warn")
 class DetectorSafetyTests(unittest.TestCase):

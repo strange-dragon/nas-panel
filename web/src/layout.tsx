@@ -3,6 +3,7 @@ import { CONFIG } from './config';
 import { WIDGET_META } from './meta';
 import { createLayoutSync } from './layout-sync';
 import { store } from './store';
+import { validGroupMembers } from './service-groups';
 import { widgetServiceCapability, widgetServiceOptions } from './business-data';
 import { planLayoutImport, type LayoutImportPlan } from './layout-transfer';
 import type { Group, Service, Layout } from './types';
@@ -284,6 +285,20 @@ function useLayout(userId: string, enabled = true) {
         ? { ...current, groups: [...current.groups, { ...template }] } : current;
     });
 
+    const canUseService = (id: string) => {
+      const available = store.owner === userId ? store.get('services') ?? (CONFIG.live.mode === 'mock' ? CONFIG.services : []) : [];
+      return Array.isArray(available) && available.some(s => s.id === id);
+    };
+    const addServiceGroup = (name: string, view: string, zone: Group['zone'], ids: string[]) => {
+      if (!name.trim() || name.length > 100 || !validGroupMembers(ids) || !ids.every(canUseService)
+          || controller.get().layout.groups.length >= 256) return false;
+      persist(current => {
+        const order = current.groups.filter(g => g.view === view && g.zone === zone).reduce((max,g)=>Math.max(max,g.order ?? 0),-100)+100;
+        return {...current, groups:[...current.groups, {id:newId('g'),name:name.trim(),view,zone,kind:'services',
+          order, span:zone === 'side' ? 1 : 2, rows:1, serviceIds:[...ids]}]};
+      });
+      return true;
+    };
     const canImportPin = (group: Group) => {
       if (store.owner !== userId || !group.widget) return false;
       const cap = widgetServiceCapability(group);
@@ -291,11 +306,11 @@ function useLayout(userId: string, enabled = true) {
       return !!key && widgetServiceOptions(store.get(key)?.instances, store.get('services'), cap)
         .some(item => item.id === group.serviceInstanceId);
     };
-    const previewImport = (raw: string) => planLayoutImport(raw, controller.get().layout, CONFIG_REV, canImportPin);
+    const previewImport = (raw: string) => planLayoutImport(raw, controller.get().layout, CONFIG_REV, canImportPin, canUseService);
     const applyImport = (plan: LayoutImportPlan) => {
       const live = controller.get();
       if (!['ready','local'].includes(live.phase) || live.layout !== plan.base) throw new Error('当前布局已变动或尚未同步，请重新预览。');
-      if (!plan.layout.groups.every(g => !g.serviceInstanceId || canImportPin(g))) throw new Error('服务权限已变动，请重新预览。');
+      if (!plan.layout.groups.every(g => (!g.serviceInstanceId || canImportPin(g)) && (g.serviceIds === undefined || g.serviceIds.every(canUseService)))) throw new Error('服务权限已变动，请重新预览。');
       persist(() => plan.layout);
     };
 
@@ -307,7 +322,7 @@ function useLayout(userId: string, enabled = true) {
     return {
       groups, services, addGroup, removeGroup, patchGroup, moveGroup,
       placeGroup, previewPlaceGroup, info, countIn,
-      addService, removeService, reset, exportJSON, isDefault, previewImport, applyImport, missingServiceGroups, restoreServiceGroup,
+      addService, removeService, reset, exportJSON, isDefault, previewImport, applyImport, missingServiceGroups, restoreServiceGroup, addServiceGroup,
       sync, retrySync: controller.retry, loadServerLayout: controller.readServer,
     };
   }, [controller, layout, persist, sync, userId]);

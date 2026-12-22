@@ -56,7 +56,7 @@ const ICON_PATHS = {
 };
 
 const Icon = memo(function Icon({ name, className = 'w-5 h-5', strokeWidth = 2 }: { name: string; className?: string; strokeWidth?: number }) {
-  const paths = ICON_PATHS[name] || ICON_PATHS.box;
+  const paths = Object.prototype.hasOwnProperty.call(ICON_PATHS, name) ? ICON_PATHS[name] : ICON_PATHS.box;
   return (
     <svg className={className} viewBox="0 0 24 24" fill="none" stroke="currentColor"
          strokeWidth={strokeWidth} strokeLinecap="round" strokeLinejoin="round"

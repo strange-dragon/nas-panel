@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useId, useLayoutEffect, useRef, useMemo, memo } from 'react';
 import { CONFIG } from './config';
 import { useLive } from './store';
+import { ServiceGroupPicker } from './service-group-picker';
 import { WIDGET_META, ICON_PICKER, ZONES } from './meta';
 import { spanCapped, rowsCapped, spanMaxOf, rowsMaxOf, spanOf, rowsOf, SPAN_CLS, ROWS_CLS } from './layout';
 import { Icon, Panel, Tile, GroupHead, Empty } from './primitives';
@@ -334,7 +335,7 @@ const Group = ({ group, index, total }) => {
       {editing && <GroupEditBar group={group} index={index} total={total} />}
       {!bare && (
         <div className={`px-5 pt-5 ${group.kind === 'services' ? 'mb-3' : ''}`}>
-          <GroupHead title={group.name} action={group.widget === 'activity' || (group.widget === 'gameLibrary' && CONFIG.live.mode !== 'mock') ? undefined : group.action} />
+          <GroupHead title={group.name} action={group.widget === 'activity' || (CONFIG.live.mode !== 'mock' && ['gameLibrary','docker','alerts','albums'].includes(group.widget)) ? undefined : group.action} />
         </div>
       )}
       <Comp group={group} />
@@ -441,6 +442,10 @@ const AddCardDialog = ({ state, fallbackFocus, onClose }: AddCardDialogProps) =>
   const composing = useRef(false);
   const headingId = useId();
   const isService = state.mode === 'service';
+  const [ids, setIds] = useState<string[]>([]);
+  const [groupError, setGroupError] = useState('');
+  const liveServices = useLive('services');
+  const available = liveServices ?? (CONFIG.live.mode === 'mock' ? CONFIG.services : undefined);
   const [type, setType] = useState(state.presetType || '');
   const [name, setName] = useState('');
   const [zone, setZone] = useState(state.zone || 'primary');
@@ -452,6 +457,7 @@ const AddCardDialog = ({ state, fallbackFocus, onClose }: AddCardDialogProps) =>
     name: '', url: '', icon: 'box',
   });
 
+  const isGroup = type === 'personalServiceGroup';
   const meta = type ? WIDGET_META[type] : null;
   const resolvedKey = (dataKey || meta?.dataKey || '').trim();
   const widgetCapability = widgetServiceCapability({ kind: 'widget', widget: type, dataKey: resolvedKey });
@@ -478,7 +484,11 @@ const AddCardDialog = ({ state, fallbackFocus, onClose }: AddCardDialogProps) =>
 
   const submit = () => {
     if (!canSubmit) return;
-    if (isService) {
+    if (isGroup) {
+      if (!panel.addServiceGroup(name, panel.view, zone, ids)) {
+        setGroupError('不能创建：请检查标题、服务权限和卡片数量。'); return;
+      }
+    } else if (isService) {
       panel.addService({ group: svc.group, name: svc.name.trim(), icon: svc.icon, url: svc.url.trim() });
     } else {
       panel.addGroup({ name: name.trim(), zone, widget: type, dataKey: resolvedKey,
@@ -575,6 +585,10 @@ const AddCardDialog = ({ state, fallbackFocus, onClose }: AddCardDialogProps) =>
           {/* 卡片类型选择 */}
           {!isService && !type && (
             <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+              <button type="button" className="focus-ring rounded-xl border border-slate-700 px-3 py-3 text-left text-xs text-slate-200"
+                onClick={()=>{ setType('personalServiceGroup'); setZone(state.zone || 'primary'); setName('我的服务'); setIds([]); setGroupError(''); setServiceInstanceId(''); }}>
+                自选服务分组<span className="mt-1 block text-[11px] text-slate-400">把自己有权访问的服务放到一张卡片</span>
+              </button>
               {(panel.missingServiceGroups?.(panel.view) ?? []).map((g: Group) => (
                 <button key={g.id} type="button" onClick={() => { panel.restoreServiceGroup(g.id, panel.view); onClose(); }}
                   className="focus-ring rounded-xl border border-slate-700 px-3 py-3 text-left text-xs text-slate-200">
@@ -601,6 +615,12 @@ const AddCardDialog = ({ state, fallbackFocus, onClose }: AddCardDialogProps) =>
             </div>
           )}
 
+          {isGroup && <div className="space-y-3">
+            <button type="button" className="focus-ring text-xs text-accent" onClick={()=>setType('')}>更换类型</button>
+            <Field label="分组名称"><input data-add-card-focus="" aria-label="分组名称" maxLength={100} className={inputCls} value={name} onChange={e=>setName(e.target.value)} /></Field>
+            <ServiceGroupPicker visible={available} ids={ids} onChange={setIds} />
+            {groupError && <p role="alert" className="text-xs text-amber-200">{groupError}</p>}
+          </div>}
           {/* 卡片参数 */}
           {!isService && meta && (
             <div className="space-y-4">
@@ -641,9 +661,9 @@ const AddCardDialog = ({ state, fallbackFocus, onClose }: AddCardDialogProps) =>
                       .filter(([n]) => n <= ((meta && meta.rowsMax) || 1))} />
                 </Field>
               )}
-              <Field label="数据键" hint="对应 BFF /api/panel 返回的字段名；两个同类型卡片可用不同键看不同数据">
+              {meta.dataKey && <Field label="数据键" hint="对应 BFF /api/panel 返回的字段名；两个同类型卡片可用不同键看不同数据">
                 <input className={inputCls + ' font-mono text-[12px]'} value={dataKey} onChange={(e) => { setDataKey(e.target.value); setServiceInstanceId(''); }} />
-              </Field>
+              </Field>}
             </div>
           )}
         </div>

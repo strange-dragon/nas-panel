@@ -7,6 +7,9 @@ Only opaque game IDs and authenticated same-origin image URLs reach browsers.
 from __future__ import annotations
 
 import hashlib
+import hmac
+import math
+import re
 import time
 from dataclasses import dataclass
 from datetime import datetime
@@ -101,44 +104,97 @@ def _default_cover(covers: Path | None, rom: str) -> Path | None:
     return None
 
 
+def _gamelist(library: Path, path: Path):
+    resolved = path.resolve(strict=True)
+    if not resolved.is_relative_to(library):
+        raise ValueError("invalid gamelist")
+    fd = os.open(resolved, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    with os.fdopen(fd, "rb") as stream:
+        opened = Path(f"/proc/self/fd/{fd}").resolve(strict=True)
+        info = os.fstat(fd)
+        if not opened.is_relative_to(library) or not stat.S_ISREG(info.st_mode) or info.st_size > _MAX_XML_BYTES:
+            raise ValueError("invalid gamelist")
+        raw = stream.read(_MAX_XML_BYTES + 1)
+    if len(raw) > _MAX_XML_BYTES:
+        raise ValueError("invalid gamelist")
+    try:
+        root = ET.fromstring(raw)
+    except (ET.ParseError, LookupError) as error:
+        raise ValueError("invalid gamelist") from error
+    if root.tag != "gameList":
+        raise ValueError("invalid gamelist")
+    return root
+
+
+def _id(system, rom, title):
+    return hashlib.sha256((system + "\0" + (rom or title)).encode("utf-8")).hexdigest()[:32]
+
+
+def _stamp(raw, *, date_only=False):
+    raw = (raw or "").strip()
+    if date_only and re.fullmatch(r"[0-9]{8}", raw):
+        raw += "T000000"
+    if not re.fullmatch(r"[0-9]{8}T[0-9]{6}", raw) or raw == "19700101T000000":
+        return ""
+    try:
+        datetime.fromisoformat(raw)
+    except ValueError:
+        return ""
+    return raw
+
+
+def _number(raw):
+    raw = (raw or "").strip()
+    return int(raw) if re.fullmatch(r"[0-9]{1,10}", raw) else None
+
+
+def _text(game, field, limit):
+    text = " ".join((game.findtext(field) or "")[:limit+100].split())
+    # Metadata is text, never a URL, command, ROM, or reference to host files.
+    if re.search(r"(?:^|[\s=\x22\x27(])(?:[A-Za-z]:[\\/]|[.~]{0,2}/[^/\s]|file:|\\\\)|://", text, re.I):
+        return None
+    return text[:limit] or None
+
+
+def library_scope(settings):
+    # Stable even after session-secret rotation; this namespace stays on the server.
+    _, library = _roots(settings)
+    return hashlib.sha256(b"es-de-library\0" + os.fsencode(library)).hexdigest()
+
+
+def source_stamp(service, scope):
+    message = f'game-source:{service["id"]}:{service["revision"]}:{scope}'
+    return hmac.digest(config.SESSION_SECRET.encode(), message.encode(), "sha256").hex()
+
+
 def _iter_games(library: Path, scan: _Scan):
     count = 0
     for xml_path in sorted(library.glob("gamelists/*/gamelist.xml")):
         try:
-            resolved_xml = xml_path.resolve(strict=True)
-            if not resolved_xml.is_relative_to(library) or resolved_xml.stat().st_size > _MAX_XML_BYTES:
-                scan.incomplete = True
-                continue
-            tree = ET.parse(resolved_xml)
-            if tree.getroot().tag != "gameList":
-                scan.incomplete = True
-                continue
-        except (OSError, ET.ParseError, ValueError, LookupError):
+            root = _gamelist(library, xml_path)
+        except (OSError, RuntimeError, ET.ParseError, ValueError, LookupError):
             scan.incomplete = True
             continue
         system_directory = xml_path.parent.name
         system = system_directory[:80]
         covers = _default_cover_root(library, system_directory)
-        for game in tree.getroot().findall("game"):
+        for game in root.findall("game"):
             count += 1
             if count > _MAX_GAMES:
                 scan.incomplete = True
                 return
-            title = (game.findtext("name") or "").strip()[:200]
+            title = _text(game, "name", 200)
             if not title:
                 continue
             rom = (game.findtext("path") or "").strip()
-            game_id = hashlib.sha256((system + "\0" + (rom or title)).encode("utf-8")).hexdigest()[:32]
+            game_id = _id(system, rom, title)
             image = _image_path(library, xml_path.parent, game.findtext("image") or "") or _default_cover(covers, rom)
-            try:
-                playcount = max(0, int(game.findtext("playcount") or 0))
-            except (TypeError, ValueError):
-                playcount = 0
+            playcount = _number(game.findtext("playcount"))
             yield {
                 "id": game_id, "title": title, "system": system,
-                "playcount": playcount,
+                "playcount": playcount or 0, "_play_count": playcount, "_list": xml_path,
                 "rating": (game.findtext("rating") or "")[:20],
-                "lastplayed": (game.findtext("lastplayed") or "")[:40],
+                "lastplayed": _stamp(game.findtext("lastplayed")),
                 "has_image": image is not None, "_image": image,
             }
 
@@ -176,7 +232,7 @@ def _daily_date(settings: dict[str, Any] | None = None) -> str:
 
 
 def _public_game(game, service_id):
-    item = {key: value for key, value in game.items() if not key.startswith("_")}
+    item = {key: game[key] for key in ("id", "title", "system", "playcount", "rating", "lastplayed", "has_image")}
     item["desc"] = f'{item["system"]} · 已游玩 {item["playcount"]} 次'
     if item["has_image"] and service_id:
         item["image_url"] = f"/api/services/{service_id}/media/{item['id']}"
@@ -185,14 +241,19 @@ def _public_game(game, service_id):
 _CATALOG_PAGE_SIZE = 24
 
 
-def catalogue_page(settings: dict[str, Any], service_id: str, page: int, query: str, system: str) -> dict:
+def catalogue_page(settings: dict[str, Any], service_id: str, page: int, query: str, system: str,
+                   view: str = "all", favorites: frozenset = frozenset()) -> dict:
     """Search the whole bounded library; neither the dashboard preview nor ROM paths are used."""
     _, library = _roots(settings)
     games, _, incomplete = _game_index(library)
     term, platform = query.strip().casefold(), system.strip().casefold()
     matches = [item for item in games
-               if (not platform or platform == item["system"].casefold())
+               if (view != "favorites" or item["id"] in favorites)
+               and (view != "recent" or item["lastplayed"])
+               and (not platform or platform == item["system"].casefold())
                and (not term or term in item["title"].casefold())]
+    if view == "recent":
+        matches.sort(key=lambda item: item["lastplayed"], reverse=True)
     pages = max(1, (len(matches) + _CATALOG_PAGE_SIZE - 1) // _CATALOG_PAGE_SIZE)
     page = min(max(page, 1), pages)
     first = (page - 1) * _CATALOG_PAGE_SIZE
@@ -201,8 +262,38 @@ def catalogue_page(settings: dict[str, Any], service_id: str, page: int, query: 
         "state": ("partial" if games else "unavailable") if incomplete else ("healthy" if games else "empty"),
         "page": page, "pages": pages, "matched": len(matches),
         "systems": systems[:256], "more_systems": len(systems) > 256,
-        "games": [_public_game(item, service_id) for item in matches[first:first + _CATALOG_PAGE_SIZE]],
+        "games": [{**_public_game(item, service_id), "favorite": item["id"] in favorites, "play_count": item["_play_count"]}
+                  for item in matches[first:first + _CATALOG_PAGE_SIZE]],
     }
+
+
+def game_detail(settings, service_id, game_id, *, metadata=True):
+    """Keep large descriptions out of the index/dashboard. Parse only one capped gamelist on detail."""
+    _, library = _roots(settings)
+    _, indexed, _ = _game_index(library)
+    row = indexed.get(game_id)
+    if row is None:
+        return None
+    if not metadata:
+        return {"id": game_id}
+    for game in _gamelist(library, row["_list"]).iterfind("game"):
+        title = _text(game, "name", 200)
+        if not title or _id(row["system"], (game.findtext("path") or "").strip(), title) != game_id:
+            continue
+        try:
+            rating = float(game.findtext("rating") or "")
+        except ValueError:
+            rating = None
+        if rating is not None and (not math.isfinite(rating) or not 0 <= rating <= 1):
+            rating = None
+        return {"id": game_id, "title": title, "system": row["system"],
+                "description": _text(game, "desc", 1600),
+                **{field: _text(game, field, 100) for field in ("developer", "publisher", "genre", "players")},
+                "releasedate": _stamp(game.findtext("releasedate"), date_only=True)[:8] or None,
+                "rating": rating, "play_count": _number(game.findtext("playcount")),
+                "playtime_seconds": _number(game.findtext("playtime")),
+                "lastplayed": _stamp(game.findtext("lastplayed")) or None}
+    return None
 
 
 def read_library(settings: dict[str, Any] | None = None, service_id: str = "") -> dict[str, Any]:
@@ -213,7 +304,7 @@ def read_library(settings: dict[str, Any] | None = None, service_id: str = "") -
     if not games:
         return {"adapter": "es-de", "state": "empty", "counts": {"games": 0}, "systems": [], "games": []}
     ordered = sorted(games, key=lambda item: (item["playcount"], item["lastplayed"]), reverse=True)
-    played = [item for item in games if item["lastplayed"] and item["playcount"] > 0]
+    played = [item for item in games if item["lastplayed"]]
     # ES-DE lastplayed has sortable timestamp form. Daily choice deterministic per date/library.
     latest = max(played, key=lambda item: item["lastplayed"], default=None)
     day = _daily_date(settings)

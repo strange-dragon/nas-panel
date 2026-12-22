@@ -23,6 +23,7 @@ export interface Group {
   kind: 'widget' | 'services';
   widget?: string;
   serviceInstanceId?: string;
+  serviceIds?: string[]; // Explicit personal service grid. Absent retains automatic placement.
   span?: number;
   rows?: number;
   order?: number;
