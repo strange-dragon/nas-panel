@@ -60,8 +60,8 @@ function parsePage(v:any): Page {
   return v;
 }
 
-function LibraryView({id, owner}: {id:string;owner:string}) {
-  const [query, setQuery] = useState<{shelf:Shelf; offset:number; source:string; previous:number[]}|null>(null);
+function LibraryView({id, owner, initialShelf}: {id:string;owner:string;initialShelf?:Shelf}) {
+  const [query, setQuery] = useState<{shelf:Shelf; offset:number; source:string; previous:number[]}|null>(initialShelf ? {shelf:initialShelf,offset:0,source:"",previous:[]} : null);
   const [page,setPage]=useState<Page|null>(null), [error,setError]=useState('');
   useEffect(() => {
     if (!query) return;
@@ -90,8 +90,8 @@ function LibraryView({id, owner}: {id:string;owner:string}) {
         show({...query,source:page.source,offset:page.next_offset!,previous:[...query.previous,query.offset]})}>下一页</button>}</nav></>}</>}
   </section>;
 }
-export function MusicLibraryBrowser({id,revision,state}: {id:string; revision?:number;state:string}) {
+export function MusicLibraryBrowser({id,revision,state,initialShelf}: {id:string; revision?:number;state:string;initialShelf?:Shelf}) {
   const owner=useContext(LiveOwnerContext);
   if (!owner || !id || !['ready','healthy'].includes(state)) return null;
-  return <LibraryView key={JSON.stringify([owner,id,revision])} id={id} owner={owner}/>;
+  return <LibraryView key={JSON.stringify([owner,id,revision])} id={id} owner={owner} initialShelf={initialShelf}/>;
 }

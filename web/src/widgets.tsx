@@ -740,7 +740,7 @@ const ServiceGrid = ({ group }) => {
   const editing = !!(panel && panel.edit);
 
   return (
-    <div className="px-5 pb-5">
+    <div className="min-h-0 flex-1 overflow-y-auto scroll-thin px-5 pb-5" tabIndex={0} aria-label="服务分组入口">
       {/* auto-fill：窄容器自然退化为单列列表，宽容器自动多列，不用为每个分组单独调列数 */}
       {manual && editing && <details className="mb-3 text-xs text-accent"><summary>编辑分组服务</summary>
         <ServiceGroupPicker visible={live ?? (CONFIG.live.mode === 'mock' ? CONFIG.services : undefined)}
@@ -1167,7 +1167,7 @@ export const MusicQueueView = ({ data: d, tab, onTabChange, live }: {
         </div>
         <span className="ml-auto font-mono text-[10px] text-slate-500">
           {!ready ? sectionState === 'manifest_only' ? '不支持' : '不可用'
-            : tab === 'queue' ? `${songs.length} 首` : `${lyrics.length} 行`}
+            : tab === 'queue' ? (typeof d?.queue_total === 'number' && d.queue_total > songs.length ? `${songs.length}/${d.queue_total} 首（当前预览）` : `${songs.length} 首`) : `${lyrics.length} 行`}
         </span>
       </div>
 
@@ -1254,6 +1254,10 @@ const MusicOutput = ({ group }) => {
 const AlbumRow = ({ group }) => {
   const { data: d, pinned } = useBoundWidgetData(group?.dataKey || 'music', group);
   const list = (d && d.albums) || [];
+  // Keep existing default layouts correct without rewriting custom layouts.
+  if (CONFIG.live.mode !== 'mock' && d?.adapter_id === 'webmusic' && group.id === 'mu-albums' && group.name === '最近播放') {
+    return <div className="min-h-0 flex-1 overflow-y-auto scroll-thin px-5 pb-5"><MusicLibraryBrowser id={d.id} revision={d.revision} state={d.state} initialShelf="recent"/></div>;
+  }
   if (!list.length) return <div className="p-5"><Empty title={pinned && !d ? WIDGET_SOURCE_UNAVAILABLE : businessEmpty(d, "没有专辑", d?.albums_state)} desc="当前服务账号的最近专辑。" /></div>;
   return (
     <div className="nas-poster-grid min-h-0 flex-1 px-5 pb-5">
@@ -1269,6 +1273,14 @@ const AlbumRow = ({ group }) => {
       ))}
     </div>
   );
+};
+
+const MusicLibraryCard = ({group}) => {
+  const {data:d,pinned}=useBoundWidgetData('music',group);
+  if (CONFIG.live.mode === 'mock') return <AlbumRow group={group}/>;
+  if (!d) return <div className="p-5"><Empty title={pinned ? WIDGET_SOURCE_UNAVAILABLE : '请选择音乐服务'} desc="显示当前账号的音乐记录。" hint={null}/></div>;
+  if (d.adapter_id === 'webmusic') return <div className="min-h-0 flex-1 overflow-y-auto scroll-thin px-5 pb-5"><MusicLibraryBrowser id={d.id} revision={d.revision} state={d.state} initialShelf="recent"/>{!['ready','healthy'].includes(d.state)&&<Empty title={businessEmpty(d,'音乐库暂不可用')} desc="请检查个人凭据与上游音乐页面状态。" hint={null}/>}</div>;
+  return <><p className="px-5 pb-2 text-xs text-slate-400">此服务提供最近专辑，而非逐首播放记录。</p><AlbumRow group={group}/></>;
 };
 
 const WIDGETS = {
@@ -1294,6 +1306,7 @@ const WIDGETS = {
   musicQueue:  MusicQueue,
   musicOutput: MusicOutput,
   albums:      AlbumRow,
+  musicLibrary: MusicLibraryCard,
   placeholder: Placeholder,
 };
 

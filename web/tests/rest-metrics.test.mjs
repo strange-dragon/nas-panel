@@ -14,7 +14,7 @@ before(async () => {
 after(async () => { await vite?.close(); });
 test('mapped REST values appear in shortcuts and the independently bindable metrics card', () => {
   const data = { id: 'r1', name: 'Fixture REST', state: 'ready',
-    metrics: { disk: 638, cpu: 0, text: '<tag>', ignored: ['hidden'], invalid: Infinity } };
+    metrics: { disk: 638, cpu: 0, text: '<tag>', online: false, enabled: true, ignored: ['hidden'], invalid: Infinity } };
   const shortcut = renderToStaticMarkup(React.createElement(mod.RestMetricSummary, { metrics: data.metrics }));
   assert.match(shortcut, /638/);
   assert.match(shortcut, />0</);
@@ -22,6 +22,8 @@ test('mapped REST values appear in shortcuts and the independently bindable metr
   assert.match(card, /Fixture REST/);
   assert.match(card, /638/);
   assert.match(card, /&lt;tag&gt;/);
+  assert.match(card, />false</);
+  assert.match(card, />true</);
   assert.doesNotMatch(card, /hidden|Infinity/);
   const denied = renderToStaticMarkup(React.createElement(mod.RestMetricsContent, { data: null, pinned: true }));
   assert.match(denied, /不可用或无权访问/);

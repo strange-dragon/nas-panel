@@ -12,7 +12,7 @@ import json
 import math
 import re
 import time
-from typing import Any
+from typing import Any, Callable
 
 import httpx
 
@@ -243,8 +243,17 @@ def _queue_summary(resource: Any, current_track: Any = None) -> tuple[list[dict]
     tracks = body.get("tracks")
     if not isinstance(tracks, list):
         raise RpcError("unhealthy")
+    # Validate the marked track even outside the bounded preview, then
+    # center the preview on the current entry rather than always index zero.
+    current_indices = [i for i, item in enumerate(tracks)
+                       if isinstance(item, dict) and item.get("current") is True]
+    if len(current_indices) > 1:
+        raise RpcError("unhealthy")
+    start = 0
+    if current_indices and current_indices[0] >= _MAX_QUEUE_ROWS:
+        start = min(current_indices[0] - _MAX_QUEUE_ROWS // 2, max(0, len(tracks) - _MAX_QUEUE_ROWS))
     rows = []
-    for track in tracks[:_MAX_QUEUE_ROWS]:
+    for track in tracks[start:start + _MAX_QUEUE_ROWS]:
         if not isinstance(track, dict):
             continue
         title = _text(track.get("title"), 120).strip()
@@ -307,7 +316,8 @@ def _lyrics_summary(payload: Any, expected: tuple[str, str]) -> list[dict]:
 
 async def webmusic_data(service: dict, credentials: dict, *, verify_only: bool = False,
                         user_id: str = "", artwork_id: str | None = None,
-                        library: tuple[str, int, str] | None = None, activity_sample: bool = False) -> dict:
+                        library: tuple[str, int, str] | None = None, activity_sample: bool = False,
+                        on_partial: Callable[[dict], None] | None = None) -> dict:
     result = {"adapter": "webmusic", "state": "credentials_required", "now_state": "unavailable",
               "queue_state": "unavailable", "lyrics_state": "unavailable"}
     token = credentials.get("token")
@@ -380,6 +390,8 @@ async def webmusic_data(service: dict, credentials: dict, *, verify_only: bool =
                             # Opaque, in-memory-only evidence; strip before cache or API.
                             marker = sha256(json.dumps(ref, separators=(",", ":")).encode()).hexdigest()
                             result["_media_observation"] = (marker, rows[0]["playing"] is True)
+                        if on_partial:
+                            on_partial(result)
                         try:
                             queue_payload = _result(await call("resources/read", {"uri": _QUEUE}), "resources/read")
                             queue, queue_count = _queue_summary(queue_payload, track)
@@ -387,6 +399,8 @@ async def webmusic_data(service: dict, credentials: dict, *, verify_only: bool =
                             result["counts"]["queue_length"] = queue_count
                         except (RpcError, ValueError, TypeError, AttributeError, KeyError, httpx.HTTPError):
                             result["queue_state"] = "unavailable"
+                        if on_partial:
+                            on_partial(result)
                         try:
                             if ref is None:
                                 return result

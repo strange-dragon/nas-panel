@@ -202,7 +202,7 @@ export const ManifestWidgetRenderer = ({ instanceId, widgets, definitions, data 
           ))}
         </div>
         {data.counts?.queue_length !== undefined && Number(data.counts.queue_length) > data.queue.length
-          && <p className="text-[10px] text-slate-500">显示前 {data.queue.length} 首，共 {data.counts.queue_length} 首</p>}
+          && <p className="text-[10px] text-slate-500">当前队列预览 {data.queue.length} 首，共 {data.counts.queue_length} 首</p>}
       </section>
     );
   };

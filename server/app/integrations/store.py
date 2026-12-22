@@ -360,9 +360,12 @@ def record_download_observation(service_id: str, revision: int, user_id: str, sa
         _DOWNLOAD_OBSERVATIONS.pop(key, None)
         return
     current = {k: v for k, v in sample.items() if isinstance(k, str) and len(k) <= 64 and type(v) is bool}
-    current = dict(sorted(current.items())[:_DOWNLOAD_IDS_LIMIT])
+    # Only unfinished tasks can produce a later completion. Already-complete
+    # torrents must not crowd active downloads out of the bounded baseline.
+    # Compare every valid completion in this response before bounding storage.
     previous = _DOWNLOAD_OBSERVATIONS.pop(key, None)
-    _DOWNLOAD_OBSERVATIONS[key] = (revision, current)
+    unfinished = dict(sorted((k, v) for k, v in current.items() if not v)[:_DOWNLOAD_IDS_LIMIT])
+    _DOWNLOAD_OBSERVATIONS[key] = (revision, unfinished)
     while len(_DOWNLOAD_OBSERVATIONS) > _COLLECTION_STATUS_LIMIT:
         _DOWNLOAD_OBSERVATIONS.pop(next(iter(_DOWNLOAD_OBSERVATIONS)))
     if previous is None or previous[0] != revision:

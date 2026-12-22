@@ -81,7 +81,7 @@ export type WidgetServiceCapability = keyof typeof SERVICE_CAPABILITY_VIEW;
 
 const WIDGET_SERVICE_BINDINGS: Record<string, WidgetServiceCapability> = {
   posters: 'media-grid', carousel: 'media-grid', continue: 'continue-watching', albums: 'album-grid', gameLibrary: 'game-library', gameHero: 'game-library', gamePick: 'game-library',
-  transfer: 'transfer-list', musicPlayer: 'now-playing', musicQueue: 'now-playing', musicOutput: 'now-playing', restMetrics: 'metrics',
+  transfer: 'transfer-list', musicLibrary: 'now-playing', musicPlayer: 'now-playing', musicQueue: 'now-playing', musicOutput: 'now-playing', restMetrics: 'metrics',
 };
 export const WIDGET_SOURCE_UNAVAILABLE = '所选服务不可用或无权访问';
 

@@ -32,6 +32,7 @@ export type MusicPanelInstance = {
   now: MusicPanelRow | null;
   queue_state: string;
   queue: MusicPanelRow[];
+  queue_total?: number;
   lyrics_state: string;
   lyrics: MusicPanelRow[];
   albums_state: string;
@@ -156,6 +157,7 @@ function instance(value: unknown): MusicPanelInstance | null {
     now: rawNow,
     queue_state: queueState,
     queue: rows(value.queue, queueState),
+    ...(nonNegativeInteger(value.queue_total) !== undefined ? {queue_total: value.queue_total as number} : {}),
     lyrics_state: lyricsState,
     lyrics: rows(value.lyrics, lyricsState),
     albums_state: albumsState,

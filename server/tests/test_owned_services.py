@@ -1,4 +1,5 @@
 """Protocol fixtures based on Aria2 1.37 and strange-dragon/webMusic source."""
+import asyncio
 import base64
 import json
 import unittest
@@ -27,6 +28,67 @@ class OwnedServiceTests(unittest.IsolatedAsyncioTestCase):
             owned._queue_summary(queue, old)
         with self.assertRaises(owned.RpcError):
             owned._lyrics_summary(lyrics, owned._track_ref(old))
+
+    def test_queue_preview_keeps_verified_current_beyond_first_fifty(self):
+        tracks = [{"source":"local", "id":str(i),"title":f"Song {i}", "current":i==50} for i in range(60)]
+        resource = {"contents":[{"uri":owned._QUEUE,"mimeType":"application/json",
+                      "text":json.dumps({"total":60,"tracks":tracks})}]}
+        rows,total = owned._queue_summary(resource,tracks[50])
+        self.assertEqual(total,60)
+        self.assertEqual(len(rows),50)
+        self.assertEqual([r["title"] for r in rows if r.get("current")],["Song 50"])
+        with self.assertRaises(owned.RpcError):
+            owned._queue_summary(resource,tracks[49])
+
+    async def test_slow_lyrics_keeps_current_and_queue_available_to_snapshot(self):
+        release, entered = asyncio.Event(), asyncio.Event()
+        async def handler(req):
+            if req.method == "DELETE":
+                return httpx.Response(200)
+            body = json.loads(req.content)
+            method = body["method"]
+            if method == "initialize":
+                return rpc(body,{"protocolVersion":"2025-03-26","serverInfo":{"name":"webmusic","version":"3-web"}},headers={"Mcp-Session-Id":"fixture"})
+            if method == "notifications/initialized":
+                return httpx.Response(202)
+            track = {"source":"local","id":"42","title":"Current"}
+            if method == "resources/read":
+                uri=body["params"]["uri"]
+                data={"hasQueue":True,"playing":True,"queueLength":1,"track":track} if uri==owned._NOW else {"total":1,"tracks":[{**track,"current":True}]}
+                return rpc(body,{"contents":[{"uri":uri,"mimeType":"application/json","text":json.dumps(data)}]})
+            entered.set()
+            await release.wait()
+            return rpc(body,{"content":[{"type":"text","text":json.dumps({**track,"lines":[{"text":"Lyric"}]})}]})
+        user={"id":"alice"}
+        async def collect(service, user, **kw):
+            return await asyncio.shield(task)
+        from app import snapshot, config
+        host={"system":{},"monitor":{"cpu":[],"net":[]},"storage":{"pools":[]},"updates":None,"weather":None,"ziwei":None}
+        with (patch.object(owned,"upstream_client",new=AsyncMock(return_value=client(handler))),
+              patch.object(store,"load_credentials",return_value={"token":"fixture"}),
+              patch.object(store,"get_service",return_value={**MUSIC,"name":"Fixture","url":"","icon":""}),
+              patch.object(store,"can_access",side_effect=lambda service,u:u["id"]=="alice"),
+              patch.object(store,"list_services",return_value=[{"id":"m","favorite":False}]),
+              patch.object(store,"for_user",side_effect=lambda service,u:service),
+              patch.object(snapshot,"_host_snapshot",new=AsyncMock(return_value=host)),
+              patch.object(snapshot.runtime,"collect_service_data",side_effect=collect),
+              patch.object(config,"PANEL_COLLECTION_BUDGET",0.15)):
+            task=asyncio.create_task(runtime._collect_owned_service(MUSIC,"alice",1))
+            try:
+                await asyncio.wait_for(entered.wait(),2)
+                self.assertIsNone(runtime.partial_music_snapshot(MUSIC,{"id":"bob"}))
+                self.assertIsNone(runtime.partial_music_snapshot({**MUSIC,"revision":2},user))
+                result=await snapshot.snapshot(user=user)
+                music=result["music"]["instances"][0]
+                self.assertEqual(music["now"]["title"],"Current")
+                self.assertTrue(music["queue"][0]["current"])
+                self.assertEqual(music["lyrics_state"],"unavailable")
+                self.assertNotIn("_media_observation",str(result))
+            finally:
+                release.set()
+                final=await task
+            self.assertEqual(final["lyrics"][0]["text"],"Lyric")
+            self.assertIsNone(runtime.partial_music_snapshot(MUSIC,user))
 
     def test_webmusic_artwork_is_opt_in_scoped_and_track_bound(self):
         track = {"title": "Fixture", "source": "local", "id": "42", "hasArtwork": True,

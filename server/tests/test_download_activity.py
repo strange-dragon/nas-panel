@@ -50,13 +50,15 @@ class DownloadActivityTests(unittest.IsolatedAsyncioTestCase):
     async def test_actual_qbit_adapter_strips_private_sample_before_api_cache(self):
         store.save_credentials(self.s['id'], self.a['id'], {'username':'fixture','password':'synthetic'}, self.a['id'])
         self.s=store.get_service(self.s['id'])
-        torrent='a'*40
+        torrent='f'*40
+        # 128 established seeding tasks must not displace a new download.
+        old={format(i,'040x'):{'state':'uploading','progress':1,'name':'historical'} for i in range(128)}
         row={'state':'downloading','progress':.25,'dlspeed':100,'name':'synthetic private title'}
         def reply(req):
             if req.url.path=='/api/v2/auth/login':
                 return httpx.Response(204)
             self.assertEqual(req.url.path,'/api/v2/sync/maindata')
-            return httpx.Response(200,json={'full_update':True,'torrents':{torrent:row},'server_state':{}})
+            return httpx.Response(200,json={'full_update':True,'torrents':{**old,torrent:row},'server_state':{}})
         async def client(*args,**kwargs):
             return httpx.AsyncClient(transport=httpx.MockTransport(reply))
         with patch.object(runtime,'upstream_client',side_effect=client):
@@ -77,7 +79,7 @@ class DownloadActivityTests(unittest.IsolatedAsyncioTestCase):
         service=store.create_service({'name':'Aria fixture','adapter_id':'aria2','base_url':'https://aria.test','credential_mode':'shared'},self.a['id'])
         store.save_credentials(service['id'],self.a['id'],{'token':'fixture'},self.a['id'])
         service=store.get_service(service['id'])
-        row={'gid':'a'*16,'status':'active','totalLength':'100','completedLength':'25','downloadSpeed':'10','files':[]}
+        row={'gid':'a'*16,'status':'active','totalLength':'1000','completedLength':'250','downloadSpeed':'10','files':[]}
         def reply(req):
             request=json.loads(req.content);method=request['method']
             vals={'aria2.getVersion':{'version':'1.37.0','enabledFeatures':[]},'aria2.getGlobalStat':{'downloadSpeed':'10','uploadSpeed':'0','numActive':'1','numWaiting':'0','numStopped':'0'},'aria2.tellActive':[dict(row)] if row['status']=='active' else [],'aria2.tellWaiting':[],'aria2.tellStopped':[dict(row)] if row['status']!='active' else []}
@@ -86,11 +88,11 @@ class DownloadActivityTests(unittest.IsolatedAsyncioTestCase):
             return httpx.AsyncClient(transport=httpx.MockTransport(reply))
         with patch.object(owned_services,'upstream_client',side_effect=client):
             await runtime.collect_service_data(service,self.a)
-            row.update(status='removed',completedLength='25');runtime._CACHE.clear()
+            row.update(status='removed',completedLength='250');runtime._CACHE.clear()
             await runtime.collect_service_data(service,self.a)
             self.assertFalse(any('下载完成' in e['title'] for e in store.collection_activity(self.a)))
-            row.update(status='active',completedLength='75');runtime._CACHE.clear()
+            row.update(status='active',completedLength='999');runtime._CACHE.clear()
             await runtime.collect_service_data(service,self.a)
-            row.update(status='complete',completedLength='100');runtime._CACHE.clear()
+            row.update(status='complete',completedLength='1000');runtime._CACHE.clear()
             await runtime.collect_service_data(service,self.a)
             self.assertEqual(sum('下载完成' in e['title'] for e in store.collection_activity(self.a)),1)

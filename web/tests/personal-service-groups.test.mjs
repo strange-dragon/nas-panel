@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import React from 'react';
+import {readFileSync} from 'node:fs';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { createServer } from 'vite';
 
@@ -27,6 +28,20 @@ test('personal assignment never grants access or silently falls through to autom
   assert.throws(()=>plan(raw,base,5,()=>false,()=>false),/不可用/);
   const html=renderToStaticMarkup(React.createElement(ServiceGroupPicker,{visible:items,ids:['a','private-id'],onChange(){}}));
   assert.match(html,/One/);assert.match(html,/Two/);assert.match(html,/移除 1 个不可用/);assert.doesNotMatch(html,/private-id/);
+  const sixtyFour=Array.from({length:64},(_,i)=>({id:'service-'+i,name:'Service '+i,group:'apps'}));
+  assert.equal(rows({id:'apps',serviceIds:sixtyFour.map(r=>r.id)},sixtyFour).length,64);
+  const css=readFileSync(new URL('../src/styles.css',import.meta.url),'utf8');
+  assert.match(css,/\.nas-svc-grid\s*\{[^}]*grid-auto-rows: min-content/);
+  assert.doesNotMatch(css,/\.nas-svc-grid\s*\{[^}]*overflow: hidden/);
+  const {CONFIG}=await vite.ssrLoadModule('/src/config.ts');
+  assert.ok(CONFIG.groups.some(g=>g.view==='home'&&g.widget==='localClock'));
+  assert.ok(CONFIG.groups.some(g=>g.view==='music'&&g.widget==='musicLibrary'));
+  const {MusicLibraryBrowser}=await vite.ssrLoadModule('/src/live-music.tsx');
+  const {LiveOwnerContext}=await vite.ssrLoadModule('/src/store.ts');
+  const recent=renderToStaticMarkup(React.createElement(LiveOwnerContext.Provider,{value:'owner-a'},
+    React.createElement(MusicLibraryBrowser,{id:'music-a',revision:1,state:'ready',initialShelf:'recent'})));
+  assert.match(recent,/aria-pressed="true"[^>]*>最近播放/);
+  assert.match(recent,/正在读取/);
   assert.match(formatPanelClock(new Date(2026,11,22,0,5)).day,/星期二/);
   assert.equal(formatPanelClock(new Date(2026,11,22,0,5)).time,'00:05');
   assert.equal(formatPanelClock(new Date(2026,11,22,0,6)).time,'00:06');

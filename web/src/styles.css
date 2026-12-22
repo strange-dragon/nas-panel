@@ -319,8 +319,8 @@
   }
   .nas-birth-input:focus { border-color: rgba(245, 158, 11, .75); }
 
-  /* 服务图标网格：固定就两行，多出来的服务不挤进第三行（由「添加服务」管理） */
-  .nas-svc-grid { grid-template-rows: repeat(2, minmax(0, 1fr)); grid-auto-rows: 0; overflow: hidden; }
+  /* 服务分组可包含 64 个服务：所有行真实存在，由卡片内部滚动。 */
+  .nas-svc-grid { grid-auto-rows: min-content; align-content: start; }
 
   /* 资源监控：只有整行才多开一栏「内存 / 存储」。
      3 轨（~570）拆三栏每栏不到 190，标题会折行，不如保持两栏。 */

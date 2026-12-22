@@ -204,6 +204,10 @@ async def snapshot(force: bool = False, *, user: dict[str, Any]) -> dict[str, An
         try:
             data = await asyncio.wait_for(runtime.collect_service_data(service, user, refresh=force),
                                           config.PANEL_COLLECTION_BUDGET)
+        except TimeoutError:
+            # Let the optional lyrics request finish in its existing bounded
+            # single-flight; return only current authorized partial data.
+            data = runtime.partial_music_snapshot(service, user) or {"state": "unavailable"}
         except Exception:
             # A failed service must not break the dashboard or expose upstream error details.
             data = {"state": "unavailable"}
@@ -243,7 +247,7 @@ async def snapshot(force: bool = False, *, user: dict[str, Any]) -> dict[str, An
                     value = values.get(key)
                     if isinstance(value, str):
                         rest_metrics[key] = value[:160]
-                    elif type(value) is int or (type(value) is float and math.isfinite(value)):
+                    elif type(value) in (bool, int) or (type(value) is float and math.isfinite(value)):
                         rest_metrics[key] = value
         services.append({
             "id": sid, "name": entry["name"], "icon": entry["icon"],
@@ -306,6 +310,9 @@ async def snapshot(force: bool = False, *, user: dict[str, Any]) -> dict[str, An
                                     "now": now,
                                     "queue_state": queue_state,
                                     "queue": queue,
+                                    **({"queue_total": data["counts"]["queue_length"]}
+                                       if isinstance(data.get("counts"), dict) and type(data["counts"].get("queue_length")) is int
+                                       and 0 <= data["counts"]["queue_length"] <= 1_000_000 else {}),
                                     "lyrics_state": lyrics_state,
                                     "lyrics": lyrics,
                                     "albums_state": data.get("albums_state") if supports_albums else "manifest_only",

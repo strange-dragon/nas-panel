@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import json
 import time
+from threading import Lock
 from datetime import date as _date
 from typing import Any
 from urllib.parse import urlsplit
@@ -25,6 +26,10 @@ from .. import config, profile
 
 _cache: dict[str, Any] = {}
 _TTL = 1800.0  # 30 分钟（流日按天变，无需秒级）
+_RETRY_TTL = 60.0
+_MAX_USERS = 32
+_MAX_RESPONSE = 512 * 1024
+_cache_lock = Lock()
 
 
 def _cache_key(p: dict, today: str) -> str:
@@ -50,7 +55,6 @@ def is_configured() -> bool:
 
 def read_ziwei(user_id: str) -> tuple[str, dict[str, Any] | None]:
     """Return a safe availability state and only the current user's real chart data."""
-    global _cache
     url = _daily_url(config.ZIWEI_API)
     if not url or not user_id:
         return "disabled", None
@@ -58,28 +62,59 @@ def read_ziwei(user_id: str) -> tuple[str, dict[str, Any] | None]:
     p = profile.load(user_id)
     # Do not generate a real personal chart from the example placeholder profile.
     if not p.get("configured"):
+        with _cache_lock:
+            _cache.pop(user_id, None)
         return "profile_required", None
     today = _date.today().isoformat()
-    key = (user_id, url, _cache_key(p, today))
-    now = time.time()
-    cached = _cache  # Read key and value from the same immutable-by-replacement record.
-    if cached.get("key") == key and (now - cached["at"]) < _TTL:
-        return "fresh", cached["data"]
+    key = (url, _cache_key(p, today))
+    now = time.monotonic()
+    with _cache_lock:
+        cached = _cache.get(user_id)
+        if cached and cached["key"] == key and now < cached["expires"]:
+            # Move the current user's record to the end of the bounded LRU.
+            _cache[user_id] = _cache.pop(user_id)
+            return cached["result"]
+        _cache.pop(user_id, None)
 
+    result = _fetch_chart(url, p, today)
+    # A request already sent cannot be recalled, but a changed profile or
+    # configured endpoint must never publish or cache the old response.
+    current = profile.load(user_id)
+    if (not current.get("configured") or _daily_url(config.ZIWEI_API) != url
+            or _cache_key(current, _date.today().isoformat()) != key[1]):
+        return "unavailable", None
+    with _cache_lock:
+        _cache.pop(user_id, None)
+        _cache[user_id] = {"key": key, "expires": time.monotonic() + (
+            _TTL if result[0] == "fresh" else _RETRY_TTL), "result": result}
+        while len(_cache) > _MAX_USERS:
+            _cache.pop(next(iter(_cache)))
+    return result
+
+
+def _fetch_chart(url: str, p: dict, today: str) -> tuple[str, dict[str, Any] | None]:
     try:
         with httpx.Client(timeout=6.0, follow_redirects=False) as client:
-            r = client.get(
-                url,
+            with client.stream(
+                "GET", url,
                 params={
                     "date": p["date"], "hour": p["hour"], "gender": p["gender"],
                     "sihua": p["sihua"], "targetDate": today,
                 },
-            )
-            r.raise_for_status()
-            payload = r.json()
-    except (httpx.HTTPError, ValueError):
+            ) as r:
+                r.raise_for_status()
+                body = bytearray()
+                for chunk in r.iter_bytes():
+                    if len(body) + len(chunk) > _MAX_RESPONSE:
+                        return "unavailable", None
+                    body.extend(chunk)
+                payload = json.loads(body)
+        return _parse_chart(payload, url, p, today)
+    except (httpx.HTTPError, ValueError, TypeError, AttributeError, RecursionError):
         return "unavailable", None
 
+
+def _parse_chart(payload: Any, url: str, p: dict, today: str) -> tuple[str, dict[str, Any] | None]:
     if not isinstance(payload, dict) or payload.get("ok") is not True or not isinstance(payload.get("data"), dict):
         return "unavailable", None
     data = payload["data"]
@@ -91,6 +126,24 @@ def read_ziwei(user_id: str) -> tuple[str, dict[str, Any] | None]:
 
     direction = daily.get("direction") or interp.get("direction") or {}
     yiji = daily.get("yiji") or interp.get("yiji") or []
+
+    # The widget renders upstream text and joins limitations; reject malformed
+    # objects instead of sending React invalid children or dropping disclaimers.
+    def text_fields(record: Any, fields: tuple[str, ...]) -> bool:
+        return isinstance(record, dict) and all(
+            record.get(field) is None or isinstance(record[field], str) for field in fields
+        )
+
+    if (not isinstance(limitations, list) or not limitations
+            or not all(isinstance(item, str) and item.strip() for item in limitations)
+            or not text_fields(chart, ("daily_ganzhi", "target_date"))
+            or not text_fields(daily, ("sign", "summary"))
+            or not text_fields(interp, ("note",))
+            or not text_fields(direction, ("dir", "branch", "fly_to", "note"))
+            or not isinstance(yiji, list)
+            or not all(text_fields(row, ("hua", "star", "tendency", "brief", "modern", "text",
+                                          "grade", "source", "layer")) for row in yiji)):
+        return "unavailable", None
 
     # 流曜名（真 data）
     star_names = [s.get("name") for s in (chart.get("daily_stars") or []) if s.get("name")]
@@ -116,6 +169,8 @@ def read_ziwei(user_id: str) -> tuple[str, dict[str, Any] | None]:
     ganzhi = chart.get("daily_ganzhi", "")
     mutagen = chart.get("daily_mutagen") or []
     native = chart.get("native_chart") or {}
+    if not text_fields(native, ("five_elements_class", "chinese_date")):
+        return "unavailable", None
     sign = daily.get("sign") or "".join(mutagen[:3]) or ganzhi
     if not isinstance(sign, str) or not sign.strip() or chart.get("target_date", today) != today:
         return "unavailable", None
@@ -153,5 +208,4 @@ def read_ziwei(user_id: str) -> tuple[str, dict[str, Any] | None]:
     configured_base = url.removesuffix("/api/daily").casefold()
     if configured_base in json.dumps(result, ensure_ascii=False).casefold():
         return "unavailable", None
-    _cache = {"key": key, "at": now, "data": result}
     return "fresh", result

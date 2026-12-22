@@ -23,7 +23,7 @@ class SnapshotDispatchTests(IsolatedAsyncioTestCase):
             "rest": {
                 "id": "rest", "revision": 1, "name": "REST", "icon": "",
                 "url": "http://rest.test", "adapter_id": "rest-http",
-                "settings": {"mapping": {"disk": "$.disk", "invalid": "$.invalid", "text": "$.text"}},
+                "settings": {"mapping": {"disk": "$.disk", "invalid": "$.invalid", "text": "$.text", "online": "$.online"}},
             },
             "generic": {
                 "id": "generic", "revision": 1, "name": "Generic", "icon": "",
@@ -33,7 +33,7 @@ class SnapshotDispatchTests(IsolatedAsyncioTestCase):
 
         async def collect(service, current_user, **kwargs):
             self.assertEqual(current_user["id"], user["id"])
-            return {"adapter": service["adapter_id"], "state": "ready", "data": {"disk": 638, "invalid": [1], "text": "x" * 200, "unmapped": "private"}}
+            return {"adapter": service["adapter_id"], "state": "ready", "data": {"disk": 638, "invalid": [1], "text": "x" * 200, "online": False, "unmapped": "private"}}
 
         manifests = {"dashboard_view": "home", "default_widgets": []}
         with patch.object(snapshot.store, "list_services", return_value=entries), \
@@ -47,7 +47,7 @@ class SnapshotDispatchTests(IsolatedAsyncioTestCase):
 
         rest = next(row for row in result["services"] if row["adapter_id"] == "rest-http")
         self.assertEqual(rest["status"], "up")
-        self.assertEqual(rest["metrics"], {"disk": 638, "text": "x" * 160})
+        self.assertEqual(rest["metrics"], {"disk": 638, "text": "x" * 160, "online": False})
         self.assertEqual(result["rest"]["instances"][0]["metrics"], rest["metrics"])
         self.assertNotIn("unmapped", str(result["rest"]))
         self.assertEqual({row["adapter_id"] for row in result["services"]},
@@ -101,7 +101,7 @@ class SnapshotDispatchTests(IsolatedAsyncioTestCase):
             "adapter": "webmusic", "state": "healthy", "account_state": "ready",
             "now_state": "ready",
             "now": [{"title": "Current", "artist": "Artist", "album": "Album", "playing": True}],
-            "queue_state": "ready",
+            "queue_state": "ready", "counts": {"queue_length": 60},
             "queue": [{"title": "Current", "artist": "Artist", "current": True, "duration": 180}],
             "lyrics_state": "ready",
             "lyrics": [{"text": "第一句", "translation": "First line", "startMs": 0}],
@@ -124,6 +124,7 @@ class SnapshotDispatchTests(IsolatedAsyncioTestCase):
             instance = result["music"]["instances"][0]
             self.assertEqual(instance["now"]["title"], "Current")
             self.assertEqual(instance["queue_state"], "ready")
+            self.assertEqual(instance["queue_total"],60)
             self.assertEqual(instance["queue"][0]["title"], "Current")
             self.assertEqual(instance["lyrics_state"], "ready")
             self.assertEqual(instance["lyrics"][0]["text"], "第一句")

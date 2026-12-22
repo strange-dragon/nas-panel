@@ -34,6 +34,7 @@ const CONFIG: Config = {
   // zone: full=跨全宽 / primary=主列 / side=侧列
   groups: [
     { id: 'system',   view: 'home',  name: '系统状态', zone: 'full',    kind: 'widget', widget: 'statusbar', span: 4, rows: 1 },
+    { id: 'clock', view: 'home', name: '日期与时钟', zone: 'side', rows: 1, kind: 'widget', widget: 'localClock' },
     { id: 'weather',  view: 'home',  name: '天气',     zone: 'primary', span: 2, rows: 1, kind: 'widget', widget: 'weather' },
     { id: 'ziwei',    view: 'home',  name: '紫微斗数', zone: 'primary', span: 2, rows: 1, kind: 'widget', widget: 'ziwei' },
     { id: 'monitor',  view: 'home',  name: '资源监控', zone: 'primary', span: 4, rows: 1, kind: 'widget', widget: 'resource' },
@@ -55,7 +56,7 @@ const CONFIG: Config = {
     { id: 'game-pick', view: 'games', name: '每日推荐', zone: 'side',   rows: 1, kind: 'widget', widget: 'gamePick' },
 
     { id: 'mu-player', view: 'music', name: '正在播放', zone: 'primary', span: 4, rows: 2, kind: 'widget', widget: 'musicPlayer' },
-    { id: 'mu-albums', view: 'music', name: '最近播放', zone: 'primary', span: 4, rows: 4, kind: 'widget', widget: 'albums', action: { label: '全部' } },
+    { id: 'mu-albums', view: 'music', name: '最近播放', zone: 'primary', span: 4, rows: 4, kind: 'widget', widget: 'musicLibrary' },
     { id: 'mu-queue', view: 'music', name: '播放队列', zone: 'side',    rows: 4, kind: 'widget', widget: 'musicQueue' },
     { id: 'mu-output', view: 'music', name: '输出',    zone: 'side',    rows: 1, kind: 'widget', widget: 'musicOutput' },
   ],

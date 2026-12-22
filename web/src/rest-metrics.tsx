@@ -3,12 +3,12 @@ import { useBoundWidgetData, WIDGET_SOURCE_UNAVAILABLE } from './business-data';
 import { Empty } from './primitives';
 import type { Group } from './types';
 
-export function metricRows(value: unknown): Array<[string, string | number]> {
+export function metricRows(value: unknown): Array<[string, string | number | boolean]> {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return [];
   return Object.entries(value).filter(([key, metric]) =>
     /^[A-Za-z][A-Za-z0-9_-]{0,39}$/.test(key) &&
-    (typeof metric === 'string' || (typeof metric === 'number' && Number.isFinite(metric)))
-  ).slice(0, 16) as Array<[string, string | number]>;
+    (typeof metric === 'string' || typeof metric === 'boolean' || (typeof metric === 'number' && Number.isFinite(metric)))
+  ).slice(0, 16) as Array<[string, string | number | boolean]>;
 }
 export function RestMetricSummary({ metrics }: { metrics: unknown }) {
   const rows = metricRows(metrics).slice(0, 2);

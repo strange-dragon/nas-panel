@@ -32,6 +32,9 @@ _CACHE_TTL = 8.0
 _FAILURE_BACKOFF_LIMIT = 60.0
 _FAILURE_STATES = frozenset({"http_credentials_blocked", "unreachable", "unhealthy", "unavailable", "invalid_credentials", "credentials_required"})
 _FAILURES: dict[tuple[str, str, int], int] = {}
+# In-flight, sanitized webMusic results only; final results use the ordinary
+# cache. This preserves fast playback and queue data if optional lyrics lag.
+_PARTIAL_MUSIC: dict[tuple[str, str, int], tuple[int, float, dict[str, Any]]] = {}
 
 
 def _base(service: dict[str, Any]) -> str:
@@ -83,6 +86,8 @@ def clear_adapter_cache(adapter_id: str) -> None:
 
 def clear_service_cache(service_id: str) -> None:
     subsonic_covers.clear_service(service_id)
+    for key in [key for key in _PARTIAL_MUSIC if key[0] == service_id]:
+        _PARTIAL_MUSIC.pop(key, None)
     for key in [key for key in _CACHE if key[0] == service_id]:
         _CACHE.pop(key, None)
     for key in [key for key in _FAILURES if key[0] == service_id]:
@@ -353,7 +358,7 @@ async def _qbittorrent(service: dict[str, Any], user_id: str, credentials: dict[
                         observed[torrent_id.lower()] = True
                     elif progress < 1 and task_state in {"downloading", "stalledDL", "forcedDL", "queuedDL", "pausedDL", "stoppedDL"}:
                         observed[torrent_id.lower()] = False
-                summary["_download_observation"] = dict(sorted(observed.items())[:128])
+                summary["_download_observation"] = observed
             return summary
         except httpx.HTTPError:
             return {"adapter": "qbittorrent", "state": "unreachable"}
@@ -639,7 +644,7 @@ async def collect_service_data(service: dict[str, Any], user: dict[str, Any], re
                             continue
                         if task_status == "complete":
                             sample[task_id.lower()] = True
-                        elif task_status in {"active", "waiting", "paused"} and type(row.get("progress")) is int and row["progress"] < 100:
+                        elif task_status in {"active", "waiting", "paused"}:
                             sample[task_id.lower()] = False
                 store.record_download_observation(service_id, revision, user_id, sample if result.get("state") == "healthy" else None)
             if service["adapter_id"] in {"jellyfin", "webmusic", "es-de"}:
@@ -681,10 +686,35 @@ async def _collect_opensubsonic(service: dict[str, Any], user_id: str, revision:
     return await _opensubsonic(service, user_id)
 
 
+def partial_music_snapshot(service: dict[str, Any], user: dict[str, Any]) -> dict[str, Any] | None:
+    if service["adapter_id"] != "webmusic" or not user.get("id"):
+        return None
+    key = (service["id"], user["id"], service["revision"])
+    partial = _PARTIAL_MUSIC.get(key)
+    current = store.get_service(service["id"])
+    if (partial is None or not current or current["revision"] != service["revision"]
+            or not store.can_access(current, user)
+            or partial[0] != coordinator().generations.get("local-webmusic", 0)
+            or time.monotonic() - partial[1] >= _COLLECTION_LIMIT):
+        return None
+    return dict(partial[2])
+
+
 async def _collect_owned_service(service: dict[str, Any], user_id: str, revision: int) -> dict[str, Any]:
     credentials = store.load_credentials(service["id"], user_id, expected_revision=revision)
     if service["adapter_id"] == "webmusic":
-        return await webmusic_data(service, credentials, user_id=user_id, activity_sample=True)
+        key = (service["id"], user_id, revision)
+        gen = coordinator().generations.get("local-webmusic", 0)
+        def partial(result):
+            # Never expose private activity evidence; copy the mutable counts
+            # while the same request proceeds to optional resources.
+            data = {k: v for k, v in result.items() if not k.startswith("_")}
+            data["counts"] = dict(data.get("counts") or {})
+            _PARTIAL_MUSIC[key] = (gen, time.monotonic(), data)
+        try:
+            return await webmusic_data(service, credentials, user_id=user_id, activity_sample=True, on_partial=partial)
+        finally:
+            _PARTIAL_MUSIC.pop(key, None)
     return await aria2_data(service, credentials)
 
 
