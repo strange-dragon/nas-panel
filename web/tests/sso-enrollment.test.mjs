@@ -32,4 +32,13 @@ test('service center: independent desired and running states; uncertain/mismatch
   assert.doesNotMatch(markup({state:'retired'}),/<fieldset/);
   assert.doesNotMatch(markup({adapter_id:'qbittorrent'}),/family/);
   assert.match(markup({state:'available',revision:0,groups:[]}),/申请接入<\/button>/);
+  assert.ok(validEnrollment(props({...r,auto_apply:'applied'})));
+  assert.equal(validEnrollment(props({...r,auto_apply:'open'})),false);
+  assert.match(markup({auto_apply:'applied',active:'active'}),/本次运行授权已验证/);
+  assert.doesNotMatch(markup({auto_apply:'applying'}),/<fieldset/);
+  assert.doesNotMatch(markup({auto_apply:'blocked'}),/<fieldset/);
+  assert.match(markup({auto_apply:'admission_unconfirmed',service_available:false}),/申请退役<\/button>/);
+  assert.doesNotMatch(markup({auto_apply:'admission_unconfirmed',service_available:false}),/申请更改授权组<\/button>/);
+  assert.match(markup({auto_apply:'retired_closed',state:'retired'}),/受管入口已关闭（503）/);
+
 });

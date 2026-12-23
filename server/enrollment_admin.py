@@ -22,7 +22,7 @@ def main():
     from app import enrollment_host as h
     from app.enrollment_files import Host,directory,secure_parents,file_bytes,put
     from app.enrollment_preflight import preflight,prepare,pinned,docker,cert_sha,upstream_leaf
-    parser=argparse.ArgumentParser(description="审核本机预先授权的 NAS Panel SSO 配置；不会更改运行服务。")
+    parser=argparse.ArgumentParser(description="审核本机预先授权的 NAS Panel SSO 配置。仅明确授权的运行入口执行维护。")
     parser.add_argument("--panel-uid",type=int,required=True)
     sub=parser.add_subparsers(dest="cmd",required=True)
     sub.add_parser("prepare").add_argument("template",type=Path)
@@ -37,6 +37,12 @@ def main():
     r=sub.add_parser("runtime-install-closed");r.add_argument("generation",type=int);r.add_argument("sha256")
     r.add_argument("runtime_key");r.add_argument("--maintenance",action="store_true",required=True)
     q=sub.add_parser("preflight");q.add_argument("generation",type=int);q.add_argument("sha256")
+    q=sub.add_parser("runtime-activate");q.add_argument("generation",type=int);q.add_argument("sha256");q.add_argument("runtime_key")
+    q.add_argument("--enable",action="store_true",required=True)
+    sub.add_parser("runtime-renew");sub.add_parser("runtime-withdraw")
+    ar=sub.add_parser("runtime-auto-enable");ar.add_argument("idp_base",type=Path)
+    ar.add_argument("--maintenance",action="store_true",required=True)
+    sub.add_parser("runtime-auto-reconcile")
     args=parser.parse_args()
     h.integer(args.panel_uid,1,2**31-1)
     for p,uid,mode in [(STATE,0,0o700),(PUB,0,0o755),(INBOX,args.panel_uid,0o700)]:
@@ -82,6 +88,12 @@ def main():
         out={"enrolled":True,"active":False}
     elif args.cmd=="poll":
         out={"processed":host.poll(),"active_not_asserted":True}
+    elif args.cmd in ("runtime-auto-enable","runtime-auto-reconcile"):
+        from app import enrollment_auto as auto
+        if args.cmd=="runtime-auto-enable":
+            h.check(args.maintenance)
+            out=auto.enable(host,args.panel_uid,args.idp_base)
+        else:out=auto.reconcile(host,args.panel_uid)
     elif args.cmd=="review-upstream-tls":
         secure_parents(args.policy)
         new=h.validate(h.decode(file_bytes(args.policy,0,0o600,131072)))
@@ -94,6 +106,29 @@ def main():
     else:
         with host.db() as c:
             p=h.decode(c.execute("SELECT policy FROM authority").fetchone()[0])
+            # Renewal only compares committed generation and exact private
+            # desired/manifest bytes; don't re-render every timer tick.
+            if args.cmd in ("runtime-activate","runtime-renew","runtime-withdraw"):
+                from app.enrollment_transition import Artifacts
+                from app import enrollment_release as release, enrollment_auto as auto
+                if args.cmd=="runtime-activate":
+                    h.check(args.enable and not auto.configured(c),"automatic_requires_reconciliation")
+                try:
+                    artifacts=Artifacts(STATE/"runtime")
+                except BaseException:
+                    # A missing or broken artifact tree must not prevent the
+                    # independent denial, or rearm automatic scheduling.
+                    if args.cmd in ("runtime-renew","runtime-withdraw"):
+                        from app.enrollment_active import withdraw_for_policy
+                        try:
+                            if args.cmd=="runtime-withdraw":auto.disarm(c)
+                        finally:withdraw_for_policy(c,p)
+                    raise
+                if args.cmd=="runtime-activate":
+                    out=release.activate(c,p,artifacts,args.generation,args.sha256,args.runtime_key,args.panel_uid)
+                elif args.cmd=="runtime-renew":out=auto.renew_if_allowed(c,p,artifacts,args.panel_uid)
+                else:out=auto.withdraw(c,p,artifacts,args.panel_uid)
+                print(h.data(out).decode());return
             plan=h.render(c,p)
             if args.cmd=="show":
                 out={"generation":plan["generation"],"sha256":h.digest(plan),"plan_file":str(STATE/"desired.json"),"applied":False}
@@ -101,6 +136,8 @@ def main():
                 out=preflight(c,p,args.generation,h.match(args.sha256,h.HASH))
             else:
                 from app.enrollment_transition import Artifacts,DockerEdge,apply_closed
+                from app import enrollment_auto as auto
+                h.check(not auto.configured(c),"automatic_requires_reconciliation")
                 artifacts=Artifacts(STATE/"runtime")
                 if args.cmd=="runtime-stage":
                     secure_parents(args.idp_base)
@@ -118,5 +155,6 @@ if __name__=="__main__":
     try: main()
     except Exception as exc:
         # No raw source, policy paths, environment, credentials or Docker output in public logs.
-        print("Enrollment operation refused ("+type(exc).__name__+"). Check operator policy, directory ownership, capacity and container pins.",file=sys.stderr)
+        detail=exc.safe_code if type(exc).__module__=="app.enrollment_release" and type(exc).__name__=="ReleaseFailure" else type(exc).__name__
+        print("Enrollment operation refused ("+detail+"). Check operator policy, directory ownership, capacity and container pins.",file=sys.stderr)
         sys.exit(1)

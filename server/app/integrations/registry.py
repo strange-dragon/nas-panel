@@ -230,7 +230,8 @@ _CREDENTIAL_FIELDS = {
     "webmusic": [{"key": "token", "label": "当前 webMusic 账号 MCP Bearer Token", "secret": True},
                  {"key": "native_token", "label": "额外授权：普通账号原生 API Token（账号级）", "secret": True},
                  {"key": "native_library_token", "label": "额外授权：原生队列＋搜索并播放服务器本地曲库（普通账号 API Token）", "secret": True},
-                 {"key": "native_local_favorite_token", "label": "额外授权：队列＋本地曲库点播＋本地收藏（普通账号 API Token）", "secret": True}],
+                 {"key": "native_local_favorite_token", "label": "额外授权：队列＋本地曲库点播＋本地收藏（普通账号 API Token）", "secret": True},
+                 {"key": "native_plugin_token", "label": "额外授权：原生队列＋云音桥在线曲库点播及收藏/歌单读取（普通账号 API Token）", "secret": True}],
     "opensubsonic": [{"key": "api_key", "label": "API Key（或使用账号密码）", "secret": True},
                      {"key": "token", "label": "兼容 API Token（替代 API Key）", "secret": True},
                      {"key": "username", "label": "用户名", "secret": False},
@@ -242,7 +243,7 @@ _CREDENTIAL_COMBINATIONS = {
     "jellyfin": (("token",), ("api_key",), ("resume_token",)),
     "qbittorrent": (("username", "password"),),
     "aria2": (("token",),),
-    "webmusic": (("token",), ("token", "native_token"), ("token", "native_library_token"), ("token", "native_local_favorite_token")),
+    "webmusic": (("token",), ("token", "native_token"), ("token", "native_library_token"), ("token", "native_local_favorite_token"), ("token", "native_plugin_token")),
     "opensubsonic": (("api_key",), ("token",), ("username", "password")),
 }
 _DATA_FIELDS = {

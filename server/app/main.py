@@ -18,6 +18,7 @@ from .jellyfin_resume import router as jellyfin_resume_router
 from .music_control import router as music_control_router
 from .music_native_queue import router as music_native_queue_router
 from .music_native_library import router as music_native_library_router
+from .music_native_plugin import router as music_native_plugin_router
 from .service_runtime_routes import router as service_runtime_router
 from .runtime_settings_routes import router as runtime_settings_router
 from .snapshot import snapshot
@@ -42,6 +43,7 @@ app.include_router(jellyfin_resume_router)
 app.include_router(music_control_router)
 app.include_router(music_native_queue_router)
 app.include_router(music_native_library_router)
+app.include_router(music_native_plugin_router)
 app.include_router(runtime_settings_router)
 
 # Experimental route composition; opt-in is disabled in all default deployments.

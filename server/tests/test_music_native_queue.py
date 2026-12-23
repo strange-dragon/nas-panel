@@ -28,6 +28,9 @@ class NativeQueueContract(unittest.IsolatedAsyncioTestCase):
         self.rows[51]["name"]="https://private.test/hidden.mp3"
         self.post=[]; self.calls=[];self.version=2;self.revision=100;self.index=55;self.shuffle=False
         self.authz=True;self.member=True;self.after=None;self.ambiguous=False
+        self.device_rows=[{"id":"unused-device","name":"Do not expose","platform":"web"},
+                          {"id":"device00","name":"Fixture renderer","platform":"web","createdAt":0,"lastSeenAt":0}]
+        self.fail_devices=False
         self.panel=httpx.AsyncClient(base_url="https://panel.test",transport=httpx.ASGITransport(app=main.app))
         self.addAsyncCleanup(self.panel.aclose)
         async def client(base,**kwargs):
@@ -57,6 +60,11 @@ class NativeQueueContract(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(req.method,"GET");r=self.session()
             if self.after:self.after(route)
             return httpx.Response(200,json={"session":r})
+        if route=="/api/v1/playback/devices":
+            self.assertEqual(req.method,"GET")
+            if self.after:self.after(route)
+            if self.fail_devices:return httpx.Response(503)
+            return httpx.Response(200,json={"devices":self.device_rows})
         self.assertEqual((route,req.method),("/api/v1/playback/authority/intent","POST"))
         body=json.loads(req.content);self.post.append(body)
         self.assertEqual(set(body),{"action","payload","expectedRevision","intentId"})
@@ -94,6 +102,54 @@ class NativeQueueContract(unittest.IsolatedAsyncioTestCase):
         q=(await self.req()).json()
         self.assertEqual((await self.req("intent",{"ticket":q["ticket"],"action":"setShuffle","enabled":True,"intentId":"b"*32})).json()["state"],"applied")
         self.assertTrue(self.shuffle);self.assertEqual(len(self.post),2)
+    async def test_active_device_is_same_native_account_and_no_private_identifiers(self):
+        self.rows=[]  # An active registered client does not require a queued song.
+        r=await self.req("device");data=r.json()
+        self.assertEqual(r.status_code,200);self.assertEqual(r.headers["cache-control"],"no-store")
+        self.assertEqual(data,{"state":"ready","account":"native-0","accountId":1,
+                      "device":{"name":"Fixture renderer","platform":"web"},"validForMs":15000})
+        self.assertEqual(self.calls,[("/api/v1/me",0),("/api/v1/playback/session",0),
+                                    ("/api/v1/playback/devices",0),("/api/v1/playback/session",0)])
+        for secret in ("device00","unused-device","Do not expose","ypm_api", "lastSeenAt"):
+            self.assertNotIn(secret,r.text)
+        self.calls.clear()
+        self.device_rows[1]["name"]="Account B client"
+        b=(await self.req("device",i=1)).json()
+        self.assertEqual((b["accountId"],b["device"]["name"]),(2,"Account B client"))
+        self.assertTrue(all(i==1 for _,i in self.calls))
+        self.assertFalse(self.post)
+
+    async def test_device_selection_rechecks_revision_lease_and_user(self):
+        self.after=lambda route:setattr(self,"revision",self.revision+1) if route.endswith("/devices") else None
+        self.assertEqual((await self.req("device")).json()["state"],"target_changed")
+        self.after=None
+        original=self.session
+        self.session=lambda:{**original(),"leaseExpiresAt":int(time.time()*1000)-20}
+        self.assertEqual((await self.req("device")).json()["state"],"no_player")
+        self.session=original
+        self.device_rows.append(dict(self.device_rows[1]))
+        self.assertEqual((await self.req("device")).json()["state"],"unavailable");self.device_rows.pop()
+        self.device_rows[1]["name"]="file:///private/device"
+        self.assertEqual((await self.req("device")).json()["state"],"unavailable")
+        self.device_rows[1]["name"]="Fixture renderer"
+        self.after=lambda route:self.save(0,{"token":"only-mcp"}) if route.endswith("/devices") else None
+        r=await self.req("device");self.assertEqual((r.status_code,r.json()),(409,{"error":"service_changed"}))
+        self.assertNotIn("Fixture renderer",r.text)
+        self.assertFalse(self.post)
+
+    async def test_optional_device_endpoint_error_never_impacts_queue(self):
+        self.fail_devices=True
+        self.assertEqual((await self.req("device")).json(),{"state":"unavailable"})
+        before=len(self.calls)
+        self.assertEqual((await self.req("queue")).json()["state"],"ready")
+        self.assertNotIn(("/api/v1/playback/devices",0),self.calls[before:])
+        self.member=False
+        self.assertEqual((await self.req("device")).json(),{"state":"not_authorized"})
+        self.member=True
+        self.assertEqual((await self.req("device?other=anything")).status_code,400)
+        self.assertEqual((await self.req("device",rev=self.user_revs[0]+1)).status_code,409)
+        self.assertFalse(self.post)
+
     async def test_projection_and_library_grant_use_only_verified_native_principal(self):
         self.session_original=self.session
         self.session=lambda: {**self.session_original(), "observedPlaying":True}

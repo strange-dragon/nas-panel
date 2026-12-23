@@ -19,24 +19,52 @@ class SetupTests(unittest.TestCase):
     def test_compose_has_no_published_port_and_separated_authorities(self):
         root=Path("/run/nasp-biz-fictitious")
         ips={name:"172.26.34."+str(i) for i,name in enumerate(("panel","haproxy","authelia","webmusic","witness"),10)}
+        ips["webmusic"]=ips["witness"]
         env={"NASP_FIXTURE_DEPLOYMENT":"1"*32,"OIDC_CLIENT_SECRET":"synthetic","NASP_BRIDGE_GATEWAY_SECRET":"s"*96}
         c=s.compose_spec(root,root/"source","naspbiz1234","network",ips,"exact-main","derived-edge",
              "/usr/local/lib/python3.12/site-packages/certifi/cacert.pem",root/"cfg",env,root/"tls",SimpleNamespace(root=root/"runtime"))
         for name,svc in c["services"].items():
             self.assertNotIn("ports",svc);self.assertNotIn("privileged",svc);self.assertEqual(svc["pull_policy"],"never")
-            self.assertEqual(svc["networks"],{"fixture":{"ipv4_address":ips[name]}})
+            if name=="webmusic":
+                self.assertEqual(svc["network_mode"],"service:witness")
+                self.assertNotIn("networks",svc)
+                self.assertEqual(svc["environment"]["YPM_HOST"],ips["witness"])
+            else:self.assertEqual(svc["networks"],{"fixture":{"ipv4_address":ips[name]}})
             for mount in svc["volumes"]:self.assertNotIn("docker.sock",mount["target"])
         panel=c["services"]["panel"]
         self.assertEqual(panel["user"],"10001:10001")
+        mounts={m["target"]:m for m in panel["volumes"]}
+        self.assertEqual(mounts["/run/nas-panel-active"]["source"],str(s.ACTIVE))
+        self.assertTrue(mounts["/run/nas-panel-active"]["read_only"])
+        self.assertEqual(mounts["/run/nas-panel-enrollment"]["source"],str(s.CATALOG))
+        self.assertEqual(mounts["/run/nas-panel-enrollment-inbox"]["source"],str(s.INBOX))
+        self.assertNotIn(str(s.STATE),[m["source"] for m in panel["volumes"]])
+        self.assertNotIn(str(s.PRIVATE),[m["source"] for m in panel["volumes"]])
         rw={m["target"] for m in panel["volumes"] if not m["read_only"]}
         self.assertEqual(rw,{"/app/server/data","/run/nas-panel-enrollment-inbox"})
         self.assertEqual(panel["environment"]["NASP_BRIDGE_TRUSTED_PEERS"],ips["haproxy"]+"/32")
         self.assertEqual(panel["environment"]["UPSTREAM_ALLOWED_CIDRS"],ips["witness"]+"/32")
         self.assertEqual(c["services"]["webmusic"]["image"],s.NATIVE)
+        self.assertEqual(c["services"]["witness"]["environment"]["NASP_FIXTURE_NATIVE_IP"],ips["witness"])
+        self.assertEqual(sum("networks" in service for service in c["services"].values()),4)
+        self.assertEqual(len(c["services"]),5)
         self.assertEqual(c["services"]["witness"]["entrypoint"],["python","/fixture/witness.py","--disposable-peer"])
         self.assertEqual(c["services"]["haproxy"]["command"][-1],"/run/nas-managed/current/haproxy.cfg")
         self.assertEqual(c["services"]["authelia"]["command"][-1],"/run/nas-managed/current/configuration.json")
         self.assertNotIn("OIDC_CLIENT_SECRET",c["services"]["haproxy"]["environment"])
+
+    def test_fixed_paths_require_fresh_and_do_not_remove_collision(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root=Path(temp)
+            s.require_fresh_paths((root/"unused",root/"also-unused"))
+            existing=root/"existing";existing.mkdir()
+            data=existing/"private";data.write_text("synthetic")
+            with self.assertRaises(RuntimeError):
+                s.require_fresh_paths((root/"unused",existing))
+            self.assertEqual(data.read_text(),"synthetic")
+            dangling=root/"dangling";dangling.symlink_to(root/"missing")
+            with self.assertRaises(RuntimeError):s.require_fresh_paths((dangling,))
+            self.assertTrue(dangling.is_symlink())
 
     def test_fixture_certificates_real_openssl_and_readback(self):
         with tempfile.TemporaryDirectory() as temp:

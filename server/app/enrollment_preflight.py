@@ -20,12 +20,12 @@ MOUNT='{{range .Mounts}}{{if eq .Destination "/etc/nas-enrollment/tls.pem"}}{{.T
 SOCKET='/run/docker.sock'
 
 
-def docker(args,stdin=None,output=True):
+def docker(args,stdin=None,output=True,*,timeout=20):
     s=os.lstat(SOCKET)
     h.check(stat.S_ISSOCK(s.st_mode) and s.st_uid==0 and not (s.st_mode & 0o002),"untrusted_docker")
     # No inherited remote context, plugins or supplementary operator options.
     r=subprocess.run(["/usr/bin/docker","--host","unix://"+SOCKET,*args], input=stdin, env={"PATH":"/usr/bin:/bin","HOME":"/var/empty"},
-                     stdout=subprocess.PIPE if output else subprocess.DEVNULL,stderr=subprocess.DEVNULL,timeout=20,check=False)
+                     stdout=subprocess.PIPE if output else subprocess.DEVNULL,stderr=subprocess.DEVNULL,timeout=timeout,check=False)
     h.check(not r.returncode,"native_check_failed")
     out=r.stdout or b""
     h.check(len(out)<=8192,"docker_output_too_large")

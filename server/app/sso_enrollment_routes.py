@@ -81,15 +81,24 @@ def selected_service(db, c):
     return out
 
 
-def active_state(service):
-    fn = getattr(bridge_activation, "active_status", None)
-    if service is None or fn is None:
-        return "unknown"
+def active_observation(service):
+    a=bridge_activation.ACTIVE
+    if service is None or a is None or a.lease is None:
+        return "unknown", None
     try:
-        val = fn(service)
-        return val if val in ("active", "inactive") else "unknown"
+        state, grant=a.lease.inspect(service)
+        return (state, grant.epoch if grant is not None else None) if state in ("active","inactive") else ("unknown",None)
     except ERR:
+        return "unknown",None
+
+
+def auto_state(projected,c,epoch):
+    if projected is None:return None
+    if projected["candidate_id"]!=c["candidate_id"] or projected["revision"]!=c["revision"]:
         return "unknown"
+    if projected["state"]=="applied" and projected["epoch"]!=epoch:
+        return "admission_unconfirmed"
+    return projected["state"]
 
 
 @router.get("")
@@ -103,6 +112,7 @@ async def view(request: Request):
             with io.directory(io.PROJECTION, projection=True) as fd, closing(readonly()) as db:
                 db.execute("BEGIN")
                 candidates = io.catalog(fd)
+                automatic = io.automatic(fd)
                 has_journal = schema(db)
                 rows = []
                 for cid, c in candidates.items():
@@ -112,8 +122,12 @@ async def view(request: Request):
                     if status:
                         status.update(request_id=proposal["request_id"], verb=proposal["verb"], expected_revision=proposal["expected_revision"],
                                       groups=json.loads(proposal["groups_json"]))
-                    rows.append({k: v for k, v in c.items() if k not in ("service_id", "config_revision")} | {
-                        "service_available": s is not None, "active": active_state(s), "last_proposal": status})
+                    active,epoch=active_observation(s)
+                    ap=auto_state(automatic,c,epoch)
+                    row={k: v for k, v in c.items() if k not in ("service_id", "config_revision")} | {
+                        "service_available": s is not None, "active": active, "last_proposal": status}
+                    if ap is not None:row["auto_apply"]=ap
+                    rows.append(row)
                 try:
                     with io.directory(io.INBOX, projection=False):
                         delivery_available = True
@@ -166,8 +180,17 @@ async def propose(request: Request):
         rid = uuid.uuid4().hex
         def matching(fd, db):
             c = io.catalog(fd).get(cid)
-            return c if (c and c["revision"] == rev and rev < io.MAX_REV and allowed(c, verb, groups)
-                         and selected_service(db, c) is not None) else None
+            if not (c and c["revision"] == rev and rev < io.MAX_REV and allowed(c,verb,groups)):return None
+            s=selected_service(db,c)
+            auto=io.automatic(fd)
+            if auto is None:return c if s is not None else None
+            _,epoch=active_observation(s)
+            state=auto_state(auto,c,epoch)
+            # Precise retire is deny-only and does not need a usable Panel
+            # service revision. Host independently proves/withdraws its route.
+            if verb=="retire" and state in ("applied","admission_unconfirmed"):return c
+            if s is None:return None
+            return c if (verb=="create" and state=="ready" or verb=="update" and state=="applied") else None
         try:
             with io.directory(io.INBOX, projection=False):
                 pass  # Fail before creating a durable reservation if the required mount is absent.

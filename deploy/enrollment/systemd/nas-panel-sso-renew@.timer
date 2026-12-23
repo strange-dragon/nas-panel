@@ -1,0 +1,10 @@
+[Unit]
+Description=Refresh verified browser grants while the root activation session exists
+
+[Timer]
+Unit=nas-panel-sso-renew@%i.service
+OnActiveSec=1s
+OnUnitInactiveSec=15s
+AccuracySec=1s
+Persistent=false
+WakeSystem=false

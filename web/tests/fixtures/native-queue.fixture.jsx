@@ -22,6 +22,15 @@ async function run(){
  stage='render';render('a');await wait(()=>button('原生账号播放器'));if(!text().includes('MCP测试账号甲的曲目'))throw Error('missing MCP track');if(text().includes('原生歌曲'))throw Error('unexpected fetched data');
  stage='read';button('原生账号播放器').click();await wait(()=>text().includes('原生乙（#2）'));await wait(()=>text().includes('52. 原生歌曲 51（当前）'));
  if(text().includes('MCP测试账号甲的曲目')||button('读取播放控制')||!text().includes('正在播放：原生歌曲 51'))throw Error('mixed accounts');
+ stage='device read';button('读取活动播放客户端').click();await wait(()=>text().includes('客厅播放客户端 · web'));
+ if(!text().includes('原生歌曲 51')||!text().includes('不代表实际声卡或音箱'))throw Error('queue changed or device mislabelled');
+ stage='wrong device account';button('刷新活动播放客户端').click();await wait(()=>text().includes('原生账号已变化，请刷新原生播放队列'));
+ if(text().includes('Mismatched device')||text().includes('客厅播放客户端'))throw Error('stale or other account device');
+ stage='device failure';button('读取活动播放客户端').click();await wait(()=>text().includes('暂时无法读取活动播放客户端'));
+ if(!text().includes('原生歌曲 51'))throw Error('device error hid queue');
+ stage='device expiry';button('读取活动播放客户端').click();await wait(()=>text().includes('客厅播放客户端 · web'));
+ await wait(()=>text().includes('播放客户端信息已过期，请刷新。'));
+ if(text().includes('客厅播放客户端'))throw Error('expired label');
  stage='page';(await wait(()=>button('下一页'))).click();await wait(()=>text().includes('81. 原生歌曲 80'));
  stage='select';button('81. 原生歌曲 80').click();await wait(()=>text().includes('已更新播放队列'));await wait(()=>text().includes('81. 原生歌曲 80（当前）'));
  stage='shuffle';button('开启随机播放').click();await wait(()=>text().includes('不会自动重发'));if(button('开启随机播放'))throw Error('ambiguous retry exposed');

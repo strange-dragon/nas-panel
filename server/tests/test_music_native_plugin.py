@@ -1,0 +1,245 @@
+"""Real Panel ASGI/SQLite ACL and fixed released plugin wire contract (synthetic provider)."""
+import json
+from pathlib import Path
+from tempfile import TemporaryDirectory
+import time
+import unittest
+from unittest.mock import patch, AsyncMock
+
+import httpx
+from app import auth, config, main, music_native_plugin as p, music_native_queue as n
+from app.integrations import store, runtime
+from app.rate_limit import SlidingWindowLimiter
+
+
+class CloudPluginContract(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        root=Path(self.enterContext(TemporaryDirectory()))
+        self.enterContext(patch.multiple(config,AUTH_DB_PATH=root/"panel.db",SESSION_SECRET="test"*12,
+                                         SERVICE_ENCRYPTION_KEY="fixture-only-key"*4,PANEL_PUBLIC_ORIGIN="https://panel.test"))
+        self.enterContext(patch.object(auth,"is_configured",return_value=True))
+        self.enterContext(patch.object(main,"_REQUEST_LIMITER",new=SlidingWindowLimiter()))
+        self.enterContext(patch.object(p,"_refs",new=p.OrderedDict()))
+        self.enterContext(patch.object(p,"_snapshots",new=p.OrderedDict()))
+        await main.startup()
+        self.users=[{"id":c*64,"role":"member","groups":[]} for c in "ab"]
+        self.tokens=["ypm_api_"+c*43 for c in "ab"]
+        self.cookies=[auth.create_session(u,"") for u in self.users]
+        self.service=store.create_service({"name":"music","adapter_id":"webmusic","base_url":"https://music.test",
+                    "public_url":"https://music.test","visibility":"members"},"fixture-admin")
+        self.sid=self.service["id"];self.revs=[self.service["revision"]]*2
+        for i in range(2):self.save(i,"native_plugin_token")
+        self.provider=["100000000000001","200000000000002"];self.account=["Cloud A","Cloud B"]
+        self.calls=[];self.writes=[];self.version=p.VERSION;self.exports=["account","search","stream","playlist","playlists","isLiked","like","signIn"]
+        self.native_admin=False;self.ambiguous=False;self.after=None;self.page_changed=False
+        self.current=0;self.revision=9;self.active="device01";self.queue=[self.track(100)];self.playing=False
+        self.playlist_size=257;self.playlist_declared=260;self.detail_changed=False
+        self.panel=httpx.AsyncClient(base_url="https://panel.test",transport=httpx.ASGITransport(app=main.app))
+        self.addAsyncCleanup(self.panel.aclose)
+        async def client(base,**kw):
+            self.assertEqual(base,"https://music.test");self.assertTrue(kw["credentials"])
+            self.assertIn(kw["limit"],(8192,n.MAX_BODY))
+            return httpx.AsyncClient(transport=httpx.MockTransport(self.upstream),follow_redirects=False)
+        self.enterContext(patch.object(p,"upstream_client",new=client))
+        self.enterContext(patch.object(n,"upstream_client",new=client))
+
+    def save(self,i,key):
+        self.assertTrue(store.save_credentials(self.sid,self.users[i]["id"],{"token":"mcp-only-"+str(i),key:self.tokens[i]},
+                         self.users[i]["id"],expected_revision=self.revs[i]))
+        self.revs[i]=store.get_service(self.sid,self.users[i]["id"])["revision"]
+
+    @staticmethod
+    def track(i):
+        return {"id":str(i),"name":"Cloud song "+str(i),"source":p.SOURCE,
+                "duration":160000,"artists":[{"id":"9","name":"Singer"}],
+                "album":{"id":"8","name":"Album","imageUrl":"https://secret.test/image?token=never"},
+                "url":"https://secret.test/share?key=never","unavailable":False}
+
+    def session(self):
+        return {"session":{"activeDeviceId":self.active,"leaseExpiresAt":int(time.time()*1000)+20000,
+                           "revision":self.revision,"authorityVersion":2,
+                           "snapshot":{"tracks":self.queue,"index":self.current,"shuffle":False,"playing":self.playing}}}
+
+    def upstream(self,req):
+        who=self.tokens.index(req.headers["authorization"].removeprefix("Bearer "))
+        self.assertNotIn("cookie",req.headers);self.assertEqual(req.url.host,"music.test")
+        path=req.url.path
+        body=json.loads(req.content) if req.method=="POST" else None
+        self.calls.append((who,path,body))
+        if path=="/api/v1/me":
+            return httpx.Response(200,json={"user":{"id":who+10,"name":"native-"+str(who),"isAdmin":self.native_admin}})
+        self.assertEqual(req.headers["x-ypm-account"],str(who+10))
+        if path=="/api/v1/plugins/list":
+            self.assertEqual(body,{})
+            return httpx.Response(200,json={"plugins":[{"id":p.SOURCE,"manifest":{"id":p.SOURCE,"version":self.version},
+                "exports":self.exports,"dir":"/secret/plugin/path","settings":{"private":"do-not-return"}}]})
+        if path=="/api/v1/plugins/"+p.SOURCE+"/invoke":
+            self.assertEqual(set(body),{"op","params"})
+            op,params=body["op"],body["params"]
+            self.assertIn(op,{"account","search","playlists","playlist","isLiked"})
+            if op=="account":data={"id":self.provider[who],"name":self.account[who],"imageUrl":"https://secret.test/account"}
+            elif op=="search":
+                self.assertEqual(set(params),{"query","kind","offset"});self.assertEqual(params["kind"],"tracks")
+                offset=params["offset"]
+                if offset==0:
+                    rows=[{"source":p.SOURCE,"id":"local:/private/music.flac","name":"Hidden local file"},self.track(100),self.track(101)]
+                    if self.page_changed:rows[-1]=self.track(999)
+                    data={"tracks":rows,"more":True,"total":4}
+                else:
+                    self.assertEqual(offset,3);data={"tracks":[self.track(102)],"more":False,"total":4}
+            elif op=="playlists":
+                self.assertEqual(params,{})
+                data=[{"id":"77777777777","name":"My playlist","mine":True,"saved":False,"trackCount":self.playlist_declared,
+                       "imageUrl":"https://secret.test/cover"}]
+            elif op=="playlist":
+                self.assertEqual(params,{"id":"77777777777"})
+                data={"id":"77777777777","name":"My playlist","trackCount":self.playlist_declared,
+                      "tracks":[self.track(1000+i) for i in range(self.playlist_size)]}
+                if self.detail_changed:data["tracks"][201]=self.track(9999)
+            else:
+                self.assertEqual(set(params),{"ids"});data={k:k=="101" for k in params["ids"]}
+            if self.after:self.after(op)
+            return httpx.Response(200,json={"data":data},headers={"Set-Cookie":"synthetic-fixture=never; Path=/"})
+        if path=="/api/v1/playback/session":
+            result=self.session()
+            if self.after:self.after("session")
+            return httpx.Response(200,json=result)
+        self.assertEqual(path,"/api/v1/playback/authority/intent")
+        self.assertEqual(set(body),{"action","expectedRevision","intentId","payload"})
+        self.assertEqual(body["action"],"playTrack");self.assertEqual(body["expectedRevision"],self.revision)
+        self.writes.append(body)
+        if self.ambiguous:raise httpx.ReadTimeout("fixture timeout",request=req)
+        t=body["payload"]["track"];self.assertNotIn("url",t);self.assertNotIn("imageUrl",t.get("album",{}))
+        found=[j for j,row in enumerate(self.queue) if (row["source"],row["id"])==(t["source"],t["id"])]
+        if found:self.current=found[0]
+        else:self.current=self.current+1 if self.queue else 0;self.queue.insert(self.current,t)
+        self.playing=True;self.revision+=1
+        if self.after:self.after("intent")
+        return httpx.Response(200,json=self.session())
+
+    async def req(self,op,body,who=0,revision=None):
+        headers={"Cookie":auth.SESSION_COOKIE+"="+self.cookies[who],"Origin":"https://panel.test",
+                 "X-NAS-User-ID":self.users[who]["id"],"X-NAS-Service-Revision":str(self.revs[who] if revision is None else revision)}
+        return await self.panel.post("/api/services/"+self.sid+"/music-control/native/plugin/"+op,headers=headers,json=body)
+
+    async def search(self,who=0):return await self.req("search",{"q":"song","offset":0},who)
+    async def play(self,ref,who=0):return await self.req("play",{"ref":ref,"intentId":"a"*32},who)
+
+    async def test_explicit_grant_and_exact_private_projection(self):
+        r=await self.search();data=r.json();self.assertEqual(data["state"],"ready",r.text)
+        self.assertEqual((data["accountId"],data["provider"],data["skippedLocal"],data["nextOffset"]),(10,"Cloud A",1,3))
+        self.assertEqual([row["title"] for row in data["rows"]],["Cloud song 100","Cloud song 101"])
+        self.assertEqual([row["liked"] for row in data["rows"]],[False,True])
+        for secret in (self.provider[0],"secret.test","private/music","secret/plugin","ypm_api","77777777777","device01"):
+            self.assertNotIn(secret,r.text)
+        self.assertEqual((await self.req("search",{"q":"song","offset":3})).json()["rows"][0]["title"],"Cloud song 102")
+        ref=data["rows"][1]["ref"]
+        self.assertEqual((await self.play(ref,1)).json(),{"state":"target_changed"})
+        self.assertEqual((await self.play(ref)).json()["state"],"applied")
+        self.assertEqual(self.queue[1]["id"],"101");self.assertEqual(len(self.writes),1)
+        self.assertEqual((await self.play(ref)).json(),{"state":"target_changed"})
+        self.assertEqual(len(self.writes),1)
+        self.save(0,"native_library_token");before=len(self.calls)
+        self.assertEqual((await self.search()).json(),{"state":"not_configured"})
+        self.assertEqual(len(self.calls),before)
+        self.assertEqual(store.load_credentials(self.sid,self.users[0]["id"]),{"token":"mcp-only-0"})
+
+    def test_actual_hybrid_first_page_can_exceed_thirty_total_rows(self):
+        rows=[{"source":p.SOURCE,"id":"local:"+str(i)} for i in range(29)]
+        tracks,count,more=p._search({"tracks":rows+[self.track(i) for i in range(100,130)],"more":True})
+        self.assertEqual((len(tracks),count,more),(30,59,True))
+        self.assertEqual((tracks[0][0],tracks[-1][0]),(29,58))
+        with self.assertRaises(n.State):
+            p._search({"tracks":[self.track(i) for i in range(100,131)],"more":False})
+
+    async def test_257_song_playlist_stable_page_and_partial_count(self):
+        r=await self.req("playlists",{"offset":0});data=r.json();self.assertEqual(data["count"],1)
+        self.assertNotIn("77777777777",r.text);ref=data["rows"][0]["ref"]
+        d=(await self.req("playlist",{"ref":ref,"offset":0,"snapshot":None})).json()
+        self.assertEqual((d["count"],d["reportedTotal"],d["partial"],len(d["rows"])),(257,260,True,40))
+        # >200 songs accessible through an opaque, bounded same-account snapshot.
+        before=len([c for c in self.calls if c[2] and c[2].get("op")=="playlist"])
+        q=(await self.req("playlist",{"ref":ref,"offset":200,"snapshot":d["snapshot"]})).json()
+        self.assertEqual((q["offset"],q["rows"][1]["title"],q["nextOffset"]),(200,"Cloud song 1201",240))
+        self.assertEqual(len([c for c in self.calls if c[2] and c[2].get("op")=="playlist"]),before)
+        self.assertEqual((await self.req("playlist",{"ref":ref,"offset":200,"snapshot":d["snapshot"]},1)).json()["state"],"target_changed")
+        self.detail_changed=True
+        self.assertEqual((await self.play(q["rows"][1]["ref"])).json()["state"],"target_changed")
+        self.assertFalse(self.writes)
+
+    async def test_switch_provider_revoke_and_invalid_input_before_native_calls(self):
+        before=len(self.calls)
+        for op,body in (("search",{"q":"x","offset":0,"source":"evil"}),("play",{"ref":"raw-id","intentId":"a"*32}),
+                        ("playlist",{"ref":"77777777777","offset":200,"snapshot":None})):
+            self.assertEqual((await self.req(op,body)).json()["state"],"invalid_request")
+        self.assertEqual(len(self.calls),before)
+        d=(await self.search()).json()
+        self.provider[0]="300000000000003"
+        self.assertEqual((await self.play(d["rows"][0]["ref"])).json()["state"],"target_changed")
+        self.assertFalse(self.writes)
+        self.after=lambda op:self.save(0,"native_token") if op=="search" else None
+        r=await self.search();self.assertEqual((r.status_code,r.json()),(409,{"error":"service_changed"}))
+        self.assertNotIn("Cloud song",r.text)
+
+    async def test_ambiguous_or_stale_native_write_never_replayed(self):
+        d=(await self.search()).json();ref=d["rows"][1]["ref"]
+        self.page_changed=True
+        self.assertEqual((await self.play(ref)).json()["state"],"target_changed");self.assertFalse(self.writes)
+        self.page_changed=False
+        d=(await self.search()).json();ref=d["rows"][1]["ref"]
+        self.ambiguous=True
+        self.assertEqual((await self.play(ref)).json()["state"],"unknown")
+        self.assertEqual((await self.play(ref)).json()["state"],"target_changed")
+        self.assertEqual(len(self.writes),1)
+
+    async def test_no_player_browse_and_no_cloud_mutation_route(self):
+        self.active=None
+        r=(await self.search()).json();self.assertEqual(r["playerState"],"no_player")
+        self.assertNotIn("ref",r["rows"][0]);before=len(self.calls)
+        r=await self.req("favorite",{"ref":"forbidden","on":True})
+        self.assertIn(r.status_code,(404,405));self.assertEqual(len(self.calls),before)
+        self.version="unknown";self.assertEqual((await self.search()).json()["state"],"unsupported_plugin")
+        self.native_admin=True;self.assertEqual((await self.search()).json()["state"],"not_authorized")
+
+    async def test_queue_grant_does_not_initialize_plugin_and_local_is_not_granted(self):
+        async def queue():
+            uid=self.users[0]["id"]
+            return await self.panel.get("/api/services/"+self.sid+"/music-control/native/queue",
+                headers={"Cookie":auth.SESSION_COOKIE+"="+self.cookies[0],"X-NAS-User-ID":uid,
+                         "X-NAS-Service-Revision":str(self.revs[0])})
+        q=(await queue()).json()
+        self.assertTrue(q["pluginGranted"]);self.assertFalse(q["libraryGranted"])
+        self.assertFalse(any("plugins" in path for _,path,_ in self.calls))
+        self.save(0,"native_local_favorite_token")
+        q=(await queue()).json()
+        self.assertTrue(q["libraryGranted"]);self.assertNotIn("pluginGranted",q)
+
+    async def test_provider_switch_after_readback_or_native_commit_no_false_confirmation(self):
+        def switch_after_search(op):
+            if op=="search":self.provider[0]="300000000000003"
+        self.after=switch_after_search
+        r=await self.search()
+        self.assertEqual(r.json(),{"state":"target_changed"});self.assertNotIn("Cloud song",r.text)
+        self.after=None
+        d=(await self.search()).json();ref=d["rows"][1]["ref"]
+        self.after=lambda op:self.provider.__setitem__(0,"400000000000004") if op=="intent" else None
+        r=await self.play(ref);self.assertEqual(r.json(),{"state":"unknown"})
+        self.assertEqual(len(self.writes),1)
+        self.assertEqual((await self.play(ref)).json(),{"state":"target_changed"})
+        self.assertEqual(len(self.writes),1)
+
+    async def test_explicit_plugin_credentials_verified_only_and_no_auto_scope(self):
+        uid=self.users[0]["id"];base="/api/services/"+self.sid+"/credentials"
+        headers={"Cookie":auth.SESSION_COOKIE+"="+self.cookies[0],"Origin":"https://panel.test","X-NAS-User-ID":uid}
+        new={"token":"mcp","native_plugin_token":self.tokens[0]}
+        body={"revision":self.revs[0],"credentials":new}
+        denied=await self.panel.put(base,headers=headers,json=body)
+        self.assertEqual((denied.status_code,denied.json()["error"]),(400,"native_token_requires_verification"))
+        with patch.object(runtime,"verify_draft_credentials",new=AsyncMock(return_value="verified")) as mcp:
+            verified=await self.panel.post(base+"/verify-and-save",headers=headers,json=body)
+            self.assertTrue(verified.json()["saved"])
+            self.assertEqual(mcp.await_args.args[2],{"token":"mcp"})
+        self.revs[0]=store.get_service(self.sid,uid)["revision"]
+        self.assertIsNone(store.load_music_library_token(self.sid,uid,expected_revision=self.revs[0]))
+        self.assertIsNone(store.load_music_favorite_token(self.sid,uid,expected_revision=self.revs[0]))
+        self.assertNotIn(self.tokens[0].encode(),config.AUTH_DB_PATH.read_bytes())

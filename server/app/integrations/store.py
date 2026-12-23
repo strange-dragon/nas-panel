@@ -219,7 +219,7 @@ def _validate_credential_combination(adapter_id: str, clean: dict[str, str], man
         if clean["token"].strip().startswith("ypm_api_"):
             raise ValueError("不能将原生 API Token 用作 MCP 凭据")
         if any(not re.fullmatch(r"ypm_api_[A-Za-z0-9_-]{43}", clean[key])
-               for key in ("native_token","native_library_token","native_local_favorite_token") if key in clean):
+               for key in ("native_token","native_library_token","native_local_favorite_token","native_plugin_token") if key in clean):
             raise ValueError("原生 Token 格式不正确；不能使用 MCP 凭据")
     if adapter_id == "aria2" and clean["token"].startswith("token:"):
         raise ValueError("RPC Secret 不应包含 token: 前缀")
@@ -975,7 +975,7 @@ def _load_service_slot(service_id: str, user_id: str | None,
         if jellyfin_resume: return {"token": granted} if granted else {}
         if granted and service["credential_mode"] == "per-user": values["token"] = granted
     if service["adapter_id"] == "webmusic":
-        native_values = {key: values.pop(key) for key in ("native_token","native_library_token","native_local_favorite_token") if key in values}
+        native_values = {key: values.pop(key) for key in ("native_token","native_library_token","native_local_favorite_token","native_plugin_token") if key in values}
         if native: return native_values
     return values
 
@@ -990,7 +990,7 @@ def load_jellyfin_resume_token(service_id: str, user_id: str, *, expected_revisi
 
 def load_music_native_token(service_id: str, user_id: str, *, expected_revision: int) -> str | None:
     v = _load_service_slot(service_id, user_id, expected_revision, native=True)
-    return v.get("native_token") or v.get("native_library_token") or v.get("native_local_favorite_token")
+    return v.get("native_token") or v.get("native_library_token") or v.get("native_local_favorite_token") or v.get("native_plugin_token")
 
 
 def load_music_library_token(service_id: str, user_id: str, *, expected_revision: int) -> str | None:
@@ -1001,6 +1001,11 @@ def load_music_library_token(service_id: str, user_id: str, *, expected_revision
 
 def load_music_favorite_token(service_id: str, user_id: str, *, expected_revision: int) -> str | None:
     return _load_service_slot(service_id, user_id, expected_revision, native=True).get("native_local_favorite_token")
+
+
+def load_music_plugin_token(service_id: str, user_id: str, *, expected_revision: int) -> str | None:
+    # Previous queue/local-library/favorite grants never confer plugin access.
+    return _load_service_slot(service_id,user_id,expected_revision,native=True).get("native_plugin_token")
 
 
 def _purge_shared_observation(db,service_id):

@@ -1,0 +1,30 @@
+[Unit]
+Description=Process bounded NAS Panel SSO proposals for Panel UID %i
+After=systemd-tmpfiles-setup.service
+ConditionPathExists=/var/lib/nas-panel-enrollment/authority.sqlite
+
+[Service]
+Type=oneshot
+User=root
+Group=root
+UMask=0077
+WorkingDirectory=/
+ExecStart=/opt/nas-panel/venv/bin/python -IB /opt/nas-panel/server/enrollment_admin.py --panel-uid %i poll
+TimeoutStartSec=15s
+TimeoutStopSec=5s
+Restart=no
+NoNewPrivileges=yes
+CapabilityBoundingSet=CAP_DAC_OVERRIDE
+ProtectSystem=strict
+ReadWritePaths=/var/lib/nas-panel-enrollment /run/nas-panel-enrollment /run/nas-panel-enrollment-inbox
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+PrivateNetwork=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+RestrictAddressFamilies=AF_UNIX
+SystemCallArchitectures=native

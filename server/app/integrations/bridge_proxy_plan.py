@@ -152,6 +152,13 @@ def build_preview(service: dict,panel_origin: str,*,authelia_backend: str,broker
       f"http-request del-header Authorization if {normal}",
     ]
     lines += [f"http-request del-header {h} if {normal}" for h in _FIELDS]
+    if service["adapter_id"]=="qbittorrent":
+        # qBittorrent checks an explicit Host port against its *internal*
+        # listener port. Normalize the reviewed default HTTPS authority only
+        # after both identity stages accepted. Keep browser Origin/Referer
+        # unchanged, so native Host validation and CSRF still protect requests.
+        lines += [f"http-request set-header Host {host} if {normal}",
+                  f"http-request set-header X-Forwarded-Host {host} if {normal}"]
     lines += [
       f"http-request set-path /.nas-panel-bridge/logout if {a} {logout}",
       f"use_backend {broker_backend} if {a} {bridge}",

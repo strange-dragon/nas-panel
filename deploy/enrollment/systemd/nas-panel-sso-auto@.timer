@@ -1,0 +1,11 @@
+[Unit]
+Description=Apply preauthorized NAS Panel SSO changes
+Conflicts=nas-panel-sso-poll@%i.timer
+
+[Timer]
+Unit=nas-panel-sso-auto@%i.service
+OnActiveSec=1s
+OnUnitInactiveSec=30s
+AccuracySec=1s
+Persistent=false
+WakeSystem=false

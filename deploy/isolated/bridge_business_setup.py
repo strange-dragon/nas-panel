@@ -22,6 +22,14 @@ NATIVE = "ghcr.io/strange-dragon/webmusic@sha256:e164ef54af5afa958de8ba5d6c1e4f7
 IDP = "authelia/authelia:4.39.28"
 EDGE = "haproxy:3.2-trixie"
 PANEL_UID = 10001
+# Exact production host paths are used only by this guarded disposable runner.
+# It must refuse every preexisting object at these paths before creating any.
+STATE = Path("/var/lib/nas-panel-enrollment")
+ACTIVE = Path("/run/nas-panel-active")
+PRIVATE = Path("/run/nas-panel-active-state")
+CATALOG = Path("/run/nas-panel-enrollment")
+INBOX = Path("/run/nas-panel-enrollment-inbox")
+FIXED_PATHS = (STATE, ACTIVE, PRIVATE, CATALOG, INBOX)
 HOSTS = ("panel.r09.test", "auth.r09.test", "music.r09.test")
 # HAProxy 3.2 verifyhost authenticates DNS SANs, not IP SANs. The
 # witness retains its separate fixed IP SAN for the Panel connector.
@@ -67,6 +75,12 @@ def write(path, blob, mode=0o600):
 def ensure(path,mode=0o700,uid=0,gid=0):
     path.mkdir(mode=mode)
     os.chown(path,uid,gid);os.chmod(path,mode)
+
+
+def require_fresh_paths(paths):
+    # lexists is intentional: a dangling link is still occupied and never ours.
+    for path in paths:
+        require(not os.path.lexists(path),"fixed production path already occupied")
 
 
 def download(url,sha,path,limit=262144):
@@ -212,8 +226,8 @@ def compose_spec(root,source,project,network,ips,panel,edge,certifi,cfg,env,tls,
     services={
       "panel":role(panel,"10001:10001",ips["panel"],{"environment":policy_env,
          "extra_hosts":[h+":"+ips["haproxy"] for h in HOSTS[:2]],
-         "volumes":[mount(root/"panel-data","/app/server/data",False),mount(root/"active","/run/nas-panel-active"),
-                    mount(root/"catalog","/run/nas-panel-enrollment"),mount(root/"inbox","/run/nas-panel-enrollment-inbox",False),
+         "volumes":[mount(root/"panel-data","/app/server/data",False),mount(ACTIVE,"/run/nas-panel-active"),
+                    mount(CATALOG,"/run/nas-panel-enrollment"),mount(INBOX,"/run/nas-panel-enrollment-inbox",False),
                     mount(root/"panel-ca.pem",certifi)],"cap_drop":["ALL"]}),
       "haproxy":role(edge,"0:0",ips["haproxy"],{"entrypoint":["haproxy"],
          "command":["-W","-db","-S","/run/nas-proxy-control/master.sock,mode,600,level,admin","-f","/run/nas-managed/current/haproxy.cfg"],
@@ -222,10 +236,16 @@ def compose_spec(root,source,project,network,ips,panel,edge,certifi,cfg,env,tls,
                     mount(tls/"edge.pem","/etc/nas-enrollment/tls.pem")]}),
       "authelia":role(IDP,"0:0",ips["authelia"],{"entrypoint":["authelia"],"command":["--config","/run/nas-managed/current/configuration.json"],
          "volumes":[mount(art.root/"idp","/run/nas-managed"),mount(cfg,"/config",False)]}),
-      "webmusic":role(NATIVE,"1000:1000",ips["webmusic"],{"environment":{"YPM_HOST":"0.0.0.0","YPM_PORT":"7654","YPM_DATA_DIR":"/data","YPM_MUSIC_DIR":"/music"},
-         "volumes":[mount(root/"native-data","/data",False),mount(root/"native-music","/music")],"cap_drop":["ALL"]}),
+      # The production authority enrolls exactly four attached bridge peers.
+      # Native AOT still runs in its own unmodified image/CID, with no extra
+      # attached bridge endpoint: share only the reviewed TLS terminator's
+      # network namespace. The fixture independently pins both actual PIDs.
+      "webmusic":{"image":NATIVE,"user":"1000:1000","pull_policy":"never","restart":"no",
+         "security_opt":["no-new-privileges:true"],"network_mode":"service:witness","depends_on":["witness"],
+         "environment":{"YPM_HOST":ips["witness"],"YPM_PORT":"7654","YPM_DATA_DIR":"/data","YPM_MUSIC_DIR":"/music"},
+         "volumes":[mount(root/"native-data","/data",False),mount(root/"native-music","/music")],"cap_drop":["ALL"]},
       "witness":role(panel,"0:0",ips["witness"],{"entrypoint":["python","/fixture/witness.py","--disposable-peer"],
-         "environment":{"NASP_DISPOSABLE_WITNESS":"1","NASP_FIXTURE_NATIVE_IP":ips["webmusic"]},
+         "environment":{"NASP_DISPOSABLE_WITNESS":"1","NASP_FIXTURE_NATIVE_IP":ips["witness"]},
          "healthcheck":{"disable":True},"volumes":[mount(source/"deploy/isolated/bridge_business_tls_witness.py","/fixture/witness.py"),
                     mount(tls/"witness.crt","/fixture/tls.crt"),mount(tls/"witness.key","/fixture/tls.key"),
                     mount(root/"observer","/observer",False)]}),

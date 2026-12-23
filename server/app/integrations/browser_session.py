@@ -317,8 +317,17 @@ async def revoke_browser_session(base_url: str, session: BrowserSession) -> bool
         if not _TOKEN.fullmatch(session.cookie_value):
             return False
         async with await upstream_client(base,timeout=_TIMEOUT,limit=128*1024,credentials=True) as client:
-            response=await client.post(base+path,headers={"Cookie":f"{session.cookie_name}={session.cookie_value}",
-                        "Referer":base+"/","Origin":_origin(base)})
-        return response.status_code in (200,204)
+            headers={"Cookie":f"{session.cookie_name}={session.cookie_value}","Referer":base+"/","Origin":_origin(base)}
+            response=await client.post(base+path,headers=headers)
+            if response.status_code not in (200,204):
+                return False
+            if session.adapter_id=="qbittorrent":
+                # An accepted logout message may not prove the original SID is
+                # invalid. Check the exact previous cookie (not the jar's
+                # deletion/new cookies); never send a password or Basic again.
+                client.cookies.clear()
+                denied=await client.get(base+"/api/v2/app/version",headers=headers)
+                return denied.status_code in (401,403)
+            return True
     except (httpx.HTTPError,ValueError,TypeError,KeyError):
         return False

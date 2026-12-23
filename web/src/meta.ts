@@ -22,7 +22,7 @@ const WIDGET_META = {
 
   musicPlayer:{ label: '正在播放',  icon: 'music',     desc: '封面、进度、播放控制与音量',        name: '正在播放', dataKey: 'music',     zones: ['primary', 'full'], spanMax: 4, rowsMax: 2, bare: true },
   musicQueue: { label: '队列 / 歌词', icon: 'list',    desc: '播放队列与歌词双视图',              name: '播放队列', dataKey: 'music',     zones: ['primary', 'side'], spanMax: 2, rowsMax: 4 },
-  musicOutput:{ label: '输出设备',  icon: 'volume',    desc: '当前音频出口与音量',                name: '输出设备', dataKey: 'music',     zones: ['primary', 'side'], spanMax: 1, rowsMax: 1 },
+  musicOutput:{ label: '播放设备',  icon: 'volume',    desc: '活动播放客户端或已知输出设备',       name: '播放设备', dataKey: 'music',     zones: ['primary', 'side'], spanMax: 1, rowsMax: 1 },
   musicLibrary: { label: '最近播放与曲库', icon: 'music', desc: '读取当前账号的最近播放及音乐库', name: '最近播放', dataKey: 'music', zones: ['primary', 'full'], spanMax: 4, rowsMax: 4 },
   albums:     { label: '最近专辑',  icon: 'layers',    desc: '方形封面自动排列',                  name: '最近专辑', dataKey: 'music',     zones: ['primary', 'full'], spanMax: 4, rowsMax: 4 },
 };

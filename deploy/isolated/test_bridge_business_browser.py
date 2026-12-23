@@ -60,6 +60,45 @@ class GuardTests(unittest.TestCase):
         self.f.check(gate=True,active=True,renew=True)
         self.assertEqual((self.f.generation,self.f.epoch),(3,2))
 
+    def test_production_regrant_requires_strictly_new_epoch_same_runtime(self):
+        withdrawn=replace(self.closed,lease_generation=8)
+        self.state=replace(self.live,lease_generation=9,grant_epoch=9)
+        renewed=b.regrant_fence(self.h,self.marker,self.binding,withdrawn)
+        self.assertEqual(renewed.epoch,9)
+        for changes in ({"grant_epoch":8},{"lease_generation":8,"grant_epoch":8},{"runtime_pin":"d"*64}):
+            self.state=replace(self.live,lease_generation=9,grant_epoch=9)
+            self.state=replace(self.state,**changes)
+            with self.assertRaisesRegex(b.Failure,"production regrant epoch"):
+                b.regrant_fence(self.h,self.marker,self.binding,withdrawn)
+
+    def test_closed_gate_requires_503_and_no_native_hit(self):
+        driver=Mock();driver.script.return_value="ok"
+        account=b.Account("synthetic-passphrase",b"synthetic-key",1,"native-passphrase")
+        hits=Mock(side_effect=[(),()])
+        harness=replace(self.h,hits=hits)
+        b.probe(driver,harness,"a",account,closed=True)
+        self.assertEqual(driver.script.call_args.args[1][-1],503)
+        with self.assertRaisesRegex(b.Failure,"independent native upstream witness"):
+            b.probe(driver,replace(self.h,hits=Mock(side_effect=[(),(200,)])),"a",account,closed=True)
+
+    def test_fixture_observer_cannot_send_gate_mutations(self):
+        from bridge_business_authority import ProductionFixtureAuthority
+        from app import enrollment_runtime as rt
+        a=ProductionFixtureAuthority.__new__(ProductionFixtureAuthority)
+        for cmd in ("reload","@!2 set map "+rt.MAP+" release open","@!2 set map "+rt.MAP+" release closed"):
+            with self.assertRaisesRegex(ValueError,"fixture_master_command"):
+                a._command(cmd)
+
+    def test_production_cli_reason_is_fixed_and_not_raw_stderr(self):
+        from bridge_business_authority import cli_rejection
+        def message(code):
+            return ("Enrollment operation refused ("+code+"). Check operator policy, directory ownership, capacity and container pins.\n").encode()
+        for code in ("ValueError","lineage/no_active_reservation/gate_uncertain","lineage/lease_gap_or_clock/closed",
+                     "anonymous_live/native_anonymous/closed"):
+            self.assertEqual(cli_rejection(message(code)),code)
+        for raw in (message("lineage/secret_token/closed"),message("secret_token"),b"Bearer secret-token",message("ValueError")+b"secret-token"):
+            self.assertEqual(cli_rejection(raw),"unclassified")
+
     def test_business_private_443_only(self):
         for endpoint in ("10.131.5.3:443","172.27.2.8:443","192.168.91.4:443"):
             smoke_browser.webdriver_args(Path("/tmp/fixture"),endpoint,business=True)

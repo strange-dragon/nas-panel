@@ -71,6 +71,46 @@ class SsoEnrollment(unittest.IsolatedAsyncioTestCase):
                      "candidate_id":CID,"state":"candidate_not_applied","code":"ok","revision":v["expected_revision"]+1}|extra)
         p.unlink()
 
+    async def test_automatic_status_needs_exact_desired_revision_and_live_epoch(self):
+        from types import SimpleNamespace
+        def projection(revision,state,epoch=None):
+            self.project("auto-apply.json",{"version":1,"candidate_id":CID,"revision":revision,
+                                          "state":state,"epoch":epoch})
+        projection(0,"ready")
+        self.assertEqual((await self.view())["auto_apply"],"ready")
+        self.assertEqual((await self.post()).status_code,202)
+        path,=self.inbox.glob("*.json");self.ack(path)
+        self.c.update(state="staged",revision=1,groups=["admin","family"]);self.catalog()
+        self.assertEqual((await self.view())["auto_apply"],"unknown")
+        projection(1,"applying")
+        self.assertEqual((await self.post(verb="update",expected_revision=1,groups=["admin"])).status_code,409)
+        projection(1,"applied",11)
+        lease=SimpleNamespace(inspect=lambda service:("active",SimpleNamespace(epoch=10)))
+        with patch.object(routes.bridge_activation,"ACTIVE",SimpleNamespace(lease=lease)):
+            row=await self.view()
+            self.assertEqual((row["active"],row["auto_apply"]),("active","admission_unconfirmed"))
+            self.assertEqual((await self.post(verb="update",expected_revision=1,groups=["admin"])).status_code,409)
+            lease.inspect=lambda service:("active",SimpleNamespace(epoch=11))
+            self.assertEqual((await self.view())["auto_apply"],"applied")
+            self.assertEqual((await self.post(verb="update",expected_revision=1,groups=["admin"])).status_code,202)
+        path,=self.inbox.glob("*.json");self.ack(path)
+        self.c.update(revision=2,groups=["admin"],config_revision=self.c["config_revision"]+1);self.catalog()
+        projection(2,"applied",12)
+        self.assertFalse((await self.view())["service_available"])
+        self.assertEqual((await self.post(verb="update",expected_revision=2,groups=["admin","family"])).status_code,409)
+        self.assertEqual((await self.post(verb="retire",expected_revision=2,groups=[])).status_code,202)
+
+    async def test_automatic_invalid_projection_and_blocked_state_refuse_delivery(self):
+        self.project("auto-apply.json",{"version":1,"candidate_id":CID,"revision":0,
+                                       "state":"blocked","epoch":None})
+        self.assertEqual((await self.view())["auto_apply"],"blocked")
+        self.assertEqual((await self.post()).status_code,409)
+        self.project("auto-apply.json",{"version":1,"candidate_id":CID,"revision":0,
+                                       "state":"ready","epoch":1})
+        self.assertEqual((await self.client.get(BASE,headers=self.headers())).status_code,503)
+        self.assertEqual((await self.post()).status_code,503)
+        self.assertEqual(list(self.inbox.iterdir()),[])
+
     async def test_permission_account_origin_default_and_no_io(self):
         with patch.dict(os.environ,NASP_SSO_ENROLLMENT_ENABLED="0"),patch.object(io,"catalog",side_effect=AssertionError):
             self.assertEqual((await self.client.get(BASE,headers=self.headers())).json(),{"mode":"disabled","items":[]})

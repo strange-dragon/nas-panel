@@ -96,6 +96,42 @@ class BridgeState:
         self._pending: dict[str, _Pending] = {}
         self._active: dict[str, _Active] = {}
         self._retired: deque[_Active] = deque(maxlen=_RETIRED_LIMIT)
+        # In-memory only. Prevent even an anomalously reused native qBit SID
+        # from becoming a second bridge while a logout is in flight.
+        self._qbit_retiring: set[tuple[str,str,str]] = set()
+
+    @staticmethod
+    def _qbit_key(origin: str, upstream: BrowserSession) -> tuple[str,str,str]:
+        return origin,upstream.cookie_name,upstream.cookie_value
+
+    def _qbit_live(self, key):
+        return any(active.upstream.adapter_id=="qbittorrent" and
+                   self._qbit_key(active.scope.upstream_origin,active.upstream)==key
+                   for active in self._active.values())
+
+    def native_cookie_guarded(self, origin: str, upstream: BrowserSession) -> bool:
+        if upstream.adapter_id!="qbittorrent":
+            return False
+        with self._lock:
+            self._prune()
+            key=self._qbit_key(origin,upstream)
+            return key in self._qbit_retiring or self._qbit_live(key)
+
+    def reserve_qbit_retirement(self, origin: str, upstream: BrowserSession) -> bool:
+        if upstream.adapter_id!="qbittorrent":
+            return True
+        with self._lock:
+            self._prune()
+            key=self._qbit_key(origin,upstream)
+            if key in self._qbit_retiring or self._qbit_live(key) or len(self._qbit_retiring)>=self.capacity:
+                return False
+            self._qbit_retiring.add(key)
+            return True
+
+    def release_qbit_retirement(self, origin: str, upstream: BrowserSession) -> None:
+        if upstream.adapter_id=="qbittorrent":
+            with self._lock:
+                self._qbit_retiring.discard(self._qbit_key(origin,upstream))
 
     def _prune(self):
         now = self.clock()
@@ -157,6 +193,10 @@ class BridgeState:
                     or (current.adapter_id == "qbittorrent" and
                         (upstream.account_scope != "shared-instance" or upstream.account_id))):
                 raise BrowserSessionError("bridge_denied")
+            if upstream.adapter_id=="qbittorrent":
+                key=self._qbit_key(current.upstream_origin,upstream)
+                if key in self._qbit_retiring or self._qbit_live(key):
+                    raise BrowserSessionError("session_unverified")
             browser_cookie = secrets.token_urlsafe(32)
             now=self.clock()
             self._active[_digest(browser_cookie)] = _Active(current,now+_SESSION_TTL,upstream,now+_ABSOLUTE_TTL)
@@ -220,8 +260,12 @@ class BridgeState:
                     continue
                 # A provider could reuse a session id. Do not revoke a cookie
                 # that is currently serving another valid bridge.
-                if any(active.scope.upstream_origin==old.scope.upstream_origin and
-                       (active.upstream==old.upstream or old.scope.adapter_id=="qbittorrent") for active in self._active.values()):
+                if old.upstream.adapter_id=="qbittorrent":
+                    key=self._qbit_key(old.scope.upstream_origin,old.upstream)
+                    if key in self._qbit_retiring or self._qbit_live(key):
+                        continue
+                elif any(active.scope.upstream_origin==old.scope.upstream_origin and
+                         active.upstream==old.upstream for active in self._active.values()):
                     continue
                 result.append((old.scope,old.upstream))
             return result

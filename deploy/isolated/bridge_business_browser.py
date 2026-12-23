@@ -66,6 +66,7 @@ class Harness:
     # Independent observer at the TLS upstream boundary: actual /api/me
     # request marker/status pairs. Never substitute a proxy response counter.
     hits: Callable[[str], tuple[int, ...]]
+    expire_fixture: Callable[[], None] | None = None
 
 
 class Failure(Exception):
@@ -94,6 +95,10 @@ class Stage(Enum):
     REOPEN = "bound-a-reentry"
     WITHDRAW = "lease-withdrawal"
     CLOSED_END = "final-closed-runtime"
+    PRODUCTION_RENEW = "production-renew-live-browser"
+    PRODUCTION_REGRANT = "production-fresh-epoch"
+    PRODUCTION_OLD = "production-old-browser-denied"
+    PRODUCTION_EXPIRY = "production-real-lease-expiry"
 
 
 def progress(stage, completed=False):
@@ -117,6 +122,7 @@ _ASSERTIONS = frozenset({
     "Panel service visibility and launch status","fresh upstream witness marker","native identity or denial",
     "independent native upstream witness","fixture service identity","fixture IdP credentials","fixture native accounts",
     "separate test identities","fresh root witness","outside root reached upstream","native logout was not confirmed",
+    "production renewal epoch","production regrant epoch","production real lease expiry","production expiry handler required",
     "native root witness",
 })
 _WAIT_STEPS = frozenset({"binding button","native binding form","native binding","native launch",
@@ -134,6 +140,8 @@ _AUTHORITY_ASSERTIONS = frozenset({
     "actual_witness_tls_leaf","actual_generation_selection","actual_panel_nonroot","actual_panel_binding",
     "fixture_runtime_changed","fixture_runtime_pin_changed","fixture_head_bytes_changed","actual_panel_lease_read",
     "fixture_gate_not_observed","fixture_open_once","fixture_renew_continuity","worker_pid_incarnation",
+    "native_shared_namespace","actual_production_head","production_negative_accepted","production_activate_refused",
+    "production_renew_refused","production_withdraw_refused","production_gate_not_closed","production_publication_readback",
     "runtime_bytes_changed","role_identity_changed","master_socket_unsafe","master_peer_changed",
     "worker_not_drained","worker_generation_changed","tls_gate_unproved","idp_policy_mismatch",
 })
@@ -212,6 +220,16 @@ class Fence:
             require(obs.lease_generation > old and obs.expires_at-time.time() >= 45,
                     "fixture renewal not fresh")
         return obs
+
+
+def regrant_fence(harness,marker,binding,withdrawn):
+    # A fresh fence is permissible only after explicit production regrant;
+    # an existing withdrawn fence must never accept a new positive lease.
+    fresh=Fence(harness,marker,binding)
+    obs=fresh.check(gate=True,active=True)
+    require(obs.runtime_pin==withdrawn.runtime_pin and obs.grant_epoch>withdrawn.lease_generation
+            and obs.lease_generation>withdrawn.lease_generation,"production regrant epoch")
+    return fresh
 
 
 BUTTON = """
@@ -387,23 +405,23 @@ def open_bound(driver,harness):
     check_root(driver,harness)
 
 
-def probe(driver, harness, who, account, *, denied=False):
+def probe(driver, harness, who, account, *, denied=False, closed=False):
     # A unique query is generated only after bootstrap. Natural same-origin
     # fetch carries browser cookies and Sec-Fetch-Site, never manually set.
     marker = secrets.token_hex(16)
     require(harness.hits(marker) == (), "fresh upstream witness marker")
-    expected = 403 if denied else 200
+    expected = 503 if closed else 403 if denied else 200
     result_ok(driver.script(ME_PROBE, [APP, marker, SUBJECTS[who][0], account.native_id, expected],
                           asynchronous=True),"native-me")
     # The upstream has completed the successful response before the browser
     # fetch resolves. The fixture witness records each forwarded request before
     # writing to its browser-facing client (including failed responses).
-    require(harness.hits(marker) == (() if denied else (200,)),
+    require(harness.hits(marker) == (() if expected!=200 else (200,)),
             "independent native upstream witness")
 
 
 def run(root: Path, proxy: str, ca: Path, sid: str, revision: int, marker: str,
-        binding_sha256: str, accounts: dict[str, Account], harness: Harness, *, process_as=None):
+        binding_sha256: str, accounts: dict[str, Account], harness: Harness, *, process_as=None, production=False):
     """Execute against the fixture owner's already selected, exact target.
 
     Initial target gate must be closed with no active grant. Starts three
@@ -412,6 +430,8 @@ def run(root: Path, proxy: str, ca: Path, sid: str, revision: int, marker: str,
     On any exception close_fixture MUST be fail-closed and cleanup must run.
     """
     progress(Stage.INPUTS)
+    if production:
+        require(harness.expire_fixture is not None,"production expiry handler required")
     require(re.fullmatch(r"[a-f0-9]{32}", sid) and type(revision) is int and revision > 0 and
             set(accounts) == set(SUBJECTS), "fixture service identity")
     for who, account in accounts.items():
@@ -470,6 +490,17 @@ def run(root: Path, proxy: str, ca: Path, sid: str, revision: int, marker: str,
                 fence.check(gate=True, active=True, renew=True)
                 probe(drivers[who], harness, who, accounts[who])
                 progress(me,True)
+                if production and who=="a":
+                    # Prove actual renewal while A's issued browser capability
+                    # remains usable. No new native credentials or rebind.
+                    progress(Stage.PRODUCTION_RENEW)
+                    before=fence.check(gate=True,active=True)
+                    harness.renew_fixture()
+                    after=fence.check(gate=True,active=True)
+                    require(after.grant_epoch==before.grant_epoch and after.lease_generation>before.lease_generation,
+                            "production renewal epoch")
+                    probe(drivers["a"],harness,"a",accounts["a"])
+                    progress(Stage.PRODUCTION_RENEW,True)
             # Check A after B's distinct native login, both profiles still live.
             progress(Stage.A_AFTER_B)
             probe(drivers["a"], harness, "a", accounts["a"])
@@ -511,15 +542,58 @@ def run(root: Path, proxy: str, ca: Path, sid: str, revision: int, marker: str,
             progress(Stage.REOPEN,True)
             print("PASS disposable Chromium: native A logout, B retained, bound A auto-entry.", flush=True)
 
-            # Deliberately withdraw ONLY the temporary read-side grant first:
-            # the old browser capabilities must fail in a still-open test gate.
             progress(Stage.WITHDRAW)
             harness.withdraw_fixture()
-            fence.check(gate=True, active=False)
-            probe(alice, harness, "a", accounts["a"], denied=True)
-            probe(bob, harness, "b", accounts["b"], denied=True)
-            progress(Stage.WITHDRAW,True)
-            # Then close the real managed runtime, not a second config.
+            if production:
+                # The production command revokes AND closes the actual gate;
+                # do not force it open to reproduce a test-only assertion.
+                withdrawn=fence.check(gate=False,active=False)
+                probe(alice,harness,"a",accounts["a"],closed=True)
+                probe(bob,harness,"b",accounts["b"],closed=True)
+                progress(Stage.WITHDRAW,True)
+
+                progress(Stage.PRODUCTION_REGRANT)
+                harness.open_fixture()
+                next_fence=regrant_fence(harness,marker,binding_sha256,withdrawn)
+                progress(Stage.PRODUCTION_REGRANT,True)
+                progress(Stage.PRODUCTION_OLD)
+                # Both original browser profiles are left untouched. No
+                # manually injected cookie/ticket or second bind can mask denial.
+                probe(alice,harness,"a",accounts["a"],denied=True)
+                probe(bob,harness,"b",accounts["b"],denied=True)
+                progress(Stage.PRODUCTION_OLD,True)
+
+                # Establish one fresh valid session under the new grant, then
+                # let its actual lease expire without calling renew or changing
+                # any host clock/file. While the worker remains open, the
+                # Panel's real lease reader must deny the formerly valid session.
+                progress(Stage.PRODUCTION_EXPIRY)
+                bob.go(PANEL+"/bridge-launch/"+sid)
+                chrome.wait_for(bob,ORIGIN_PATH,[APP,"/"],"bound account auto-entry",35)
+                check_root(bob,harness)
+                next_fence.check(gate=True,active=True,renew=True)
+                probe(bob,harness,"b",accounts["b"])
+                expiry=next_fence.check(gate=True,active=True,renew=True)
+                delay=expiry.expires_at-time.time()+0.5
+                require(0<delay<=61,"production real lease expiry")
+                time.sleep(delay)
+                actual=harness.observe()
+                require(actual.runtime_pin==expiry.runtime_pin and actual.gate_open
+                        and actual.lease_generation==expiry.lease_generation and actual.grant_epoch==expiry.grant_epoch
+                        and actual.expires_at==expiry.expires_at and time.time()>=actual.expires_at,
+                        "production real lease expiry")
+                probe(bob,harness,"b",accounts["b"],denied=True)
+                harness.expire_fixture()
+                next_fence.check(gate=False,active=False)
+                progress(Stage.PRODUCTION_EXPIRY,True)
+                fence=next_fence
+            else:
+                # Historical fixture-only check: revoke while its explicitly
+                # temporary test gate is still open, then close separately.
+                fence.check(gate=True, active=False)
+                probe(alice, harness, "a", accounts["a"], denied=True)
+                probe(bob, harness, "b", accounts["b"], denied=True)
+                progress(Stage.WITHDRAW,True)
             progress(Stage.CLOSED_END)
             harness.close_fixture()
             fence.check(gate=False, active=False)
@@ -531,4 +605,4 @@ def run(root: Path, proxy: str, ca: Path, sid: str, revision: int, marker: str,
     finally:
         harness.close_fixture()  # idempotent even after failure; never re-open
     # Log deliberately lacks any machine-consumable activation proof or secret.
-    print("Disposable business acceptance complete; NOT production activation.", flush=True)
+    print("Disposable business acceptance complete; NOT activation of a real user deployment.", flush=True)

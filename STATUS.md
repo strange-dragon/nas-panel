@@ -5,6 +5,15 @@
 > 历史交付：`nas-panel-framework.html`（单文件 SPA，file:// 可跑，版式基线已迁入 web/）
 > 规范：`CARD-SPEC.md`　启动/接入说明：`README.md`
 
+## 2026-12-24 生产准入、自动应用与音乐扩展（基线 e6757e6）
+
+- 基线真实 CI 51399689385：600 后端、136 前端；隔离真实 Docker 闭合重载/回滚，以及三账号 Authelia TOTP/MFA/OIDC、原版 webMusic A/B 实际 HTML 200/独立请求见证和账号隔离、外组拒绝且无上游请求、A 注销/B 保留/已绑定重入、撤回两旧能力全部通过。GHCR latest 双架构 exact e6757e6。未启用真实用户 NAS。
+- 受管单 webMusic profile 新增生产 root-only 正向准入、真实同代/角色/worker/挂载/TLS/匿名拒绝证明、55s 短租约、18s 续租预算、512 序号持久预留及独立撤回；实际默认关闭。准入代表允许认证尝试，不代表家庭账号已成功登录。生产 CLI 独立实证，不接受外部 proof/测试夹具写入。可选 systemd oneshot 每15秒续租，不新增常驻程序，重启不自动恢复。
+- 新登记且已 seed 的闭合单 webMusic profile 可 root 一次明确 opt-in 自动模式，面板送审 create/update/retire 由同一独排宿主账本处理，自动生成、闭合切换、实际校验、准入或退役，不暴露 Docker socket。每次最多一项；失败/不明/漂移阻塞、禁止旧授权续租及盲目重试。旧 staged/不明代次不自动接管。只读状态区分已审核、应用中、活动租约匹配、退役/未知；退役不删除第三方应用。自动模式及手动模式互斥，采用可选30秒 oneshot。
+- qBittorrent 5.2+ 原生 adapter：固定审核 public Host/Forwarded-Host，保留原始 Origin/Referer 和 CSRF；不同管理者的独立原生 SID 分别回收，注销后再检查该 SID 的 version 请求被拒才承认原生失效。生产自动 qBit profile 仍未开放，尚需官方原版 Docker 真实验收。
+- 音乐原生模式读取当前账号的活动播放客户端（不是物理扬声器），对租约与实例版本重验，独立失败不影响队列；云音桥 0.5.9 独立用户授权，固定原生接口在线搜索、点播/队列 CAS 和真实歌单有界分页，收藏状态只读，未知/越界不虚构。第三方账号无原子写入保护，保留原应用收藏操作；无 webMusic 源码改动。超过上游返回范围明确提示，未知插件不自动扩权。
+- 本地全后端 640/640；非浏览器前端 115/115、双 TypeScript/Vite 构建通过，生产 fixture 与 systemd 本地工具回归通过。真实 Chromium 因本地环境 AF_UNIX 限制未能启动，普通 CI 必须真实验证浏览器、独立闭合及生产 CLI 手动、自动联合路径才允许发布；本地模拟不可代表真 Docker 或真实 NAS 生产运行。物理音频设备、未支持的插件/服务及实际用户 NAS 环境仍待对应契约和验证。
+
 ## 2026-12-24 上游 TLS 身份修复（基线 a5f9c39）
 
 - 真实诊断 CI 51397504157：三账号真实 MFA/OIDC、闭合检查及 A 原生账号绑定通过，但首次浏览器同源业务 API 返回 503，独立上游没有收到页面请求。HAProxy 3.2 的 verifyhost 按 DNS SAN/CN 校验而非 IP SAN；原先数字 IP 作为 verifyhost 与仅 IP 证书不兼容。

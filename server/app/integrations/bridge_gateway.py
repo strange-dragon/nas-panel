@@ -62,6 +62,8 @@ class BridgeGateway:
                                                      validated_remote_user=authenticated.remote_user)
             if latest["revision"]!=service_revision or latest.get("_bridge_grant") != service.get("_bridge_grant"):
                 raise BrowserSessionError("binding_changed")
+            if self.coordinator.state.native_cookie_guarded(service["base_url"],upstream):
+                raise BrowserSessionError("session_unverified")
             revision=browser_binding.save_verified_binding(service_id,current,
                          expected_service_revision=service_revision,expected_binding_revision=binding_revision,
                          username=username,password=password,verified=upstream,
@@ -71,7 +73,7 @@ class BridgeGateway:
         finally:
             # Only the original pinned adapter and registered target, never
             # a different destination after a config change.
-            cleaned=await browser_session.retire_login_session(service["base_url"],upstream)
+            cleaned=await self.coordinator.retire_native(service["base_url"],upstream,login=True)
         return revision,cleaned
 
     def start_from_panel(self, session_token: str, service_id: str,
@@ -100,7 +102,7 @@ class BridgeGateway:
         _,service=self.coordinator._recheck(scope,principal,authenticated.public_origin)
         upstream=self.coordinator.authorize(cookie,principal,authenticated.public_origin)
         self.coordinator.end_local(cookie,principal,authenticated.public_origin)
-        return await browser_session.revoke_browser_session(service["base_url"],upstream)
+        return await self.coordinator.retire_native(service["base_url"],upstream)
 
     async def maintenance(self)->tuple[int,int]:
         return await self.coordinator.maintenance()

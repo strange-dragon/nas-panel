@@ -1,5 +1,7 @@
 import React,{useEffect,useRef,useState} from 'react';
 import {NativeLibrary} from './native-library';
+import {NativeDeviceStatus} from './native-device';
+import {NativePlugin} from './native-plugin';
 import {fetchJson,object} from './service-api';
 
 const states:Record<string,string>={
@@ -16,10 +18,10 @@ const states:Record<string,string>={
   unknown:'未能确认操作结果，不会自动重发。请先刷新队列核对当前状态。',unavailable:'暂时无法读取该账号的队列。'
 };
 type Row={index:number;title:string};
-type Account={account:string;accountId:number;libraryGranted:boolean};
+type Account={account:string;accountId:number;libraryGranted:boolean;pluginGranted:boolean};
 function account(x:unknown):Account|null{
   return object(x)&&typeof x.account==='string'&&!!x.account&&x.account.length<=64&&typeof x.accountId==='number'&&Number.isSafeInteger(x.accountId)&&x.accountId>0&&typeof x.libraryGranted==='boolean'?
-    {account:x.account,accountId:x.accountId,libraryGranted:x.libraryGranted}:null;
+    {account:x.account,accountId:x.accountId,libraryGranted:x.libraryGranted,pluginGranted:x.pluginGranted===true}:null;
 }
 type Queue={currentTitle:string;playing:boolean|null;count:number;page:number;index:number;shuffle:boolean;account:string;accountId:number;rows:Row[];ticket:string};
 function parse(x:unknown):Queue|null{
@@ -37,13 +39,13 @@ const status=(x:unknown,fallback:string)=>object(x)&&typeof x.state==='string'&&
 
 export function NativeQueue({id,rev,owner}:{id:string;rev:number;owner:string}){
   const [q,setQ]=useState<Queue|null>(null), [message,setMessage]=useState(''), [busy,setBusy]=useState(false);
-  const [principal,setPrincipal]=useState<Account|null>(null),[library,setLibrary]=useState(false);
+  const [principal,setPrincipal]=useState<Account|null>(null),[library,setLibrary]=useState(false),[plugin,setPlugin]=useState(false);
   const [pageInput,setPageInput]=useState('');
   const ref=useRef<AbortController|null>(null), alive=useRef(false);
   useEffect(()=>{alive.current=true;return()=>{alive.current=false;ref.current?.abort();ref.current=null;};},[]);
   async function call(page?:number,intent?:{action:'playQueueAt'|'setShuffle';index?:number;enabled?:boolean}){
     if(ref.current||(!q&&intent))return;
-    const control=new AbortController();ref.current=control;setBusy(true);setQ(null);setPrincipal(null);setLibrary(false);setMessage('');
+    const control=new AbortController();ref.current=control;setBusy(true);setQ(null);setPrincipal(null);setLibrary(false);setPlugin(false);setMessage('');
     try{
       const headers={'X-NAS-User-ID':owner,'X-NAS-Service-Revision':String(rev)};
       const base='/api/services/'+encodeURIComponent(id)+'/music-control/native/';
@@ -69,9 +71,13 @@ export function NativeQueue({id,rev,owner}:{id:string;rev:number;owner:string}){
     {busy&&<p role="status">正在联系 webMusic。</p>}
     {message&&<p role="status">{states[message]}</p>}
     {principal&&<p>原生账号：{principal.account}（#{principal.accountId}）。仅显示和控制此账号。</p>}
+    {principal&&<NativeDeviceStatus key={JSON.stringify([owner,id,rev,principal.accountId])} id={id} rev={rev} owner={owner} accountId={principal.accountId}/>}
     {principal?.libraryGranted&&<button type="button" className="focus-ring text-accent" aria-pressed={library}
       onClick={()=>{if(library)void call();else {setLibrary(true);setQ(null);setMessage('');}}}>{library?'返回原生播放队列':'打开本地曲库'}</button>}
     {library&&principal?.libraryGranted&&<NativeLibrary id={id} rev={rev} owner={owner} accountId={principal.accountId}/>}
+    {principal?.pluginGranted&&<button type="button" className="focus-ring text-accent" aria-pressed={plugin}
+      onClick={()=>{if(plugin)void call();else {setPlugin(true);setQ(null);setMessage('');}}}>{plugin?'返回原生播放队列':'打开云音桥在线曲库'}</button>}
+    {plugin&&principal?.pluginGranted&&<NativePlugin id={id} rev={rev} owner={owner} accountId={principal.accountId}/>}
     {q&&<>
       <p><strong>{q.playing===true?'正在播放':q.playing===false?'已暂停':'当前曲目'}：{q.currentTitle}</strong></p>
       <p>共 {q.count} 首，当前第 {q.index+1} 首。随机播放：{q.shuffle?'开':'关'}。</p>

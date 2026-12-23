@@ -86,41 +86,51 @@ class Host:
         put(self.public/"catalog.json",h.data(h.catalog(con,p)),0o644)
 
     def poll(self):
-        results=[]
         with self.db() as con:
+            # The automatic authority must not be bypassed by a concurrent
+            # stage-only consumer. Root can stop and reconcile it explicitly.
+            from . import enrollment_auto
+            h.check(not enrollment_auto.configured(con),"automatic_requires_reconciliation")
             p=h.decode(con.execute("SELECT policy FROM authority").fetchone()[0])
-            self.publish(con,p) # repair torn output after power loss, before publishing receipts
-            # /run is ephemeral. Rebuild missing receipts newest first in bounded
-            # batches without reenqueuing old operations or rewriting the SQLite ledger.
-            cursor=self.public/".receipt-backfill"
-            try: before=int(file_bytes(cursor,self.uid,0o600,18))
-            except FileNotFoundError: before=2**32
-            batch=con.execute("SELECT rowid,id,receipt FROM receipts WHERE rowid<? ORDER BY rowid DESC LIMIT 16",(before,)).fetchall()
-            for _,rid,raw in batch: put(self.public/("receipt-"+rid+".json"),raw,0o644)
-            if batch: put(cursor,str(batch[-1][0]).encode(),0o600)
-            with os.scandir(self.inbox) as it:
-                entries=list(itertools.islice(it,129))
-            h.check(len(entries)<=128,"inbox_full")
-            # Server invalid files aren't followed. Skip transient temp/hardlink or malformed
-            # entries, bounded at 128 names. Complete at most four applications per run.
-            for e in sorted(entries,key=lambda ent:ent.name):
-                if not re.fullmatch(h.HEX+r"\.json",e.name): continue
-                path=self.inbox/e.name
-                try:
-                    raw=file_bytes(path,self.panel_uid,0o600,2048)
-                    q=h.decode(raw)
-                    h.check(isinstance(q,dict) and q.get("request_id")==e.name[:-5])
-                    receipt=h.process(con,p,q)
-                except (ValueError,TypeError,UnicodeError,FileNotFoundError,OSError,RecursionError):
-                    # Permanent malformed envelopes never authorize a change. Do not let
-                    # them overwrite the immutable receipt for the same id.
-                    continue
-                self.publish(con,p)
-                put(self.public/("receipt-"+e.name),h.data(receipt),0o644)
-                # Delete only a still-identical request. Replacement cannot affect authority.
-                try:
-                    if file_bytes(path,self.panel_uid,0o600,2048)==raw: path.unlink()
-                except (ValueError,OSError): pass
-                results.append(receipt["state"])
-                if len(results)==4: break
+            return self.poll_locked(con,p)
+
+    def poll_locked(self,con,p,*,limit=4,details=False):
+        """Caller holds this Host's exclusive lock. No native apply operation."""
+        h.integer(limit,1,4)
+        h.check(con.execute("SELECT policy FROM authority").fetchone()[0]==h.data(p))
+        results=[]
+        self.publish(con,p) # repair torn output after power loss, before publishing receipts
+        # /run is ephemeral. Rebuild missing receipts newest first in bounded
+        # batches without reenqueuing old operations or rewriting the SQLite ledger.
+        cursor=self.public/".receipt-backfill"
+        try: before=int(file_bytes(cursor,self.uid,0o600,18))
+        except FileNotFoundError: before=2**32
+        batch=con.execute("SELECT rowid,id,receipt FROM receipts WHERE rowid<? ORDER BY rowid DESC LIMIT 16",(before,)).fetchall()
+        for _,rid,raw in batch: put(self.public/("receipt-"+rid+".json"),raw,0o644)
+        if batch: put(cursor,str(batch[-1][0]).encode(),0o600)
+        with os.scandir(self.inbox) as it:
+            entries=list(itertools.islice(it,129))
+        h.check(len(entries)<=128,"inbox_full")
+        # Server invalid files aren't followed. Skip transient temp/hardlink or malformed
+        # entries, bounded at 128 names. Complete at most the caller's bounded budget.
+        for e in sorted(entries,key=lambda ent:ent.name):
+            if not re.fullmatch(h.HEX+r"\.json",e.name): continue
+            path=self.inbox/e.name
+            try:
+                raw=file_bytes(path,self.panel_uid,0o600,2048)
+                q=h.decode(raw)
+                h.check(isinstance(q,dict) and q.get("request_id")==e.name[:-5])
+                receipt=h.process(con,p,q)
+            except (ValueError,TypeError,UnicodeError,FileNotFoundError,OSError,RecursionError):
+                # Permanent malformed envelopes never authorize a change. Do not let
+                # them overwrite the immutable receipt for the same id.
+                continue
+            self.publish(con,p)
+            put(self.public/("receipt-"+e.name),h.data(receipt),0o644)
+            # Delete only a still-identical request. Replacement cannot affect authority.
+            try:
+                if file_bytes(path,self.panel_uid,0o600,2048)==raw: path.unlink()
+            except (ValueError,OSError): pass
+            results.append(receipt if details else receipt["state"])
+            if len(results)==limit: break
         return results

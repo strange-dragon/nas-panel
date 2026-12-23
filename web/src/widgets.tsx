@@ -1,5 +1,6 @@
 import {SourceNotice,useMusicSource} from './music-source';
 import {MusicControlPanel} from './music-control';
+import {NativeDeviceStatus} from './native-device';
 import {TrackProgress, LiveLyrics, MusicLibraryBrowser} from './live-music';
 import React, { useContext, useState, useEffect, useRef, useMemo, memo } from 'react';
 import { LiveOwnerContext, useLive, useMode } from './store';
@@ -1264,10 +1265,15 @@ export const MusicQueueView = ({ data: d, tab, onTabChange, live }: {
 const MusicOutput = ({ group }) => {
   const {data:d, pinned} = useBoundWidgetData(group?.dataKey || 'music', group);
   const source=useMusicSource(d?.id,d?.revision);
-  if (d?.adapter_id==='webmusic' && source.native) return <SourceNotice/>;
+  const owner=useContext(LiveOwnerContext);
+  if (d?.adapter_id==='webmusic' && source.native){
+    if(source.stale||!owner||typeof d.revision!=='number')return <SourceNotice/>;
+    return <div className="p-5"><NativeDeviceStatus key={JSON.stringify([owner,d.id,d.revision])}
+      id={d.id} rev={d.revision} owner={owner}/></div>;
+  }
   if (pinned && !d) return <div className="p-5"><Empty title={WIDGET_SOURCE_UNAVAILABLE} desc="请重新绑定音乐服务。" hint={null}/></div>;
   const o = (d && d.output) || null;
-  if (!o) return <div className="p-5"><Empty title="当前集成不提供输出设备数据" desc="请在音乐服务中查看。" /></div>;
+  if (!o) return <div className="p-5"><Empty title={d?.adapter_id==='webmusic'?'在播放器中查看活动客户端':'当前集成不提供输出设备数据'} desc="此处不推测实际声卡或音箱。" /></div>;
   return (
     <div className="p-5">
       <div className="truncate text-[13px] text-slate-200">{o.device}</div>

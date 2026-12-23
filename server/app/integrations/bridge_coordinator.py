@@ -134,6 +134,18 @@ class BridgeCoordinator:
             raise BrowserSessionError("bridge_denied")
         return user, service
 
+    async def retire_native(self, origin: str, upstream: BrowserSession, *, login: bool=False) -> bool:
+        # qBit issues independent SID sessions for the *shared* management
+        # identity. Retiring one must not revoke a cookie still serving another
+        # active bridge, nor allow an anomalously reused SID into a new one.
+        if not self.state.reserve_qbit_retirement(origin,upstream):
+            return False
+        try:
+            clean=browser_session.retire_login_session if login else browser_session.revoke_browser_session
+            return await clean(origin,upstream)
+        finally:
+            self.state.release_qbit_retirement(origin,upstream)
+
     async def redeem(self, ticket: str, principal: VerifiedPrincipal, public_origin: str) -> str:
         scope = self.state.scope_for(ticket, launch=True)
         user, service = self._recheck(scope, principal, public_origin)
@@ -152,7 +164,7 @@ class BridgeCoordinator:
             self._recheck(scope, principal, public_origin)
             return self.state.finish(attempt,scope,provider_username=principal.preferred_username,upstream=upstream)
         except BrowserSessionError:
-            await browser_session.retire_login_session(service["base_url"],upstream)
+            await self.retire_native(service["base_url"],upstream,login=True)
             raise
 
     def authorize(self, cookie: str, principal: VerifiedPrincipal, public_origin: str) -> BrowserSession:
@@ -176,7 +188,7 @@ class BridgeCoordinator:
             if (service is None or not scope.upstream_origin or service["base_url"]!=scope.upstream_origin
                     or service["adapter_id"]!=scope.adapter_id):
                 return False
-            return await browser_session.revoke_browser_session(scope.upstream_origin,upstream)
+            return await self.retire_native(scope.upstream_origin,upstream)
         batch=self.state.take_retired()
         outcomes=await asyncio.gather(*(cleanup(scope,upstream) for scope,upstream in batch),return_exceptions=True)
         return len(batch),sum(result is True for result in outcomes)

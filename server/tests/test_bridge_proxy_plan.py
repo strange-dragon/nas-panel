@@ -53,3 +53,12 @@ class ProxyPlanTest(unittest.TestCase):
                        {"idp_cookie_name":"cookie,other"},{"app_backend":"be_auth"}):
             with self.subTest(kwargs=kwargs),self.assertRaises(BrowserSessionError):
                 self.plan(**kwargs)
+
+    def test_qbit_canonical_host_only_after_authorization(self):
+        q=self.plan("qbittorrent",public="https://qb.example.test:443")["frontend_rules"]
+        cookie=next(i for i,l in enumerate(q) if "set-header Cookie" in l)
+        rewrite=[(i,l) for i,l in enumerate(q) if l.startswith(("http-request set-header Host qb.example.test ","http-request set-header X-Forwarded-Host qb.example.test "))]
+        self.assertEqual(len(rewrite),2)
+        self.assertTrue(all(i>cookie and l.endswith(q[cookie].rsplit(" if ",1)[1]) for i,l in rewrite))
+        self.assertFalse(any("set-header Origin" in l or "set-header Referer" in l for l in q))
+        self.assertFalse(any("set-header Host" in l for l in self.plan()["frontend_rules"]))

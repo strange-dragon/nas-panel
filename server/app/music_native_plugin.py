@@ -1,0 +1,473 @@
+"""Explicit read/point-to-play integration for reviewed 云音桥 0.5.9 only.
+
+No arbitrary plugin invocation, settings/login, stream URL, provider favorite
+mutation or untrusted raw IDs. The underlying plugin account cannot be CAS-
+locked across API calls; verify it before/after, and never promise audio or
+perform cloud account mutations. Existing queue/local grants remain unchanged.
+"""
+from __future__ import annotations
+
+import asyncio
+from collections import OrderedDict
+from dataclasses import dataclass
+import hashlib
+import hmac
+import json
+import re
+import secrets
+import time
+from urllib.parse import urlsplit
+
+import httpx
+from fastapi import APIRouter, Request
+from fastapi.responses import JSONResponse
+
+from . import music_native_queue as n
+from .contracts import RequestBodyError, json_object
+from .integrations import store
+from .integrations.upstream import upstream_client
+from .music_control import _sig
+from .music_native_library import _queue_ids
+from .sampling import coordinator
+
+router=APIRouter(prefix="/api/services/{service_id}/music-control/native/plugin")
+SOURCE="purewhite.unlock"
+VERSION="0.5.9"
+PROVIDER_ID=re.compile(r"[1-9][0-9]{0,19}")
+REF=re.compile(r"[a-f0-9]{32}\.[a-f0-9]{64}")
+CLOUD_SEARCH_LIMIT=30
+# 云音桥 0.5.9 starts the first remote 30-row request concurrently with
+# a possible partial (<30) local page, so offset=0 can contain up to 59 rows.
+SEARCH_RESPONSE_LIMIT=59
+PAGE=40
+MAX_OFFSET=10000
+MAX_PLAYLISTS=1000
+MAX_TRACKS=5000
+SNAPSHOT_BYTES=512*1024
+READ_TTL=90
+PLAY_TTL=40
+
+
+@dataclass(frozen=True)
+class Ref:
+    scope: tuple
+    uid: int
+    provider: str
+    kind: str
+    expires: int
+    payload: dict
+
+
+_refs: OrderedDict[str,Ref]=OrderedDict()
+_snapshots: OrderedDict[str,dict]=OrderedDict()
+
+
+def _seal(scope,uid,provider,kind,payload,expires,nonce):
+    return _sig(scope,"plugin-cloud-v1",[uid,provider,kind,payload,expires,nonce])
+
+
+def _issue(scope,uid,provider,kind,payload,ttl):
+    expires=int(time.time())+ttl
+    nonce=secrets.token_hex(16)
+    key=nonce+"."+_seal(scope,uid,provider,kind,payload,expires,nonce)
+    while len(_refs)>=2048:
+        stale,_=_refs.popitem(last=False)
+        _snapshots.pop(stale,None)
+    _refs[key]=Ref(scope,uid,provider,kind,expires,payload)
+    return key
+
+
+def _resolve(key,scope,uid,provider,kind):
+    if not isinstance(key,str) or not REF.fullmatch(key):raise n.State("invalid_request")
+    record=_refs.get(key)
+    if (not record or (record.scope,record.uid,record.provider,record.kind)!=(scope,uid,provider,kind)
+            or record.expires<=time.time()
+            or not hmac.compare_digest(key.split(".")[1],_seal(scope,uid,provider,kind,record.payload,record.expires,key.split(".")[0]))):
+        raise n.State("target_changed")
+    return record
+
+
+def _id(v):
+    if not isinstance(v,str) or not PROVIDER_ID.fullmatch(v):raise n.State("unavailable")
+    return v
+
+
+def _label(v,maxlen=120):
+    value=n._text(v,"",maxlen)
+    if not value:raise n.State("unavailable")
+    return value
+
+
+def _track(row):
+    if not isinstance(row,dict) or row.get("source")!=SOURCE:raise n.State("unavailable")
+    key=_id(row.get("id"))
+    name=_label(row.get("name"))
+    duration=row.get("duration",0)
+    unavailable=row.get("unavailable",False)
+    artists=row.get("artists",[]);album=row.get("album",{})
+    if (type(duration) is not int or not 0<=duration<=2147483647 or type(unavailable) is not bool
+            or not isinstance(artists,list) or len(artists)>128 or not isinstance(album,dict)):
+        raise n.State("unavailable")
+    # Deliberately reconstruct a bounded Track, not forward raw URLs, images,
+    # credentials, additional fields or provider-supplied stream parameters.
+    def credit(a):
+        if not isinstance(a,dict):raise n.State("unavailable")
+        v={"name":_label(a.get("name"),80)}
+        if isinstance(a.get("id"),str) and PROVIDER_ID.fullmatch(a["id"]):v["id"]=a["id"]
+        return v
+    result={"source":SOURCE,"id":key,"name":name,"duration":duration,"unavailable":unavailable,
+            "artists":[credit(a) for a in artists[:8]]}
+    if album.get("name"):
+        result["album"]=credit(album)
+    return result
+
+
+def _search(data):
+    if not isinstance(data,dict) or type(data.get("more")) is not bool:raise n.State("unavailable")
+    rows=data.get("tracks")
+    if not isinstance(rows,list) or len(rows)>SEARCH_RESPONSE_LIMIT or (not rows and data["more"]):
+        raise n.State("unavailable")
+    tracks=[]
+    seen=set()
+    for index,row in enumerate(rows):
+        if not isinstance(row,dict) or row.get("source")!=SOURCE:raise n.State("unavailable")
+        # This reviewed plugin deliberately merges local and cloud search.
+        # This new grant is cloud-only; count local slots but never expose,
+        # forward or play the local filesystem-backed IDs.
+        key=row.get("id")
+        if isinstance(key,str) and key.startswith("local:"):continue
+        t=_track(row)
+        if t["id"] in seen:raise n.State("ambiguous_track")
+        seen.add(t["id"]);tracks.append((index,t))
+    if len(tracks)>CLOUD_SEARCH_LIMIT:raise n.State("unavailable")
+    return tracks,len(rows),data["more"]
+
+
+def _playlist_rows(data):
+    if not isinstance(data,list) or len(data)>MAX_PLAYLISTS:raise n.State("too_large")
+    rows=[]
+    ids=set()
+    for item in data:
+        if not isinstance(item,dict):raise n.State("unavailable")
+        key=_id(item.get("id"))
+        count=item.get("trackCount")
+        if (key in ids or type(item.get("mine")) is not bool or type(item.get("saved")) is not bool
+                or (count is not None and (type(count) is not int or not 0<=count<2**31))):
+            raise n.State("unavailable")
+        ids.add(key)
+        rows.append({"id":key,"name":_label(item.get("name")),"count":count,
+                     "mine":item.get("mine") is True,"saved":item.get("saved") is True})
+    return rows
+
+
+def _detail(data,playlist):
+    if not isinstance(data,dict) or data.get("id")!=playlist["id"] or _label(data.get("name"))!=playlist["name"]:
+        raise n.State("target_changed")
+    tracks=data.get("tracks")
+    if not isinstance(tracks,list):raise n.State("unavailable")
+    if len(tracks)>MAX_TRACKS:raise n.State("too_large")
+    rows=[_track(t) for t in tracks]
+    count=data.get("trackCount")
+    if count is not None and (type(count) is not int or not len(rows)<=count<2**31):
+        raise n.State("unavailable")
+    body=json.dumps(rows,ensure_ascii=False,separators=(",",":")).encode()
+    if len(body)>SNAPSHOT_BYTES:raise n.State("too_large")
+    digest=hashlib.sha256(body).hexdigest()
+    return {"rows":rows,"count":count,"name":playlist["name"],"digest":digest}
+
+
+def _offset(v):
+    if type(v) is not int or not 0<=v<=MAX_OFFSET:raise n.State("invalid_request")
+    return v
+
+
+def _read_query(body):
+    if set(body)!={"q","offset"} or not isinstance(body.get("q"),str) or not 1<=len(body["q"].strip())<=80 or len(body["q"])>80 or not body["q"].isprintable():
+        raise n.State("invalid_request")
+    return body["q"].strip(),_offset(body["offset"])
+
+
+def _validate_request(op,body):
+    # Reject malformed calls before any network or lazy plugin initialization.
+    if op=="search":
+        _read_query(body);return
+    if op=="playlists" and set(body)=={"offset"}:
+        _offset(body["offset"]);return
+    if op=="playlist" and set(body)=={"ref","offset","snapshot"}:
+        offset=_offset(body["offset"])
+        if (isinstance(body["ref"],str) and REF.fullmatch(body["ref"]) and
+                ((body["snapshot"] is None and offset==0) or
+                 (isinstance(body["snapshot"],str) and REF.fullmatch(body["snapshot"])))):
+            return
+    if (op=="play" and set(body)=={"ref","intentId"} and isinstance(body["ref"],str)
+            and REF.fullmatch(body["ref"]) and isinstance(body["intentId"],str) and n.ID.fullmatch(body["intentId"])):
+        return
+    raise n.State("invalid_request")
+
+
+class Context:
+    def __init__(self,client,base,headers,scope,check,uid,account):
+        self.client,self.base,self.headers,self.scope,self.check=client,base,headers,scope,check
+        self.uid,self.account=uid,account
+        self.provider=None
+        self.provider_name=None
+        self.exports=set()
+        self.sent=False
+
+    def live(self):
+        if self.check() is not None:raise n.State("target_changed")
+
+    async def request(self,path,body=None,*,write=False):
+        self.live()
+        self.client.cookies.clear()
+        if body is None:
+            res=await self.client.get(self.base+path,headers=self.headers)
+        else:
+            async def no_alternate(_event,_info):pass
+            if write:self.sent=True
+            res=await self.client.post(self.base+path,headers=self.headers,json=body,extensions={"trace":no_alternate})
+        self.live()
+        return n._json(res,write=write)
+
+    async def init_plugin(self):
+        # Fixed plugin list is user-initiated only; this call may initialize
+        # the user's installed plugin. No manifest settings leave the server.
+        raw=await self.request("/api/v1/plugins/list",{})
+        plugins=raw.get("plugins")
+        if not isinstance(plugins,list) or len(plugins)>128:raise n.State("unsupported_plugin")
+        hits=[p for p in plugins if isinstance(p,dict) and p.get("id")==SOURCE]
+        if len(hits)!=1:raise n.State("unsupported_plugin")
+        item=hits[0];manifest=item.get("manifest");exports=item.get("exports")
+        if (not isinstance(manifest,dict) or manifest.get("id")!=SOURCE or manifest.get("version")!=VERSION
+                or item.get("stopped") is not None or not isinstance(exports,list) or len(exports)>128
+                or not all(isinstance(v,str) and 0<len(v)<=64 for v in exports)):
+            raise n.State("unsupported_plugin")
+        self.exports=set(exports)
+        self.provider,self.provider_name=await self.read_provider()
+
+    async def invoke(self,op,params):
+        # This is a closed switch, never a generic invoke proxy. No like setter
+        # because reviewed plugin lacks atomic expectedProviderAccount support.
+        if op not in {"account","search","playlists","playlist","isLiked"} or op not in self.exports:
+            raise n.State("unsupported_plugin")
+        raw=await self.request("/api/v1/plugins/"+SOURCE+"/invoke",{"op":op,"params":params})
+        if "error" in raw or raw.get("stopped") is not None or raw.get("openUrls") or raw.get("uiToasts") or "data" not in raw:
+            raise n.State("unavailable")
+        return raw["data"]
+
+    async def read_provider(self):
+        data=await self.invoke("account",{})
+        if data is None:raise n.State("plugin_sign_in")
+        if not isinstance(data,dict):raise n.State("unavailable")
+        return _id(data.get("id")),_label(data.get("name"),64)
+
+    async def check_provider(self):
+        provider,name=await self.read_provider()
+        if provider!=self.provider:raise n.State("target_changed")
+        self.provider_name=name
+
+    async def session(self,*,allow_empty=True):
+        raw=await self.request("/api/v1/playback/session")
+        state,_=n._session(raw,None,allow_empty=allow_empty)
+        return state,raw
+
+    async def get_playlist(self,playlist):
+        return _detail(await self.invoke("playlist",{"id":playlist["id"]}),playlist)
+
+    async def find_playlist(self,playlist):
+        # Verify current account's playlist list before using the signed ID.
+        matches=[p for p in _playlist_rows(await self.invoke("playlists",{})) if p["id"]==playlist["id"]]
+        if len(matches)!=1 or matches[0]["name"]!=playlist["name"]:raise n.State("target_changed")
+        return matches[0]
+
+    async def likes(self,tracks):
+        if not tracks or "isLiked" not in self.exports:return None
+        ids=list(dict.fromkeys(t["id"] for _,t in tracks))
+        try:
+            async with asyncio.timeout(4):
+                data=await self.invoke("isLiked",{"ids":ids})
+            if not isinstance(data,dict) or set(data)!=set(ids) or not all(type(v) is bool for v in data.values()):
+                return None
+            return data
+        except (n.State,httpx.HTTPError,TimeoutError,ValueError):
+            self.live()
+            return None
+
+    def issue(self,kind,payload,ttl=READ_TTL):
+        return _issue(self.scope,self.uid,self.provider,kind,payload,ttl)
+
+    def resolve(self,key,kind):
+        return _resolve(key,self.scope,self.uid,self.provider,kind)
+
+    def view(self):
+        return {"state":"ready","account":self.account,"accountId":self.uid,"provider":self.provider_name}
+
+    async def track_page(self,tracks,context):
+        # Page projection does not require an active playback client. When
+        # absent/unready, return browse-only data and never a point-to-play ref.
+        state=None
+        player="unsupported"
+        if "stream" in self.exports:
+            try:state,_=await self.session();player="ready"
+            except n.State as exc:
+                if str(exc) not in {"no_player","unsupported","too_large","unavailable"}:raise
+                player=str(exc)
+        likes=await self.likes(tracks)
+        await self.check_provider()
+        rows=[]
+        for slot,t in tracks:
+            row={"title":t["name"],"artists":[a["name"] for a in t["artists"]],
+                 "album":t.get("album",{}).get("name",""),"unavailable":t["unavailable"]}
+            if likes is not None:row["liked"]=likes[t["id"]]
+            if state is not None and not t["unavailable"]:
+                row["ref"]=self.issue("track",{"context":context,"slot":slot,"track":t,"device":state.device,"revision":state.revision},PLAY_TTL)
+            rows.append(row)
+        return {"rows":rows,"playerState":player,"favoritesUnavailable":likes is None and bool(tracks)}
+
+    async def search(self,body):
+        q,offset=_read_query(body)
+        tracks,count,more=_search(await self.invoke("search",{"query":q,"kind":"tracks","offset":offset}))
+        page=await self.track_page(tracks,{"kind":"search","q":q,"offset":offset})
+        return {**self.view(),**page,"offset":offset,"skippedLocal":count-len(tracks),
+                "nextOffset":offset+count if more and offset+count<=MAX_OFFSET else None,
+                "limited":more and offset+count>MAX_OFFSET}
+
+    async def playlists(self,body):
+        if set(body)!={"offset"}:raise n.State("invalid_request")
+        offset=_offset(body["offset"])
+        rows=_playlist_rows(await self.invoke("playlists",{}))
+        await self.check_provider()
+        total=len(rows)
+        if offset>total:raise n.State("target_changed")
+        out=[{**{k:p[k] for k in ("name","count","mine","saved")},"ref":self.issue("playlist",p)} for p in rows[offset:offset+PAGE]]
+        return {**self.view(),"rows":out,"offset":offset,"count":total,"nextOffset":offset+len(out) if offset+len(out)<total else None}
+
+    async def detail(self,body):
+        if set(body)!={"ref","offset","snapshot"}:raise n.State("invalid_request")
+        offset=_offset(body["offset"]);playlist=self.resolve(body["ref"],"playlist").payload
+        snapref=body["snapshot"]
+        if snapref is None:
+            if offset!=0:raise n.State("invalid_request")
+            current=await self.find_playlist(playlist)
+            snap=await self.get_playlist(current)
+            await self.check_provider()
+            snapref=self.issue("snapshot",{"playlist":playlist,"digest":snap["digest"]})
+            while len(_snapshots)>=4:_snapshots.popitem(last=False)
+            _snapshots[snapref]=snap
+        else:
+            record=self.resolve(snapref,"snapshot")
+            snap=_snapshots.get(snapref)
+            if not snap or record.payload!={"playlist":playlist,"digest":snap["digest"]}:raise n.State("target_changed")
+        total=len(snap["rows"])
+        if offset>total:raise n.State("target_changed")
+        page=await self.track_page(list(enumerate(snap["rows"][offset:offset+PAGE],offset)),
+                    {"kind":"playlist","playlist":playlist,"digest":snap["digest"]})
+        return {**self.view(),**page,"playlist":snap["name"],"offset":offset,"snapshot":snapref,"count":total,
+                "reportedTotal":snap["count"],"partial":snap["count"] is None or snap["count"]>total,
+                "nextOffset":offset+len(page["rows"]) if offset+len(page["rows"])<total else None}
+
+    async def play(self,body):
+        if (set(body)!={"ref","intentId"} or not isinstance(body["intentId"],str) or not n.ID.fullmatch(body["intentId"])):
+            raise n.State("invalid_request")
+        if "stream" not in self.exports:raise n.State("unsupported_plugin")
+        record=self.resolve(body["ref"],"track")
+        payload=record.payload;context=payload["context"];slot=payload["slot"]
+        state,raw=await self.session()
+        if (state.device,state.revision)!=(payload["device"],payload["revision"]):raise n.State("target_changed")
+        if context["kind"]=="search":
+            tracks,_,_=_search(await self.invoke("search",{"query":context["q"],"kind":"tracks","offset":context["offset"]}))
+            matches=[t for i,t in tracks if i==slot]
+        else:
+            playlist=await self.find_playlist(context["playlist"]);fresh=await self.get_playlist(playlist)
+            if fresh["digest"]!=context["digest"]:raise n.State("target_changed")
+            matches=fresh["rows"][slot:slot+1]
+        if len(matches)!=1 or matches[0]!=payload["track"] or matches[0]["unavailable"]:raise n.State("target_changed")
+        await self.check_provider()
+        track=matches[0];identity=[SOURCE,track["id"]]
+        queue=raw["session"]["snapshot"]["tracks"]
+        expected_order=_queue_ids(queue)
+        existing=[i for i,key in enumerate(expected_order) if key==tuple(identity)]
+        if len(existing)>1:raise n.State("ambiguous_track")
+        if existing and n._text(queue[existing[0]].get("name"),"")!=track["name"]:raise n.State("target_changed")
+        if not existing and state.count>=n.MAX_ROWS:raise n.State("too_large")
+        index=existing[0] if existing else (state.current+1 if state.count else 0)
+        if not existing:expected_order.insert(index,tuple(identity))
+        # Re-read exact active device/revision immediately before CAS; the
+        # native API performs authoritative queue revision/lease CAS itself.
+        live,live_raw=await self.session()
+        if (live!=state or _queue_ids(live_raw["session"]["snapshot"]["tracks"])!=_queue_ids(queue)):
+            raise n.State("target_changed")
+        await self.check_provider()
+        self.live()
+        if record.expires<=time.time() or _refs.pop(body["ref"],None)!=record:raise n.State("target_changed")
+        command={"action":"playTrack","expectedRevision":state.revision,
+                 "intentId":_sig(self.scope,"plugin-play-intent-v1",[self.uid,self.provider,body["intentId"]]),
+                 "payload":{"track":track}}
+        raw=await self.request("/api/v1/playback/authority/intent",command,write=True)
+        try:
+            after,_=n._session(raw,None)
+            if (after.device!=state.device or after.revision!=state.revision+1 or after.current!=index
+                    or after.current_id!=identity or after.count!=len(expected_order)
+                    or _queue_ids(raw["session"]["snapshot"]["tracks"])!=expected_order
+                    or raw["session"]["snapshot"].get("playing") is not True):
+                raise n.State("unknown")
+            await self.check_provider()
+        except n.State:raise n.State("unknown") from None
+        return {"state":"applied","account":self.account,"accountId":self.uid,"provider":self.provider_name,
+                "title":track["name"],"inserted":not bool(existing)}
+
+
+async def _run(sid,request,op):
+    user=request.state.user
+    service=store.get_service(sid,user["id"])
+    if (not service or service.get("adapter_id")!="webmusic" or service.get("credential_mode")!="per-user"
+            or not store.can_access(service,user)):
+        return JSONResponse({"error":"service_not_found"},status_code=404)
+    rev=service["revision"];scope=(user["id"],sid,rev);check=lambda:n.guard(request,sid,user,rev)
+    if request.headers.get("X-NAS-User-ID")!=user["id"] or request.headers.get("X-NAS-Service-Revision")!=str(rev):
+        return JSONResponse({"error":"service_changed"},status_code=409)
+    if request.query_params or request.headers.get("content-type","").split(";")[0].strip().lower()!="application/json":
+        return JSONResponse({"error":"expected_json"},status_code=415)
+    if denied:=check():return denied
+    try:body=await json_object(request,limit=2048,invalid_shape="invalid_request")
+    except RequestBodyError as exc:return exc.response()
+    ctx=None
+    try:
+        _validate_request(op,body)
+        token=store.load_music_plugin_token(sid,user["id"],expected_revision=rev)
+        if not token:raise n.State("not_configured")
+        if token!=store.load_music_native_token(sid,user["id"],expected_revision=rev) or not n.TOKEN.fullmatch(token):
+            raise n.State("not_authorized")
+        base=service["base_url"].rstrip("/")
+        if urlsplit(base).scheme!="https":raise n.State("http_credentials_blocked")
+        headers={"Authorization":"Bearer "+token,"Accept":"application/json"}
+        async with asyncio.timeout(24),coordinator().adapters:
+            async with await upstream_client(base,credentials=True,timeout=httpx.Timeout(8,connect=3),limit=n.MAX_BODY) as client:
+                if denied:=check():return denied
+                uid,name=await n._identity(client,base,headers)
+                if denied:=check():return denied
+                headers["X-YPM-Account"]=str(uid)
+                ctx=Context(client,base,headers,scope,check,uid,name)
+                await ctx.init_plugin()
+                # Fixed route-to-method dispatch, not caller-provided names.
+                method={"search":ctx.search,"playlists":ctx.playlists,"playlist":ctx.detail,"play":ctx.play}[op]
+                result=await method(body)
+    except n.State as exc:
+        result={"state":"unknown" if ctx and ctx.sent else str(exc)}
+    except (ValueError,httpx.HTTPError,TimeoutError,store.CredentialUnreadable,store.ServiceChanged,RecursionError):
+        result={"state":"unknown" if ctx and ctx.sent else "unavailable"}
+    if denied:=check():return denied
+    return JSONResponse(result,headers={"Cache-Control":"no-store"})
+
+
+@router.post("/search")
+async def search(service_id:str,request:Request):return await _run(service_id,request,"search")
+
+@router.post("/playlists")
+async def playlists(service_id:str,request:Request):return await _run(service_id,request,"playlists")
+
+@router.post("/playlist")
+async def playlist(service_id:str,request:Request):return await _run(service_id,request,"playlist")
+
+@router.post("/play")
+async def play(service_id:str,request:Request):return await _run(service_id,request,"play")

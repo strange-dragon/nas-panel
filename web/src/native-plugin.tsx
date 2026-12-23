@@ -1,0 +1,133 @@
+import React,{useEffect,useRef,useState} from 'react';
+import {fetchJson,object} from './service-api';
+
+const labels:Record<string,string>={
+  not_configured:'此功能需要独立的云音桥原生授权。',not_authorized:'此账号未获授权。',
+  invalid_credentials:'原生 API Token 无效。',http_credentials_blocked:'原生账号必须通过 HTTPS 访问。',
+  unsupported_plugin:'当前仅支持已核对的云音桥 0.5.9 及相应能力；请在 webMusic 安装或更新插件。',
+  plugin_sign_in:'请先通过下方「打开音乐服务」在 webMusic 登录云音桥。',
+  no_player:'原生账号没有活动播放客户端，仅可浏览。',unsupported:'当前播放客户端不支持权威队列控制。',
+  invalid_request:'请求参数无效，请重新读取。',target_changed:'账号、曲目、歌单或播放器已变化，请重新读取。',
+  too_large:'实际返回内容超过安全上限，请在 webMusic 查看完整内容。',
+  ambiguous_track:'曲目标识存在歧义，请在原应用核对。',unknown:'无法确认点播结果，不会自动重发。请刷新原生播放队列。',
+  unavailable:'暂时无法读取云音桥或播放器。',busy:'服务繁忙，请稍后重新读取。',
+};
+const opaque=(v:unknown):v is string=>typeof v==='string'&&/^[a-f0-9]{32}\.[a-f0-9]{64}$/.test(v);
+const string=(v:unknown,n:number):v is string=>typeof v==='string'&&!!v&&v.length<=n;
+const uint=(v:unknown,max=10000):v is number=>typeof v==='number'&&Number.isSafeInteger(v)&&v>=0&&v<=max;
+type Account={account:string;accountId:number;provider:string};
+type Track={title:string;artists:string[];album:string;unavailable:boolean;liked?:boolean;ref?:string};
+type Playlist={name:string;count:number|null;mine:boolean;saved:boolean;ref:string};
+type Cursor={offset:number;nextOffset:number|null};
+type ReadTracks=Account&Cursor&{rows:Track[];playerState:string;favoritesUnavailable:boolean};
+type Search=ReadTracks&{mode:'search';query:string;skippedLocal:number;limited:boolean};
+type Detail=ReadTracks&{mode:'playlist';playlist:string;playlistRef:string;snapshot:string;count:number;reportedTotal:number|null;partial:boolean};
+type ListPage=Account&Cursor&{mode:'playlists';rows:Playlist[];count:number};
+type Page=Search|ListPage|Detail;
+const readAccount=(x:Record<string,unknown>):Account|null=>string(x.account,64)&&uint(x.accountId,Number.MAX_SAFE_INTEGER)&&x.accountId>0&&string(x.provider,64)?
+  {account:x.account,accountId:x.accountId,provider:x.provider}:null;
+function parse(x:unknown,mode:Page['mode'],query='',playlistRef=''):Page|null{
+  if(!object(x)||x.state!=='ready')return null;const a=readAccount(x);
+  if(!a||!uint(x.offset)||(x.nextOffset!==null&&(!uint(x.nextOffset)||x.nextOffset<=x.offset))||!Array.isArray(x.rows))return null;
+  const cursor={offset:x.offset,nextOffset:x.nextOffset as number|null};
+  if(mode==='playlists'){
+    if(!uint(x.count,1000)||x.rows.length>40||x.rows.length!==Math.max(0,Math.min(40,x.count-x.offset))||
+      !x.rows.every(r=>object(r)&&string(r.name,120)&&(r.count===null||uint(r.count,2**31-1))&&typeof r.mine==='boolean'&&typeof r.saved==='boolean'&&opaque(r.ref)))return null;
+    return {...a,...cursor,mode,rows:x.rows as Playlist[],count:x.count};
+  }
+  if(typeof x.playerState!=='string'||!['ready','no_player','unsupported','too_large','unavailable'].includes(x.playerState)||
+     typeof x.favoritesUnavailable!=='boolean'||x.rows.length>40||!x.rows.every(r=>object(r)&&string(r.title,120)&&
+       Array.isArray(r.artists)&&r.artists.length<=8&&r.artists.every(s=>string(s,80))&&typeof r.album==='string'&&r.album.length<=120&&
+       typeof r.unavailable==='boolean'&&(r.liked===undefined||typeof r.liked==='boolean')&&
+       (r.ref===undefined||(opaque(r.ref)&&!r.unavailable&&x.playerState==='ready'))))return null;
+  const tracks={...a,...cursor,rows:x.rows as Track[],playerState:x.playerState,favoritesUnavailable:x.favoritesUnavailable};
+  if(mode==='search'){
+    if(!uint(x.skippedLocal,30)||x.rows.length>30||x.rows.length+x.skippedLocal>59||typeof x.limited!=='boolean')return null;
+    return {...tracks,mode,query,skippedLocal:x.skippedLocal,limited:x.limited};
+  }
+  if(!string(x.playlist,120)||!opaque(x.snapshot)||!opaque(playlistRef)||!uint(x.count,5000)||
+      (x.reportedTotal!==null&&(!uint(x.reportedTotal,2**31-1)||x.reportedTotal<x.count))||
+      typeof x.partial!=='boolean'||x.rows.length!==Math.max(0,Math.min(40,x.count-x.offset)))return null;
+  return {...tracks,mode,playlist:x.playlist,playlistRef,snapshot:x.snapshot,count:x.count,reportedTotal:x.reportedTotal as number|null,partial:x.partial};
+}
+const message=(x:unknown,fallback:string)=>object(x)&&typeof x.state==='string'&&Object.prototype.hasOwnProperty.call(labels,x.state)?labels[x.state]:labels[fallback];
+
+export function NativePlugin({id,rev,owner,accountId}:{id:string;rev:number;owner:string;accountId:number}){
+  const [q,setQ]=useState(''),[page,setPage]=useState<Page|null>(null),[msg,setMsg]=useState(''),[busy,setBusy]=useState(false);
+  const request=useRef<AbortController|null>(null);
+  useEffect(()=>()=>request.current?.abort(),[]);
+  async function read(mode:Page['mode'],offset=0,query='',playlistRef='',snapshot:string|null=null){
+    if(request.current)return;
+    const c=new AbortController();request.current=c;setPage(null);setMsg('');setBusy(true);
+    try{
+      const body=mode==='search'?{q:query,offset}:mode==='playlists'?{offset}:{ref:playlistRef,offset,snapshot};
+      const x=await fetchJson('/api/services/'+encodeURIComponent(id)+'/music-control/native/plugin/'+mode,{
+        method:'POST',signal:c.signal,headers:{'X-NAS-User-ID':owner,'X-NAS-Service-Revision':String(rev)},body:JSON.stringify(body)});
+      if(c.signal.aborted)return;
+      const value=parse(x,mode,query,playlistRef);
+      if(!value)setMsg(message(x,'unavailable'));
+      else if(value.accountId!==accountId||value.offset!==offset)setMsg(labels.target_changed);
+      else setPage(value);
+    }catch{if(!c.signal.aborted)setMsg(labels.unavailable);}
+    finally{if(!c.signal.aborted){request.current=null;setBusy(false);}}
+  }
+  async function play(row:Track){
+    if(request.current||!row.ref||!page||page.mode==='playlists')return;
+    const current=page;const c=new AbortController();request.current=c;setPage(null);setMsg('');setBusy(true);
+    try{
+      const intentId=Array.from(crypto.getRandomValues(new Uint8Array(16)),b=>b.toString(16).padStart(2,'0')).join('');
+      const x=await fetchJson('/api/services/'+encodeURIComponent(id)+'/music-control/native/plugin/play',{
+        method:'POST',signal:c.signal,headers:{'X-NAS-User-ID':owner,'X-NAS-Service-Revision':String(rev)},body:JSON.stringify({ref:row.ref,intentId})});
+      if(c.signal.aborted)return;
+      if(object(x)&&x.state==='applied'&&x.accountId===accountId&&x.account===current.account&&x.provider===current.provider&&x.title===row.title&&typeof x.inserted==='boolean'){
+        setMsg('webMusic 已更新《'+row.title+'》的队列。插件按当前登录会话解析音源，这不代表已发出声音。');
+      }else setMsg(message(x,'unknown'));
+    }catch{if(!c.signal.aborted)setMsg(labels.unknown);}
+    finally{if(!c.signal.aborted){request.current=null;setBusy(false);}}
+  }
+  const move=(offset:number)=>{
+    if(!page)return;
+    if(page.mode==='search')void read('search',offset,page.query);
+    else if(page.mode==='playlists')void read('playlists',offset);
+    else void read('playlist',offset,'',page.playlistRef,page.snapshot);
+  };
+  return <section aria-label="云音桥在线曲库" className="space-y-2 border-t border-slate-800 pt-3 text-xs">
+    <h3 className="font-semibold">云音桥在线曲库 · 网易云</h3>
+    <p>只展示当前原生账号的已登录云音桥在线结果。网易云红心只读；修改收藏或插件账号请使用下方「打开音乐服务」。</p>
+    <form className="flex flex-wrap gap-2" onSubmit={e=>{e.preventDefault();if(q.trim())void read('search',0,q.trim());}}>
+      <label>在线搜索 <input aria-label="在线搜索" maxLength={80} value={q} disabled={busy} onChange={e=>{setQ(e.target.value);setPage(null);setMsg('');}}
+        className="rounded bg-slate-900 px-2 py-1"/></label><button type="submit" disabled={busy||!q.trim()} className="focus-ring text-accent">搜索在线歌曲</button>
+    </form>
+    <button type="button" disabled={busy} onClick={()=>void read('playlists')} className="focus-ring text-accent">读取网易云歌单</button>
+    {busy&&<p role="status">正在联系云音桥。</p>}{msg&&<p role="status">{msg}</p>}
+    {page&&<>
+      <p>原生账号：{page.account}（#{page.accountId}） · 网易云：{page.provider}</p>
+      {page.mode==='playlists'?<>
+        <p>共 {page.count} 个歌单。</p>
+        {page.rows.length===0&&<p>未读取到歌单。</p>}
+        <ul className="max-h-64 overflow-y-auto">{page.rows.map(r=><li key={r.ref} className="py-1">
+          <button type="button" className="focus-ring text-accent" onClick={()=>void read('playlist',0,'',r.ref,null)}>{r.name}</button>
+          {' · '}{r.mine?'自有':r.saved?'已收藏':'其他'}{r.count!==null?' · '+r.count+' 首':''}
+        </li>)}</ul>
+      </>:<>
+        {page.mode==='playlist'&&<p>{page.playlist} · 实际返回 {page.count} 首。{page.partial?(page.reportedTotal===null?'上游总数未知。':'上游报告 '+page.reportedTotal+' 首，缺失曲目未补造。'):''}</p>}
+        {page.mode==='search'&&page.skippedLocal>0&&<p>本页已跳过 {page.skippedLocal} 条本地文件结果。</p>}
+        {page.mode==='search'&&page.limited&&<p>已达到搜索安全上限，请缩小搜索范围。</p>}
+        {page.playerState!=='ready'&&<p role="status">{labels[page.playerState]||labels.unavailable}</p>}
+        {page.favoritesUnavailable&&<p role="status">未能核对网易云红心状态，仍可浏览。</p>}
+        {page.rows.length===0&&<p>本页没有在线曲目。</p>}
+        <ol start={page.offset+1} className="max-h-64 overflow-y-auto">{page.rows.map((r,i)=><li key={i} className="break-words py-1">
+          {r.ref?<button type="button" className="focus-ring text-accent text-left" onClick={()=>void play(r)}>{r.title}</button>:r.title}
+          {r.unavailable?'（不可播放）':''}{r.artists.length?' · '+r.artists.join('、'):''}{r.album?' · '+r.album:''}
+          {r.liked!==undefined&&<span aria-label={r.liked?'网易云已收藏':'网易云未收藏'} className="ml-2 text-slate-400">{r.liked?'♥ 已收藏':'♡ 未收藏'}</span>}
+        </li>)}</ol>
+      </>}
+      {(page.offset>0||page.nextOffset!==null)&&<nav aria-label="云音桥分页" className="flex items-center gap-3">
+        <button type="button" disabled={page.offset===0} onClick={()=>move(page.mode==='search'?0:Math.max(0,page.offset-40))}>{page.mode==='search'?'返回首页':'上一页'}</button>
+        <span>位置 {page.offset+1}</span>
+        <button type="button" disabled={page.nextOffset===null} onClick={()=>move(page.nextOffset!)}>下一页</button>
+      </nav>}
+      {page.mode==='playlist'&&<button type="button" onClick={()=>void read('playlists')} className="focus-ring text-accent">返回歌单列表</button>}
+    </>}
+  </section>;
+}

@@ -145,13 +145,14 @@ def _ticket(scope, account, state, expiry):
     return f"{expiry}:{state.page}:" + _sig(scope,"native-queue-v1",[expiry,account,state])
 
 
-def _view(scope, uid, name, state, rows, raw, library):
+def _view(scope, uid, name, state, rows, raw, library, plugin=False):
     session=raw["session"]
     current=session["snapshot"]["tracks"][state.current]
     playing=session.get("observedPlaying")
     return {"state":"ready","account":name,"accountId":uid,"count":state.count,
             "currentTitle":_text(current.get("name"),"未命名曲目"),
             "playing":playing if type(playing) is bool else None, "libraryGranted":library,
+            **({"pluginGranted":True} if plugin else {}),
             "index":state.current,"shuffle":state.shuffle,"page":state.page,"rows":rows,
             "ticket":_ticket(scope,uid,state,int(time.time())+TTL)}
 
@@ -200,7 +201,8 @@ async def _run(sid, request, page, cmd=None):
                 if denied := check(): return denied
                 uid, name = await _identity(client,base,headers)
                 library = store.load_music_library_token(sid,user["id"],expected_revision=rev) == token
-                account_view = {"accountId":uid,"account":name,"libraryGranted":library}
+                plugin = store.load_music_plugin_token(sid,user["id"],expected_revision=rev) == token
+                account_view = {"accountId":uid,"account":name,"libraryGranted":library,**({"pluginGranted":True} if plugin else {})}
                 headers["X-YPM-Account"] = str(uid)  # native endpoint itself rejects changed identity
                 if denied := check(): return denied
                 client.cookies.clear()
@@ -208,7 +210,7 @@ async def _run(sid, request, page, cmd=None):
                 state, rows = _session(raw_session,page)
                 if denied := check(): return denied
                 if cmd is None:
-                    result = _view(scope,uid,name,state,rows,raw_session,library)
+                    result = _view(scope,uid,name,state,rows,raw_session,library,plugin)
                 else:
                     if expiry <= time.time() or not hmac.compare_digest(cmd["ticket"],_ticket(scope,uid,state,expiry)):
                         raise State("target_changed")
@@ -232,7 +234,7 @@ async def _run(sid, request, page, cmd=None):
                             or ("enabled" in payload and (after.shuffle != payload["enabled"]
                                 or after.current_id != state.current_id))):
                         raise State("unknown")
-                    result = {"state":"applied","queue":_view(scope,uid,name,after,new_rows,raw,library)}  # not proof of sound
+                    result = {"state":"applied","queue":_view(scope,uid,name,after,new_rows,raw,library,plugin)}  # not proof of sound
     except State as exc:
         result = {"state":str(exc)}
         if cmd is None and str(exc) in ("no_player","empty","unsupported","too_large"):
@@ -259,3 +261,101 @@ async def issue_intent(service_id: str, request: Request):
     try: body = await json_object(request,limit=1024,invalid_shape="invalid_control")
     except RequestBodyError as exc: return exc.response()
     return await _run(service_id,request,None,body)
+
+
+# The registered playback client is not the physical audio output (speaker,
+# Bluetooth sink, sound card). Expose only a verified, currently leased
+# client from the same native account; never list the account's devices.
+DEVICE_LIMIT = 256
+DEVICE_BODY = 128 * 1024
+DEVICE_DISPLAY_MS = 15_000
+
+
+def _active_client(raw):
+    session = raw.get("session")
+    if not isinstance(session, dict) or type(session.get("authorityVersion")) is not int or session["authorityVersion"] not in (1, 2):
+        raise State("unsupported")
+    device, revision, lease = (session.get(k) for k in ("activeDeviceId","revision","leaseExpiresAt"))
+    if device is None:
+        raise State("no_player")
+    if (not isinstance(device,str) or not DEVICE.fullmatch(device) or type(revision) is not int or not 0<=revision<2**53
+            or type(lease) is not int or not 0<lease<2**53):
+        raise State("unavailable")
+    if lease <= int(time.time()*1000):
+        raise State("no_player")
+    return device,revision,lease
+
+
+def _device_label(raw, device):
+    devices=raw.get("devices")
+    if not isinstance(devices,list) or len(devices)>DEVICE_LIMIT:
+        raise State("unavailable")
+    ids=set(); match=None
+    for row in devices:
+        if (not isinstance(row,dict) or not isinstance(row.get("id"),str) or not DEVICE.fullmatch(row["id"])
+                or row["id"] in ids):
+            raise State("unavailable")
+        ids.add(row["id"])
+        if row["id"]==device:
+            name,platform=_text(row.get("name"),"",64),_text(row.get("platform"),"",32)
+            if not name or not platform:
+                raise State("unavailable")
+            match={"name":name,"platform":platform}
+    if match is None:
+        raise State("target_changed")
+    return match
+
+
+@router.get("/device")
+async def read_active_device(service_id: str, request: Request):
+    """Independent, explicit read. Failure or latency does not block the queue."""
+    user=request.state.user
+    current=store.get_service(service_id,user["id"])
+    if (not current or current.get("adapter_id")!="webmusic" or current.get("credential_mode")!="per-user"
+            or not store.can_access(current,user)):
+        return JSONResponse({"error":"service_not_found"},status_code=404)
+    revision=current["revision"]
+    check=lambda:guard(request,service_id,user,revision)
+    if request.headers.get("X-NAS-User-ID")!=user["id"] or request.headers.get("X-NAS-Service-Revision")!=str(revision):
+        return JSONResponse({"error":"service_changed"},status_code=409)
+    if request.query_params:
+        return JSONResponse({"error":"invalid_request"},status_code=400)
+    if denied:=check():return denied
+    try:
+        token=store.load_music_native_token(service_id,user["id"],expected_revision=revision)
+        if not token:raise State("not_configured")
+        if not isinstance(token,str) or not TOKEN.fullmatch(token):raise State("invalid_credentials")
+        base=current["base_url"].rstrip("/")
+        if urlsplit(base).scheme!="https":raise State("http_credentials_blocked")
+        headers={"Authorization":"Bearer "+token,"Accept":"application/json"}
+        async with asyncio.timeout(12), coordinator().adapters:
+            async with await upstream_client(base,credentials=True,timeout=httpx.Timeout(4),limit=MAX_BODY) as client:
+                if denied:=check():return denied
+                uid,name=await _identity(client,base,headers)
+                if denied:=check():return denied
+                headers["X-YPM-Account"]=str(uid)
+                async def session():
+                    client.cookies.clear()
+                    return _active_client(_json(await client.get(base+"/api/v1/playback/session",headers=headers)))
+                before=await session()
+                if denied:=check():return denied
+                client.cookies.clear()
+                res=await client.get(base+"/api/v1/playback/devices",headers=headers)
+                if denied:=check():return denied
+                if len(res.content)>DEVICE_BODY:raise State("unavailable")
+                label=_device_label(_json(res),before[0])
+                after=await session()
+                if denied:=check():return denied
+                if before[:2]!=after[:2]:raise State("target_changed")
+                remaining=min(before[2],after[2])-int(time.time()*1000)
+                # Do not carry an observation across its originally witnessed
+                # lease expiry, even if the renderer heartbeated in between.
+                if remaining<=500:raise State("no_player")
+                result={"state":"ready","account":name,"accountId":uid,"device":label,
+                        "validForMs":min(DEVICE_DISPLAY_MS,remaining-500)}
+    except State as exc:
+        result={"state":str(exc)}
+    except (TimeoutError,ValueError,httpx.HTTPError,store.CredentialUnreadable,store.ServiceChanged,RecursionError):
+        result={"state":"unavailable"}
+    if denied:=check():return denied
+    return JSONResponse(result,headers={"Cache-Control":"no-store"})

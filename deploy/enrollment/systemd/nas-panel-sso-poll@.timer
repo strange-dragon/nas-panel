@@ -1,0 +1,13 @@
+[Unit]
+Description=Check the NAS Panel SSO staging queue about once a minute
+
+[Timer]
+Unit=nas-panel-sso-poll@%i.service
+OnBootSec=10s
+OnUnitInactiveSec=60s
+AccuracySec=1s
+Persistent=false
+WakeSystem=false
+
+[Install]
+WantedBy=timers.target

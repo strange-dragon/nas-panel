@@ -155,3 +155,34 @@ class AdapterSessions(unittest.IsolatedAsyncioTestCase):
         with patch.object(bs, "upstream_client", side_effect=ValueError("secret-containing internal error")):
             with self.assertRaisesRegex(bs.BrowserSessionError, "^upstream_unavailable$"):
                 await bs.establish_browser_session("webmusic", BASE, "alice", "fixture-password")
+
+    async def test_qbit_logout_confirmation_checks_original_sid_and_never_basic(self):
+        session=bs.BrowserSession("qbittorrent","QBT_SID_8443",TOKEN,"","shared-instance")
+        for stale,expected in ((403,True),(401,True),(200,False),(503,False),("timeout",False)):
+            with self.subTest(stale=stale):
+                calls=[]
+                def handler(req):
+                    calls.append((req.method,req.url.path))
+                    self.assertEqual(req.headers["cookie"],f"{session.cookie_name}={TOKEN}")
+                    self.assertEqual(req.headers["origin"],BASE)
+                    self.assertEqual(req.headers["referer"],BASE+"/")
+                    self.assertNotIn("authorization",req.headers)
+                    if req.url.path.endswith("logout"):
+                        return httpx.Response(200,headers={"set-cookie":f"{session.cookie_name}=unrelated-new-token; Path=/"})
+                    if stale=="timeout":raise httpx.ReadTimeout("fixture")
+                    return httpx.Response(stale)
+                async def client(*args,**kwargs):
+                    return httpx.AsyncClient(transport=httpx.MockTransport(handler),follow_redirects=False)
+                with patch.object(bs,"upstream_client",side_effect=client):
+                    self.assertEqual(await bs.revoke_browser_session(BASE,session),expected)
+                self.assertEqual(calls,[("POST","/api/v2/auth/logout"),("GET","/api/v2/app/version")])
+
+    async def test_qbit_logout_failed_post_does_not_retry_or_confirm(self):
+        calls=[]
+        session=bs.BrowserSession("qbittorrent","SID",TOKEN,"","shared-instance")
+        async def client(*args,**kw):
+            def handler(req):calls.append(req.url.path);return httpx.Response(503)
+            return httpx.AsyncClient(transport=httpx.MockTransport(handler))
+        with patch.object(bs,"upstream_client",side_effect=client):
+            self.assertFalse(await bs.revoke_browser_session(BASE,session))
+        self.assertEqual(calls,["/api/v2/auth/logout"])

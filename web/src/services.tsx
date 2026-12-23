@@ -1233,7 +1233,7 @@ const ServiceCenterAccount = ({ user, registrationRequested, onRegistrationOpene
             <footer className="flex justify-end gap-2 border-t border-slate-800 px-5 py-3">
               <button type="button" disabled={saving} onClick={closeCredentials}
                 className="focus-ring h-9 rounded-lg border border-slate-700 px-3.5 text-[12px] text-slate-300 hover:bg-slate-800">取消</button>
-              {!(credentialDraft.hasValues && credentialDraft.choice?.fields.some(f => f.key === 'native_token' || f.key === 'native_library_token' || f.key==='native_local_favorite_token' || f.key === 'resume_token')) && <button type="button" onClick={() => void saveCredentials(credentialDraft.hasValues ? 'save' : 'clear')}
+              {!(credentialDraft.hasValues && credentialDraft.choice?.fields.some(f => f.key === 'native_token' || f.key === 'native_library_token' || f.key==='native_local_favorite_token' || f.key==='native_plugin_token' || f.key === 'resume_token')) && <button type="button" onClick={() => void saveCredentials(credentialDraft.hasValues ? 'save' : 'clear')}
                 disabled={saving || (credentialDraft.hasValues && !credentialDraft.ready)} className={setupButton}>
                 {credentialDraft.hasValues ? '仅保存（不验证）' : '清除凭据'}
               </button>}

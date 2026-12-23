@@ -1,8 +1,8 @@
 """Root-only withdrawal boundary for browser bridge active authorization.
 
 A staged plan, syntactic preflight or observed CLOSED worker is not evidence
-of a live authorized application route. There is deliberately no positive
-lease publication API, proof parser, or renewal command in this version.
+of a live authorized application route. This module performs withdrawal only;
+positive runtime proof and generation reservations are in enrollment_release.
 """
 from __future__ import annotations
 
@@ -145,13 +145,8 @@ def _withdraw_locked(con, policy, active):
     return {"deployment":deploy,"generation":gen,"state":"withdrawn","grants":0}
 
 
-def withdraw_for_policy(con: sqlite3.Connection, policy: dict) -> dict:
-    """Fixed host paths, root only. Must be invoked inside Host.db's flock.
-
-    Only denies. A failure means the caller MUST NOT proceed with an apply.
-    If the source directory itself is inaccessible, the previous short lease
-    expires naturally; this function does not assert the proxy was closed.
-    """
+def root_context(con: sqlite3.Connection):
+    """Validate fixed root-owned durable ledger and writable tmpfs projection."""
     h.check(os.getresuid() == (0,0,0), "root_required")
     secure_parents(_ACTIVE)
     try:
@@ -171,6 +166,18 @@ def withdraw_for_policy(con: sqlite3.Connection, policy: dict) -> dict:
                 "unsafe_ledger")
         h.check(con.execute("PRAGMA database_list").fetchone()[2]==str(_STATE/"authority.sqlite"),"wrong_authority")
         h.check(con.execute("PRAGMA synchronous").fetchone()[0]>=2,"ledger_not_durable")
+    except BaseException:
+        _remove(_ACTIVE/"active.json")
+        raise
+
+
+def withdraw_for_policy(con: sqlite3.Connection, policy: dict) -> dict:
+    """Deny-only, under the existing Host.db lock. Discard reserved positive
+    generations without ever importing authority from the published head."""
+    root_context(con)
+    try:
+        from .enrollment_release import retire_block
+        retire_block(con,policy)
         return _withdraw_locked(con,policy,_ACTIVE)
     except BaseException:
         _remove(_ACTIVE/"active.json")

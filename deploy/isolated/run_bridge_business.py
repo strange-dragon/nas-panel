@@ -79,15 +79,16 @@ def safe_setup_failure(exc):
     return "setup_unclassified"
 
 
-def run(sha):
+def run(sha, *, auto_reconcile=False):
     uid,gid=root_guard(sha)
+    os.umask(0o077)  # production authority database and tmpfs lineage are private
     root=Path("/run")/("nasp-biz-"+secrets.token_hex(16));s.ensure(root)
     browser=Path("/run")/("nasp-biz-browser-"+secrets.token_hex(16));s.ensure(browser)
     browser.chmod(0o711)  # individual browser profiles are separately 0700 / runner-owned
     project="naspbiz"+secrets.token_hex(8)
-    network=project+"-private"; network_created=False; compose_created=False; active_mounted=False
+    network=project+"-private"; network_created=False; compose_created=False
     images=(project+"-panel:fixture",project+"-edge:fixture")
-    command=None; auth=None
+    command=None; auth=None; fixed_created=[]; fixed_mounts=[]
     stage="source"
     try:
         source=source_archive(root,sha)
@@ -97,25 +98,41 @@ def run(sha):
         from app.enrollment_preflight import docker as pinned_docker, pinned, cert_sha, upstream_leaf
         from app.enrollment_transition import Artifacts, DockerEdge, apply_closed
         from app import enrollment_runtime as rt
+        from app.enrollment_active import withdraw_for_policy
         import bridge_business_browser as b
-        from bridge_business_authority import FixtureAuthority
+        from bridge_business_authority import ProductionFixtureAuthority
         import smoke_browser
-        art=Artifacts(root/"runtime")
-        for d,mode,owner in (("active",0o755,0),("catalog",0o755,0),("inbox",0o700,s.PANEL_UID),
-                             ("authority",0o700,0),("panel-data",0o700,s.PANEL_UID),
+        # Never touch a preexisting production directory, even on CI.
+        from app.enrollment_files import secure_parents
+        for path in s.FIXED_PATHS:
+            secure_parents(path)
+        s.require_fresh_paths(s.FIXED_PATHS)
+        for path,mode,owner in ((s.STATE,0o700,0),(s.ACTIVE,0o755,0),(s.PRIVATE,0o700,0),
+                                (s.CATALOG,0o755,0),(s.INBOX,0o700,s.PANEL_UID)):
+            # mkdir is exclusive; a raced preexisting path is not ours to clean.
+            path.mkdir(mode=mode);fixed_created.append(path)
+            os.chown(path,owner,owner);os.chmod(path,mode)
+        for path,mode in ((s.ACTIVE,"0755"),(s.PRIVATE,"0700")):
+            s.cmd(["/bin/mount","-t","tmpfs","-o","mode="+mode+",uid=0,gid=0,size=1048576,nosuid,nodev,noexec","tmpfs",path])
+            fixed_mounts.append(path)
+        art=Artifacts(s.STATE/"runtime")
+        for d,mode,owner in (("panel-data",0o700,s.PANEL_UID),
                              ("observer",0o700,0),("native-data",0o700,1000),("native-music",0o755,0)):
             s.ensure(root/d,mode,owner,owner)
-        s.cmd(["/bin/mount","-t","tmpfs","-o","mode=0755,uid=0,gid=0,size=1048576,nosuid,nodev,noexec","tmpfs",root/"active"])
-        active_mounted=True
         stage="pull and native dependencies"
         panel_image,edge_image,certifi=s.source_setup(root,source,project,sha,art.root/"edge/inputs")
         # Setup all CLI user hashes and source TLS before services start.
         stage="identity bootstrap"
-        cfg,idp_base,passwords,env=s.idp_setup(root,source,b.SUBJECTS)
+        subjects=b.SUBJECTS
+        if auto_reconcile:
+            from bridge_auto_business import SUBJECTS as auto_subjects
+            subjects=auto_subjects
+        cfg,idp_base,passwords,env=s.idp_setup(root,source,subjects)
         stage="private network"
         subnet=f"172.{24+secrets.randbelow(6)}.{secrets.randbelow(240)+8}.0/24"
         prefix=subnet.rsplit(".",1)[0]
-        ips={role:prefix+"."+str(i) for i,role in enumerate(("haproxy","authelia","panel","witness","webmusic"),10)}
+        ips={role:prefix+"."+str(i) for i,role in enumerate(("haproxy","authelia","panel","witness"),10)}
+        ips["webmusic"]=ips["witness"]
         s.docker("network","create","--internal","--subnet",subnet,network);network_created=True
         netid=s.docker("network","inspect","--format","{{.Id}}",network).decode().strip()
         s.require(s.docker("network","inspect","--format","{{.Id}}|{{.Driver}}|{{.Internal}}",network).decode().strip()==netid+"|bridge|true","internal bridge")
@@ -134,8 +151,11 @@ def run(sha):
             return s.docker(*command,*args,**kw)
         effective=json.loads(compose("config","--format","json"))
         for name,sv in effective["services"].items():
-            s.require(not sv.get("ports") and not sv.get("privileged") and not sv.get("network_mode")
-                      and set(sv["networks"])=={"fixture"},"no exposed or extra networks")
+            s.require(not sv.get("ports") and not sv.get("privileged"),"no exposed roles")
+            if name=="webmusic":
+                s.require(sv.get("network_mode")=="service:witness" and not sv.get("networks"),"reviewed native namespace")
+            else:
+                s.require(not sv.get("network_mode") and set(sv["networks"])=={"fixture"},"no extra networks")
         s.require(effective["services"]["panel"]["environment"]["OIDC_CLIENT_SECRET"]==env["OIDC_CLIENT_SECRET"],"credential interpolation")
         compose_created=True
         compose("create","--pull","never","--no-build",timeout=180)
@@ -155,14 +175,16 @@ def run(sha):
         s.require(s.docker("image","inspect","--format","{{.Id}}",s.NATIVE).decode().strip()==roles["webmusic"]["image_id"],"pinned published native image")
         print("PASS setup: exact candidate Panel revision, pinned released webMusic and five distinct Compose container identities.",flush=True)
         stage="start data plane"
-        compose("start","panel","witness","webmusic")
+        compose("start","panel","witness")
+        compose("start","webmusic")
         panel=roles["panel"]["cid"];native=roles["webmusic"]["cid"]
         wait(lambda:s.docker("exec",panel,"python","-c",
              "import json,urllib.request;assert json.load(urllib.request.urlopen('http://127.0.0.1:8788/api/ready',timeout=2))['ok'] is True"))
         # Create exactly one local service in the real throwaway Panel DB. No
         # forged auth identities, session/cookie calls or broker authorization.
         payload={"name":"Fixture music","adapter_id":"webmusic","base_url":"https://"+ips["witness"],
-                 "public_url":b.APP,"visibility":"groups","allowed_groups":[b.FAMILY],"credential_mode":"per-user"}
+                 "public_url":b.APP,"visibility":"groups","allowed_groups":sorted({subjects[k][1] for k in ("a","b")}),
+                 "credential_mode":"per-user"}
         service=json.loads(s.docker("exec","-i",panel,"python","-c",
              "import sys,json;from app.integrations import store;s=store.create_service(json.load(sys.stdin),'disposable-fixture-bootstrap');print(json.dumps(s))",
              stdin=s.dump(payload)))
@@ -172,8 +194,8 @@ def run(sha):
             "panel_origin":b.PANEL,"issuer_origin":b.AUTH,"admin_groups":["nas-admins"],"tls_cert_sha256":cert_sha(tls/"edge.pem"),
             "roles":{name:roles[name] for name in ("haproxy","panel","authelia")},
             "candidates":[{"candidate_id":secrets.token_hex(16),"service_id":sid,"label":"Fixture music","adapter_id":"webmusic",
-                "config_revision":rev,"base_url":payload["base_url"],"public_url":b.APP,"visibility":"groups","panel_groups":[b.FAMILY],
-                "credential_mode":"per-user","allowed_groups":sorted(["nas-admins",b.FAMILY]),"qbit_version":None,
+                "config_revision":rev,"base_url":payload["base_url"],"public_url":b.APP,"visibility":"groups","panel_groups":payload["allowed_groups"],
+                "credential_mode":"per-user","allowed_groups":sorted(["nas-admins",*payload["allowed_groups"]]),"qbit_version":None,
                 "upstream_tls_name":s.WITNESS_TLS_NAME,
                 "upstream_leaf_sha256":wait(lambda:upstream_leaf(payload["base_url"],s.WITNESS_TLS_NAME)),"role":roles["witness"]}]}
         h.validate(policy)
@@ -206,7 +228,7 @@ def run(sha):
             s.require(c.post("/api/logout").status_code in (200,204),"native bootstrap logout")
         print("PASS setup: actual released webMusic created two independent ordinary fixture accounts.",flush=True)
         stage="initialize authoritative closed generation"
-        host=Host(root/"authority",root/"catalog",root/"inbox",0,s.PANEL_UID)
+        host=Host(s.STATE,s.CATALOG,s.INBOX,0,s.PANEL_UID)
         host.enroll(policy)
         with host.db() as con:
             initial=art.build(h.render(con,policy),policy,idp_base)
@@ -216,14 +238,20 @@ def run(sha):
         wait(lambda:engine.run_health())
         pinned(policy,pinned_docker,cert_sha)
         wait(lambda:engine.observe_edge(initial,"hold"))
+        if auto_reconcile:
+            stage="actual disposable browser business"
+            from bridge_auto_business import run as run_auto
+            run_auto(root,source,browser,ips["haproxy"],engine,host,initial,idp_base,passwords,native_accounts,
+                     process_as=(uid,gid),native_role=roles["webmusic"])
+            return True
         # Submit a typed immutable candidate and run the ACTUAL root authority
         # intake, then the same native transition path used by CLI. No renderer
         # or alternate proxy validation path exists in this fixture.
         stage="host stage & transition"
         q={"version":1,"request_id":secrets.token_hex(16),"candidate_id":policy["candidates"][0]["candidate_id"],
            "verb":"create","expected_revision":0,"groups":policy["candidates"][0]["allowed_groups"]}
-        s.write(root/"inbox"/(q["request_id"]+".json"),s.dump(q))
-        os.chown(root/"inbox"/(q["request_id"]+".json"),s.PANEL_UID,s.PANEL_UID)
+        s.write(s.INBOX/(q["request_id"]+".json"),s.dump(q))
+        os.chown(s.INBOX/(q["request_id"]+".json"),s.PANEL_UID,s.PANEL_UID)
         s.require(host.poll()==["candidate_not_applied"],"host typed proposal")
         with host.db() as con:
             plan=h.render(con,policy)
@@ -232,9 +260,8 @@ def run(sha):
             s.require(upstream_leaf(reviewed["base_url"],reviewed["upstream_tls_name"])==reviewed["upstream_leaf_sha256"],
                       "upstream actual TLS dual identity pin")
             print("PASS setup: fixed upstream IP SAN and reviewed DNS SAN/SNI authenticate the same CA-verified leaf.",flush=True)
-            def withdraw_never_opened(_con,_p):
-                s.require(not (root/"active/active.json").exists(),"unexpected prior grant")
-            result=apply_closed(con,policy,art,manifest,engine,withdraw_never_opened)
+            s.require(not (s.ACTIVE/"active.json").exists(),"unexpected prior grant")
+            result=apply_closed(con,policy,art,manifest,engine,withdraw_for_policy)
             s.require(result["stage"]=="closed_installed" and result["active"] is False,"actual closed installation")
         print("PASS setup: actual host intake and native closed transition succeeded; no active grant issued.",flush=True)
         stage="enroll MFA"
@@ -245,13 +272,14 @@ def run(sha):
             i,pw=native_accounts.get(who,(None,""))
             accounts[who]=b.Account(passwords[who],key,i,pw)
         print("PASS setup: three independent Authelia TOTP seeds enrolled (interactive MFA not yet checked).",flush=True)
-        stage="fixture-only runtime authority readback"
-        auth=FixtureAuthority(engine,manifest,plan,root/"active",roles["webmusic"],root/"observer/observations.sqlite")
+        stage="production runtime authority readback"
+        auth=ProductionFixtureAuthority(engine,manifest,plan,s.ACTIVE,roles["webmusic"],root/"observer/observations.sqlite",source)
+        auth.preflight_negative()
         print("PASS setup: actual runtime lineage, non-root Panel read-only lease and closed gate rechecked.",flush=True)
         stage="actual disposable browser business"
         binding=plan["bindings"][sid]["binding_sha256"]
         b.run(browser,ips["haproxy"]+":443",browser/"ca.pem",sid,rev,manifest["target_marker"],binding,accounts,
-              auth.as_harness(),process_as=(uid,gid))
+              auth.as_harness(),process_as=(uid,gid),production=True)
         return True
     except Exception as exc:
         # Business classifiers are strict allowlists and never stringify a raw
@@ -284,10 +312,14 @@ def run(sha):
         for img in images:
             try:s.docker("image","rm",img)
             except Exception:pass # image may not yet have been built
-        if active_mounted and cleanup:
-            try:s.cmd(["/bin/umount",root/"active"])
-            except Exception:cleanup=False
         if cleanup:
+            for path in reversed(fixed_mounts):
+                try:s.cmd(["/bin/umount",path])
+                except Exception:cleanup=False
+        if cleanup:
+            # Only exact paths successfully mkdir-created by this test are ours.
+            for path in reversed(fixed_created):
+                shutil.rmtree(path)
             shutil.rmtree(root);shutil.rmtree(browser)
         else:
             print("Fixture cleanup not confirmed; private artifacts retained until disposable runner reset.",file=sys.stderr)
@@ -296,9 +328,10 @@ def run(sha):
 
 if __name__=="__main__":
     p=argparse.ArgumentParser();p.add_argument("--disposable-runner",action="store_true",required=True)
-    p.add_argument("--expected-sha",required=True);a=p.parse_args()
+    p.add_argument("--expected-sha",required=True)
+    p.add_argument("--auto-reconcile",action="store_true");a=p.parse_args()
     def interrupted(signum,_frame):
         raise SystemExit(128+signum)
     signal.signal(signal.SIGTERM,interrupted);signal.signal(signal.SIGINT,interrupted)
-    try:sys.exit(0 if run(a.expected_sha) else 1)
+    try:sys.exit(0 if run(a.expected_sha,auto_reconcile=a.auto_reconcile) else 1)
     except Exception:sys.exit("Disposable runner prerequisites or cleanup failed.")

@@ -1,0 +1,6 @@
+# Review the numeric Panel UID/GID BEFORE installing. 9912 is only an example.
+# /run must be a real host tmpfs. Never replace these bound directories in use.
+d /run/nas-panel-enrollment       0755 root root -
+d /run/nas-panel-enrollment-inbox 0700 9912 9912 -
+d /run/nas-panel-active           0755 root root -
+d /run/nas-panel-active-state     0700 root root -

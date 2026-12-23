@@ -121,6 +121,25 @@ def catalog(fd):
     return rows
 
 
+AUTO_STATES = {"ready", "applying", "applied", "retired_closed", "blocked", "disabled"}
+
+
+def automatic(fd):
+    """Optional, strictly typed host-owned display/reconciliation projection."""
+    try:
+        r=projected_json(fd,"auto-apply.json",2048)
+    except FileNotFoundError:
+        return None
+    if (not isinstance(r,dict) or set(r)!={"version","candidate_id","revision","state","epoch"}
+            or type(r["version"]) is not int or r["version"]!=1
+            or not identifier(r["candidate_id"]) or not revision(r["revision"])
+            or not isinstance(r["state"],str) or r["state"] not in AUTO_STATES
+            or (r["state"]=="applied" and not (type(r["epoch"]) is int and 1<=r["epoch"]<=2**53-1))
+            or (r["state"]!="applied" and r["epoch"] is not None)):
+        raise ValueError("invalid automatic status")
+    return r
+
+
 def receipt(fd, row):
     rid = row["request_id"]
     if not identifier(rid):

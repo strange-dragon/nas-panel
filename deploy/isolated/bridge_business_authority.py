@@ -1,8 +1,8 @@
-"""Root-owned temporary business gate, scoped to ONLY a disposable CI fixture.
+"""Independent business evidence and actual production CLI, disposable CI only.
 
-This never interacts with the production active publisher, its paths or its
-database. It is not an install command and never emits an activation receipt.
-Only the already selected actual host renderer target is eligible.
+This wrapper never fabricates grants, writes an active head or sends a gate
+mutation. The exact installed root CLI is solely responsible for release,
+renewal and closure. Browser evidence is additional, not a release input.
 """
 from __future__ import annotations
 
@@ -16,13 +16,16 @@ import ssl
 from urllib.parse import urlsplit
 import stat
 import struct
+import subprocess
+import sys
 import time
 
 from app import enrollment_host as h
 from app import enrollment_runtime as rt
 from app import enrollment_transition as transition
 from app.enrollment_preflight import FMT
-from app.enrollment_files import put
+from app.enrollment_files import file_bytes
+import bridge_business_setup as setup
 import bridge_business_browser as browser
 import bridge_business_tls_witness as witness
 
@@ -33,6 +36,25 @@ WITNESS_DB="/observer/observations.sqlite"
 
 def sha(value):
     return hashlib.sha256(value).hexdigest()
+
+
+def cli_rejection(raw):
+    # Only the actual CLI's fixed redacted schema. Never relay stderr or an
+    # exception string. Its allowlist comes from the trusted tested release.
+    from app.enrollment_release import _REASONS
+    match=re.fullmatch(rb"Enrollment operation refused \(([A-Za-z_]+(?:/[A-Za-z_]+){0,2})\)\. Check operator policy, directory ownership, capacity and container pins\.\n?",raw)
+    if not match:
+        return "unclassified"
+    code=match[1].decode("ascii")
+    classes={"ValueError","OSError","RuntimeError","TimeoutError","TimeoutExpired","KeyError","TypeError","AssertionError"}
+    if code in classes:
+        return code
+    parts=code.split("/")
+    if len(parts)==3 and parts[0] in {"initial_shape","idp_policy","native_tls","closed_snapshot","panel_binding",
+            "open_gate","anonymous_live","reserve","publish","lineage","snapshot"} and parts[1] in _REASONS|classes and parts[2] in {
+                "closed","gate_uncertain","closure_uncertain"}:
+        return code
+    return "unclassified"
 
 
 def started(pid):
@@ -53,9 +75,9 @@ def worker_start(master_pid, local_pid):
     return matches[0]
 
 
-class FixtureAuthority:
+class ProductionFixtureAuthority:
     def __init__(self, engine: transition.DockerEdge, manifest: dict, plan: dict,
-                 active_dir: Path, native_role: dict, observer: Path):
+                 active_dir: Path, native_role: dict, observer: Path, source: Path, *, observed_active_epoch=None):
         h.check(os.geteuid()==0 and os.getenv("RUNNER_ENVIRONMENT")=="github-hosted" and
                 os.getenv("GITHUB_ACTIONS")=="true" and os.getenv("CI")=="true" and
                 os.getenv("GITHUB_REF")=="refs/heads/main" and
@@ -73,12 +95,14 @@ class FixtureAuthority:
         self.native=native_role
         self.active_dir=Path(active_dir)
         self.observer=Path(observer)
-        root=self.active_dir.parent
+        root=self.observer.parent.parent
+        self.source=Path(source)
         h.check(re.fullmatch(r"nasp-biz-[a-z0-9-]+",root.name) and root.parent==Path("/run") and
-                self.active_dir.name=="active" and self.observer==root/"observer/observations.sqlite","fixture_paths_only")
+                self.active_dir==setup.ACTIVE and self.observer==root/"observer/observations.sqlite" and
+                self.source==root/"source","fixture_paths_only")
         h.check(root==root.resolve() and root.stat().st_uid==0 and not(root.stat().st_mode&0o077),
                 "private_fixture_root")
-        h.check(self.a.root.is_relative_to(root) and self.a.root.resolve()==self.a.root,"fixture_artifact_root")
+        h.check(self.a.root==setup.STATE/"runtime" and self.a.root.resolve()==self.a.root,"fixture_artifact_root")
         project=self.p["roles"]["haproxy"]["compose_project"]
         roles=[*self.p["roles"].values(),expected["role"],native_role]
         h.check(re.fullmatch(r"naspbiz[a-f0-9]+",project) and
@@ -90,20 +114,22 @@ class FixtureAuthority:
                 browser.APP==expected["public_url"],"fixture_origins")
         h.check(manifest["plan_sha256"]==h.digest(plan) and manifest["desired_generation"]==plan["generation"] and
                 set(plan["bindings"])=={self.sid},"selected_plan")
-        h.check(not (self.active_dir/"active.json").exists(),"fresh_private_lease_required")
-        self.generation=0
-        self.epoch=None
-        self.mode=False
-        self.pin=None
-        self.retired=False
+        self.last_epoch=0
+        self.activations=0
         self._check_mounts()
-        # Initialize with EMPTY grant. No route is ever opened before actual
-        # selected worker, TLS and IdP readback plus real MFA identities.
         pin,gate=self._runtime()
-        h.check(not gate,"fixture_must_start_closed")
         self.pin=pin
-        self._publish(False)
-        self.observe()
+        first=self.observe()
+        if observed_active_epoch is None:
+            h.check(not gate and first.grant_epoch is None and not first.gate_open,"fixture_must_start_closed")
+        else:
+            # Auto reconciliation has already called the real production
+            # issuer. This only observes that exact committed grant; it is
+            # never a way to issue or change it.
+            h.check(gate and first.gate_open and type(observed_active_epoch) is int
+                    and first.grant_epoch==observed_active_epoch and first.binding_sha256==self.record["binding_sha256"]
+                    and first.expires_at>time.time(),"production_publication_readback")
+            self.last_epoch=observed_active_epoch
 
     def _mounts(self,cid):
         rows=[x.split("|") for x in self.dk(["inspect","--type","container","--format",transition.MOUNTS,cid]).splitlines() if x]
@@ -131,11 +157,8 @@ class FixtureAuthority:
         h.check(len(rows)==1 and rows[0].split(b" - ",1)[1].split()[0]==b"tmpfs","fixture_tmpfs_required")
 
     def _command(self,command):
-        # All operands derived from the actual observed worker. Never accepts
-        # external argument text or operates on production fixed paths.
-        allowed=(command=="show proc" or re.fullmatch(r"@![1-9][0-9]* (?:show info|show map "+re.escape(rt.MAP)+
-                 r"|set map "+re.escape(rt.MAP)+r" release (?:open|closed))",command))
-        h.check(allowed,"fixture_master_command")
+        h.check(command=="show proc" or re.fullmatch(
+            r"@![1-9][0-9]* show (?:info|map "+re.escape(rt.MAP)+")",command),"fixture_master_command")
         pid=self.e.identity("haproxy")
         sock=self.a.root/"control/master.sock"
         t=sock.lstat()
@@ -162,10 +185,22 @@ class FixtureAuthority:
     def _native(self):
         r=self.native
         h.check(self.dk(["image","inspect","--format","{{.Id}}",WEBMUSIC_IMAGE])==r["image_id"],"actual_webmusic_digest")
-        fields=self.dk(["inspect","--type","container","--format",FMT,r["cid"]]).split("|")
-        h.check(fields==[r["cid"],r["image_id"],r["compose_project"],r["compose_service"],"true",
-                         self.p["network_id"]+"="+r["ip"]+",;"],"actual_webmusic_container")
-        pid=int(self.dk(["inspect","--type","container","--format","{{.State.Pid}}",r["cid"]]))
+        fmt='{{.Id}}|{{.Image}}|{{index .Config.Labels "com.docker.compose.project"}}|{{index .Config.Labels "com.docker.compose.service"}}|{{.State.Running}}|{{.State.Pid}}|{{.HostConfig.NetworkMode}}|{{.Config.User}}|{{.Path}}'
+        fields=self.dk(["inspect","--type","container","--format",fmt,r["cid"]]).split("|")
+        h.check(len(fields)==9 and fields[:5]==[r["cid"],r["image_id"],r["compose_project"],r["compose_service"],"true"]
+                and fields[6:]==["container:"+self.witness,"1000:1000","/app/ypm_server"],"actual_webmusic_container")
+        pid=int(fields[5])
+        witness_pid=int(self.dk(["inspect","--type","container","--format","{{.State.Pid}}",self.witness]))
+        h.check(pid>1 and witness_pid>1 and pid!=witness_pid and
+                os.path.samestat(os.stat(f"/proc/{pid}/ns/net"),os.stat(f"/proc/{witness_pid}/ns/net")) and
+                r["ip"]==self.p["candidates"][0]["role"]["ip"],"native_shared_namespace")
+        # The actual non-root AOT CID is an independent process, not a
+        # fabricated witness API. Only the TLS terminator has a bridge endpoint.
+        u=next(line for line in Path(f"/proc/{pid}/status").read_text().splitlines() if line.startswith("Uid:"))
+        h.check(u.split()[1:]==["1000"]*4,"native_shared_namespace")
+        net=self.dk(["network","inspect","--format",'{{range $id,$v := .Containers}}{{$id}};{{end}}',self.p["network_id"]])
+        h.check(set(net.rstrip(";").split(";"))=={x["cid"] for x in self.p["roles"].values()}|{self.witness},
+                "native_shared_namespace")
         target=self.dk(["exec",self.witness,"python","-c","import os;print(os.environ['NASP_FIXTURE_NATIVE_IP'])"])
         h.check(target==r["ip"],"actual_witness_target")
         # Witness runs exactly the reviewed Python transport, not a fabricated
@@ -224,72 +259,107 @@ class FixtureAuthority:
         return h.digest([self.m,started(master),worker_start(master,worker),started(idp),
                          started(panel),started(witness_pid),native]),gate
 
-    def _publish(self,grant):
-        self.generation+=1
-        now=int(time.time())
-        entry={}
-        if grant:
-            if self.epoch is None:self.epoch=self.generation
-            entry[self.sid]={"config_revision":self.record["config_revision"],
-                         "binding_sha256":self.record["binding_sha256"],"qbit_version":None,"grant_epoch":self.epoch}
-        raw=h.data({"schema":1,"deployment":self.p["deployment"],"generation":self.generation,
-                    "issued_at":now,"expires_at":now+60,"services":entry})
-        # Root-owned file at test namespace path. Keep read-only bind mounted
-        # by directory; file is replaced atomically, not written through.
-        put(self.active_dir/"active.json",raw,0o644)
-        self.raw=raw
-        self.mode=grant
-
     def observe(self):
         pin,gate=self._runtime()
         h.check(pin==self.pin,"fixture_runtime_pin_changed")
-        raw=(self.active_dir/"active.json").read_bytes()
-        h.check(raw==self.raw,"fixture_head_bytes_changed")
-        # Execute the exact production read-only mount validator as actual
-        # nonroot Panel process identity, not a simulation or patched read.
+        raw=file_bytes(self.active_dir/"active.json",0,0o644,32768)
+        data=h.decode(raw)
+        h.check(type(data) is dict and data.get("schema")==1 and data.get("deployment")==self.p["deployment"]
+                and isinstance(data.get("services"),dict) and set(data["services"])<={self.sid},"actual_production_head")
+        # Read the exact root-published head through the real nonroot Panel.
         code=("import hashlib;from app.integrations.bridge_lease import _read_head;"
               "print(hashlib.sha256(_read_head()).hexdigest())")
         h.check(self.dk(["exec",self.panel,"python","-c",code])==sha(raw),"actual_panel_lease_read")
-        data=json.loads(raw)
         record=data["services"].get(self.sid)
         return browser.Observation(pin,self.marker,data["generation"],record["grant_epoch"] if record else None,
                                     record["binding_sha256"] if record else None,data["expires_at"],gate)
 
-    def _gate(self,release):
-        worker,old=self._worker()
-        if old!=release:
-            self._command(f"@!{worker} set map "+rt.MAP+" release "+("open" if release else "closed"))
-        h.check(self._worker()==(worker,release),"fixture_gate_not_observed")
+    def _invoke(self,*args,rejected=None):
+        # Actual trusted production CLI, fixed paths, actual Host.db flock,
+        # no replacement publisher/proof, no shell/argv supplied by browser.
+        argv=[sys.executable,"-IB",str(self.source/"server/enrollment_admin.py"),
+              "--panel-uid",str(setup.PANEL_UID),*map(str,args)]
+        env=setup.CLEAN|{"SSL_CERT_FILE":os.environ["SSL_CERT_FILE"]}
+        result=subprocess.run(argv,env=env,stdin=subprocess.DEVNULL,stdout=subprocess.PIPE,
+                              stderr=subprocess.PIPE,timeout=110 if args[0]=="runtime-activate" else 35)
+        classification=None
+        if result.returncode!=0:
+            classification=cli_rejection(result.stderr)
+            print("Production CLI "+args[0]+" result: "+classification,flush=True)
+        if rejected is not None:
+            h.check(result.returncode==1 and classification==rejected,
+                    "production_negative_accepted")
+            return None
+        h.check(result.returncode==0 and len(result.stdout)<=8192,
+                {"runtime-activate":"production_activate_refused","runtime-renew":"production_renew_refused",
+                 "runtime-withdraw":"production_withdraw_refused"}[args[0]])
+        return h.decode(result.stdout)
+
+    def _closed(self, *, restore=False):
+        pin,gate=self._runtime()
+        h.check(pin==self.pin and not gate,"production_gate_not_closed")
+        if restore:
+            # A negative command may purge the projection. Recreate a real
+            # empty head only via the production withdrawal operation.
+            return self.close_fixture()
+        obs=self.observe()
+        h.check(obs.grant_epoch is None and not obs.gate_open,"production_gate_not_closed")
+        return obs
+
+    def preflight_negative(self):
+        self._closed()
+        self._invoke("runtime-activate",self.plan["generation"]+1,self.m["plan_sha256"],self.m["key"],
+                     "--enable",rejected="ValueError")
+        self._closed()
+        self._invoke("runtime-renew",rejected="lineage/no_active_reservation/gate_uncertain")
+        self._closed(restore=True)
+        print("PASS production CLI negative tests: stale activation and renewal without grant denied; actual gate closed.",flush=True)
 
     def open_fixture(self):
+        self._closed()
+        h.check(self.activations<2,"fixture_open_once")
+        out=self._invoke("runtime-activate",self.plan["generation"],self.m["plan_sha256"],self.m["key"],"--enable")
         obs=self.observe()
-        h.check(not self.retired and not self.mode and not obs.gate_open and self.epoch is None,"fixture_open_once")
-        self.e.prove_idp_policy(self.plan)
-        self._publish(True)
-        self._gate(True)
-        self.observe()
+        h.check(out.get("state")=="active_admission" and out.get("user_business_verified") is False
+                and obs.gate_open and obs.grant_epoch==out["epoch"]>self.last_epoch
+                and obs.lease_generation==out["generation"] and obs.expires_at==out["expires_at"]
+                and obs.binding_sha256==self.record["binding_sha256"],"production_publication_readback")
+        self.last_epoch=obs.grant_epoch
+        self.activations+=1
+        print("PASS actual production activation, admission only; no user business success inferred.",flush=True)
 
     def renew_fixture(self):
-        obs=self.observe()
-        h.check(not self.retired and self.mode and obs.gate_open and time.time()<obs.expires_at,"fixture_renew_continuity")
-        self._publish(True)
-        self.observe()
+        before=self.observe()
+        h.check(before.gate_open and before.grant_epoch==self.last_epoch and time.time()<before.expires_at,"fixture_renew_continuity")
+        out=self._invoke("runtime-renew")
+        after=self.observe()
+        h.check(out.get("state")=="active_admission" and out.get("user_business_verified") is False
+                and after.gate_open and after.grant_epoch==before.grant_epoch==out["epoch"]
+                and after.lease_generation==out["generation"]>before.lease_generation
+                and after.expires_at==out["expires_at"],"production_publication_readback")
+        print("PASS actual production lease renewed, same grant epoch.",flush=True)
 
     def withdraw_fixture(self):
-        self.observe()
-        self.retired=True
-        if self.mode:self._publish(False)
-        self.observe()
+        self.close_fixture()
+        self._invoke("runtime-renew",rejected="lineage/no_active_reservation/gate_uncertain")
+        self._closed(restore=True)
+        print("PASS actual production withdrawal and renewal-after-withdrawal refusal.",flush=True)
+
+    def expire_fixture(self):
+        before=self.observe()
+        h.check(before.gate_open and before.grant_epoch==self.last_epoch and time.time()>=before.expires_at,
+                "production_gate_not_closed")
+        self._invoke("runtime-renew",rejected="lineage/lease_gap_or_clock/closed")
+        # Do not repair an incorrectly open gate here: the real expired-lease
+        # renewal command itself must fail closed, including physical closure.
+        self._closed()
+        print("PASS production renewal refused real expired grant and closed the actual gate.",flush=True)
 
     def close_fixture(self):
-        # Close worker before replacing positive head; if runtime changed,
-        # head revocation still occurs, and fixture owner must stop containers.
-        self.retired=True
-        try:
-            self._gate(False)
-        finally:
-            if self.mode:self._publish(False)
+        out=self._invoke("runtime-withdraw")
+        h.check(out=={"state":"withdrawn","physical_gate":"closed"},"production_gate_not_closed")
+        return self._closed()
 
     def as_harness(self):
         return browser.Harness(self.observe,self.open_fixture,self.renew_fixture,self.withdraw_fixture,
-                               self.close_fixture,lambda marker:witness.hits(self.observer,marker))
+                               self.close_fixture,lambda marker:witness.hits(self.observer,marker),self.expire_fixture)
