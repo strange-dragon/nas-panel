@@ -99,14 +99,14 @@ def safe_setup_failure(exc):
     return "setup_unclassified"
 
 
-def run(sha, *, auto_reconcile=False):
+def run(sha, *, auto_reconcile=False, private_relay=False):
     uid,gid=root_guard(sha)
     os.umask(0o077)  # production authority database and tmpfs lineage are private
     root=Path("/run")/("nasp-biz-"+secrets.token_hex(16));s.ensure(root)
     browser=Path("/run")/("nasp-biz-browser-"+secrets.token_hex(16));s.ensure(browser)
     browser.chmod(0o711)  # individual browser profiles are separately 0700 / runner-owned
     project="naspbiz"+secrets.token_hex(8)
-    network=project+"-private"; network_created=False; compose_created=False
+    network=project+"-private"; networks_created=[]; compose_created=False
     images=(project+"-panel:fixture",project+"-edge:fixture")
     command=None; auth=None; fixed_created=[]; fixed_mounts=[]
     stage="source"
@@ -122,23 +122,35 @@ def run(sha, *, auto_reconcile=False):
         import bridge_business_browser as b
         from bridge_business_authority import ProductionFixtureAuthority
         import smoke_browser
+        if private_relay:
+            import bridge_business_private_relay as relay
+            import bridge_business_private_gate as private_gate
+            from app import enrollment_private as private_runtime
+            s.require(private_runtime.PRIVATE==Path("/run/nas-panel-native-admission"),"private admission path contract")
         # Never touch a preexisting production directory, even on CI.
         from app.enrollment_files import secure_parents
-        for path in s.FIXED_PATHS:
+        paths=s.FIXED_PATHS+((private_runtime.PRIVATE,) if private_relay else ())
+        for path in paths:
             secure_parents(path)
-        s.require_fresh_paths(s.FIXED_PATHS)
-        for path,mode,owner in ((s.STATE,0o700,0),(s.ACTIVE,0o755,0),(s.PRIVATE,0o700,0),
-                                (s.CATALOG,0o755,0),(s.INBOX,0o700,s.PANEL_UID)):
+        s.require_fresh_paths(paths)
+        dirs=((s.STATE,0o700,0),(s.ACTIVE,0o755,0),(s.PRIVATE,0o700,0),
+              (s.CATALOG,0o755,0),(s.INBOX,0o700,s.PANEL_UID))
+        mounts=((s.ACTIVE,"0755"),(s.PRIVATE,"0700"))
+        if private_relay:
+            dirs+=((private_runtime.PRIVATE,0o700,0),)
+            mounts+=((private_runtime.PRIVATE,"0700"),)
+        for path,mode,owner in dirs:
             # mkdir is exclusive; a raced preexisting path is not ours to clean.
             path.mkdir(mode=mode);fixed_created.append(path)
             os.chown(path,owner,owner);os.chmod(path,mode)
-        for path,mode in ((s.ACTIVE,"0755"),(s.PRIVATE,"0700")):
+        for path,mode in mounts:
             s.cmd(["/bin/mount","-t","tmpfs","-o","mode="+mode+",uid=0,gid=0,size=1048576,nosuid,nodev,noexec","tmpfs",path])
             fixed_mounts.append(path)
         art=Artifacts(s.STATE/"runtime")
         for d,mode,owner in (("panel-data",0o700,s.PANEL_UID),
                              ("observer",0o700,0),("native-data",0o700,1000),("native-music",0o755,0)):
-            s.ensure(root/d,mode,owner,owner)
+            if d!="observer" or not private_relay:
+                s.ensure(root/d,mode,owner,owner)
         stage="pull and native dependencies"
         panel_image,edge_image,certifi=s.source_setup(root,source,project,sha,art.root/"edge/inputs")
         # Setup all CLI user hashes and source TLS before services start.
@@ -153,14 +165,22 @@ def run(sha, *, auto_reconcile=False):
         prefix=subnet.rsplit(".",1)[0]
         ips={role:prefix+"."+str(i) for i,role in enumerate(("haproxy","authelia","panel","witness"),10)}
         ips["webmusic"]=ips["witness"]
-        s.docker("network","create","--internal","--subnet",subnet,network);network_created=True
+        s.docker("network","create","--internal","--subnet",subnet,*(("--gateway",prefix+".1") if private_relay else ()),network)
+        networks_created.append(network)
         netid=s.docker("network","inspect","--format","{{.Id}}",network).decode().strip()
         s.require(s.docker("network","inspect","--format","{{.Id}}|{{.Driver}}|{{.Internal}}",network).decode().strip()==netid+"|bridge|true","internal bridge")
+        relay_networks=None
+        if private_relay:
+            relay_networks=relay.create_networks(project,subnet,networks_created)
+            ips.pop("witness")
+            ips["webmusic"]=relay_networks["app"]["native"]
         stage="create compose"
-        tls=s.certificates(root,ips["witness"],art.root/"edge/inputs",browser)
+        tls=(relay.certificates(root,ips["haproxy"],art.root/"edge/inputs",browser) if private_relay else
+             s.certificates(root,ips["witness"],art.root/"edge/inputs",browser))
         deployment=secrets.token_hex(16)
         env.update(NASP_FIXTURE_DEPLOYMENT=deployment,NASP_BRIDGE_GATEWAY_SECRET=secrets.token_hex(48))
-        spec=s.compose_spec(root,source,project,network,ips,panel_image,edge_image,certifi,cfg,env,tls,art)
+        spec=(relay.compose_spec(root,source,project,network,ips,panel_image,edge_image,certifi,cfg,env,tls,art,relay_networks)
+              if private_relay else s.compose_spec(root,source,project,network,ips,panel_image,edge_image,certifi,cfg,env,tls,art))
         # Compose interpolation must not mutate client secret bytes.
         for service in spec["services"].values():
             if "environment" in service:
@@ -172,7 +192,14 @@ def run(sha, *, auto_reconcile=False):
         effective=json.loads(compose("config","--format","json"))
         for name,sv in effective["services"].items():
             s.require(not sv.get("ports") and not sv.get("privileged"),"no exposed roles")
-            if name=="webmusic":
+            if private_relay:
+                expected={"webmusic":{"app","egress"},"haproxy":{"fixture","app"},"panel":{"fixture"},"authelia":{"fixture"}}
+                s.require(set(effective["services"])==set(expected) and not sv.get("network_mode") and
+                          set(sv["networks"])==expected[name],"exact relay network attachments")
+                if name=="webmusic":
+                    s.require(sv["networks"]["egress"].get("gw_priority")==1 and
+                              sv["environment"]["YPM_HOST"]==ips["webmusic"],"reviewed native egress")
+            elif name=="webmusic":
                 s.require(sv.get("network_mode")=="service:witness" and not sv.get("networks"),"reviewed native namespace")
             else:
                 s.require(not sv.get("network_mode") and set(sv["networks"])=={"fixture"},"no extra networks")
@@ -189,20 +216,22 @@ def run(sha, *, auto_reconcile=False):
             h.match(doc[0],h.HASH);h.match(doc[1],"sha256:"+h.HASH)
             return dict(cid=doc[0],image_id=doc[1],compose_project=project,compose_service=name,ip=ips[name])
         roles={name:role(name) for name in ips}
-        s.require(len({r["cid"] for r in roles.values()})==5,"unique roles")
+        s.require(len({r["cid"] for r in roles.values()})==(4 if private_relay else 5),"unique roles")
         s.require(s.docker("image","inspect","--format",'{{index .Config.Labels "org.opencontainers.image.revision"}}',
                            roles["panel"]["image_id"]).decode().strip()==sha,"actual Panel checkout image")
         s.require(s.docker("image","inspect","--format","{{.Id}}",s.NATIVE).decode().strip()==roles["webmusic"]["image_id"],"pinned published native image")
-        print("PASS setup: exact candidate Panel revision, pinned released webMusic and five distinct Compose container identities.",flush=True)
+        print(("PASS setup: exact candidate Panel revision, pinned released webMusic and four distinct Compose container identities; no TLS witness."
+               if private_relay else "PASS setup: exact candidate Panel revision, pinned released webMusic and five distinct Compose container identities."),flush=True)
         stage="start data plane"
-        compose("start","panel","witness")
+        compose("start","panel",*(() if private_relay else ("witness",)))
         compose("start","webmusic")
         panel=roles["panel"]["cid"];native=roles["webmusic"]["cid"]
         wait(lambda:s.docker("exec",panel,"python","-c",
              "import json,urllib.request;assert json.load(urllib.request.urlopen('http://127.0.0.1:8788/api/ready',timeout=2))['ok'] is True"))
         # Create exactly one local service in the real throwaway Panel DB. No
         # forged auth identities, session/cookie calls or broker authorization.
-        payload={"name":"Fixture music","adapter_id":"webmusic","base_url":"https://"+ips["witness"],
+        upstream_url=("https://"+ips["haproxy"]+":"+str(relay.PORT) if private_relay else "https://"+ips["witness"])
+        payload={"name":"Fixture music","adapter_id":"webmusic","base_url":upstream_url,
                  "public_url":b.APP,"visibility":"groups","allowed_groups":sorted({subjects[k][1] for k in ("a","b")}),
                  "credential_mode":"per-user"}
         service=json.loads(s.docker("exec","-i",panel,"python","-c",
@@ -216,8 +245,12 @@ def run(sha, *, auto_reconcile=False):
             "candidates":[{"candidate_id":secrets.token_hex(16),"service_id":sid,"label":"Fixture music","adapter_id":"webmusic",
                 "config_revision":rev,"base_url":payload["base_url"],"public_url":b.APP,"visibility":"groups","panel_groups":payload["allowed_groups"],
                 "credential_mode":"per-user","allowed_groups":sorted(["nas-admins",*payload["allowed_groups"]]),"qbit_version":None,
-                "upstream_tls_name":s.WITNESS_TLS_NAME,
-                "upstream_leaf_sha256":wait(lambda:upstream_leaf(payload["base_url"],s.WITNESS_TLS_NAME)),"role":roles["witness"]}]}
+                "upstream_tls_name":relay.DNS if private_relay else s.WITNESS_TLS_NAME,
+                "upstream_leaf_sha256":cert_sha(tls/"relay.pem") if private_relay else wait(
+                    lambda:upstream_leaf(payload["base_url"],s.WITNESS_TLS_NAME)),
+                "role":roles["webmusic"] if private_relay else roles["witness"]}]}
+        if private_relay:
+            policy["candidates"][0]["native_transport"]=relay.transport(netid,subnet,relay_networks)
         h.validate(policy)
         stage="bootstrap native accounts"
         # Read synthetic first-run password from the exact new container only;
@@ -258,6 +291,21 @@ def run(sha, *, auto_reconcile=False):
         wait(lambda:engine.run_health())
         pinned(policy,pinned_docker,cert_sha)
         wait(lambda:engine.observe_edge(initial,"hold"))
+        if private_relay:
+            reviewed=policy["candidates"][0]
+            s.require(wait(lambda:upstream_leaf(reviewed["base_url"],reviewed["upstream_tls_name"]))==reviewed["upstream_leaf_sha256"],
+                      "private relay actual TLS leaf")
+            # Test egress with both the original app and the held-but-usable
+            # private relay actually listening. The ephemeral peer exits before
+            # the root authority rechecks the original exact network shape.
+            stage="original native egress and isolation"
+            relay.verify_egress(policy,panel_image,relay_networks)
+            pinned(policy,pinned_docker,cert_sha)
+            stage="fresh hold private gate closed"
+            hold_readback=private_gate.Readback(engine,initial,"hold")
+            s.require(hold_readback.gate() is None and not hold_readback.public_gate(),"private hold must be closed")
+            private_gate.assert_denied(hold_readback)
+            private_gate.verify_root_bootstrap(hold_readback,tls)
         if auto_reconcile:
             stage="actual disposable browser business"
             from bridge_auto_business import run as run_auto
@@ -293,22 +341,51 @@ def run(sha, *, auto_reconcile=False):
             accounts[who]=b.Account(passwords[who],key,i,pw)
         print("PASS setup: three independent Authelia TOTP seeds enrolled (interactive MFA not yet checked).",flush=True)
         stage="production runtime authority readback"
-        auth=ProductionFixtureAuthority(engine,manifest,plan,s.ACTIVE,roles["webmusic"],root/"observer/observations.sqlite",source)
+        auth=ProductionFixtureAuthority(engine,manifest,plan,s.ACTIVE,roles["webmusic"],
+                                        None if private_relay else root/"observer/observations.sqlite",source)
         auth.preflight_negative()
+        if private_relay:
+            stage="private timed admission and actual natural expiry"
+            readback=private_gate.Readback(engine,manifest,"target")
+            private_gate.lifecycle(source,readback,plan,tls)
+            stage="private relay source path and TLS refusal"
+            relay.verify_private(auth,tls)
+            # Native-only faults occur before any public admission. A normal
+            # expired public release deliberately marks public runtime lineage
+            # uncertain and cannot authorize a new private permit afterwards.
+            stage="private wrong topology rejection"
+            private_gate.verify_unreviewed_peer(source,readback,plan,panel_image,relay_networks["app"]["name"])
+            stage="private original native process fault"
+            private_gate.verify_native_stop(source,readback,plan,tls)
+            # Real native process incarnation changed; establish a new
+            # independent observation pin, not a fake matching old identity.
+            auth=ProductionFixtureAuthority(engine,manifest,plan,s.ACTIVE,roles["webmusic"],None,source)
         print("PASS setup: actual runtime lineage, non-root Panel read-only lease and closed gate rechecked.",flush=True)
         stage="actual disposable browser business"
         binding=plan["bindings"][sid]["binding_sha256"]
         b.run(browser,ips["haproxy"]+":443",browser/"ca.pem",sid,rev,manifest["target_marker"],binding,accounts,
               auth.as_harness(),process_as=(uid,gid),production=True)
+        if private_relay:
+            # The public expiry test left the formal public journal uncertain.
+            # Only close the private grant now; a new permit requires verified
+            # closed maintenance rather than any automatic reactivation.
+            stage="private final withdrawal"
+            private_gate.withdraw(source,private_gate.Readback(engine,manifest,"target"))
+            auth=None
         return True
     except Exception as exc:
         # Business classifiers are strict allowlists and never stringify a raw
         # browser/HTTP exception. Setup stages disclose a fixed phase and class
         # only. No private path, identity, secret, screenshot, or body is logged.
-        cause=(b.public_failure(exc) if stage=="actual disposable browser business"
+        cause=(b.public_failure(exc) if stage=="actual disposable browser business" else
+               private_gate.public_failure(exc) if private_relay and stage in
+               ("fresh hold private gate closed","private timed admission and actual natural expiry",
+                "private wrong topology rejection","private original native process fault","private final withdrawal") else
+               relay.public_failure(exc) if private_relay and stage in
+               ("original native egress and isolation","private relay source path and TLS refusal","private relay after public withdrawal")
                else safe_setup_failure(exc))
         print("Disposable business observation failed at "+stage+" ("+cause+").",file=sys.stderr,flush=True)
-        if stage=="actual disposable browser business":
+        if stage=="actual disposable browser business" and not private_relay:
             try:
                 from bridge_business_tls_witness import safe_summary
                 # Fixed aggregate operation/status counters only. Never return
@@ -321,13 +398,15 @@ def run(sha, *, auto_reconcile=False):
     finally:
         cleanup=True
         if auth is not None:
-            try:auth.close_fixture()
+            try:
+                if private_relay:private_gate.withdraw(source)
+                else:auth.close_fixture()
             except Exception:cleanup=False
         if compose_created:
             try:s.docker(*command,"down","--volumes","--remove-orphans",timeout=90)
             except Exception:cleanup=False
-        if network_created:
-            try:s.docker("network","rm",network)
+        for net in reversed(networks_created):
+            try:s.docker("network","rm",net)
             except Exception:cleanup=False
         for img in images:
             try:s.docker("image","rm",img)
@@ -349,9 +428,10 @@ def run(sha, *, auto_reconcile=False):
 if __name__=="__main__":
     p=argparse.ArgumentParser();p.add_argument("--disposable-runner",action="store_true",required=True)
     p.add_argument("--expected-sha",required=True)
-    p.add_argument("--auto-reconcile",action="store_true");a=p.parse_args()
+    p.add_argument("--auto-reconcile",action="store_true")
+    p.add_argument("--private-relay",action="store_true");a=p.parse_args()
     def interrupted(signum,_frame):
         raise SystemExit(128+signum)
     signal.signal(signal.SIGTERM,interrupted);signal.signal(signal.SIGINT,interrupted)
-    try:sys.exit(0 if run(a.expected_sha,auto_reconcile=a.auto_reconcile) else 1)
+    try:sys.exit(0 if run(a.expected_sha,auto_reconcile=a.auto_reconcile,private_relay=a.private_relay) else 1)
     except Exception:sys.exit("Disposable runner prerequisites or cleanup failed.")

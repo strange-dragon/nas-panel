@@ -153,7 +153,7 @@ class DiagnosticTests(unittest.TestCase):
         # independent root probe, not be counted as a launched business UI.
         driver=Mock()
         driver.script.return_value="http-503"
-        harness=Mock()
+        harness=Mock();harness.native_counter=None
         with self.assertRaises(b.Failure) as ctx:
             b.check_root(driver,harness)
         self.assertEqual(b.public_failure(ctx.exception),"root-document:http-503")
@@ -164,7 +164,7 @@ class DiagnosticTests(unittest.TestCase):
         for hits,accepted in (((200,),True),((),False),((200,200),False),((502,),False)):
             driver=Mock()
             driver.script.side_effect=["ok","ok"]
-            harness=Mock()
+            harness=Mock();harness.native_counter=None
             harness.hits.side_effect=[(),hits]
             with patch.object(b.secrets,"token_hex",return_value="9"*32):
                 if accepted:b.check_root(driver,harness)

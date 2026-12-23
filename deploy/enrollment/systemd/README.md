@@ -7,7 +7,7 @@
 ## 一次设置，默认不激活
 
 1. 完成[登记](../README.md)及[专用受管入口](../managed-runtime.md)的安装和真实身份审核。将受信、root 所有的代码和依赖置于 `/opt/nas-panel`（包括 `venv/bin/python` 和 `server/enrollment_admin.py`），普通用户不能修改其任一入口或父目录。按安装路径调整 unit 中两个绝对路径。不可从 Panel 数据卷、未知 checkout、容器内路径或动态下载脚本以 root 运行。
-2. 确认宿主 `/run` 文件系统是 tmpfs，且 Panel 的实际专用非 root 数字 UID/GID（示例 9912，不应猜测）。把 `nas-panel-sso.conf.example` 中 inbox 数字所有者改为实际映射，再以 root 0644 安装至 `/etc/tmpfiles.d/nas-panel-sso.conf`；系统引导时由 tmpfiles 在 Docker/Panel 启动前准备目录。首次安装可执行 `sudo systemd-tmpfiles --create /etc/tmpfiles.d/nas-panel-sso.conf`。在主机验证 root 投影 0755、私有状态 0700、inbox 0700（实际 Panel UID）后再添加 Compose 挂载。只做目录准备，没有任何正向授权。
+2. 确认宿主 `/run` 文件系统是 tmpfs，且 Panel 的实际专用非 root 数字 UID/GID（示例 9912，不应猜测）。把 `nas-panel-sso.conf.example` 中 inbox 数字所有者改为实际映射，再以 root 0644 安装至 `/etc/tmpfiles.d/nas-panel-sso.conf`；系统引导时由 tmpfiles 在 Docker/Panel 启动前准备目录。首次安装可执行 `sudo systemd-tmpfiles --create /etc/tmpfiles.d/nas-panel-sso.conf`。在主机验证 root 投影 0755、私有状态与 native-admission 0700、inbox 0700（实际 Panel UID）后再添加 Compose 挂载。只做目录准备，没有任何正向授权。
 3. Panel 非 root 容器使用三个固定目录挂载，必须独立保留各自的 mount，不能换成单个文件或透出私有账本。
 
 ```yaml
@@ -17,7 +17,7 @@ volumes:
   - /run/nas-panel-active:/run/nas-panel-active:ro
 ```
 
-`/run/nas-panel-active-state`、宿主 SQLite/lock、HAProxy master 控制 socket、Docker socket 不得挂载给 Panel。active 目录是 root 临时投影，容器内 Linux mountinfo 须显示独立 RO tmpfs（不要替换宿主目录 inode；只原子替换其中的 active.json）。确保已登记 HAProxy 对端 IP 和 Panel 同网段内其他实体不能伪装其网络身份。运行业务路由时保持上游证书身份、真实 ACL 和非 root 权限检查。
+`/run/nas-panel-active-state`、`/run/nas-panel-native-admission`、宿主 SQLite/lock、HAProxy master 控制 socket、Docker socket 不得挂载给 Panel。active 目录是 root 临时投影，容器内 Linux mountinfo 须显示独立 RO tmpfs（不要替换宿主目录 inode；只原子替换其中的 active.json）。确保已登记 HAProxy 对端 IP 和 Panel 同网段内其他实体不能伪装其网络身份。运行业务路由时保持上游证书身份、真实 ACL 和非 root 权限检查。
 
 4. Panel 生产环境变量在首次明确 opt-in 时填写（不要使用静态 service revision 或 qBit 静态授权环境变量）。HAProxy 与 Panel 只共用独立网关秘密，保存在部署者已有 secrets 或 root 私有环境配置中，不放进 unit、日志或公开投影。
 
@@ -71,7 +71,7 @@ sudo /opt/nas-panel/venv/bin/python -IB /opt/nas-panel/server/enrollment_admin.p
 sudo systemctl start nas-panel-sso-renew@9912.timer
 ```
 
-该 timer 没有 `[Install]`，故不设置开机自启、不补跑错过的周期、不唤醒机器。临时私有 marker `/run/nas-panel-active-state/current.json` 不存在时 service 不执行。每轮完成 15 秒后开始下一次：正常原生核验预算至多 18 秒、定时误差约 1 秒，55 秒短租约仍留裕度；外层 service 25 秒超时只保护调度器，不延长认证票据或授予期。续租不得只凭旧 proof、静态 revision 或上一次成功日志。慢机器若持续超过预算应失效并告警/排查，不人为延长认证。任何未完成申请、主机时间异常、CID/worker/IdP/证书/策略变更或文件不一致，都应中止续租并由 root 对账。超时后不重复外部修改、没有权限时租约最多自然过期；不因 timer 失败声称已关闭运行闸门。真正的撤权先删除正向投影，再验证能否关闭准确 worker；不因保护性关闭失败自动开启。
+该 timer 没有 `[Install]`，故不设置开机自启、不补跑错过的周期、不唤醒机器。公共私有 marker `/run/nas-panel-active-state/current.json` 与可选独立私网 marker `/run/nas-panel-native-admission/current.json` 均不存在时 service 不执行；任一存在时由同一 root runtime-renew 检查实际授权。每轮完成 15 秒后开始下一次：正常原生核验预算至多 18 秒、定时误差约 1 秒，55 秒短租约仍留裕度；外层 service 25 秒超时只保护调度器，不延长认证票据或授予期。续租不得只凭旧 proof、静态 revision 或上一次成功日志。慢机器若持续超过预算应失效并告警/排查，不人为延长认证。任何未完成申请、主机时间异常、CID/worker/IdP/证书/策略变更或文件不一致，都应中止续租并由 root 对账。超时后不重复外部修改、没有权限时租约最多自然过期；不因 timer 失败声称已关闭运行闸门。真正的撤权先删除正向投影，再验证能否关闭准确 worker；不因保护性关闭失败自动开启。
 
 检查状态（只读）：
 
@@ -81,6 +81,15 @@ sudo journalctl -u nas-panel-sso-renew@9912.service --since '-5 min' --no-pager
 ```
 
 日志只使用宿主命令返回的结果和安全拒绝原因，不打印业务邮箱、用户密钥、Cookie、原始 IdP 配置、证书私钥或请求正文。timer 计时、service 成功退出并不代表实际应用已激活。
+
+## 私网 relay 与公开授权的独立停用
+
+可选 [原版 HTTP webMusic 私网 TLS relay](../PRIVATE-NATIVE-RELAY.md) 的短时
+准入由相同 oneshot 维护。只退役/撤回公共 SSO 时，不关闭独立获准的
+私网数据通道；需要继续音乐采集时保留 renew timer。若明确停用私网
+连接器或拟变更任何已审核角色/网络/证书，先停止 auto 与 renew，
+再执行 `runtime-private-withdraw` 并验证实际拒绝状态。未完成的
+实际 proof/到期行为不得被称为生产可用。
 
 ## 暂停或撤销
 

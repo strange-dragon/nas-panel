@@ -20,6 +20,7 @@ from . import enrollment_host as h
 from .enrollment_files import directory, file_bytes, put, syncdir
 from .enrollment_preflight import docker, pinned, cert_sha, upstream_leaf, SOCKET
 from . import enrollment_runtime as rt
+from . import enrollment_relay_runtime as relay
 
 ROLES=("edge","idp")
 INPUTS=("auth-request.lua","http.lua","lpeg.so","upstream-ca.pem")
@@ -213,6 +214,24 @@ class DockerEdge:
 
     def verify_upstream(self):
         c=self.p["candidates"][0];name=h.tls_name(c.get("upstream_tls_name"))
+        if relay.transport(self.p) is not None:
+            # This profile's HTTPS address is our existing private HAProxy
+            # listener, not a claim that the original application speaks TLS.
+            # Independently verify the original HTTP listener and live native
+            # response from the actual app-facing namespace.
+            hp,idp=self.shape()
+            app=self.run(["inspect","--type","container","--format",ROLE,c["role"]["cid"]]).split("|")
+            r=c["role"]
+            h.check(len(app)==6 and app[:5]==[r["cid"],r["image_id"],r["compose_project"],r["compose_service"],"true"],"role_identity_changed")
+            roles={"haproxy":relay.process(hp),"authelia":relay.process(idp),
+                   "panel":relay.process(self.identity("panel")),"app":relay.process(int(app[5]))}
+            before=relay.kernel_pin(self.p,roles)
+            end=time.monotonic()+20
+            ca=self.a.root/"edge/inputs/upstream-ca.pem"
+            relay.root_probe(self.p,ca,lambda:end-time.monotonic())
+            relay.native_probe(self.p,roles,lambda:end-time.monotonic())
+            h.check(relay.kernel_pin(self.p,roles)==before,"relay_kernel_changed")
+            return
         # First verify through the host trust store (matching Panel's IP
         # authority), then with the exact pinned CA file used by HAProxy.
         h.check(upstream_leaf(c["base_url"],name)==c["upstream_leaf_sha256"],"upstream_tls_changed")
@@ -224,10 +243,14 @@ class DockerEdge:
         # output is never logged or used as an external authorization proof.
         w=self.worker(marker)
         data=self.master(f"@!{w} show stat")
-        rows=csv.DictReader(data.strip().removeprefix("# ").splitlines())
-        target=[r for r in rows if r.get("pxname")=="be_nasp_"+service_id and r.get("svname")=="application"]
-        h.check(len(target)==1 and target[0].get("status")=="UP" and target[0].get("check_status")=="L6OK",
-                "proxy_upstream_tls_unready")
+        rows=list(csv.DictReader(data.strip().removeprefix("# ").splitlines()))
+        names=["be_nasp_"+service_id] if service_id is not None else [];mode="L6OK"
+        if relay.transport(self.p) is not None:
+            names.append(rt.RELAY_BACKEND);mode="L7OK"
+        for name in names:
+            target=[r for r in rows if r.get("pxname")==name and r.get("svname")=="application"]
+            h.check(len(target)==1 and target[0].get("status")=="UP" and target[0].get("check_status")==mode,
+                    "proxy_upstream_tls_unready" if mode=="L6OK" else "relay_backend_unready")
         h.check(self.worker(marker)==w,"worker_changed_after_backend_check")
         return w
 
@@ -366,8 +389,8 @@ def apply_closed(con,p,a,desired,engine,withdraw):
         phase="target_reload_intent";log(phase);w=engine.reload(desired,"target")
         engine.shape();h.check(engine.identity("authelia")==ip,"idp_changed")
         h.check(engine.observe_edge(desired,"target")==w,"worker_changed")
-        if plan["bindings"]:
-            h.check(wait(lambda:engine.backend_ready(desired["target_marker"],next(iter(plan["bindings"]))),seconds=25)==w,
+        if plan["bindings"] or relay.transport(p) is not None:
+            h.check(wait(lambda:engine.backend_ready(desired["target_marker"],next(iter(plan["bindings"]),None)),seconds=25)==w,
                     "worker_changed_after_backend_check")
         log("closed_installed",worker=w,idp_pid=ip,active=False)
         return h.decode(a.read(journal))

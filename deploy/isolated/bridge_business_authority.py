@@ -7,6 +7,7 @@ renewal and closure. Browser evidence is additional, not a release input.
 from __future__ import annotations
 
 import hashlib
+import csv
 import json
 import os
 from pathlib import Path
@@ -59,7 +60,7 @@ def cli_rejection(raw):
         return code
     parts=code.split("/")
     if len(parts)==3 and parts[0] in {"initial_shape","idp_policy","native_tls","closed_snapshot","panel_binding",
-            "open_gate","anonymous_live","reserve","publish","lineage","snapshot"} and parts[1] in _REASONS|classes and parts[2] in {
+            "open_gate","anonymous_live","reserve","publish","lineage","snapshot","private_lineage","private_enable","private_proof","private_publish"} and parts[1] in _REASONS|classes|{"private_expired"} and parts[2] in {
                 "closed","gate_uncertain","closure_uncertain"}:
         return code
     return "unclassified"
@@ -99,31 +100,37 @@ class ProductionFixtureAuthority:
         self.sid,self.record=expected["service_id"],plan["bindings"][expected["service_id"]]
         self.marker=manifest["target_marker"]
         self.panel=self.p["roles"]["panel"]["cid"]
-        self.witness=expected["role"]["cid"]
+        self.relay=expected.get("native_transport") is not None
+        self.witness=None if self.relay else expected["role"]["cid"]
         self.native=native_role
         self.active_dir=Path(active_dir)
-        self.observer=Path(observer)
-        root=self.observer.parent.parent
+        self.observer=None if self.relay else Path(observer)
         self.source=Path(source)
+        root=self.source.parent
         h.check(re.fullmatch(r"nasp-biz-[a-z0-9-]+",root.name) and root.parent==Path("/run") and
-                self.active_dir==setup.ACTIVE and self.observer==root/"observer/observations.sqlite" and
-                self.source==root/"source","fixture_paths_only")
+                self.active_dir==setup.ACTIVE and self.source==root/"source" and
+                ((observer is None and native_role==expected["role"]) if self.relay else
+                 self.observer==root/"observer/observations.sqlite"),"fixture_paths_only")
         h.check(root==root.resolve() and root.stat().st_uid==0 and not(root.stat().st_mode&0o077),
                 "private_fixture_root")
         h.check(self.a.root==setup.STATE/"runtime" and self.a.root.resolve()==self.a.root,"fixture_artifact_root")
         project=self.p["roles"]["haproxy"]["compose_project"]
-        roles=[*self.p["roles"].values(),expected["role"],native_role]
+        roles=[*self.p["roles"].values(),expected["role"]]
+        services={"haproxy","authelia","panel","webmusic"}
+        if not self.relay:
+            roles.append(native_role)
+            services.add("witness")
         h.check(re.fullmatch(r"naspbiz[a-f0-9]+",project) and
                 all(r["compose_project"]==project for r in roles) and
-                len({r["cid"] for r in roles})==5 and
-                {r["compose_service"] for r in roles}=={"haproxy","authelia","panel","witness","webmusic"},
-                "fixture_project")
+                len({r["cid"] for r in roles})==len(services) and
+                {r["compose_service"] for r in roles}==services,"fixture_project")
         h.check(browser.PANEL==self.p["panel_origin"] and browser.AUTH==self.p["issuer_origin"] and
                 browser.APP==expected["public_url"],"fixture_origins")
         h.check(manifest["plan_sha256"]==h.digest(plan) and manifest["desired_generation"]==plan["generation"] and
                 set(plan["bindings"])=={self.sid},"selected_plan")
         self.last_epoch=0
         self.activations=0
+        self._counter_worker=None
         self._check_mounts()
         pin,gate=self._runtime()
         self.pin=pin
@@ -155,9 +162,16 @@ class ProductionFixtureAuthority:
             h.check(dst==PANEL_HEAD or not(dst.startswith(PANEL_HEAD+"/") or PANEL_HEAD.startswith(dst.rstrip("/")+"/")),
                     "overlapping_lease_mount")
             h.check("docker.sock" not in dst and dst!="/run/nas-proxy-control","fixture_panel_no_root_controls")
-        ws=self._mounts(self.witness)
-        h.check([r for r in ws if r[2]=="/observer"]==[["bind",str(self.observer.parent),"/observer","true"]],
-                "actual_witness_mount")
+        if self.relay:
+            target="/etc/nas-enrollment/relay.pem"
+            edge_rows=self._mounts(self.e.hp)
+            h.check([r for r in edge_rows if r[2]==target]==[["bind",str(self.source.parent/"tls/relay.pem"),target,"false"]]
+                    and all(r[2] not in (target,"/observer","/fixture/witness.py") for r in self._mounts(self.native["cid"])),
+                    "actual_relay_mount")
+        else:
+            ws=self._mounts(self.witness)
+            h.check([r for r in ws if r[2]=="/observer"]==[["bind",str(self.observer.parent),"/observer","true"]],
+                    "actual_witness_mount")
         # Not merely a tmpfs parent. This is a distinct host mount source.
         target=str(d).encode()
         with open("/proc/self/mountinfo","rb") as info:
@@ -166,7 +180,7 @@ class ProductionFixtureAuthority:
 
     def _command(self,command):
         h.check(command=="show proc" or re.fullmatch(
-            r"@![1-9][0-9]* show (?:info|map "+re.escape(rt.MAP)+")",command),"fixture_master_command")
+            r"@![1-9][0-9]* show (?:info|stat|map "+re.escape(rt.MAP)+")",command),"fixture_master_command")
         pid=self.e.identity("haproxy")
         sock=self.a.root/"control/master.sock"
         t=sock.lstat()
@@ -191,6 +205,9 @@ class ProductionFixtureAuthority:
         return worker,match[1]=="open"
 
     def _native(self):
+        if self.relay:
+            from bridge_business_private_relay import observe_native
+            return observe_native(self)
         r=self.native
         h.check(self.dk(["image","inspect","--format","{{.Id}}",WEBMUSIC_IMAGE])==r["image_id"],"actual_webmusic_digest")
         fmt='{{.Id}}|{{.Image}}|{{index .Config.Labels "com.docker.compose.project"}}|{{index .Config.Labels "com.docker.compose.service"}}|{{.State.Running}}|{{.State.Pid}}|{{.HostConfig.NetworkMode}}|{{.Config.User}}|{{.Path}}'
@@ -251,7 +268,7 @@ class ProductionFixtureAuthority:
         identity=next(line for line in Path(f"/proc/{panel}/status").read_text().splitlines() if line.startswith("Uid:"))
         h.check(all(int(uid)>0 for uid in identity.split()[1:]),"actual_panel_nonroot")
         native=self._native()
-        witness_pid=int(self.dk(["inspect","--type","container","--format","{{.State.Pid}}",self.witness]))
+        extra=[] if self.relay else [started(int(self.dk(["inspect","--type","container","--format","{{.State.Pid}}",self.witness])))]
         # Actual registry data: exact identity, config revision and digest
         # must agree with host-reviewed plan, never trust staged self-report.
         code=("import sys,json;from app.integrations import store,bridge_lease;"
@@ -265,7 +282,7 @@ class ProductionFixtureAuthority:
         if not gate:self.e.tls_closed(self.marker)
         h.check(self._worker()==(worker,gate) and self.e.identity("authelia")==idp,"fixture_runtime_changed")
         return h.digest([self.m,started(master),worker_start(master,worker),started(idp),
-                         started(panel),started(witness_pid),native]),gate
+                         started(panel),*extra,native]),gate
 
     def observe(self):
         pin,gate=self._runtime()
@@ -321,6 +338,11 @@ class ProductionFixtureAuthority:
         self._invoke("runtime-activate",self.plan["generation"]+1,self.m["plan_sha256"],self.m["key"],
                      "--enable",rejected="ValueError")
         self._closed()
+        if self.relay:
+            # Private-only renewal is separately authorized in this mode, so
+            # the direct fixture's no-public-block assumption is not valid.
+            print("PASS production CLI stale activation denied; actual public gate closed.",flush=True)
+            return
         self._invoke("runtime-renew",rejected="lineage/no_active_reservation/gate_uncertain")
         self._closed(restore=True)
         print("PASS production CLI negative tests: stale activation and renewal without grant denied; actual gate closed.",flush=True)
@@ -351,6 +373,18 @@ class ProductionFixtureAuthority:
 
     def withdraw_fixture(self):
         self.close_fixture()
+        if self.relay:
+            # Public withdraw must preserve the independently admitted data
+            # path. Observe the actual live table and renew it via the distinct
+            # root CLI only, without reactivating any public lease.
+            from bridge_business_private_gate import Readback,renew
+            readback=Readback(self.e,self.m,"target")
+            renew(self.source,readback)
+            self._closed()
+            from bridge_business_private_relay import verify_withdrawn
+            verify_withdrawn(self,self.source.parent/"tls")
+            print("PASS actual public withdrawal retained independent private admission and real private-only renewal.",flush=True)
+            return
         self._invoke("runtime-renew",rejected="lineage/no_active_reservation/gate_uncertain")
         self._closed(restore=True)
         print("PASS actual production withdrawal and renewal-after-withdrawal refusal.",flush=True)
@@ -370,6 +404,22 @@ class ProductionFixtureAuthority:
         h.check(out=={"state":"withdrawn","physical_gate":"closed"},"production_gate_not_closed")
         return self._closed()
 
+    def server_counter(self,backend):
+        h.check(backend=="be_nasp_"+self.sid or (self.relay and backend==rt.RELAY_BACKEND),"fixture_backend_counter")
+        master=self.e.identity("haproxy")
+        worker,gate=self._worker()
+        pin=worker_start(master,worker)
+        h.check(self._counter_worker in (None,pin),"fixture_backend_counter")
+        self._counter_worker=pin
+        rows=list(csv.DictReader(self._command(f"@!{worker} show stat").strip().removeprefix("# ").splitlines()))
+        target=[r for r in rows if r.get("pxname")==backend and r.get("svname")=="application"]
+        h.check(len(target)==1 and re.fullmatch(r"[0-9]{1,20}",target[0].get("stot","")) and
+                self._worker()==(worker,gate) and self.e.identity("haproxy")==master and worker_start(master,worker)==pin,
+                "fixture_backend_counter")
+        return int(target[0]["stot"])
+
     def as_harness(self):
         return browser.Harness(self.observe,self.open_fixture,self.renew_fixture,self.withdraw_fixture,
-                               self.close_fixture,lambda marker:witness.hits(self.observer,marker),self.expire_fixture)
+                               self.close_fixture,None if self.relay else lambda marker:witness.hits(self.observer,marker),
+                               self.expire_fixture,
+                               (lambda:self.server_counter("be_nasp_"+self.sid)) if self.relay else None)

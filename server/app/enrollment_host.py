@@ -20,6 +20,9 @@ GROUP = r"[A-Za-z0-9][A-Za-z0-9_.-]{0,31}"
 MAXREV = 2**31-1
 MAX_RECORDS = 4096
 ROLES = {"haproxy", "authelia", "panel"}
+RELAY_MODE = "edge_private_tls_to_http"
+RELAY_PORT = 19765
+NATIVE_PORT = 7654
 
 
 def check(ok, msg="invalid_request"):
@@ -88,6 +91,62 @@ def tls_name(name):
     return name
 
 
+def private_v4(value):
+    ip=ipaddress.IPv4Address(addr(value))
+    check(any(ip in net for net in map(ipaddress.ip_network,
+              ("10.0.0.0/8","172.16.0.0/12","192.168.0.0/16"))),"relay_private_ipv4_required")
+    return str(ip)
+
+
+def native_transport(c):
+    """Only explicitly reviewed, bounded native HTTP via the existing edge."""
+    if "native_transport" not in c:
+        return None
+    n=obj(c["native_transport"],
+          "mode native_port relay_port identity_network_id app_network_id edge_app_ip host_probe_ip native_version egress")
+    check(n["mode"]==RELAY_MODE and c["adapter_id"]=="webmusic","unsupported_native_transport")
+    integer(n["native_port"],NATIVE_PORT,NATIVE_PORT)
+    integer(n["relay_port"],RELAY_PORT,RELAY_PORT)
+    for k in ("identity_network_id","app_network_id"):match(n[k],HASH)
+    private_v4(n["edge_app_ip"]);private_v4(n["host_probe_ip"])
+    match(n["native_version"],r"[0-9]{1,3}(?:[.][0-9]{1,3})[.][0-9]{1,3}-web")
+    if n["egress"] is not None:
+        e=obj(n["egress"],"network_id ip gateway_ip")
+        match(e["network_id"],HASH);private_v4(e["ip"]);private_v4(e["gateway_ip"])
+    return n
+
+
+def relay_policy(p,c,n):
+    check(len(p["candidates"])==1 and n["identity_network_id"]==p["network_id"],
+          "relay_single_instance_identity_network")
+    nets=[n["identity_network_id"],n["app_network_id"]]
+    roles=list(p["roles"].values())+[c["role"]]
+    ips=[private_v4(r["ip"]) for r in roles]+[n["edge_app_ip"],n["host_probe_ip"]]
+    if n["egress"] is not None:
+        nets.append(n["egress"]["network_id"])
+        ips.extend([n["egress"]["ip"],n["egress"]["gateway_ip"]])
+    check(len(set(nets))==len(nets) and len(set(ips))==len(ips),"relay_network_identity_overlap")
+    check(c["base_url"]==f"https://{p['roles']['haproxy']['ip']}:{n['relay_port']}",
+          "relay_authority_mismatch")
+    check("upstream_tls_name" in c and c["upstream_leaf_sha256"]!=p["tls_cert_sha256"],
+          "relay_independent_tls_required")
+
+
+def relay_http_backend(c,*,health):
+    # The only permitted HTTP leg; used both in the staged preview and the
+    # actual managed renderer, never as a general transport fallback.
+    n=native_transport(c);check(n is not None)
+    ip=private_v4(c["role"]["ip"])
+    lines=[]
+    if health:
+        lines.extend(["option httpchk",
+                      f"http-check send meth GET uri /api/version ver HTTP/1.1 hdr Host {ip}:{n['native_port']}",
+                      "http-check expect status 200"])
+    lines.append(f"server application {ip}:{n['native_port']} source {n['edge_app_ip']}"
+                 +(" check inter 10s" if health else ""))
+    return lines
+
+
 def validate(policy):
     p = obj(policy, "version deployment daemon_id network_id panel_origin issuer_origin admin_groups tls_cert_sha256 roles candidates")
     integer(p["version"], 1, 1); match(p["deployment"], HEX)
@@ -109,14 +168,19 @@ def validate(policy):
         fields="candidate_id service_id label adapter_id config_revision base_url public_url visibility panel_groups credential_mode allowed_groups qbit_version upstream_leaf_sha256 role"
         # Old staged ledgers remain readable, but runtime requires an explicit
         # reviewed DNS SAN. Never derive it from a label or public hostname.
-        obj(c,fields+(" upstream_tls_name" if isinstance(c,dict) and "upstream_tls_name" in c else ""))
+        obj(c,fields+(" upstream_tls_name" if isinstance(c,dict) and "upstream_tls_name" in c else "")
+             +(" native_transport" if isinstance(c,dict) and "native_transport" in c else ""))
         match(c["candidate_id"], HEX); match(c["service_id"], HEX)
         check(isinstance(c["label"],str) and 1 <= len(c["label"]) <= 64 and
               all(unicodedata.category(ch)[0] != "C" for ch in c["label"]))
         integer(c["config_revision"],1,MAXREV); match(c["upstream_leaf_sha256"],HASH); role(c["role"])
         up = urlsplit(c["base_url"]); ip = addr(c["role"]["ip"])
-        endpoint = "["+ip+"]" if ":" in ip else ip
-        check(up.port != 0 and c["base_url"] == "https://"+endpoint+(":"+str(up.port) if up.port not in (443,None) else ""))
+        n=native_transport(c)
+        if n is None:
+            endpoint = "["+ip+"]" if ":" in ip else ip
+            check(up.port != 0 and c["base_url"] == "https://"+endpoint+(":"+str(up.port) if up.port not in (443,None) else ""))
+        else:
+            relay_policy(p,c,n)
         ah = origin(c["public_url"])
         check(ah not in {ph, ih} and ah.split(".", 1)[1] == ph.split(".", 1)[1])
         if "upstream_tls_name" in c:
@@ -210,7 +274,16 @@ def render(con,p):
                  base_url=c["base_url"],visibility=c["visibility"],allowed_groups=r["groups"],settings={"authelia_groups":r["groups"]})
         plan = build_preview(s,"session_bridge",reviewed_qbit_version=c["qbit_version"],_deployment=cfg)
         name=c.get("upstream_tls_name")
-        if name is not None:
+        if native_transport(c) is not None:
+            # Generic previews are not executable relay profiles. Keep the
+            # public app path consistent with managed rendering, without
+            # forwarding the browser back through the private connector.
+            lines=plan["haproxy_backend"].splitlines()
+            server=[line for line in lines if line.startswith("    server application ")]
+            check(len(server)==1 and server[0]==lines[-1],"renderer_relay_contract_changed")
+            plan["haproxy_backend"]="\n".join(lines[:-1]+
+                ["    "+line for line in relay_http_backend(c,health=True)])+"\n"
+        elif name is not None:
             ip=c["role"]["ip"]
             old=" verifyhost "+ip+("" if ":" in ip else f" sni str({ip}) check-sni {ip}")
             new=f" verifyhost {name} sni str({name}) check-sni {name}"
@@ -224,6 +297,8 @@ def render(con,p):
         if name is not None:bindings[sid]["upstream_tls_name"]=name
     review = combine_bridge_previews(plans)
     if review:
+        if any(native_transport(c) is not None for c in p["candidates"]):
+            review["requires_dedicated_managed_relay"]=True
         # Never leave mutable Docker DNS aliases in the checked host plan.
         for old,role,port in [("authelia:9091","authelia",9091),("nas-panel:8788","panel",8788)]:
             ip=p["roles"][role]["ip"]

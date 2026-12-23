@@ -10,6 +10,8 @@ import time
 
 from . import enrollment_active as neg
 from . import enrollment_host as h
+from . import enrollment_relay_runtime as relay
+from . import enrollment_private as native_gate
 from .enrollment_files import directory, file_bytes, put, secure_parents, syncdir
 from .enrollment_transition import Artifacts
 from .enrollment_release_runtime import RuntimeProof, sha
@@ -34,7 +36,12 @@ _REASONS=frozenset("""root_only runtime_mount_unsafe role_changed daemon_changed
  publication_readback desired_changed desired_projection_changed authority_changed lease_gap_or_clock reserved_highwater_changed
  no_active_reservation active_head_changed activation_uncertain lease_reservation_unfinished lease_highwater_uncertain
  artifact_root block_changed native_check_failed upstream_tls_changed proxy_upstream_tls_changed idp_policy_mismatch
- worker_gate_unconfirmed worker_changed_before_gate""".split())
+ worker_gate_unconfirmed worker_changed_before_gate
+ relay_role_capabilities relay_proc_bound relay_proc_ipv4 relay_proc_tcp relay_listener_address relay_process_bound relay_fd_bound
+ relay_listener_process_changed relay_listener_owner relay_proc_route unexpected_native_default_route native_egress_route
+ native_egress_interface relay_cert_mount relay_cert_leaf relay_probe_source relay_namespace_probe relay_namespace_changed
+ relay_native_http_unproved relay_tls_anonymous_unproved relay_probe_scope relay_panel_bypass relay_unauthorized_peer relay_egress_bypass
+ relay_kernel_changed relay_backend_unready relay_backend_not_reached anonymous_probe_failed relay_panel_transport_unproved private_transport_admission_required private_expired private_table_readback private_deadline private_scope_changed private_clear_unproved private_transport_required""".split())
 
 
 class ReleaseFailure(RuntimeError):
@@ -203,6 +210,10 @@ def _publish(con,p,plan,b,proof,worker,pin,gen,previous=None):
     proof.remaining()
     h.check(_authority(con,p)==b["desired_generation"] and block(con)==b and
             proof.snapshot("open")== (pin,worker),"final_authority_changed")
+    private_refresh=None
+    if relay.transport(p) is not None:
+        if previous is None:native_gate.require_live(con,p,proof,worker)
+        else:private_refresh=native_gate.refresh_with_proof(con,p,proof,worker)
     boot,wall,elapsed=neg._clock()
     _valid_block(con,p,b,(boot,wall,elapsed))
     if previous is not None:_continuous(previous,(boot,wall,elapsed))
@@ -227,6 +238,8 @@ def _publish(con,p,plan,b,proof,worker,pin,gen,previous=None):
     _continuous(state,current_clock)
     _valid_block(con,p,b,current_clock)
     proof.remaining()
+    if private_refresh is not None:native_gate.finish_refresh(con,p,proof,worker,*private_refresh)
+    elif relay.transport(p) is not None:native_gate.require_live(con,p,proof,worker)
     put(CURRENT,h.data({**state,"phase":"ready"}),0o600)
     return {"state":"active_admission","generation":gen,"epoch":b["epoch"],"expires_at":now+TTL,
             "user_business_verified":False}
@@ -297,8 +310,12 @@ def activate(con,p,a,generation,plan_sha,key,uid):
         h.check(j["worker"]==w and j["idp_pid"]==proof.pids["authelia"][0],"installed_process_changed")
         proof.closed()
         old=_read(HEAD,0o644)
-        phase="panel_binding";proof.check_panel(plan,old)
-        h.check(proof.snapshot("closed")== (pin,w),"closed_runtime_changed")
+        phase="panel_binding"
+        if relay.transport(p) is not None:
+            native_gate.open_with_proof(con,p,plan,m,proof,w,old,public_pin=pin)
+        else:
+            proof.check_panel(plan,old)
+            h.check(proof.snapshot("closed")== (pin,w),"closed_runtime_changed")
         # While actual root head has an empty grant set the worker can exercise
         # negative live paths without allowing business/native session injection.
         _note(a,"open_intent",target=key,worker=w,idp_pid=proof.pids["authelia"][0])
@@ -306,7 +323,7 @@ def activate(con,p,a,generation,plan_sha,key,uid):
         proof.switch(w,"closed","open")
         gate_confirmed=True
         phase="anonymous_live";count=proof.backend(w)
-        proof.negative(initial=True)
+        proof.negative(initial=True,private_already=relay.transport(p) is not None)
         h.check(proof.backend(w)==count and proof.snapshot("open")== (pin,w),"anonymous_upstream_or_runtime_changed")
         # New short proof window before any reserve/publish; no old closed
         # receipt alone may authorize a positive lease.
@@ -316,6 +333,9 @@ def activate(con,p,a,generation,plan_sha,key,uid):
         _note(a,"active_admission",target=key,worker=w,idp_pid=proof.pids["authelia"][0],active=True)
         return out
     except BaseException as exc:
+        try:
+            if relay.transport(p) is not None:native_gate.invalidate(con,proof)
+        except BaseException:pass
         try:
             if gate_intent and not gate_confirmed:
                 # Unknown mutation may still be in flight; no second command.
@@ -330,7 +350,7 @@ def activate(con,p,a,generation,plan_sha,key,uid):
 
 
 def renew(con,p,a,uid):
-    neg.root_context(con);m=None;phase="lineage"
+    neg.root_context(con);m=None;proof=None;phase="lineage"
     try:
         h.check(type(a) is Artifacts and a.root==neg._STATE/"runtime" and a.uid==0,"artifact_root")
         private_dir()
@@ -349,6 +369,7 @@ def renew(con,p,a,uid):
         proof=RuntimeProof(p,a,m,uid,18)
         phase="snapshot";pin,w=proof.snapshot("open")
         h.check(pin==b["runtime_pin"],"runtime_changed")
+        if relay.transport(p) is not None:native_gate.require_live(con,p,proof,w)
         phase="panel_binding";proof.backend(w);proof.check_panel(plan,raw)
         phase="anonymous_live";proof.negative(initial=False)
         _continuous(prior,neg._clock())
@@ -362,6 +383,12 @@ def renew(con,p,a,uid):
     except ReleaseFailure:
         raise
     except BaseException as exc:
+        # Drift/failure of the actual common runtime withdraws both channels.
+        # Public lineage failure before runtime observation does not by itself
+        # invalidate independently root-approved private transport.
+        if proof is not None and relay.transport(p) is not None:
+            try:native_gate.invalidate(con,proof)
+            except BaseException:pass
         # Changed identity sources can leave old groups cached at the IdP.
         # Do not authorize any automatic reopen from uncertain runtime.
         try:

@@ -114,6 +114,13 @@ jobs:
           else
             echo 'Business probe not run: inputs unavailable.' >> "$GITHUB_STEP_SUMMARY"
           fi
+          if git diff --quiet "$base" "$GITHUB_SHA" -- deploy/isolated/run_bridge_business.py deploy/isolated/bridge_business_authority.py deploy/isolated/bridge_business_browser.py deploy/isolated/bridge_business_setup.py deploy/isolated/bridge_business_private_relay.py deploy/isolated/test_bridge_business_private_relay.py deploy/isolated/bridge_business_private_gate.py deploy/isolated/bridge_auto_business.py deploy/isolated/test_bridge_business_private_gate.py server/enrollment_admin.py server/app/enrollment_host.py server/app/enrollment_preflight.py server/app/enrollment_runtime.py server/app/enrollment_transition.py server/app/enrollment_active.py server/app/enrollment_release.py server/app/enrollment_release_runtime.py server/app/enrollment_auto.py server/app/enrollment_private.py; then
+            echo "relay_probe=false" >> "$GITHUB_OUTPUT"
+          elif [[ $? == 1 && -f deploy/isolated/bridge_business_private_gate.py ]]; then
+            echo "relay_probe=true" >> "$GITHUB_OUTPUT"
+          else
+            echo 'Private native relay probe not run: inputs unavailable.' >> "$GITHUB_STEP_SUMMARY"
+          fi
           if git diff --quiet "$base" "$GITHUB_SHA" -- deploy/isolated/qbit_native_docker_fixture.py deploy/isolated/test_qbit_native_docker_fixture.py server/app/integrations/browser_session.py server/app/integrations/bridge_proxy_plan.py server/app/integrations/bridge_state.py server/app/integrations/bridge_coordinator.py server/app/integrations/bridge_gateway.py; then
             echo "qbit_probe=false" >> "$GITHUB_OUTPUT"
           elif [[ $? == 1 && -f deploy/isolated/qbit_native_docker_fixture.py ]]; then
@@ -140,7 +147,7 @@ jobs:
             echo '::warning::Host primitives not verified. Do not treat this optional observation as passed.'
           fi
       - uses: actions/setup-python@v5
-        if: steps.r09.outputs.enrollment_probe == 'true' || steps.r09.outputs.business_probe == 'true' || steps.r09.outputs.qbit_probe == 'true'
+        if: steps.r09.outputs.enrollment_probe == 'true' || steps.r09.outputs.business_probe == 'true' || steps.r09.outputs.qbit_probe == 'true' || steps.r09.outputs.relay_probe == 'true'
         with:
           python-version: "3.12"
       - name: Observe disposable SSO enrollment closed-generation reload and rollback
@@ -178,6 +185,24 @@ jobs:
         run: |
           echo "Isolated native webMusic business: **$OUTCOME** (not production activation)." >> "$GITHUB_STEP_SUMMARY"
           if [[ "$OUTCOME" != success ]]; then echo '::warning::Native business not verified; new image publication blocked.'; fi
+      - name: Verify original HTTP webMusic with private timed TLS relay
+        id: native_relay
+        if: always() && steps.r09.outputs.relay_probe == 'true'
+        timeout-minutes: 25
+        run: |
+          set -eu
+          python3 -m venv "$RUNNER_TEMP/nasp-relay-venv"
+          "$RUNNER_TEMP/nasp-relay-venv/bin/python" -m pip install --disable-pip-version-check -r server/requirements.txt
+          PYTHONPATH="$GITHUB_WORKSPACE/server" "$RUNNER_TEMP/nasp-relay-venv/bin/python" -B -m unittest discover -s deploy/isolated -p 'test_bridge_business_*.py' -v
+          sudo -n --preserve-env=CI,GITHUB_ACTIONS,RUNNER_ENVIRONMENT,GITHUB_REF,GITHUB_REPOSITORY,GITHUB_EVENT_NAME,GITHUB_SHA,GITHUB_WORKSPACE,RUNNER_OS,RUNNER_ARCH "$RUNNER_TEMP/nasp-relay-venv/bin/python" -B deploy/isolated/run_bridge_business.py --disposable-runner --expected-sha "$GITHUB_SHA" --private-relay
+          sudo -n --preserve-env=CI,GITHUB_ACTIONS,RUNNER_ENVIRONMENT,GITHUB_REF,GITHUB_REPOSITORY,GITHUB_EVENT_NAME,GITHUB_SHA,GITHUB_WORKSPACE,RUNNER_OS,RUNNER_ARCH "$RUNNER_TEMP/nasp-relay-venv/bin/python" -B deploy/isolated/run_bridge_business.py --disposable-runner --expected-sha "$GITHUB_SHA" --private-relay --auto-reconcile
+      - name: Record actual private relay and automatic enrollment acceptance
+        if: always() && steps.r09.outputs.relay_probe == 'true'
+        env:
+          OUTCOME: ${{ steps.native_relay.outcome }}
+        run: |
+          echo "Original HTTP webMusic/private timed TLS relay manual and automatic production method: **$OUTCOME** (isolated test, not actual user NAS)." >> "$GITHUB_STEP_SUMMARY"
+          if [[ "$OUTCOME" != success ]]; then echo '::warning::Private timed relay not verified; new image publication blocked.'; fi
       - name: Verify original qBittorrent native adapter and HAProxy Host rules
         id: qbit_native
         if: always() && steps.r09.outputs.qbit_probe == 'true'

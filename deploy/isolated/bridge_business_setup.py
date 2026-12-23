@@ -141,13 +141,14 @@ RUN set -eu; apt-get update; cd /tmp; apt-get download lua-json=1.3.4-3 lua-lpeg
     return panel,edge,certifi
 
 
-def certificates(root,witness_ip,inputs,browser):
+def certificates(root,witness_ip,inputs,browser,*,native_tls_name=WITNESS_TLS_NAME,native_cert_name="witness"):
+    require(native_cert_name in ("witness","relay"),"native fixture certificate name")
     tls=root/"tls";ensure(tls)
     def openssl(*args):
         return cmd(["/usr/bin/openssl",*args],cwd=tls,timeout=30)
     openssl("req","-x509","-newkey","rsa:2048","-noenc","-days","1","-subj","/CN=Disposable NAS fixture CA",
             "-addext","basicConstraints=critical,CA:TRUE","-addext","keyUsage=critical,keyCertSign,cRLSign","-keyout","ca.key","-out","ca.pem")
-    for name,san in (("edge",",".join("DNS:"+i for i in HOSTS)),("witness","IP:"+witness_ip+",DNS:"+WITNESS_TLS_NAME)):
+    for name,san in (("edge",",".join("DNS:"+i for i in HOSTS)),(native_cert_name,"IP:"+witness_ip+",DNS:"+native_tls_name)):
         openssl("req","-new","-newkey","rsa:2048","-noenc","-subj","/CN="+name,"-keyout",name+".key","-out",name+".csr")
         write(tls/(name+".ext"),("subjectAltName="+san+"\nextendedKeyUsage=serverAuth\n").encode())
         openssl("x509","-req","-in",name+".csr","-CA","ca.pem","-CAkey","ca.key","-CAcreateserial","-days","1",

@@ -2,7 +2,8 @@
 Description=Renew verified NAS Panel browser grants for Panel UID %i
 After=docker.service systemd-tmpfiles-setup.service
 ConditionPathExists=/var/lib/nas-panel-enrollment/authority.sqlite
-ConditionPathExists=/run/nas-panel-active-state/current.json
+ConditionPathExists=|/run/nas-panel-active-state/current.json
+ConditionPathExists=|/run/nas-panel-native-admission/current.json
 
 [Service]
 Type=oneshot
@@ -16,7 +17,7 @@ TimeoutStopSec=5s
 Restart=no
 NoNewPrivileges=yes
 ProtectSystem=strict
-ReadWritePaths=/var/lib/nas-panel-enrollment /run/nas-panel-active /run/nas-panel-active-state
+ReadWritePaths=/var/lib/nas-panel-enrollment /run/nas-panel-active /run/nas-panel-active-state -/run/nas-panel-native-admission
 ProtectHome=yes
 PrivateTmp=yes
 PrivateDevices=yes

@@ -16,6 +16,7 @@ import struct
 import time
 from urllib.parse import urlsplit
 from . import enrollment_host as h, enrollment_runtime as rt
+from . import enrollment_relay_runtime as relay
 from .enrollment_files import file_bytes
 from .enrollment_preflight import docker, FMT
 from .enrollment_transition import DockerEdge, MOUNTS, PROC
@@ -73,9 +74,12 @@ class RuntimeProof:
         self.until=time.monotonic()+seconds
         self.c=p["candidates"][0]
         self.sid=self.c["service_id"]
+        self.relay=relay.transport(p)
         self.roles=p["roles"]|{"app":self.c["role"]}
         self.native=DockerEdge(p,a,run=self.dk)
         self.pids={}
+        self.private_pin=None
+        self.private_mutation_uncertain=False
 
     def remaining(self):
         n=self.until-time.monotonic()
@@ -94,22 +98,40 @@ class RuntimeProof:
         out={}
         for name,line in zip(order,rows,strict=True):
             r=self.roles[name];f=line.split("|")
-            expected=[r["cid"],r["image_id"],r["compose_project"],r["compose_service"],"true",
-                      self.p["network_id"]+"="+r["ip"]+",;"]
-            h.check(len(f)==7 and f[:6]==expected,"role_changed")
+            expected=[r["cid"],r["image_id"],r["compose_project"],r["compose_service"],"true"]
+            h.check(len(f)==7 and f[:5]==expected,"role_changed")
+            if self.relay is not None:
+                from .enrollment_preflight import check_role_networks
+                check_role_networks(self.p,r,f[5])
+            else:
+                h.check(f[5]==self.p["network_id"]+"="+r["ip"]+",;","role_changed")
             out[name]=process(int(f[6]))
-        fields=self.dk(["network","inspect","--format",_NETWORK_FMT,self.p["network_id"]]).split("|")
-        h.check(len(fields)==4 and fields[:3]==[self.p["network_id"],"bridge","true"] and
-                set(fields[3].removesuffix(";").split(";"))=={r["cid"] for r in self.roles.values()},
-                "unexpected_network_peers")
+        self.pids=out
+        if self.relay is not None:
+            from .enrollment_preflight import check_networks
+            check_networks(self.p,self.dk)
+        else:
+            fields=self.dk(["network","inspect","--format",_NETWORK_FMT,self.p["network_id"]]).split("|")
+            h.check(len(fields)==4 and fields[:3]==[self.p["network_id"],"bridge","true"] and
+                    set(fields[3].removesuffix(";").split(";"))=={r["cid"] for r in self.roles.values()},
+                    "unexpected_network_peers")
         self.pids=out
         return out
 
     def master(self,command):
         # Only commands assembled internally for actual private worker state.
-        h.check(command=="show proc" or re.fullmatch(
+        permitted=command=="show proc" or re.fullmatch(
             r"@![1-9][0-9]* (?:show (?:info|stat|map "+re.escape(rt.MAP)+r")|set map "+
-            re.escape(rt.MAP)+r" release (?:open|closed))",command),"private_command")
+            re.escape(rt.MAP)+r" release (?:open|closed))",command)
+        if self.relay is not None:
+            table=re.escape(rt.RELAY_TABLE);key=re.escape(rt.RELAY_KEY)
+            allowed=re.fullmatch(r"@![1-9][0-9]* (?:show table "+table+r"|clear table "+table+r" key "+key+r")",command)
+            set_gate=re.fullmatch(r"@![1-9][0-9]* set table "+table+r" key "+key+r" data[.]gpc0 1 data[.]gpt0 ([0-9]{1,10})",command)
+            if set_gate:
+                deadline=int(set_gate[1]);now=int(time.time())
+                h.check(now<deadline<=now+rt.RELAY_TTL and deadline<2**32,"private_deadline")
+            permitted=permitted or allowed or set_gate
+        h.check(permitted,"private_command")
         pid=self.pids["haproxy"][0]
         h.check(process(pid)==self.pids["haproxy"],"master_incarnation")
         sock=self.a.root/"control/master.sock"
@@ -138,15 +160,26 @@ class RuntimeProof:
                  self.master(f"@!{worker} show map "+rt.MAP).strip()),"worker_gate")
         return worker,child(self.pids["haproxy"][0],worker)
 
-    def backend(self,worker):
+    def _backend_counts(self,worker,*,private_only=False):
         data=self.master(f"@!{worker} show stat")
         rows=list(csv.DictReader(data.strip().removeprefix("# ").splitlines()))
-        target=[r for r in rows if r.get("pxname")=="be_nasp_"+self.sid and r.get("svname")=="application"]
-        h.check(len(target)==1 and target[0].get("status")=="UP" and target[0].get("check_status")=="L6OK",
-                "native_tls_worker_health")
-        return int(target[0]["stot"])
+        names=["be_nasp_"+self.sid];mode="L6OK"
+        if self.relay is not None:
+            names.append(rt.RELAY_BACKEND);mode="L7OK"
+        if private_only:
+            h.check(self.relay is not None);names=[rt.RELAY_BACKEND]
+        counts={}
+        for name in names:
+            target=[r for r in rows if r.get("pxname")==name and r.get("svname")=="application"]
+            h.check(len(target)==1 and target[0].get("status")=="UP" and target[0].get("check_status")==mode,
+                    "native_tls_worker_health" if mode=="L6OK" else "relay_backend_unready")
+            counts[name]=int(target[0]["stot"])
+        return counts
 
-    def _files(self):
+    def backend(self,worker):
+        return self._backend_counts(worker)["be_nasp_"+self.sid]
+
+    def _files(self,*,private_only=False):
         p=self.pids
         h.check(self.a.current("edge")== (self.m["key"],"target") and
                 self.a.current("idp")== (self.m["key"],"idp"),"selector_changed")
@@ -155,6 +188,7 @@ class RuntimeProof:
           ("edge","haproxy","target","haproxy.cfg","target.cfg"),
           ("edge","haproxy","target","closed.map","closed.map"),
           ("idp","authelia","idp","configuration.json","configuration.json")]:
+            if private_only and role=="idp":continue
             root=Path(f"/proc/{p[cid][0]}/root")
             native=root/rt.ROOT.lstrip("/")/"current"/filename
             expected=self.a.path(role,self.m["key"],var)/filename
@@ -174,6 +208,7 @@ class RuntimeProof:
                 "panel_nonroot_changed")
         mount_ro(panel,HEAD,tmpfs=True)
         h.check((Path(f"/proc/{panel}/root")/HEAD.lstrip("/")).stat()==Path(HEAD).stat(),"active_directory_changed")
+        if private_only:return None
         # Dedicated, root-managed file backend only in this first profile. No
         # household data is read or logged. Detect source replacement/edit by
         # inode and kernel change stamp so old group proofs cannot renew.
@@ -190,26 +225,66 @@ class RuntimeProof:
         roles=self.role_snapshot()
         source=self._files()
         worker,stamp=self.worker(gate)
-        return h.digest([self.m["key"],roles,stamp,source]),worker
+        values=[self.m["key"],roles,stamp,source]
+        if self.relay is not None:
+            kernel=relay.kernel_pin(self.p,roles)
+            self.private_pin=h.digest([self.m["key"],roles,stamp,kernel])
+            values.append(kernel)
+        return h.digest(values),worker
+
+    def private_snapshot(self,gate):
+        h.check(self.relay is not None)
+        roles=self.role_snapshot()
+        self._files(private_only=True)
+        worker,stamp=self.worker(gate)
+        kernel=relay.kernel_pin(self.p,roles)
+        self.private_pin=h.digest([self.m["key"],roles,stamp,kernel])
+        return self.private_pin,worker
 
     def readback(self,raw):
         """Actual Panel mount bytes; caller also checks stable process identity."""
         p=Path(f"/proc/{self.pids['panel'][0]}/root")/HEAD.lstrip("/")/"active.json"
         h.check(file_bytes(p,0,0o644,32768)==raw,"panel_projection_changed")
 
-    def check_panel(self,plan,raw):
+    def check_panel(self,plan,raw,*,transport_check=True):
         # Only the exact current registered service and read-only mounted bytes.
         # No user credentials or full environment/DB reads.
         code=("import json,hashlib,sys;from app import config;from app.integrations import store,bridge_lease,bridge_activation;"
               "a=bridge_activation.ACTIVE;s=store.get_service(sys.argv[1]);"
-              "print(json.dumps([a.lease.schema,a.lease.deployment,a.networks,config.PANEL_PUBLIC_ORIGIN,"
+              "out=[a.lease.schema,a.lease.deployment,a.networks,config.PANEL_PUBLIC_ORIGIN,"
               "config.OIDC_ISSUER_URL,sorted(config.OIDC_ADMIN_GROUPS),s['config_revision'],"
-              "bridge_lease.binding_digest(s,None),hashlib.sha256(bridge_lease._read_head()).hexdigest()]))")
-        got=json.loads(self.dk(["exec","--user",str(self.uid),self.roles["panel"]["cid"],"python","-c",code,self.sid]))
-        b=plan["bindings"][self.sid]
-        h.check(got==[2,self.p["deployment"],[self.roles["haproxy"]["ip"]+"/32"],self.p["panel_origin"],
-                      self.p["issuer_origin"],sorted(self.p["admin_groups"]),b["config_revision"],b["binding_sha256"],sha(raw)],
-                "panel_binding_or_mount")
+              "bridge_lease.binding_digest(s,None),hashlib.sha256(bridge_lease._read_head()).hexdigest()]")
+        if self.relay is not None and transport_check:
+            # The real nonroot Panel uses its own CA/SSRF/HTTP transport, no
+            # credentials. This catches a private relay that only the root
+            # probe can reach or which Panel does not actually trust.
+            code+=("\nimport asyncio,httpx\nfrom app.integrations.upstream import upstream_client\n"
+                   "async def probe():\n"
+                   " async with asyncio.timeout(5):\n"
+                   "  async with await upstream_client(s['base_url'],timeout=httpx.Timeout(2),limit=8192,credentials=True,request_deadline=3) as c:\n"
+                   "   a=await c.get(s['base_url']+'/api/version');c.cookies.clear()\n"
+                   "   b=await c.get(s['base_url']+'/api/me')\n"
+                   "   d=a.json() if a.status_code==200 else {}\n"
+                   "   return [a.status_code,d.get('version')==sys.argv[2]==d.get('server'),"
+                   "str(d.get('repo','')).rstrip('/').lower()=='https://github.com/strange-dragon/webmusic',"
+                   "b.status_code,not any(k in a.headers or k in b.headers for k in ('set-cookie','x-nasp-upstream-cookie','x-nasp-gateway-secret','remote-user'))]\n"
+                   "out.append(asyncio.run(probe()))")
+        code+="\nprint(json.dumps(out))"
+        args=[self.sid]+([self.relay["native_version"]] if self.relay is not None else [])
+        got=json.loads(self.dk(["exec","--user",str(self.uid),self.roles["panel"]["cid"],"python","-B","-c",code,*args]))
+        b=plan["bindings"].get(self.sid)
+        if b is None:
+            h.check(self.relay is not None,"panel_binding_or_mount")
+            c=self.c
+            b={"config_revision":c["config_revision"],"binding_sha256":h.digest([
+               "nas-panel-bridge-binding-v1",self.p["panel_origin"],self.sid,c["config_revision"],c["adapter_id"],
+               c["base_url"],c["public_url"],c["visibility"],c["panel_groups"],c["credential_mode"],None])}
+        expected=[2,self.p["deployment"],[self.roles["haproxy"]["ip"]+"/32"],self.p["panel_origin"],
+                  self.p["issuer_origin"],sorted(self.p["admin_groups"]),b["config_revision"],b["binding_sha256"],sha(raw)]
+        if self.relay is None or not transport_check:h.check(got==expected,"panel_binding_or_mount")
+        else:
+            h.check(isinstance(got,list) and len(got)==len(expected)+1 and got[:-1]==expected,"panel_binding_or_mount")
+            h.check(got[-1] in ([200,True,True,401,True],[200,True,True,403,True]),"relay_panel_transport_unproved")
 
     def initial_shape(self):
         self.native.shape()
@@ -224,7 +299,7 @@ class RuntimeProof:
         h.check(all(len(r)==4 for r in rows) and [r for r in rows if r[2]==HEAD]==[["bind",HEAD,HEAD,"false"]],"panel_active_mount")
         for _,src,dst,rw in rows:
             source=Path(src).resolve();target=Path(dst)
-            forbidden=[Path(x) for x in ("/var/lib/nas-panel-enrollment","/run/nas-panel-active-state","/run/docker.sock")]
+            forbidden=[Path(x) for x in ("/var/lib/nas-panel-enrollment","/run/nas-panel-active-state","/run/nas-panel-native-admission","/run/docker.sock")]
             h.check(not any(source.is_relative_to(x) or x.is_relative_to(source) for x in forbidden) and
                     "docker.sock" not in dst and not dst.startswith("/run/nas-proxy-control") and
                     (rw=="false" or dst in ("/app/server/data","/run/nas-panel-enrollment-inbox")) and
@@ -277,12 +352,25 @@ class RuntimeProof:
             code,headers=self.edge_http(origin,path)
             h.check(code==503 and headers.get(b"x-nasp-generation")==[self.m["target_marker"].encode()],"closed_tls")
 
-    def negative(self,*,initial):
-        # Actual direct TLS native API denies an anonymous caller. No mock
-        # sessions and no credential/header impersonation.
-        u=urlsplit(self.c["base_url"]);code,fields=self._http(u.hostname,u.port or 443,h.tls_name(self.c["upstream_tls_name"]),
-              "GET","/api/me",tls=True,leaf=self.c["upstream_leaf_sha256"],cafile=str(self.a.root/"edge/inputs/upstream-ca.pem"))
-        h.check(code in (401,403) and b"set-cookie" not in fields,"native_anonymous")
+    def private_negative(self,worker,*,initial):
+        h.check(self.relay is not None)
+        ca=self.a.root/"edge/inputs/upstream-ca.pem"
+        before=self._backend_counts(worker,private_only=True)[rt.RELAY_BACKEND]
+        relay.root_probe(self.p,ca,self.remaining,initial=initial)
+        h.check(self._backend_counts(worker,private_only=True)[rt.RELAY_BACKEND]>=before+2,"relay_backend_not_reached")
+        relay.native_probe(self.p,self.pids,self.remaining)
+        relay.isolation_probes(self.p,self.pids,ca,self.remaining)
+
+    def negative(self,*,initial,private_already=False):
+        if self.relay is not None:
+            if not private_already:
+                worker,_=self.worker("open")
+                self.private_negative(worker,initial=initial)
+        else:
+            # Actual direct TLS native API denies an anonymous caller.
+            u=urlsplit(self.c["base_url"]);code,fields=self._http(u.hostname,u.port or 443,h.tls_name(self.c["upstream_tls_name"]),
+                  "GET","/api/me",tls=True,leaf=self.c["upstream_leaf_sha256"],cafile=str(self.a.root/"edge/inputs/upstream-ca.pem"))
+            h.check(code in (401,403) and b"set-cookie" not in fields,"native_anonymous")
         code,fields=self.edge_http(self.c["public_url"],"/api/me",headers={"Sec-Fetch-Site":"same-origin"})
         h.check(code==403 and b"x-nasp-upstream-cookie" not in fields and b"set-cookie" not in fields,"live_forward_auth_denial")
         # A 503 here would not prove that the real auth path was reached.

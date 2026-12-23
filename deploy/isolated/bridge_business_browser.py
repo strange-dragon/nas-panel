@@ -65,8 +65,13 @@ class Harness:
     close_fixture: Callable[[], None]
     # Independent observer at the TLS upstream boundary: actual /api/me
     # request marker/status pairs. Never substitute a proxy response counter.
-    hits: Callable[[str], tuple[int, ...]]
+    hits: Callable[[str], tuple[int, ...]] | None
     expire_fixture: Callable[[], None] | None = None
+    # The original HTTP app has no TLS transport witness. In its separate
+    # relay mode, use the actual selected HAProxy application server's
+    # read-only total and a quiescent browser window. This measures backend
+    # traffic, not marker-correlated upstream receipt.
+    native_counter: Callable[[], int] | None = None
 
 
 class Failure(Exception):
@@ -123,7 +128,8 @@ _ASSERTIONS = frozenset({
     "independent native upstream witness","fixture service identity","fixture IdP credentials","fixture native accounts",
     "separate test identities","fresh root witness","outside root reached upstream","native logout was not confirmed",
     "production renewal epoch","production regrant epoch","production real lease expiry","production expiry handler required",
-    "native root witness",
+    "native root witness", "native quiet window", "native backend counter",
+    "native observation option",
 })
 _WAIT_STEPS = frozenset({"binding button","native binding form","native binding","native launch",
                          "outside launch refusal","outside origin","bound account auto-entry"})
@@ -144,6 +150,7 @@ _AUTHORITY_ASSERTIONS = frozenset({
     "production_renew_refused","production_withdraw_refused","production_gate_not_closed","production_publication_readback",
     "runtime_bytes_changed","role_identity_changed","master_socket_unsafe","master_peer_changed",
     "worker_not_drained","worker_generation_changed","tls_gate_unproved","idp_policy_mismatch",
+    "actual_native_separate_namespace","actual_native_listener","actual_relay_mount","actual_relay_tls_leaf","fixture_backend_counter",
 })
 
 
@@ -389,14 +396,59 @@ def bind(driver, sid, who, account):
         raise
 
 
+def native_begin(harness, marker, *, quiet=True):
+    require((harness.hits is None)!=(harness.native_counter is None),"native observation option")
+    if harness.native_counter is None:
+        require(harness.hits(marker)==(),"fresh upstream witness marker")
+        return None
+    current=harness.native_counter()
+    require(type(current) is int and current>=0,"native backend counter")
+    if not quiet:
+        return current
+    # Root document loads can provoke asynchronous app assets. No negative
+    # probe is allowed to run until the actual selected backend is quiescent.
+    # A failure to obtain a stable observation fails acceptance, never pass.
+    consecutive=0
+    end=time.monotonic()+4
+    while time.monotonic()<end:
+        time.sleep(0.2)
+        value=harness.native_counter()
+        require(type(value) is int and value>=current,"native backend counter")
+        consecutive=consecutive+1 if value==current else 0
+        current=value
+        if consecutive>=3:return current
+    raise Failure("native quiet window")
+
+
+def native_end(harness, marker, before, *, expect_hit):
+    if harness.native_counter is None:
+        require(harness.hits(marker)==((200,) if expect_hit else ()),"independent native upstream witness")
+        return
+    after=harness.native_counter()
+    require(type(after) is int and type(before) is int and after>=before and
+            (after>before if expect_hit else after==before),"native backend counter")
+
+
 def check_root(driver,harness):
-    # A navigation to the expected URL alone does not prove a successful
-    # application launch: a HAProxy 503 document has that same origin/path.
+    # An expected URL alone is not proof of a successful application launch.
     result_ok(driver.script(ROOT_DOCUMENT,[APP]),"root-document")
     marker=secrets.token_hex(16)
-    require(harness.hits(marker)==(),"fresh root witness")
+    if harness.native_counter is None:
+        require(harness.hits(marker)==(),"fresh root witness")
+    else:
+        before=native_begin(harness,marker,quiet=False)
     result_ok(driver.script(ROOT_PROBE,[APP,marker],asynchronous=True),"root-probe")
-    require(harness.hits(marker)==(200,),"native root witness")
+    if harness.native_counter is None:
+        require(harness.hits(marker)==(200,),"native root witness")
+    else:
+        native_end(harness,marker,before,expect_hit=True)
+    if harness.native_counter is not None:
+        # Leave the account on a same-origin native JSON document after real
+        # HTML launch. The original browser cookies remain untouched, while
+        # the SPA's background requests stop before another user's negative
+        # traffic measurement. Relay counters never claim marker identity.
+        driver.go(APP+"/api/me")
+        chrome.wait_for(driver, ORIGIN_PATH,[APP,"/api/me"],"native launch",15)
 
 
 def open_bound(driver,harness):
@@ -409,15 +461,14 @@ def probe(driver, harness, who, account, *, denied=False, closed=False):
     # A unique query is generated only after bootstrap. Natural same-origin
     # fetch carries browser cookies and Sec-Fetch-Site, never manually set.
     marker = secrets.token_hex(16)
-    require(harness.hits(marker) == (), "fresh upstream witness marker")
+    before=native_begin(harness,marker)
     expected = 503 if closed else 403 if denied else 200
     result_ok(driver.script(ME_PROBE, [APP, marker, SUBJECTS[who][0], account.native_id, expected],
                           asynchronous=True),"native-me")
     # The upstream has completed the successful response before the browser
     # fetch resolves. The fixture witness records each forwarded request before
     # writing to its browser-facing client (including failed responses).
-    require(harness.hits(marker) == (() if expected!=200 else (200,)),
-            "independent native upstream witness")
+    native_end(harness,marker,before,expect_hit=(expected==200))
 
 
 def run(root: Path, proxy: str, ca: Path, sid: str, revision: int, marker: str,
@@ -512,17 +563,19 @@ def run(root: Path, proxy: str, ca: Path, sid: str, revision: int, marker: str,
             fence.check(gate=True, active=True, renew=True)
             expect_registry(outside, sid, revision, False)
             root_marker = secrets.token_hex(16)
-            require(harness.hits(root_marker)==(), "fresh root witness")
+            before=native_begin(harness,root_marker)
             outside.go(APP + "/?nas_probe="+root_marker)
             chrome.wait_for(outside, OUTSIDE, [PANEL, "/bridge-launch/"+sid], "outside launch refusal", 20)
-            require(harness.hits(root_marker)==(), "outside root reached upstream")
+            native_end(harness,root_marker,before,expect_hit=False)
             # Land on a denied same-origin document (no identity injection) so
             # next fetch is genuinely same-origin, not merely rejected CORS.
             outside.go(APP + "/api/me")
             chrome.wait_for(outside, ORIGIN_PATH, [APP, "/api/me"], "outside origin")
             probe(outside, harness, "outside", accounts["outside"], denied=True)
             progress(Stage.OUTSIDE,True)
-            print("PASS disposable Chromium: excluded group denied on launch and /api/me, no upstream hit.", flush=True)
+            print(("PASS disposable Chromium: excluded group denied on launch and /api/me, no application server counter advance."
+                   if harness.native_counter is not None else
+                   "PASS disposable Chromium: excluded group denied on launch and /api/me, no upstream hit."), flush=True)
 
             progress(Stage.LOGOUT)
             fence.check(gate=True, active=True, renew=True)

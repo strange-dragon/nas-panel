@@ -5,6 +5,7 @@ same archived production CLI as the manually managed fixture. The only
 non-UI input is the exact typed inbox envelope, owned by the Panel UID.
 """
 from contextlib import ExitStack
+from dataclasses import replace
 import hashlib
 import os
 from pathlib import Path
@@ -88,8 +89,12 @@ def process_pins(engine,manifest, *, closed):
 
 def active_observer(engine,manifest,plan,epoch,root,source,native_role):
     require(type(epoch) is int and epoch>0,"automatic active epoch")
+    relay=engine.p["candidates"][0].get("native_transport") is not None
     observer=ProductionFixtureAuthority(engine,manifest,plan,setup.ACTIVE,native_role,
-                    root/"observer/observations.sqlite",source,observed_active_epoch=epoch)
+                    None if relay else root/"observer/observations.sqlite",source,observed_active_epoch=epoch)
+    if relay:
+        from bridge_business_private_gate import Readback, assert_admitted
+        assert_admitted(Readback(engine,manifest,"target"))
     harness=observer.as_harness()
     fence=b.Fence(harness,manifest["target_marker"],plan["bindings"][observer.sid]["binding_sha256"])
     obs=fence.check(gate=True,active=True)
@@ -148,13 +153,13 @@ def excluded(driver,harness,sid,who,account, *, narrowed=False,revision=None):
         require(driver.script(NARROWED_REGISTRY,[b.PANEL,sid,revision],asynchronous=True) is True,
                 "narrowed Panel SSO registry and controls denied")
     marker=secrets.token_hex(16)
-    require(harness.hits(marker)==(),"fresh automatic root witness")
+    before=b.native_begin(harness,marker)
     driver.go(b.APP+"/?nas_probe="+marker)
     if narrowed:
         chrome.wait_for(driver,NARROWED_DENIAL,[b.PANEL,"/bridge-launch/"+sid,b.APP],"outside launch refusal",35)
     else:
         chrome.wait_for(driver,b.OUTSIDE,[b.PANEL,"/bridge-launch/"+sid],"outside launch refusal",20)
-    require(harness.hits(marker)==(),"excluded automatic root reached native")
+    b.native_end(harness,marker,before,expect_hit=False)
     driver.go(b.APP+"/api/me")
     chrome.wait_for(driver,b.ORIGIN_PATH,[b.APP,"/api/me"],"outside origin")
     b.probe(driver,harness,who,account,denied=True)
@@ -174,6 +179,9 @@ def run(root,source,browser,proxy_ip,engine,host,initial,idp_base,passwords,nati
     # cannot reach this path: caller's trusted CI guard and fixed-dir exclusive
     # creation have already run, and production CLI independently rechecks.
     p=engine.p;c=p["candidates"][0];sid=c["service_id"];panel=p["roles"]["panel"]["cid"]
+    relay=c.get("native_transport") is not None
+    if relay:
+        import bridge_business_private_gate as private_gate
     proxy=proxy_ip+":443";ca=browser/"ca.pem"
     base=root/"exact-idp-base.json";setup.write(base,h.data(idp_base))
     initial_master,initial_idp=engine.shape()
@@ -185,6 +193,10 @@ def run(root,source,browser,proxy_ip,engine,host,initial,idp_base,passwords,nati
         require(out=={"state":"automatic_ready","active":False},"automatic enable result")
         enabled=True
         empty_head(engine,panel)
+        if relay:
+            held=private_gate.Readback(engine,initial,"hold")
+            require(held.gate() is None and not held.public_gate(),"automatic private hold closed")
+            private_gate.assert_denied(held)
         accounts={}
         for who,(name,group) in SUBJECTS.items():
             data=setup.docker("exec",p["roles"]["authelia"]["cid"],"authelia","storage","user","totp","generate",name,
@@ -280,15 +292,32 @@ def run(root,source,browser,proxy_ip,engine,host,initial,idp_base,passwords,nati
             retired_pins=process_pins(engine,m,closed=True)
             require(retired_pins[0]!=next_pins[0] and retired_pins[1]!=next_pins[1] and
                     empty_head(engine,panel)>prior.lease_generation,"automatic retired closed proof")
-            b.probe(fresh["a"],next_harness,"a",accounts["a"],closed=True)
-            b.probe(fresh["b"],next_harness,"b",accounts["b"],closed=True)
-            print("PASS automatic retire: new closed runtime, root retired status, independent empty head; both browsers 503 with no native arrival.",flush=True)
+            retired_harness=next_harness
+            if relay:
+                # The old worker's counter observer must refuse the new
+                # worker; never reread stale counters across real reload.
+                retired_readback=private_gate.Readback(engine,m,"target")
+                private_gate.assert_admitted(retired_readback)
+                private_gate.renew(source,retired_readback)
+                require(not retired_readback.public_gate(),"automatic retired private-only admission")
+                retired_harness=replace(next_harness,native_counter=lambda:retired_readback.counter("be_nasp_"+sid))
+                print("PASS automatic retire: actual new worker independently admits and renews the reviewed private data transport, with empty public lease.",flush=True)
+            b.probe(fresh["a"],retired_harness,"a",accounts["a"],closed=True)
+            b.probe(fresh["b"],retired_harness,"b",accounts["b"],closed=True)
+            print(("PASS automatic retire: new closed runtime, root retired status, independent empty head; both browsers 503 and no native backend counter advance."
+                   if relay else "PASS automatic retire: new closed runtime, root retired status, independent empty head; both browsers 503 with no native arrival."),flush=True)
     finally:
         # Explicit stop is a separate production operation; it disarms the
         # opt-in so a queued request cannot re-arm the fixture. The outer
         # runner removes only the exact disposable project and its own paths.
         if enabled:
-            outcome=invoke(source,"runtime-withdraw")
-            require(outcome=={"state":"withdrawn","physical_gate":"closed"},"automatic final withdrawal")
-            empty_head(engine,panel)
+            try:
+                outcome=invoke(source,"runtime-withdraw")
+                require(outcome=={"state":"withdrawn","physical_gate":"closed"},"automatic final withdrawal")
+                empty_head(engine,panel)
+            finally:
+                if relay:
+                    # The two authorities have distinct lifetimes. Explicitly
+                    # end the synthetic private grant too, even on exception.
+                    private_gate.withdraw(source)
     print("Disposable real automatic reconciliation acceptance complete; not a real NAS deployment.",flush=True)

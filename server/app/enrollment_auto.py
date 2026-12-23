@@ -13,6 +13,7 @@ import stat
 from . import enrollment_host as h
 from . import enrollment_active as deny
 from . import enrollment_release as release
+from . import enrollment_private as native_gate
 from . import enrollment_runtime as runtime
 from .enrollment_files import file_bytes, put, secure_parents
 from .enrollment_transition import Artifacts, DockerEdge, apply_closed
@@ -27,6 +28,7 @@ FILES = ("enrollment_admin.py", "app/enrollment_auto.py",
          "app/enrollment_preflight.py", "app/enrollment_runtime.py",
          "app/enrollment_transition.py", "app/enrollment_active.py",
          "app/enrollment_release.py", "app/enrollment_release_runtime.py",
+         "app/enrollment_relay_probe.py", "app/enrollment_relay_runtime.py", "app/enrollment_private.py",
          "app/integrations/bridge_proxy_plan.py", "app/integrations/browser_session.py",
          "app/integrations/provisioning.py", "app/integrations/bridge_lease.py")
 TERMINAL = {"applied", "retired_closed"}
@@ -246,6 +248,9 @@ def reconcile(host, uid):
                         b["epoch"] == previous["epoch"] and b["runtime_key"] == previous["runtime_key"] and
                         b["plan_sha256"] == previous["plan_sha256"], "automatic_prior_admission_lost")
                 release.require_continuous(con,p,b)
+            prior_private=None
+            if previous is not None and c.get("native_transport") is not None:
+                prior_private=native_gate.lineage(con,p)
             receipts = host.poll_locked(con, p, limit=1, details=True)
             next_plan, next_row = _plan(con, p)
             if next_plan["generation"] == plan["generation"]:
@@ -266,6 +271,8 @@ def reconcile(host, uid):
                 h.check(result["physical_gate"] == "closed", "automatic_prior_gate_unproved")
             else:
                 _deny(con, p)
+            if c.get("native_transport") is not None and native_gate.scope(con) is not None:
+                native_gate.stop(con,p,art,uid,expected=prior_private)
             _record(con, host.public, c, j, "building")
             m = art.build(next_plan, p, base)
             j={**j,"runtime_key":h.match(m["key"],h.HASH)}
@@ -275,6 +282,8 @@ def reconcile(host, uid):
                     "automatic_closed_install_unproved")
             if next_row["state"] == "retired":
                 h.check(not next_plan["bindings"], "automatic_retirement_mismatch")
+                if c.get("native_transport") is not None:
+                    native_gate.enable(con,p,art,j["generation"],j["plan_sha256"],m["key"],uid)
                 _record(con, host.public, c, j, "retired_closed")
                 return {"state": "retired_closed", "processed": 1}
             h.check(next_row["state"] == "staged" and set(next_plan["bindings"]) == {c["service_id"]})

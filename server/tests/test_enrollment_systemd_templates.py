@@ -32,8 +32,11 @@ class SystemdTest(unittest.TestCase):
     def test_renew_only_when_explicit_and_private_state_exists(self):
         p=self.service("renew","runtime-renew");s=p["Service"]
         # Multiple associative Conditions are intentional; parser keeps last.
-        self.assertEqual(p["Unit"]["ConditionPathExists"],"/run/nas-panel-active-state/current.json")
-        self.assertEqual(s["ReadWritePaths"],"/var/lib/nas-panel-enrollment /run/nas-panel-active /run/nas-panel-active-state")
+        self.assertEqual(p["Unit"]["ConditionPathExists"],"|/run/nas-panel-native-admission/current.json")
+        raw=(ROOT/"nas-panel-sso-renew@.service").read_text()
+        self.assertIn("ConditionPathExists=|/run/nas-panel-active-state/current.json",raw)
+        self.assertIn("ConditionPathExists=/var/lib/nas-panel-enrollment/authority.sqlite",raw)
+        self.assertEqual(s["ReadWritePaths"],"/var/lib/nas-panel-enrollment /run/nas-panel-active /run/nas-panel-active-state -/run/nas-panel-native-admission")
         self.assertNotIn("PrivateNetwork",s);self.assertNotIn("ProtectProc",s)
         self.assertEqual(s["RestrictAddressFamilies"],"AF_UNIX AF_INET AF_INET6")
         self.assertEqual(s["TimeoutStartSec"],"25s")
@@ -62,7 +65,7 @@ class SystemdTest(unittest.TestCase):
     def test_auto_is_opt_in_and_separate_from_staging_poll(self):
         p=self.service("auto","runtime-auto-reconcile");s=p["Service"]
         self.assertEqual(p["Unit"]["ConditionPathExists"],"/var/lib/nas-panel-enrollment/authority.sqlite")
-        self.assertEqual(s["ReadWritePaths"],"/var/lib/nas-panel-enrollment /run/nas-panel-enrollment /run/nas-panel-enrollment-inbox /run/nas-panel-active /run/nas-panel-active-state")
+        self.assertEqual(s["ReadWritePaths"],"/var/lib/nas-panel-enrollment /run/nas-panel-enrollment /run/nas-panel-enrollment-inbox /run/nas-panel-active /run/nas-panel-active-state -/run/nas-panel-native-admission")
         self.assertNotIn("PrivateNetwork",s)
         self.assertEqual(s["RestrictAddressFamilies"],"AF_UNIX AF_INET AF_INET6")
         self.assertEqual(s["TimeoutStartSec"],"300s")
@@ -80,4 +83,5 @@ class SystemdTest(unittest.TestCase):
             ["d","/run/nas-panel-enrollment-inbox","0700","9912","9912","-"],
             ["d","/run/nas-panel-active","0755","root","root","-"],
             ["d","/run/nas-panel-active-state","0700","root","root","-"],
+            ["d","/run/nas-panel-native-admission","0700","root","root","-"],
         ])

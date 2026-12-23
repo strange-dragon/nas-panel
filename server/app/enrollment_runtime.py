@@ -15,9 +15,107 @@ MAP=ROOT+"/current/closed.map"
 CA=ROOT+"/inputs/upstream-ca.pem"
 LUA=ROOT+"/inputs"
 EDGE="/etc/nas-enrollment/tls.pem"
+RELAY_CERT="/etc/nas-enrollment/relay.pem"
+RELAY_FRONTEND="nasp_private_native"
+RELAY_BACKEND="be_nasp_native_relay"
+RELAY_TABLE="nasp_native_admission"
+RELAY_KEY="reviewed"
+RELAY_TTL=55
+# Every path is an existing native broker/collector/control API contract,
+# not an application route prefix, wildcard, or configurable proxy target.
+RELAY_GET=("/api/version","/api/me","/api/v1/me","/api/v1/playback/session",
+           "/api/v1/playback/devices","/api/v1/library/search")
+RELAY_POST=("/api/login","/api/logout","/mcp","/api/mcp/playback/v1/target",
+            "/api/mcp/playback/v1/commands","/api/v1/playback/authority/intent",
+            "/api/v1/favorites/batch","/api/v1/favorites","/api/v1/plugins/list",
+            "/api/v1/plugins/purewhite.unlock/invoke")
+RELAY_DELETE=("/mcp",)
 MASTER="/run/nas-proxy-control/master.sock"
 STATUS=r"^/api/browser-bridge/status/[a-f0-9]{32}$"
 CTRL="/api/browser-bridge/bind /api/browser-bridge/start /api/browser-bridge/unbind"
+
+
+def native_admission_rules(*,anonymous_probe=False):
+    """Credential admission in THIS worker, independent of the public SSO map.
+
+    Read-only table lookups never touch expiry. Only an authenticated root
+    master CLI refreshes the single entry after actual runtime proof. Linux
+    monotonic ticks bound running time; the separate wall deadline also
+    rejects a long host suspend or wall clock outside the issued window.
+    There is no implicit fallback on a missing/invalid table value.
+    """
+    rule=f"""    http-request set-var(txn.nasp_native_now) date
+    acl nasp_native_flag str({RELAY_KEY}),table_gpc0({RELAY_TABLE}) -m int eq 1
+    acl nasp_native_mono str({RELAY_KEY}),table_expire({RELAY_TABLE},0) -m int 1:{RELAY_TTL*1000}
+    acl nasp_native_wall str({RELAY_KEY}),table_gpt0({RELAY_TABLE}),sub(txn.nasp_native_now) -m int 1:{RELAY_TTL}
+"""
+    # The exception is meaningful only after private frontend rules proved
+    # source gateway, exact GET target, and no credentials or body. The
+    # public app backend has no exception at all (including root navigation).
+    exception="nasp_relay_probe or " if anonymous_probe else ""
+    return rule+f"    http-request return status 503 hdr Cache-Control no-store unless {exception}nasp_native_flag nasp_native_mono nasp_native_wall\n"
+
+
+def private_native(p,c,transport):
+    """Same proxy, separate listener and separate native response policy.
+
+    Raw address ACLs are not browser headers. The host bridge gateway is
+    restricted to unauthenticated exact probes; only the enrolled Panel
+    peer may use native credential and MCP endpoints. No public route can
+    select this backend, regardless of the public SSO release map.
+    """
+    h.validate(p)
+    h.check(c==p["candidates"][0] and transport==h.native_transport(c) and transport is not None,
+            "relay_policy_changed")
+    edge=p["roles"]["haproxy"]["ip"];panel=p["roles"]["panel"]["ip"]
+    host=transport["host_probe_ip"]
+    authority=f"{edge}:{transport['relay_port']}"
+    name=h.tls_name(c["upstream_tls_name"])
+    text=f"""frontend {RELAY_FRONTEND}
+    bind {authority} ssl crt {RELAY_CERT} ssl-min-ver TLSv1.2 alpn http/1.1
+    acl nasp_relay_panel src {panel}/32
+    acl nasp_relay_probe src {host}/32
+    http-request deny unless nasp_relay_panel or nasp_relay_probe
+    http-request deny if {{ ssl_fc_sni -m found }} !{{ ssl_fc_sni -m str {name} }}
+    http-request deny unless {{ req.fhdr_cnt(host) eq 1 }} {{ req.fhdr(host) -m str {authority} }}
+    http-request deny unless {{ url_beg / }}
+    http-request deny if {{ req.fhdr_cnt(Upgrade) gt 0 }}
+    acl nasp_relay_get method GET
+    acl nasp_relay_post method POST
+    acl nasp_relay_delete method DELETE
+    acl nasp_relay_get_path path -m str {" ".join(RELAY_GET)}
+    acl nasp_relay_post_path path -m str {" ".join(RELAY_POST)}
+    acl nasp_relay_delete_path path -m str {" ".join(RELAY_DELETE)}
+    http-request deny unless nasp_relay_get nasp_relay_get_path or nasp_relay_post nasp_relay_post_path or nasp_relay_delete nasp_relay_delete_path
+    http-request deny if nasp_relay_probe !{{ method GET }}
+    http-request deny if nasp_relay_probe !{{ url -m str /api/version /api/me }}
+    http-request deny if nasp_relay_probe {{ req.fhdr_cnt(Cookie) gt 0 }}
+    http-request deny if nasp_relay_probe {{ req.fhdr_cnt(Authorization) gt 0 }}
+    http-request deny if nasp_relay_probe {{ req.fhdr_cnt(Proxy-Authorization) gt 0 }}
+    http-request deny if nasp_relay_probe {{ req.fhdr_cnt(Transfer-Encoding) gt 0 }}
+    http-request deny if nasp_relay_probe {{ req.fhdr_cnt(Content-Length) gt 0 }} !{{ req.fhdr(Content-Length) -m str 0 }}
+    http-request del-header x-nasp- -m beg
+    http-request del-header remote- -m beg
+    http-request del-header Proxy-Authorization
+    http-request del-header Forwarded
+    http-request del-header x-forwarded- -m beg
+    http-request del-header X-Real-IP
+"""
+    text+=native_admission_rules(anonymous_probe=True)
+    text+=f"""    default_backend {RELAY_BACKEND}
+backend {RELAY_BACKEND}
+"""
+    # The native Set-Cookie and Authorization/Cookie transport is needed for
+    # real personal account binding and MCP. Unlike the public app backend,
+    # no browser identity is asserted and native Set-Cookie is not collapsed.
+    text+="".join("    "+line+"\n" for line in h.relay_http_backend(c,health=True))
+    # Worker-local, empty on every new process. No peers, track-sc, stick
+    # rules or any other request-driven writer (which could refresh expiry).
+    # This table-only backend is never selected by ANY frontend.
+    text+=f"""backend {RELAY_TABLE}
+    stick-table type string len 16 size 1 expire {RELAY_TTL}s store gpc0,gpt0
+"""
+    return text
 
 
 def render(plan,p,idp_base,*,runtime_inputs=None):
@@ -55,7 +153,13 @@ def render(plan,p,idp_base,*,runtime_inputs=None):
     else:
         rules.append({"domain":ah,"policy":"deny"})
     idp_bytes=h.data(base)+b"\n"
-    source=h.digest({"plan":plan,"policy":p,"idp_sha":h.hashlib.sha256(idp_bytes).hexdigest(),"runtime_inputs":runtime_inputs})
+    transport=h.native_transport(c)
+    inputs={"plan":plan,"policy":p,"idp_sha":h.hashlib.sha256(idp_bytes).hexdigest(),"runtime_inputs":runtime_inputs}
+    if transport is not None:
+        # No content-addressed alias to an old static relay generation.
+        # Preserve exact direct HTTPS generation and marker bytes.
+        inputs["native_admission_contract"]="worker-local-dual-deadline-v1"
+    source=h.digest(inputs)
     allhosts=" ".join(hn for host in (ph,ih,ah) for hn in (host,host+":443"))
     app="be_nasp_"+sid
     formal=proxy_preview(c|{"id":sid},p["panel_origin"],authelia_backend="be_authelia",broker_backend="be_nasp_broker",app_backend=app)
@@ -149,9 +253,19 @@ frontend nasp_broker_relay
     default_backend nasp_normal_panel
 backend {app}
 """
+        if transport is not None:
+            # Public browser SSO can inject a genuine native cookie too.
+            # Keep both existing auth stages intact, but do not deliver any
+            # business request to the original HTTP endpoint on a stale
+            # private transport grant. Native health checks carry no cookie.
+            text+=native_admission_rules()
         text+="".join("    "+line+"\n" for line in formal["business_backend_response_rules"])
-        health=f" check check-sni {name} inter 10s" if b else ""
-        text+=f"    server application {ip}:{port} ssl verify required ca-file {CA} verifyhost {name} sni str({name}){health} ssl-min-ver TLSv1.2\n"
+        if transport is None:
+            health=f" check check-sni {name} inter 10s" if b else ""
+            text+=f"    server application {ip}:{port} ssl verify required ca-file {CA} verifyhost {name} sni str({name}){health} ssl-min-ver TLSv1.2\n"
+        else:
+            text+="".join("    "+line+"\n" for line in h.relay_http_backend(c,health=bool(b)))
+            text+=private_native(p,c,transport)
         return marker,text.encode()
     hm,hold=cfg("hold");tm,target=cfg("target")
     return {"source_sha256":source,"hold_marker":hm,"target_marker":tm,

@@ -40,6 +40,9 @@ def main():
     q=sub.add_parser("runtime-activate");q.add_argument("generation",type=int);q.add_argument("sha256");q.add_argument("runtime_key")
     q.add_argument("--enable",action="store_true",required=True)
     sub.add_parser("runtime-renew");sub.add_parser("runtime-withdraw")
+    q=sub.add_parser("runtime-private-enable");q.add_argument("generation",type=int);q.add_argument("sha256");q.add_argument("runtime_key")
+    q.add_argument("--enable",action="store_true",required=True)
+    sub.add_parser("runtime-private-renew");sub.add_parser("runtime-private-withdraw")
     ar=sub.add_parser("runtime-auto-enable");ar.add_argument("idp_base",type=Path)
     ar.add_argument("--maintenance",action="store_true",required=True)
     sub.add_parser("runtime-auto-reconcile")
@@ -108,9 +111,9 @@ def main():
             p=h.decode(c.execute("SELECT policy FROM authority").fetchone()[0])
             # Renewal only compares committed generation and exact private
             # desired/manifest bytes; don't re-render every timer tick.
-            if args.cmd in ("runtime-activate","runtime-renew","runtime-withdraw"):
+            if args.cmd in ("runtime-activate","runtime-renew","runtime-withdraw","runtime-private-enable","runtime-private-renew","runtime-private-withdraw"):
                 from app.enrollment_transition import Artifacts
-                from app import enrollment_release as release, enrollment_auto as auto
+                from app import enrollment_release as release, enrollment_auto as auto, enrollment_private as native_gate
                 if args.cmd=="runtime-activate":
                     h.check(args.enable and not auto.configured(c),"automatic_requires_reconciliation")
                 try:
@@ -118,15 +121,26 @@ def main():
                 except BaseException:
                     # A missing or broken artifact tree must not prevent the
                     # independent denial, or rearm automatic scheduling.
-                    if args.cmd in ("runtime-renew","runtime-withdraw"):
+                    if args.cmd in ("runtime-renew","runtime-withdraw","runtime-private-renew","runtime-private-withdraw"):
                         from app.enrollment_active import withdraw_for_policy
                         try:
-                            if args.cmd=="runtime-withdraw":auto.disarm(c)
+                            if args.cmd in ("runtime-withdraw","runtime-private-withdraw"):auto.disarm(c)
+                            if args.cmd!="runtime-withdraw":native_gate.invalidate(c,disabled=args.cmd=="runtime-private-withdraw")
                         finally:withdraw_for_policy(c,p)
                     raise
                 if args.cmd=="runtime-activate":
                     out=release.activate(c,p,artifacts,args.generation,args.sha256,args.runtime_key,args.panel_uid)
-                elif args.cmd=="runtime-renew":out=auto.renew_if_allowed(c,p,artifacts,args.panel_uid)
+                elif args.cmd=="runtime-renew":
+                    if release.block(c) is None and native_gate.has_cursor():
+                        out=native_gate.renew(c,p,artifacts,args.panel_uid)
+                    else:out=auto.renew_if_allowed(c,p,artifacts,args.panel_uid)
+                elif args.cmd=="runtime-private-enable":
+                    out=native_gate.enable(c,p,artifacts,args.generation,args.sha256,args.runtime_key,args.panel_uid)
+                elif args.cmd=="runtime-private-renew":out=native_gate.renew(c,p,artifacts,args.panel_uid)
+                elif args.cmd=="runtime-private-withdraw":
+                    try:public=auto.withdraw(c,p,artifacts,args.panel_uid)
+                    finally:out=native_gate.stop(c,p,artifacts,args.panel_uid)
+                    h.check(public["physical_gate"]=="closed","private_clear_unproved")
                 else:out=auto.withdraw(c,p,artifacts,args.panel_uid)
                 print(h.data(out).decode());return
             plan=h.render(c,p)
@@ -147,6 +161,10 @@ def main():
                             "desired_changed")
                     from app.enrollment_active import withdraw_for_policy
                     desired=artifacts.get(args.runtime_key,p)
+                    from app import enrollment_private as native_gate, enrollment_release as release
+                    if h.native_transport(p["candidates"][0]) is not None and native_gate.scope(c) is not None:
+                        release.withdraw(c,p,artifacts,args.panel_uid)
+                        native_gate.stop(c,p,artifacts,args.panel_uid)
                     out=apply_closed(c,p,artifacts,desired,DockerEdge(p,artifacts),withdraw_for_policy)
     print(h.data(out).decode())
 

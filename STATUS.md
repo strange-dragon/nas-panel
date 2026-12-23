@@ -5,6 +5,13 @@
 > 历史交付：`nas-panel-framework.html`（单文件 SPA，file:// 可跑，版式基线已迁入 web/）
 > 规范：`CARD-SPEC.md`　启动/接入说明：`README.md`
 
+## 2026-12-24 原版 HTTP webMusic 私网时限中继（基线 42b33a2）
+
+- 基线 42b33a2 已验证并发布双架构 GHCR latest。CI 51408471320 真实生产 SSO 手动/自动 schema2 组权限收窄通过；CI 51412006896 原版官方 qBit 5.2.4 真实 HTTPS 双身份、Basic 独立 SID、原生 API、HAProxy 原生网页 Host 规则、分别注销通过；不等同完整 qBit 生产 SSO，未连接真实 NAS。
+- 新增明确审核的可选原版 HTTP webMusic profile：同一现有 HAProxy 私网 TLS 19765、独立精确原生管理网与可选数据出口网、固定 native 管理 IP 和监听，普通浏览器不能访问私网 API，独立 CA/双 SAN、固定源与有界方法/路径、保留原生认证。不改 webMusic、不新增常驻服务、不给 Panel Docker socket、不放宽一般 HTTP 凭据；最后一跳为隔离 HTTP，不称端到端 TLS。原直接 HTTPS profile 生成配置保持不变。
+- HAProxy worker-local 空 stick-table 默认拒绝，root 实际同代/角色/监听/网络/TLS及真实匿名证明后才能授予独立55s私网准入，公共和私网凭据请求均受有效期保护；高频查询不刷新，到期自然拒绝，root重新证明才可开。实际拓扑变化或 proof 失败撤回，未知运行态不盲重试，公共退役不关闭独立仍获准的数据连接器。使用既有 root oneshot（仅一个共同续期调度，不新增常驻），私网 marker root0700、不会挂给 Panel；实际用户环境仍待设置与验收，开机不复用旧授权。
+- 本地全后端664/664、联合工具36/36、systemd 语法通过。精确官方 HAProxy3.2.29 OCI binary 对真实渲染 private snippet 做配置语法检查通过，另真实本地 loopback 合成 table 流程证明合法请求读不刷新、到期503且table空；不替代生产 root AF_UNIX、真实角色及完整浏览器验收。普通 CI 将分别跑旧直HTTPS手动/自动与原版HTTP私网时限中继手动/自动真实隔离验收；结果必须通过才发布。未在用户NAS操作。
+
 ## 2026-12-24 组权限真实验收通过、qBit 原版 TLS 诊断（基线 7d5507b）
 
 - CI 51408471320 全量后端646、真实前端137、闭合运行及实际生产手动/自动 webMusic SSO 全部通过；真实改组后 A 保持授权、B 仍可见 Panel 服务但不再有 SSO registry/controls，旧票据拒绝且无业务请求到原版；退役真实503。独立 qBit 原版 adapter 测试在 native_tls 启动阶段出现未细分错误，未确认真实认证；发布保护跳过，保留已验证22f406f。
