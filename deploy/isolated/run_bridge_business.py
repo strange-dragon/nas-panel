@@ -50,19 +50,39 @@ def root_guard(sha):
     return uid,gid
 
 
+def extract_release(repo,source,expected):
+    # Git's default tar.umask=0002 makes directories/files group-writable;
+    # root's tar extraction preserves that mode by default. The installed
+    # root CLI must refuse such a release. Fix the archive, not its guard.
+    git=["/usr/bin/git","-c","safe.directory="+str(repo),"-c","tar.umask=0022","-C",str(repo)]
+    s.require(s.cmd(git+["rev-parse","HEAD"]).decode().strip()==expected,"checkout revision")
+    with tempfile.TemporaryFile(dir=source.parent) as archive:
+        subprocess.run(git+["archive",expected,"deploy","server","web"],env=s.CLEAN,
+                       stdout=archive,stderr=subprocess.DEVNULL,timeout=30,check=True)
+        archive.seek(0)
+        # This subprocess alone uses 022: image COPY retains ordinary readable
+        # modes needed by the non-root Panel. The private parent remains 0700
+        # and the authority/state creation umask remains 077 in the fixture.
+        subprocess.run(["/bin/tar","--no-same-owner","--no-same-permissions","-xf","-","-C",str(source)],
+                       env=s.CLEAN,stdin=archive,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,
+                       timeout=30,check=True,umask=0o022)
+    # Check the extracted release before any container starts. No group/other
+    # writable source, foreign ownership, links, or non-root-unreadable copies.
+    for path in source.rglob("*"):
+        st=path.lstat()
+        mode=stat.S_IMODE(st.st_mode)
+        s.require(st.st_uid==os.geteuid() and
+                  ((stat.S_ISDIR(st.st_mode) and mode==0o755) or
+                   (stat.S_ISREG(st.st_mode) and mode in (0o644,0o755) and st.st_nlink==1)),
+                  "untrusted extracted release")
+
+
 def source_archive(root,expected):
     # The reviewed source is archived by exact selected SHA. No untracked data,
     # current env files or checkout credentials enter the candidate image.
     repo=Path(__file__).resolve().parents[2]
-    git=["/usr/bin/git","-c","safe.directory="+str(repo),"-C",str(repo)]
-    s.require(s.cmd(git+["rev-parse","HEAD"]).decode().strip()==expected,"checkout revision")
     source=root/"source";s.ensure(source)
-    with tempfile.TemporaryFile(dir=root) as archive:
-        subprocess.run(git+["archive",expected,"deploy","server","web"],env=s.CLEAN,
-                       stdout=archive,stderr=subprocess.DEVNULL,timeout=30,check=True)
-        archive.seek(0)
-        subprocess.run(["/bin/tar","xf","-","-C",str(source)],env=s.CLEAN,stdin=archive,
-                       stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,timeout=30,check=True)
+    extract_release(repo,source,expected)
     return source
 
 

@@ -96,7 +96,11 @@ class GuardTests(unittest.TestCase):
         for code in ("ValueError","lineage/no_active_reservation/gate_uncertain","lineage/lease_gap_or_clock/closed",
                      "anonymous_live/native_anonymous/closed"):
             self.assertEqual(cli_rejection(message(code)),code)
-        for raw in (message("lineage/secret_token/closed"),message("secret_token"),b"Bearer secret-token",message("ValueError")+b"secret-token"):
+        self.assertEqual(cli_rejection(b"untrusted release\n"),"startup_untrusted_release")
+        guard=b"run with a root-owned Python interpreter: python -IB /opt/nas-panel/server/enrollment_admin.py\n"
+        self.assertEqual(cli_rejection(guard),"startup_root_interpreter_required")
+        for raw in (message("lineage/secret_token/closed"),message("secret_token"),b"Bearer secret-token",message("ValueError")+b"secret-token",
+                    b"untrusted release\nsecret-token",guard+b"secret-token"):
             self.assertEqual(cli_rejection(raw),"unclassified")
 
     def test_business_private_443_only(self):

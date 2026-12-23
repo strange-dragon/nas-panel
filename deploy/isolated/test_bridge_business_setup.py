@@ -13,7 +13,7 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 import bridge_business_setup as s
-from run_bridge_business import safe_setup_failure
+from run_bridge_business import extract_release, safe_setup_failure
 
 class SetupTests(unittest.TestCase):
     def test_compose_has_no_published_port_and_separated_authorities(self):
@@ -157,6 +157,51 @@ class SetupTests(unittest.TestCase):
         for exc,expected in cases:
             self.assertEqual(safe_setup_failure(exc),expected)
             self.assertNotIn(raw,safe_setup_failure(exc))
+
+    def test_real_source_archive_has_trusted_modes_under_private_umask(self):
+        # Real Git archive + GNU tar; root's preserving behavior was the
+        # defect. Use a hostile mutable local tar.umask and a private parent
+        # exactly as the disposable fixture does, without mocking extraction.
+        with tempfile.TemporaryDirectory() as temp:
+            root=Path(temp);repo=root/"repo";repo.mkdir()
+            def git(*args):
+                return subprocess.check_output(["/usr/bin/git","-C",str(repo),*args],stderr=subprocess.DEVNULL).strip()
+            git("init","-q")
+            git("config","tar.umask","0002")
+            entries={"server/enrollment_admin.py":b"print('trusted')\n",
+                     "server/app/__init__.py":b"# fixture\n",
+                     "web/index.html":b"<html></html>\n",
+                     "deploy/isolated/Dockerfile":b"FROM scratch\n",
+                     "deploy/isolated/test.sh":b"#!/bin/sh\n"}
+            for rel,raw in entries.items():
+                p=repo/rel;p.parent.mkdir(parents=True,exist_ok=True);p.write_bytes(raw)
+            (repo/"deploy/isolated/test.sh").chmod(0o755)
+            git("add","-A")
+            git("-c","user.name=fixture","-c","user.email=fixture@example.invalid","commit","-qm","fixture")
+            head=git("rev-parse","HEAD").decode()
+            source=root/"source";source.mkdir(0o700)
+            old_umask=os.umask(0o077)
+            try:
+                extract_release(repo,source,head)
+                # Test helper must not change parent umask or source-root mode.
+                self.assertEqual(os.umask(0o077),0o077)
+            finally:
+                os.umask(old_umask)
+            self.assertEqual(source.stat().st_mode&0o777,0o700)
+            for rel,raw in entries.items():
+                p=source/rel
+                self.assertEqual(p.read_bytes(),raw)
+                self.assertEqual(p.stat().st_uid,os.geteuid())
+                self.assertEqual(p.stat().st_mode&0o777,0o755 if rel.endswith(".sh") else 0o644)
+                for parent in p.parents:
+                    if parent==source:
+                        break
+                    self.assertEqual(parent.stat().st_mode&0o777,0o755)
+            # Exact source checkout is still mandatory.
+            wrong=root/"wrong";wrong.mkdir()
+            with self.assertRaises(RuntimeError):
+                extract_release(repo,wrong,"0"*40)
+            self.assertEqual(list(wrong.iterdir()),[])
 
     def test_source_urls_locked_and_distinct(self):
         for url,sha in s.LUA.values():

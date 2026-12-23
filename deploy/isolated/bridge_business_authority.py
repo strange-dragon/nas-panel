@@ -42,6 +42,14 @@ def cli_rejection(raw):
     # Only the actual CLI's fixed redacted schema. Never relay stderr or an
     # exception string. Its allowlist comes from the trusted tested release.
     from app.enrollment_release import _REASONS
+    # The installed CLI raises these fixed SystemExit strings before its
+    # parser or operation try/except. Do not misclassify them as proof failure,
+    # and do not print arbitrary Python startup or argparse stderr.
+    early={b"untrusted release\n":"startup_untrusted_release",
+           b"run with a root-owned Python interpreter: python -IB /opt/nas-panel/server/enrollment_admin.py\n":
+               "startup_root_interpreter_required"}
+    if raw in early:
+        return early[raw]
     match=re.fullmatch(rb"Enrollment operation refused \(([A-Za-z_]+(?:/[A-Za-z_]+){0,2})\)\. Check operator policy, directory ownership, capacity and container pins\.\n?",raw)
     if not match:
         return "unclassified"
