@@ -272,13 +272,15 @@ class ProductionFixtureAuthority:
         h.check(pin==self.pin,"fixture_runtime_pin_changed")
         raw=file_bytes(self.active_dir/"active.json",0,0o644,32768)
         data=h.decode(raw)
-        h.check(type(data) is dict and data.get("schema")==1 and data.get("deployment")==self.p["deployment"]
+        h.check(type(data) is dict and data.get("schema")==2 and data.get("deployment")==self.p["deployment"]
                 and isinstance(data.get("services"),dict) and set(data["services"])<={self.sid},"actual_production_head")
         # Read the exact root-published head through the real nonroot Panel.
         code=("import hashlib;from app.integrations.bridge_lease import _read_head;"
               "print(hashlib.sha256(_read_head()).hexdigest())")
         h.check(self.dk(["exec",self.panel,"python","-c",code])==sha(raw),"actual_panel_lease_read")
         record=data["services"].get(self.sid)
+        if record:
+            h.check(record["edge_groups"]==self.record["edge_groups"],"actual_approved_edge_groups")
         return browser.Observation(pin,self.marker,data["generation"],record["grant_epoch"] if record else None,
                                     record["binding_sha256"] if record else None,data["expires_at"],gate)
 

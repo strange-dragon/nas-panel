@@ -202,12 +202,12 @@ class RuntimeProof:
         # No user credentials or full environment/DB reads.
         code=("import json,hashlib,sys;from app import config;from app.integrations import store,bridge_lease,bridge_activation;"
               "a=bridge_activation.ACTIVE;s=store.get_service(sys.argv[1]);"
-              "print(json.dumps([a.lease.deployment,a.networks,config.PANEL_PUBLIC_ORIGIN,"
+              "print(json.dumps([a.lease.schema,a.lease.deployment,a.networks,config.PANEL_PUBLIC_ORIGIN,"
               "config.OIDC_ISSUER_URL,sorted(config.OIDC_ADMIN_GROUPS),s['config_revision'],"
               "bridge_lease.binding_digest(s,None),hashlib.sha256(bridge_lease._read_head()).hexdigest()]))")
         got=json.loads(self.dk(["exec","--user",str(self.uid),self.roles["panel"]["cid"],"python","-c",code,self.sid]))
         b=plan["bindings"][self.sid]
-        h.check(got==[self.p["deployment"],[self.roles["haproxy"]["ip"]+"/32"],self.p["panel_origin"],
+        h.check(got==[2,self.p["deployment"],[self.roles["haproxy"]["ip"]+"/32"],self.p["panel_origin"],
                       self.p["issuer_origin"],sorted(self.p["admin_groups"]),b["config_revision"],b["binding_sha256"],sha(raw)],
                 "panel_binding_or_mount")
 

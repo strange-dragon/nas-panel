@@ -44,7 +44,7 @@ class Fixture:
 class LeasePolicy(unittest.TestCase):
     def setUp(self):
         self.f=Fixture(SERVICE)
-        self.seen=lease.ActiveLease(DEPLOYMENT)
+        self.seen=lease.ActiveLease(DEPLOYMENT,schema=1)
         self.reader=self.enterContext(patch.object(lease,"_read_head",side_effect=self.f.read))
 
     def state(self, service=SERVICE):
@@ -59,7 +59,7 @@ class LeasePolicy(unittest.TestCase):
         self.assertEqual(self.state({**SERVICE,"revision":99,"config_revision":3}),"active")
         qbit={**SERVICE,"adapter_id":"qbittorrent","visibility":"admin","credential_mode":"shared"}
         f=Fixture(qbit,qbit="5.2.0"); self.reader.side_effect=f.read
-        self.assertEqual(lease.ActiveLease(DEPLOYMENT).require(qbit).version,"5.2.0")
+        self.assertEqual(lease.ActiveLease(DEPLOYMENT,schema=1).require(qbit).version,"5.2.0")
 
     def test_strict_schema_source_errors_and_clock(self):
         good=self.f.data.copy()
@@ -132,7 +132,7 @@ class DynamicRoutes(unittest.IsolatedAsyncioTestCase):
         self.row=store.get_service(self.service["service_id"])
         self.head=Fixture(self.row)
         self.enterContext(patch.object(lease,"_read_head",side_effect=self.head.read))
-        self.active=activation.Activation(native.SECRET,("10.20.0.5/32",),{},lease=lease.ActiveLease(DEPLOYMENT))
+        self.active=activation.Activation(native.SECRET,("10.20.0.5/32",),{},lease=lease.ActiveLease(DEPLOYMENT,schema=1))
         self.enterContext(patch.object(activation,"ACTIVE",self.active))
         app=FastAPI()
         self.assertTrue(activation.install_router(app,self.active))

@@ -107,9 +107,31 @@ def login(stack,browser,ca,proxy,who,account,suffix,flow):
     return driver
 
 
-# An updated edge group can be narrower than the Panel visibility ceiling.
-# A bound B may therefore exchange a Panel-issued form for an actual forbidden
-# app redemption page, instead of seeing a Panel ACL alert before submission.
+# The broader Panel visibility ceiling remains intact, but the narrowed
+# approved edge group removes B's SSO ability on the Panel itself.
+NARROWED_REGISTRY = """
+const [origin,sid,revision,done]=arguments;
+if(location.origin!==origin){done(false);return;}
+(async()=>{
+    const r=await fetch('/api/services/'+sid,{credentials:'same-origin',cache:'no-store',redirect:'error'});
+    const s=(await r.json()).service;
+    if(r.status!==200||s?.id!==sid||s.config_revision!==revision||s.browser_bridge||s.url==='/bridge-launch/'+sid)return false;
+    const me=await fetch('/api/auth/me',{credentials:'same-origin',cache:'no-store'});
+    const user=(await me.json()).user;
+    if(!user?.id)return false;
+    const headers={'X-NAS-User-ID':user.id};
+    const data={service_id:sid,service_revision:revision};
+    const call=(path,extra)=>fetch('/api/browser-bridge/'+path,{credentials:'same-origin',cache:'no-store',redirect:'error',headers,...extra});
+    const post=body=>({method:'POST',headers:{...headers,'Content-Type':'application/json'},body:JSON.stringify(body)});
+    // All three controls must reject this current real Panel identity before
+    // using any native account credential. Never use real password here.
+    const status=await call('status/'+sid);
+    const start=await call('start',post(data));
+    const bind=await call('bind',post({...data,binding_revision:null,username:'invalid-fixture',password:'invalid-fixture'}));
+    return status.status===403&&start.status===403&&bind.status===403;
+})().then(done,()=>done(false));
+"""
+
 NARROWED_DENIAL = """
 if (location.origin===arguments[0] && location.pathname===arguments[1]) {
     return [...document.querySelectorAll('[role=alert]')].some(e=>e.getClientRects().length);
@@ -123,9 +145,8 @@ return n?.responseStatus===403;
 def excluded(driver,harness,sid,who,account, *, narrowed=False,revision=None):
     # Prove both a denied root launch and a genuinely same-origin API denial.
     if narrowed:
-        advertised=driver.script(b.REGISTRY,[b.PANEL,sid,revision,True],asynchronous=True)
-        if advertised=="ok":
-            print("Observed Panel registry still advertises this service under the wider visibility ceiling; testing actual narrower edge denial.",flush=True)
+        require(driver.script(NARROWED_REGISTRY,[b.PANEL,sid,revision],asynchronous=True) is True,
+                "narrowed Panel SSO registry and controls denied")
     marker=secrets.token_hex(16)
     require(harness.hits(marker)==(),"fresh automatic root witness")
     driver.go(b.APP+"/?nas_probe="+marker)
@@ -249,7 +270,7 @@ def run(root,source,browser,proxy_ip,engine,host,initial,idp_base,passwords,nati
             next_fence.check(gate=True,active=True,renew=True)
             excluded(fresh["b"],next_harness,sid,"b",accounts["b"],narrowed=True,revision=c["config_revision"])
             next_owner.renew_fixture();prior=next_fence.check(gate=True,active=True)
-            print("PASS automatic update: new actual worker and IdP, new epoch; old access denied, fresh MFA A allowed and B denied by removed group.",flush=True)
+            print("PASS automatic update: new actual worker and IdP, new epoch; fresh MFA A allowed, B retains Panel visibility but no SSO registry or controls, no native hit.",flush=True)
 
             print("Automatic fixture stage: typed retire",flush=True)
             rid=proposal(c,"retire",2,[])

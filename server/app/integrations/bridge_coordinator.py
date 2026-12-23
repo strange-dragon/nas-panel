@@ -74,7 +74,7 @@ class BridgeCoordinator:
         if service is None or not store.can_access(service, user):
             raise BrowserSessionError("bridge_denied")
         if self.lease is not None:
-            service = {**service, "_bridge_grant": self.lease.require(service)}
+            service = {**service, "_bridge_grant": self.lease.require(service,user)}
         if service["adapter_id"]=="qbittorrent" and (user.get("role")!="admin" or not browser_session.qbit_stable_version(self._qbit_version(service))):
             raise BrowserSessionError("bridge_denied")
         return user, service
@@ -82,12 +82,12 @@ class BridgeCoordinator:
     def _qbit_version(self, service):
         return service["_bridge_grant"].version if self.lease is not None else self.qbit_versions.get(service["id"])
 
-    def check_grant(self, service, expected):
-        if self.lease is not None and self.lease.require(service) != expected:
+    def check_grant(self, service, expected,user):
+        if self.lease is not None and self.lease.require(service,user) != expected:
             raise BrowserSessionError("bridge_denied")
 
-    async def native_login(self,service:dict,username:str,password:str) -> BrowserSession:
-        self.check_grant(service, service.get("_bridge_grant"))
+    async def native_login(self,service:dict,username:str,password:str,user:dict|None=None) -> BrowserSession:
+        self.check_grant(service, service.get("_bridge_grant"),user)
         if service["adapter_id"]=="qbittorrent":
             version=self._qbit_version(service)
             if not browser_session.qbit_stable_version(version):
@@ -113,7 +113,7 @@ class BridgeCoordinator:
                             service_id, service["revision"], binding.revision, _public_origin(service),
                             service["adapter_id"], binding.account_id, binding.shared_instance,
                             upstream_origin=service["base_url"],grant=service.get("_bridge_grant"))
-        self.check_grant(service, scope.grant)
+        self.check_grant(service, scope.grant,user)
         return self.state.issue(scope), scope.public_origin
 
     def _recheck(self, previous: BridgeScope, principal: VerifiedPrincipal,
@@ -129,7 +129,7 @@ class BridgeCoordinator:
             raise BrowserSessionError("bridge_denied")
         rev = browser_binding.binding_revision(previous.service_id,user,
                                               expected_service_revision=service["revision"])
-        self.check_grant(service, previous.grant)
+        self.check_grant(service, previous.grant,user)
         if rev != previous.credential_revision:
             raise BrowserSessionError("bridge_denied")
         return user, service
@@ -157,7 +157,7 @@ class BridgeCoordinator:
         self.admit_login(scope.user_id,scope.service_id)
         attempt = self.state.consume(ticket, scope, provider_username=principal.preferred_username)
         # Fixed, current registered upstream target; transport validates/pins it.
-        upstream = await self.native_login(service,binding.username,binding.password)
+        upstream = await self.native_login(service,binding.username,binding.password,user)
         # Changes during awaited network work (logout, revoke, different ACL,
         # route/credentials change) must never create a live bridge session.
         try:

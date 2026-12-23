@@ -166,10 +166,18 @@ def _previous(b,p):
     h.integer(state["generation"],b["start"],b["end"])
     raw=_read(HEAD,0o644);data=h.decode(raw)
     h.check(state["head_sha256"]==sha(raw) and data["deployment"]==p["deployment"] and
-            data["generation"]==state["generation"] and data["expires_at"]==state["expires_at"] and
+            data["schema"]==2 and data["generation"]==state["generation"] and data["expires_at"]==state["expires_at"] and
             data["services"][p["candidates"][0]["service_id"]]["grant_epoch"]==b["epoch"],"active_head_changed")
     _continuous(state,neg._clock())
     return state,raw
+
+
+def _same_grant(p,b,plan,raw):
+    sid=p["candidates"][0]["service_id"];r=plan["bindings"][sid]
+    expected={sid:{"config_revision":r["config_revision"],"binding_sha256":r["binding_sha256"],
+                   "qbit_version":None,"grant_epoch":b["epoch"],"edge_groups":h.groups(r["edge_groups"],1)}}
+    data=h.decode(raw)
+    h.check(data["schema"]==2 and data["services"]==expected,"active_head_changed")
 
 
 def require_continuous(con,p,b):
@@ -181,7 +189,8 @@ def require_continuous(con,p,b):
     h.check(os.getresuid()==(0,0,0) and b is not None and block(con)==b,"block_changed")
     _valid_block(con,p,b,neg._clock())
     previous,raw=_previous(b,p)
-    _plan(con,p,b)
+    plan=_plan(con,p,b)
+    _same_grant(p,b,plan,raw)
     j=h.decode(file_bytes(neg._STATE/"runtime/transition.json",0,0o600,1048576))
     h.check(j["stage"]=="active_admission" and j["target"]==b["runtime_key"],"activation_uncertain")
     return previous
@@ -200,9 +209,9 @@ def _publish(con,p,plan,b,proof,worker,pin,gen,previous=None):
     h.integer(gen,b["start"],b["end"])
     sid=p["candidates"][0]["service_id"];r=plan["bindings"][sid]
     now=wall//1_000_000_000
-    body=h.data({"schema":1,"deployment":p["deployment"],"generation":gen,"issued_at":now,"expires_at":now+TTL,
+    body=h.data({"schema":2,"deployment":p["deployment"],"generation":gen,"issued_at":now,"expires_at":now+TTL,
             "services":{sid:{"config_revision":r["config_revision"],"binding_sha256":r["binding_sha256"],
-                             "qbit_version":None,"grant_epoch":b["epoch"]}}})
+                             "qbit_version":None,"grant_epoch":b["epoch"],"edge_groups":h.groups(r["edge_groups"],1)}}})
     state={"block_sha256":h.digest(b),"phase":"pending","generation":gen,"head_sha256":sha(body),
            "boot":boot,"wall_ns":wall,"elapsed_ns":elapsed,"expires_at":now+TTL}
     # Pending cursor first: interrupted write cannot reissue this number or
@@ -336,6 +345,7 @@ def renew(con,p,a,uid):
                 j["target"]==b["runtime_key"],"activation_uncertain")
         prior,raw=_previous(b,p)
         plan=_plan(con,p,b)
+        _same_grant(p,b,plan,raw)
         proof=RuntimeProof(p,a,m,uid,18)
         phase="snapshot";pin,w=proof.snapshot("open")
         h.check(pin==b["runtime_pin"],"runtime_changed")

@@ -55,7 +55,7 @@ class BridgeGateway:
         if existing!=binding_revision or (service["adapter_id"]=="qbittorrent" and not shared_instance_confirmed):
             raise BrowserSessionError("binding_changed")
         self.coordinator.admit_login(user["id"],service_id)
-        upstream=await self.coordinator.native_login(service,username,password)
+        upstream=await self.coordinator.native_login(service,username,password,user)
         try:
             current,latest=self.coordinator._current(digest,principal,service_id)
             self.authority.for_authenticated_request(digest,authenticated.idp_cookie,
@@ -68,7 +68,7 @@ class BridgeGateway:
                          expected_service_revision=service_revision,expected_binding_revision=binding_revision,
                          username=username,password=password,verified=upstream,
                          shared_instance_confirmed=shared_instance_confirmed,
-                         before_commit=lambda row:self.coordinator.check_grant(row,service.get("_bridge_grant")))
+                         before_commit=lambda row:self.coordinator.check_grant(row,service.get("_bridge_grant"),current))
             self.coordinator.state.revoke(user_id=current["id"],service_id=service_id)
         finally:
             # Only the original pinned adapter and registered target, never

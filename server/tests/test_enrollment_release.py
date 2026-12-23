@@ -75,8 +75,11 @@ class ReservationTest(unittest.TestCase):
         # This test-only synthetic file exercises DENIAL of resume. Never
         # calls actual runtime proof or production positive publish.
         boot,wall,elapsed=neg._clock();now=wall//1_000_000_000
-        data=h.data({"schema":1,"deployment":b["deployment"],"generation":b["start"],"issued_at":now,"expires_at":now+TTL,
-                     "services":{self.p["candidates"][0]["service_id"]:{"grant_epoch":b["epoch"]}}})
+        data=h.data({"schema":2,"deployment":b["deployment"],"generation":b["start"],"issued_at":now,"expires_at":now+TTL,
+                     "services":{self.p["candidates"][0]["service_id"]:{
+                          "grant_epoch":b["epoch"],"edge_groups":self.plan["bindings"][self.p["candidates"][0]["service_id"]]["edge_groups"],
+                          "binding_sha256":self.plan["bindings"][self.p["candidates"][0]["service_id"]]["binding_sha256"],
+                          "config_revision":self.p["candidates"][0]["config_revision"],"qbit_version":None}}})
         s={"block_sha256":h.digest(b),"phase":"ready","generation":b["start"],"head_sha256":r.sha(data),
            "boot":boot,"wall_ns":wall,"elapsed_ns":elapsed,"expires_at":now+TTL}
         self.head.write_bytes(data);self.head.chmod(0o644)
@@ -93,6 +96,21 @@ class ReservationTest(unittest.TestCase):
         with self.assertRaises(ValueError):r._previous(b,self.p)
         with self.host.db() as c:r.retire_block(c,self.p)
         self.assertFalse(self.head.exists());self.assertFalse(self.cursor.exists())
+
+    def test_legacy_positive_and_changed_approved_scope_never_continue(self):
+        b=self.reserve();state=self._prior_fixture(b)
+        data=h.decode(self.head.read_bytes())
+        raw=self.head.read_bytes()
+        r._same_grant(self.p,b,self.plan,raw)
+        data["schema"]=1
+        self.head.write_bytes(h.data(data))
+        self.cursor.write_bytes(h.data(state|{"head_sha256":r.sha(self.head.read_bytes())}))
+        with self.assertRaisesRegex(ValueError,"active_head_changed"):r._previous(b,self.p)
+        data["schema"]=2
+        data["services"][self.p["candidates"][0]["service_id"]]["edge_groups"]=["admin"]
+        self.head.write_bytes(h.data(data))
+        self.cursor.write_bytes(h.data(state|{"head_sha256":r.sha(self.head.read_bytes())}))
+        with self.assertRaisesRegex(ValueError,"active_head_changed"):r._same_grant(self.p,b,self.plan,self.head.read_bytes())
 
     def test_gap_clock_rollback_and_reboot_reject_continuation(self):
         b=self.reserve();s=self._prior_fixture(b)

@@ -7,7 +7,7 @@ at its publication generation; renewal preserves that grant's epoch.
 from __future__ import annotations
 
 from contextlib import ExitStack
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 import hashlib
 import json
 import os
@@ -21,6 +21,7 @@ from .browser_session import BrowserSessionError, qbit_stable_version
 
 _HEX32 = re.compile(r"[a-f0-9]{32}\Z")
 _HEX64 = re.compile(r"[a-f0-9]{64}\Z")
+_GROUP = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,31}\Z")
 _MAX = 32768
 _TTL = 60
 
@@ -115,13 +116,49 @@ class Grant:
     binding: str
     version: str | None
     continuity: int
+    edge_groups: tuple[str,...] | None = field(default=None,repr=False)
+
+    def permits(self,user:dict) -> bool:
+        # None occurs only in an explicitly selected historical v1 reader.
+        if self.edge_groups is None:
+            return True
+        groups=user.get("groups")
+        return isinstance(groups,list) and any(isinstance(g,str) and g in self.edge_groups for g in groups)
+
+
+def _edge_groups(value):
+    if (not isinstance(value,list) or not 1<=len(value)<=16
+            or any(not isinstance(g,str) or not _GROUP.fullmatch(g) for g in value)
+            or value!=sorted(set(value))):
+        raise ValueError
+    return tuple(value)
+
+
+def _edge_ceiling(service,groups):
+    # Independently verify against the current raw registration, never the
+    # member-facing redacted row or a host-supplied fake admin scope.
+    admins=set(config.OIDC_ADMIN_GROUPS)
+    selected=set(groups)
+    if not admins or not admins<=selected:
+        return False
+    visibility=service["visibility"]
+    if service["adapter_id"]=="qbittorrent":
+        return visibility=="admin" and selected==admins
+    if visibility=="groups":
+        return selected<=admins|set(service["allowed_groups"])
+    if visibility=="admin":
+        return selected==admins
+    return visibility=="members"
 
 
 class ActiveLease:
-    def __init__(self, deployment):
+    def __init__(self, deployment, *, schema=2):
+        if type(schema) is not int or schema not in (1,2):
+            raise ValueError("unsupported active schema")
         if not isinstance(deployment, str) or not _HEX32.fullmatch(deployment):
             raise ValueError("invalid active deployment")
         self.deployment = deployment
+        self.schema = schema
         self._lock = threading.Lock()
         self._generation = self._continuity = 0
         self._digest = None
@@ -135,7 +172,7 @@ class ActiveLease:
         data = json.loads(raw.decode("utf-8"), object_pairs_hook=_unique)
         now, mono = time.time(), time.monotonic()
         if (set(data) != {"schema","deployment","generation","issued_at","expires_at","services"}
-                or type(data["schema"]) is not int or data["schema"] != 1
+                or type(data["schema"]) is not int or data["schema"] != self.schema
                 or data["deployment"] != self.deployment):
             raise ValueError
         gen, start, end, services = (data[k] for k in ("generation","issued_at","expires_at","services"))
@@ -150,13 +187,16 @@ class ActiveLease:
             return self._grants
         grants = {}
         for sid, record in services.items():
-            if not _HEX32.fullmatch(sid) or set(record) != {"config_revision","grant_epoch","binding_sha256","qbit_version"}:
+            expected={"config_revision","grant_epoch","binding_sha256","qbit_version"}
+            if self.schema==2:expected.add("edge_groups")
+            if not _HEX32.fullmatch(sid) or not isinstance(record,dict) or set(record)!=expected:
                 raise ValueError
             rev, epoch, bind, version = (record[k] for k in ("config_revision","grant_epoch","binding_sha256","qbit_version"))
             if (not _uint(rev) or not _uint(epoch) or epoch > gen or not _HEX64.fullmatch(bind)
                     or (version is not None and not qbit_stable_version(version))):
                 raise ValueError
-            entry = (rev, epoch, bind, version)
+            groups=_edge_groups(record["edge_groups"]) if self.schema==2 else None
+            entry = (rev, epoch, bind, version, groups)
             if entry != self._grants.get(sid) and epoch <= self._generation:
                 raise ValueError
             grants[sid] = entry
@@ -184,19 +224,26 @@ class ActiveLease:
                 return "unknown", None
             if record is None:
                 return "inactive", None
-            rev, epoch, bind, version = record
+            rev, epoch, bind, version, groups = record
             try:
                 correct = (service.get("config_revision", service["revision"]) == rev and
                            service["adapter_id"] == ("webmusic" if version is None else "qbittorrent") and
-                           binding_digest(service, version) == bind)
+                           binding_digest(service, version) == bind and
+                           (groups is None or _edge_ceiling(service,groups)))
             except (ValueError, TypeError, KeyError):
                 correct = False
             if not correct:
                 return "inactive", None
-            return "active", Grant(epoch, bind, version, self._continuity)
+            return "active", Grant(epoch, bind, version, self._continuity,groups)
 
-    def require(self, service):
-        grant = self.inspect(service)[1]
-        if grant is None:
+    def require(self, service, user=None):
+        # The legacy v1 structural API is retained only for the explicitly
+        # selected old reader. A v2 effect must supply the verified user.
+        grant=self.inspect(service)[1]
+        if grant is None or (self.schema==2 and (user is None or not grant.permits(user))):
             raise BrowserSessionError("bridge_denied")
+        if self.schema==2:
+            from . import store
+            if not store.can_access(service,user) or (service["adapter_id"]=="qbittorrent" and user.get("role")!="admin"):
+                raise BrowserSessionError("bridge_denied")
         return grant

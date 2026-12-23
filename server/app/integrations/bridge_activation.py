@@ -45,8 +45,13 @@ def read_activation(env: Mapping[str, str]) -> Activation | None:
             # Mutually exclusive. A broken or absent file never enables static grants.
             if "NASP_BRIDGE_REVIEWED_REVISIONS" in env or "NASP_BRIDGE_QBIT_VERSIONS" in env:
                 raise ValueError
+            legacy=env.get("NASP_BRIDGE_ACTIVE_LEGACY_V1")
+            if legacy not in (None,"1"):
+                raise ValueError
             return Activation(secret, networks, MappingProxyType({}),
-                              lease=ActiveLease(env["NASP_BRIDGE_ACTIVE_DEPLOYMENT"]))
+                              lease=ActiveLease(env["NASP_BRIDGE_ACTIVE_DEPLOYMENT"],schema=1 if legacy else 2))
+        if "NASP_BRIDGE_ACTIVE_LEGACY_V1" in env:
+            raise ValueError
         raw = env.get("NASP_BRIDGE_REVIEWED_REVISIONS", "")
         if len(raw) > 8192:
             raise ValueError
@@ -89,7 +94,8 @@ def launch_path(service: dict, user: dict) -> str | None:
     if not store.can_access(service,user):
         return None
     if ACTIVE.lease is not None:
-        if ACTIVE.lease.inspect(service)[1] is None:
+        grant=ACTIVE.lease.inspect(service)[1]
+        if grant is None or not grant.permits(user):
             return None
     elif ACTIVE.services.get(service.get("id")) != service.get("revision"):
         return None

@@ -111,7 +111,7 @@ def _withdraw_locked(con, policy, active):
             broken |= old_digest is not None
         gen += 1
         now = wall // 1_000_000_000
-        empty = {"schema":1,"deployment":deploy,"generation":gen,"issued_at":now,
+        empty = {"schema":2,"deployment":deploy,"generation":gen,"issued_at":now,
                  "expires_at":now+45,"services":{}}
         blob = h.data(empty)
         digest = None if broken else hashlib.sha256(blob).hexdigest()

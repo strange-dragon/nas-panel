@@ -133,7 +133,8 @@ def create_private_bridge_router(*,secret: str,trusted_networks: list[str],
             service=store.get_service(service_id)
             if service is None or service["revision"] != revision:
                 raise BrowserSessionError("bridge_denied")
-            core.coordinator.lease.require(service)
+            if core.coordinator.lease.inspect(service)[1] is None:
+                raise BrowserSessionError("bridge_denied")
         elif enabled.get(service_id)!=revision:
             raise BrowserSessionError("bridge_denied")
 
@@ -192,7 +193,7 @@ def create_private_bridge_router(*,secret: str,trusted_networks: list[str],
                     extra["account_hint"]=None
             else:
                 revision=browser_binding.binding_revision(service_id,user,expected_service_revision=service["revision"])
-            core.coordinator.check_grant(service,service.get("_bridge_grant"))
+            core.coordinator.check_grant(service,service.get("_bridge_grant"),user)
             return JSONResponse({**extra,"supported":True,"bound":revision is not None,
                                  "binding_revision":str(revision) if revision is not None else None,
                                  "service_revision":service["revision"],

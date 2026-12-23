@@ -5,6 +5,13 @@
 > 历史交付：`nas-panel-framework.html`（单文件 SPA，file:// 可跑，版式基线已迁入 web/）
 > 规范：`CARD-SPEC.md`　启动/接入说明：`README.md`
 
+## 2026-12-24 页面改组权限与原版 qBit 验收扩展（基线 22f406f）
+
+- 基线真实 CI 51405307032 已完整通过真实生产 root CLI 手动和自动两条联合业务：隔离角色、实际 MFA/原生 WebMusic A/B、同代真实续租、撤回/重授旧能力拒绝、真实过期并闭闸；独立自动 create/group update/retire 产生新实际 worker 与 IdP/epoch，A 重新认证允许、B 被拒，退役后双方503且无上游命中。真实观察到改组后原 Panel registry 仍广告入口的体验差异，本轮 schema2 明确修正。
+- 生产租约 schema2 绑定实际 root 已批准的 edge_groups 及原有配置指纹、代际和连续性。普通用户的已验证 OIDC 组与当前 Panel ACL 相交；移除组的用户仍可见已被 Panel 允许的原服务，但没有 SSO 入口且 status/bind/start/redeem/authorize 均拒绝。旧浏览器会话及一次票据不复活，个人解绑/注销仍允许，不因个人 collector Token 变更撤销其他家庭成员。新生产不静默回退 schema1；历史旧模式显式选择且不能续新授权，实际升级需先撤回旧授权。
+- 独立原版 qBittorrent 5.2.4 (固定官方 amd64 manifest) 隔离验收脚本，实际 native HTTPS 双 SAN、Basic 独立 SID、cookie-only version、sync/torrents 空/只读、单独注销及真实 HAProxy Host 规范化验证。非完整 qBit MFA/生产 profile，不下载外部媒体，不改变第三方源码，真实单次 CI 结果待核验。
+- 本地后端 646/646、真实业务工具25/25、qBit工具7/7（实际证书/Git/Tar及固定规则，本地无真实 Docker）。真实联合验收与原版 qBit 独立实际 adapter 结果是新版发布门槛。用户真实 NAS 未接入。
+
 ## 2026-12-24 生产验收归档权限修复（基线 52f7ae5）
 
 - 正常 CI 51404265138 后端 640/640、真实前端 137/137 无跳过；闭合代次真实重载/回滚通过。新的生产联合验收在真实闭合安装及三个 TOTP 种子创建后，root CLI 启动保护拒绝了默认 Git tar 归档的可组写源码目录；未进入正向实际业务。发布按门槛跳过，保留上一 e6757e6 镜像。
