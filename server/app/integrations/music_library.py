@@ -10,6 +10,8 @@ from .. import config
 from .owned_services import RpcError, _result, _tool_result
 
 _PAGE = 100
+# Upstream get_playlist accepts at most 200, and offers no offset.
+_DETAIL_LIMIT = 200
 SHELVES = {"tracks", "albums", "recent", "playlists"}
 def valid_source(value):
     return isinstance(value, str) and len(value) <= 120 and value.strip() == value and all(c.isprintable() for c in value)
@@ -43,18 +45,18 @@ async def _detail(call, rows, source, ref, scope):
                and hmac.compare_digest(key, ref)]
     if len(matches) != 1:
         raise RpcError("unavailable")
-    args = {"source": source, "id": matches[0], "limit": _PAGE + 1}
+    args = {"source": source, "id": matches[0], "limit": _DETAIL_LIMIT}
     detail = _tool_result(_result(await call("tools/call", {"name": "get_playlist", "arguments": args}), "tools/call"))
     if (detail.get("source") != source or detail.get("id") != matches[0] or
-            not isinstance(detail.get("tracks"), list) or len(detail["tracks"]) > _PAGE + 1 or
+            not isinstance(detail.get("tracks"), list) or len(detail["tracks"]) > _DETAIL_LIMIT or
             type(detail.get("trackCount")) is not int or detail["trackCount"] < 0):
         raise RpcError("unavailable")
     tracks = detail["tracks"]
-    items = [_track(row) for row in tracks[:_PAGE]]
+    items = [_track(row) for row in tracks]
     if any(item is None for item in items):
         raise RpcError("unavailable")
     return {"source": source, "items": items, "next_offset": None,
-            "limited": len(tracks) > _PAGE or detail["trackCount"] > len(items)}
+            "limited": detail["trackCount"] > len(items)}
 
 
 async def read_page(call, shelf: str, offset: int, source: str, detail_ref: str = "", *, scope=None) -> dict:

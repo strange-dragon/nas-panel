@@ -27,7 +27,7 @@ class MusicControlTests(IsolatedAsyncioTestCase):
         mock(c.config,"PANEL_PUBLIC_ORIGIN",new="https://panel.test")
         mock(c.auth,"is_configured",return_value=True)
         mock(c.auth,"session_user",side_effect=lambda token:self.user if self.live and token=="testing" else None)
-        mock(c.store,"get_service",side_effect=lambda sid:dict(self.svc,id=sid) if sid in {"a","b"} else None)
+        mock(c.store,"get_service",side_effect=lambda sid, uid:dict(self.svc,id=sid) if sid in {"a","b"} else None)
         mock(c.store,"can_access",side_effect=lambda *_:self.access)
         mock(c.store,"load_credentials",side_effect=lambda *a,**kw:self.creds)
         mock(main,"_REQUEST_LIMITER",new=SlidingWindowLimiter())

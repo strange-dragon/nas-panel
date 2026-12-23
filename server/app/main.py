@@ -28,6 +28,8 @@ from .metric_history import MetricHistory, WINDOWS
 from .activity_observer import DownloadObserver
 
 app = FastAPI(title="NAS Panel API", version="1.1.0", docs_url=None, redoc_url=None, openapi_url=None)
+from .shared_downloads import router as shared_download_router
+app.include_router(shared_download_router)
 app.include_router(health_router)
 app.include_router(audit_router)
 app.include_router(user_router)
@@ -83,6 +85,8 @@ def _rate_limit_bucket(request: Request) -> tuple[str, int] | None:
         bucket = "music_library"
     elif path.endswith("/test") and method == "POST":
         bucket = "verification"
+    elif path.startswith("/api/services/") and path.endswith("/shared-download-observation") and method == "PUT":
+        bucket = "credentials"
     elif path.endswith("/credentials") and method == "PUT":
         bucket = "credentials"
     else:

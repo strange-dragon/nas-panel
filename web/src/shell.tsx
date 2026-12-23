@@ -338,7 +338,9 @@ const Group = ({ group, index, total }) => {
           <GroupHead title={group.name} action={group.widget === 'activity' || (CONFIG.live.mode !== 'mock' && ['gameLibrary','docker','alerts','albums'].includes(group.widget)) ? undefined : group.action} />
         </div>
       )}
-      <Comp group={group} />
+      {group.widget === 'musicPlayer' && CONFIG.live.mode !== 'mock'
+        ? <div className="min-h-0 min-w-0 flex-1 lg:overflow-y-auto lg:overscroll-contain scroll-thin"><Comp group={group} /></div>
+        : <Comp group={group} />}
     </Panel>
   );
 };
@@ -589,6 +591,12 @@ const AddCardDialog = ({ state, fallbackFocus, onClose }: AddCardDialogProps) =>
                 onClick={()=>{ setType('personalServiceGroup'); setZone(state.zone || 'primary'); setName('我的服务'); setIds([]); setGroupError(''); setServiceInstanceId(''); }}>
                 自选服务分组<span className="mt-1 block text-[11px] text-slate-400">把自己有权访问的服务放到一张卡片</span>
               </button>
+              {panel.view === 'home' && panel.clockMissing && <button type="button" disabled={!panel.clockFits}
+                className="focus-ring rounded-xl border border-slate-700 px-3 py-3 text-left text-xs disabled:text-slate-500"
+                onClick={()=>{panel.restoreClock();onClose();}}>
+                补上默认时钟<span className="mt-1 block text-[11px] text-slate-400">{panel.clockFits
+                  ? '保留其他卡片的位置和大小；也可以不添加。' : '布局已满，请先移除一张卡片再添加。'}</span>
+              </button>}
               {(panel.missingServiceGroups?.(panel.view) ?? []).map((g: Group) => (
                 <button key={g.id} type="button" onClick={() => { panel.restoreServiceGroup(g.id, panel.view); onClose(); }}
                   className="focus-ring rounded-xl border border-slate-700 px-3 py-3 text-left text-xs text-slate-200">

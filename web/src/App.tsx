@@ -1,3 +1,4 @@
+import {MusicSourceProvider} from './music-source';
 import React, { useState, useEffect, useLayoutEffect, useRef, useCallback, useMemo } from 'react';
 import { CONFIG } from './config';
 import { LiveOwnerContext, store, useMode } from './store';
@@ -238,7 +239,7 @@ const PanelApp = ({ user, onLogout, suspended }: { user: PanelUser; onLogout: ()
 
   return (
     <PanelCtx.Provider value={ctx}>
-      <SortCtx.Provider value={dragSort}>
+      <MusicSourceProvider><SortCtx.Provider value={dragSort}>
       <div className="relative flex h-full">
         <Sidebar view={view} onView={setView} onSearch={() => setSearch(true)} mode={mode}
           editing={edit} onEdit={layoutView ? () => setEdit((v) => !v) : undefined}
@@ -297,7 +298,7 @@ const PanelApp = ({ user, onLogout, suspended }: { user: PanelUser; onLogout: ()
           <MoveHint name={carry.name} onDone={() => endCarry(true)} onCancel={() => endCarry(false)} />
         )}
       </div>
-      </SortCtx.Provider>
+      </SortCtx.Provider></MusicSourceProvider>
     </PanelCtx.Provider>
   );
 };

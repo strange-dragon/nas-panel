@@ -2,7 +2,7 @@ import React, {useCallback, useContext, useEffect, useRef, useState} from 'react
 import {fetchJson, object} from './service-api';
 import {LiveOwnerContext} from './store';
 import {NativeQueue} from './native-queue';
-import {NativeLibrary} from './native-library';
+import {useMusicSource} from './music-source';
 
 const labels:Record<string,string> = {
   unsupported:'此服务没有提供 v1 播放控制接口；仍可打开原服务操作。',
@@ -141,12 +141,14 @@ export function MusicControlView({id,rev,owner}:{id:string;rev:number;owner:stri
       <button type="button" onClick={()=>setForget(true)}>停止追踪此操作</button>}</div>}
   </section>;
 }
-export function MusicControlPanel({id,revision}:{id:string;revision?:number}){
-  const owner=useContext(LiveOwnerContext);
-  if(!owner||!id||typeof revision!=='number'||!Number.isSafeInteger(revision))return null;
+export function MusicControlPanel({id,revision,children,library}:{id:string;revision?:number;children?:React.ReactNode;library?:React.ReactNode}){
+  const owner=useContext(LiveOwnerContext),source=useMusicSource(id,revision);
+  if(!owner||!id||typeof revision!=='number'||!Number.isSafeInteger(revision))return <>{children}{library}</>;
   return <React.Fragment key={JSON.stringify([owner,id,revision])}>
-    <MusicControlView id={id} rev={revision} owner={owner}/>
-    <NativeQueue id={id} rev={revision} owner={owner}/>
-    <NativeLibrary id={id} rev={revision} owner={owner}/>
+    {source.selectable&&<div role="group" aria-label="播放器账号来源" className="flex flex-wrap gap-2 text-xs">
+      <button type="button" className="focus-ring rounded-lg border px-2 py-1" aria-pressed={!source.native} onClick={()=>source.select(false)}>MCP 播放器</button>
+      <button type="button" className="focus-ring rounded-lg border px-2 py-1" aria-pressed={source.native&&!source.stale} onClick={()=>source.select(true)}>原生账号播放器</button>
+    </div>}
+    {source.stale?<p role="status">服务或个人凭据已变化，请重新选择播放器来源。</p>:source.native?<NativeQueue id={id} rev={revision} owner={owner}/>:<>{children}<MusicControlView id={id} rev={revision} owner={owner}/>{library}</>}
   </React.Fragment>;
 }

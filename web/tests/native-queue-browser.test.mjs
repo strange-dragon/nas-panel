@@ -18,7 +18,7 @@ test('native queue browser: independent account, page, explicit select and shuff
   if(!u.pathname.startsWith('/api/'))return next();
   const user=req.headers['x-nas-user-id'],rev=req.headers['x-nas-service-revision'],route=u.pathname.replace('/api/services/fixture/music-control/','');
   const send=(json,status=200)=>{res.statusCode=status;res.setHeader('Content-Type','application/json');res.end(JSON.stringify(json));};
-  const queue=page=>({state:'ready',account:'原生乙',accountId:2,count:81,page,index:posts===0?51:80,shuffle:false,ticket:'ticket'+page,
+  const queue=page=>({state:'ready',account:'原生乙',accountId:2,currentTitle:'原生歌曲 '+(posts===0?51:80),playing:true,libraryGranted:false,count:81,page,index:posts===0?51:80,shuffle:false,ticket:'ticket'+page,
     rows:Array.from({length:Math.min(40,81-page*40)},(_,i)=>({index:page*40+i,title:'原生歌曲 '+(page*40+i)}))});
   if(route==='native/queue'&&req.method==='GET'){++reads;return send(user==='b'?{state:'not_configured'}:rev==='2'?{state:'unsupported'}:queue(Number(u.searchParams.get('page')??1)));}
   if(route==='native/intent'&&req.method==='POST'){

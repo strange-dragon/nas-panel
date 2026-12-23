@@ -1,4 +1,5 @@
 import unittest
+from unittest.mock import patch
 from app.integrations import media_import as m
 
 class MediaImport(unittest.TestCase):
@@ -18,3 +19,20 @@ class MediaImport(unittest.TestCase):
         for bad in ("/","/download/","/download/..","relative"):
             with self.assertRaises(ValueError):
                 m.validate_mapping({**mapping,"download_root":bad})
+
+    def test_cursor_memory_budget_and_fair_nondivisible_pages(self):
+        from collections import Counter, OrderedDict
+        with patch.object(m,"_CAPACITY",8), patch.object(m,"_cursors",OrderedDict()):
+            candidates = [(i,f"row-{i}") for i in range(19)]
+            counts = Counter()
+            for _ in range(190):
+                s=m.ImportScan("one",("s",0,20))
+                s.select(candidates)
+                counts.update(s.chosen)
+            self.assertEqual(len(counts),19)
+            self.assertEqual(set(counts.values()),{40})
+            for i in range(1000):
+                s=m.ImportScan(str(i),("s",0,20))
+                s.select(candidates)
+            self.assertEqual(len(m._cursors),8)
+            self.assertTrue(all(len(k)==64 and type(v)==int for k,v in m._cursors.items()))

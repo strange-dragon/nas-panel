@@ -92,6 +92,32 @@ jobs:
             deploy/authelia/init.sh deploy/authelia/configuration.example.yml \
             deploy/authelia/users_database.example.yml || { rc=$?; [[ $rc == 1 ]] || exit "$rc"; changed=true; }
           echo "changed=$changed" >> "$GITHUB_OUTPUT"
+          # Observe host primitives only for changes to the dedicated probe on a trusted main push.
+          if git diff --quiet "$base" "$GITHUB_SHA" -- deploy/isolated/compose_host_primitives.py; then
+            echo "host_probe=false" >> "$GITHUB_OUTPUT"
+          elif [[ $? == 1 && -f deploy/isolated/compose_host_primitives.py ]]; then
+            echo "host_probe=true" >> "$GITHUB_OUTPUT"
+          else
+            echo 'Host primitive probe not run: inputs unavailable.' >> "$GITHUB_STEP_SUMMARY"
+          fi
+      - name: Observe disposable Compose mount and Unix gate primitives (not production SSO)
+        id: host_primitives
+        if: steps.r09.outputs.host_probe == 'true'
+        continue-on-error: true
+        timeout-minutes: 6
+        run: |
+          # The registry pull, when needed, is setup only. Both test containers have network=none.
+          docker image inspect haproxy:3.2-trixie >/dev/null 2>&1 || timeout 75 docker pull -q haproxy:3.2-trixie
+          sudo -n /usr/bin/python3 -I deploy/isolated/compose_host_primitives.py --disposable-runner
+      - name: Record actual host probe outcome
+        if: always() && steps.r09.outputs.host_probe == 'true'
+        env:
+          OUTCOME: ${{ steps.host_primitives.outcome }}
+        run: |
+          echo "Compose mount/Unix gate primitives: **$OUTCOME** (optional environment observation; not SSO activation)." >> "$GITHUB_STEP_SUMMARY"
+          if [[ "$OUTCOME" != success ]]; then
+            echo '::warning::Host primitives not verified. Do not treat this optional observation as passed.'
+          fi
       - name: Smoke test the disposable R09 stack
         if: steps.r09.outputs.changed == 'true'
         timeout-minutes: 20

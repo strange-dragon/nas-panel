@@ -107,7 +107,7 @@ def _sqlite_snapshot(source: Path, destination: Path) -> None:
 
 
 # Match the service store's startup marker without importing app config.
-SUPPORTED_SERVICE_SCHEMA_VERSION = 1
+SUPPORTED_SERVICE_SCHEMA_VERSIONS = (1, 2, 3)
 
 
 def _verify_sqlite(path: Path, *, check_restore_compatibility: bool = False) -> None:
@@ -119,11 +119,30 @@ def _verify_sqlite(path: Path, *, check_restore_compatibility: bool = False) -> 
         tables = {name for (name,) in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
         if not REQUIRED_TABLES.issubset(tables):
             raise ValueError("SQLite file is not an initialized NAS Panel database")
-        if check_restore_compatibility and "nas_service_schema" in tables:
+        if not check_restore_compatibility:
+            return  # generic archive verification is not a restore-compatibility assertion
+        version = None
+        if "nas_service_schema" in tables:
             # No marker table means the legacy additive startup migration applies.
             rows = db.execute("SELECT id, version FROM nas_service_schema LIMIT 2").fetchall()
-            if rows != [(1, SUPPORTED_SERVICE_SCHEMA_VERSION)] or type(rows[0][1]) is not int:
+            if len(rows)!=1 or rows[0][0]!=1 or type(rows[0][1]) is not int or rows[0][1] not in SUPPORTED_SERVICE_SCHEMA_VERSIONS:
                 raise ValueError("SQLite service schema is incompatible with this Panel release")
+            version = rows[0][1]
+        if version in (2,3) or "service_credential_epochs" in tables:
+            # Support both `python tools/panel_backup.py` and `python -m tools.panel_backup`.
+            if __package__ in (None, "") and str(Path(__file__).resolve().parents[1]) not in sys.path:
+                sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+            from app.credential_epoch_schema import validate_credential_epochs
+            try:
+                validate_credential_epochs(db, required=version in (2,3))
+            except ValueError as exc:
+                raise ValueError(f"SQLite service schema is incompatible: {exc}") from exc
+
+        if version==3 or {"panel_shared_download_grants","panel_shared_download_events"} & tables:
+            if __package__ in (None, "") and str(Path(__file__).resolve().parents[1]) not in sys.path:
+                sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
+            from app.shared_download_schema import schema
+            schema(db,required=version==3)
 
 
 def _read_manifest(file) -> dict:

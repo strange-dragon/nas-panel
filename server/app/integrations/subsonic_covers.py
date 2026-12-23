@@ -25,8 +25,8 @@ def clear_scope(service: dict, user_id: str) -> None:
         _SCOPES.pop(key, None)
 
 
-def clear_service(service_id: str) -> None:
-    for key in [key for key in _SCOPES if key[0] == service_id]:
+def clear_service(service_id: str, user_id: str | None = None) -> None:
+    for key in [key for key in _SCOPES if key[0] == service_id and (user_id is None or key[1] == user_id)]:
         _SCOPES.pop(key, None)
 
 

@@ -189,7 +189,7 @@ async def snapshot(force: bool = False, *, user: dict[str, Any]) -> dict[str, An
     favorites = {item["id"] for item in entries if item.get("favorite")}
     async def collect(entry):
         sid = entry["id"]
-        service = store.get_service(sid)
+        service = store.get_service(sid, user["id"])
         if not service or not store.can_access(service, user):
             return None
         adapter = service["adapter_id"]
@@ -219,7 +219,7 @@ async def snapshot(force: bool = False, *, user: dict[str, Any]) -> dict[str, An
     media_instances, music_instances, game_instances, rest_instances = [], [], [], []
     for sid, service, data in collected:
         adapter = service["adapter_id"]
-        current = store.get_service(sid)
+        current = store.get_service(sid, user["id"])
         if (not current or current.get("id") != service.get("id") or
                 current.get("revision") != service.get("revision") or
                 not store.can_access(current, user)):

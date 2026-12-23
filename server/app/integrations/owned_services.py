@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+from collections import OrderedDict
 from hashlib import sha256
 import json
 import math
@@ -74,7 +75,63 @@ def _task(row: dict) -> dict:
             "size": f"{total / 1e9:.1f} GB", "active": status == "active"}
 
 
-async def aria2_data(service: dict, credentials: dict, *, verify_only: bool = False) -> dict:
+_ARIA_ACTIVITY_CURSORS: OrderedDict[tuple[str, str], tuple[int, int, int]] = OrderedDict()
+
+
+def _aria_page_offsets(service, user_id, counts):
+    """Rotate two capped supplemental banks per authorized account/revision."""
+    key = (service["id"], user_id)
+    revision = service["revision"]
+    last = _ARIA_ACTIVITY_CURSORS.pop(key, None)
+    offsets, following = [], []
+    for i, bank in enumerate(("waiting", "stopped"), 1):
+        offset = last[i] if last and last[0] == revision and last[i] < counts[bank] else 8
+        offsets.append(offset)
+        following.append(offset + 120 if offset + 120 < counts[bank] else 8)
+    _ARIA_ACTIVITY_CURSORS[key] = (revision, *following)
+    if len(_ARIA_ACTIVITY_CURSORS) > 256:
+        _ARIA_ACTIVITY_CURSORS.popitem(last=False)
+    return offsets
+
+
+async def _aria_activity(call, active, waiting, stopped, counts, offsets):
+    """Collect private ID/status evidence independently of the eight visible rows."""
+    # tellActive has no native paging; transport already caps its response bytes.
+    # For an actual backlog, read one extra compact page per bank, never file paths.
+    async def extra(method, offset, needed):
+        if not needed:
+            return []
+        try:
+            async with asyncio.timeout(1):
+                page = await call(method, [offset, 120, ["gid", "status"]])
+                return page if isinstance(page, list) and len(page) <= 120 else []
+        except (RpcError, httpx.HTTPError, ValueError, TypeError, TimeoutError):
+            # Missing optional evidence cannot certify a transition. Keep the
+            # independently valid preview and other bank available.
+            return []
+    w, s = await asyncio.gather(extra("tellWaiting", offsets[0], len(waiting) == 8 and counts["waiting"] > 8),
+                                extra("tellStopped", -1 - offsets[1], len(stopped) == 8 and counts["stopped"] > 8))
+    observations, seen = {}, set()
+    for rows, allowed in ((active, {"active"}), (waiting + w, {"waiting", "paused"}),
+                          (stopped + s, {"complete", "error", "removed"})):
+        for row in rows:
+            if not isinstance(row, dict):
+                continue
+            gid, state = row.get("gid"), row.get("status")
+            if not isinstance(gid, str) or not re.fullmatch(r"[a-fA-F0-9]{16}", gid):
+                continue
+            gid = gid.lower()
+            if gid in seen:  # snapshots of independently read banks may overlap
+                observations.pop(gid, None)
+                continue
+            seen.add(gid)
+            if isinstance(state, str) and state in allowed and state not in {"error", "removed"}:
+                observations[gid] = state == "complete"
+    return observations
+
+
+async def aria2_data(service: dict, credentials: dict, *, verify_only: bool = False,
+                     observation_user: str | tuple | None = None, read_guard=None, observation_only=False) -> dict:
     result = {"adapter": "aria2", "state": "credentials_required"}
     token = credentials.get("token")
     if not token:
@@ -86,6 +143,7 @@ async def aria2_data(service: dict, credentials: dict, *, verify_only: bool = Fa
     try:
         async with await upstream_client(base, timeout=_TIMEOUT, credentials=True) as client:
             async def call(method, params=()):
+                if read_guard: read_guard()
                 response = await client.post(endpoint, json={
                     "jsonrpc": "2.0", "id": method, "method": "aria2." + method,
                     "params": ["token:" + token, *params]})
@@ -103,11 +161,15 @@ async def aria2_data(service: dict, credentials: dict, *, verify_only: bool = Fa
                       "stopped": _int(stat.get("numStopped"))}
             if verify_only:
                 return {**result, "state": "healthy", "account_state": "ready"}
-            keys = ["gid", "status", "totalLength", "completedLength", "downloadSpeed", "files", "bittorrent"]
+            keys = ["gid", "status"] if observation_only else ["gid", "status", "totalLength", "completedLength", "downloadSpeed", "files", "bittorrent"]
             active, waiting, stopped = await asyncio.gather(
                 call("tellActive", [keys]), call("tellWaiting", [0, 8, keys]), call("tellStopped", [-1, 8, keys]))
             if not all(isinstance(rows, list) for rows in (active, waiting, stopped)):
                 raise RpcError("unhealthy")
+            if observation_only:
+                offsets = _aria_page_offsets(service, observation_user, counts)
+                obs = await _aria_activity(call, active, waiting, stopped, counts, offsets)
+                return {"state": "healthy", "_download_observation": obs}
             rows = []
             seen = set()
             for group in (active, waiting, stopped):
@@ -118,6 +180,9 @@ async def aria2_data(service: dict, credentials: dict, *, verify_only: bool = Fa
                     if row["id"] not in seen:
                         rows.append(row)
                         seen.add(row["id"])
+            if observation_user:
+                offsets = _aria_page_offsets(service, observation_user, counts)
+                result["_download_observation"] = await _aria_activity(call, active, waiting, stopped, counts, offsets)
             return {**result, "state": "healthy", "server": server, "counts": counts,
                     "recent": rows, "scope": "shared_instance"}
     except RpcError as exc:

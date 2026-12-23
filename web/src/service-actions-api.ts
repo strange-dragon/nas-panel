@@ -1,9 +1,10 @@
+import { configRevision } from './service-api';
 import { fetchJson, isService, object } from './service-api';
 import type { ServiceRecord } from './service-api';
 import { verificationLabel } from './service-setup-state';
 import type { SetupVerification } from './service-setup-state';
 
-type ServiceCredentialRevision = Pick<ServiceRecord, 'id' | 'revision'>;
+type ServiceCredentialRevision = Pick<ServiceRecord, 'id' | 'revision' | 'config_revision'>;
 type Draft = Record<string, string>;
 type VerificationResult =
   | { saved: true; observed_version?: string; verification: 'verified'; service: ServiceRecord }
@@ -125,11 +126,11 @@ export async function previewServiceConfig(
 ): Promise<ProvisionPreview> {
   if (!isMode(mode)) throw new Error('请选择有效的认证模式');
   const data = await fetchJson(servicePath(service) + '/provision/preview', {
-    method: 'POST', signal, headers: { 'X-NAS-User-ID': userId, 'X-NAS-Service-Revision': String(service.revision) },
+    method: 'POST', signal, headers: { 'X-NAS-User-ID': userId, 'X-NAS-Service-Revision': String(configRevision(service)) },
     body: JSON.stringify({ auth_mode: mode }),
   });
   if (!object(data) || !isReviewOnlyPreview(data.preview) ||
       data.preview.service_id !== service.id || data.preview.auth_mode !== mode ||
-      (mode==='session_bridge' && data.preview.required_runtime.bridge?.service_revision!==service.revision)) return invalidResponse();
+      (mode==='session_bridge' && data.preview.required_runtime.bridge?.service_revision!==configRevision(service))) return invalidResponse();
   return data.preview;
 }

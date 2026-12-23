@@ -47,7 +47,7 @@ class QueueState(NamedTuple):
 def guard(request, sid, user, revision):
     if auth.session_user(request.cookies.get(auth.SESSION_COOKIE)) != user:
         return JSONResponse({"error": "unauthorized"}, status_code=401)
-    current = store.get_service(sid)
+    current = store.get_service(sid, user["id"])
     if (not current or current.get("adapter_id") != "webmusic" or current.get("credential_mode") != "per-user"
             or current.get("revision") != revision or not store.can_access(current, user)):
         return JSONResponse({"error": "service_changed"}, status_code=409)
@@ -56,6 +56,7 @@ def guard(request, sid, user, revision):
 
 def _text(value, fallback, maximum=120):
     if (not isinstance(value, str) or not value.strip() or not value.isprintable()
+            or "\\" in value or re.search(r"(?:^|\s|[（(])(?:/|~/|\.\.?/|[A-Za-z]:/)",value)
             or any(marker in value.lower() for marker in ("://", "data:", "blob:", "file:", "ypm_api_", "bearer "))):
         return fallback
     return value.strip()[:maximum]
@@ -144,8 +145,13 @@ def _ticket(scope, account, state, expiry):
     return f"{expiry}:{state.page}:" + _sig(scope,"native-queue-v1",[expiry,account,state])
 
 
-def _view(scope, uid, name, state, rows):
+def _view(scope, uid, name, state, rows, raw, library):
+    session=raw["session"]
+    current=session["snapshot"]["tracks"][state.current]
+    playing=session.get("observedPlaying")
     return {"state":"ready","account":name,"accountId":uid,"count":state.count,
+            "currentTitle":_text(current.get("name"),"未命名曲目"),
+            "playing":playing if type(playing) is bool else None, "libraryGranted":library,
             "index":state.current,"shuffle":state.shuffle,"page":state.page,"rows":rows,
             "ticket":_ticket(scope,uid,state,int(time.time())+TTL)}
 
@@ -169,7 +175,7 @@ def _parse_cmd(body):
 
 async def _run(sid, request, page, cmd=None):
     user = request.state.user
-    current = store.get_service(sid)
+    current = store.get_service(sid, user["id"])
     if (not current or current.get("adapter_id") != "webmusic" or current.get("credential_mode") != "per-user"
             or not store.can_access(current,user)):
         return JSONResponse({"error":"service_not_found"},status_code=404)
@@ -181,6 +187,7 @@ async def _run(sid, request, page, cmd=None):
     scope = (user["id"],sid,rev)
     base = current["base_url"].rstrip("/")
     sent = False
+    account_view = {}
     try:
         if cmd is not None: page, expiry, payload = _parse_cmd(cmd)
         token = store.load_music_native_token(sid,user["id"],expected_revision=rev)
@@ -192,13 +199,16 @@ async def _run(sid, request, page, cmd=None):
             async with await upstream_client(base, credentials=True, timeout=httpx.Timeout(4), limit=MAX_BODY) as client:
                 if denied := check(): return denied
                 uid, name = await _identity(client,base,headers)
+                library = store.load_music_library_token(sid,user["id"],expected_revision=rev) == token
+                account_view = {"accountId":uid,"account":name,"libraryGranted":library}
                 headers["X-YPM-Account"] = str(uid)  # native endpoint itself rejects changed identity
                 if denied := check(): return denied
                 client.cookies.clear()
-                state, rows = _session(_json(await client.get(base+"/api/v1/playback/session",headers=headers)),page)
+                raw_session = _json(await client.get(base+"/api/v1/playback/session",headers=headers))
+                state, rows = _session(raw_session,page)
                 if denied := check(): return denied
                 if cmd is None:
-                    result = _view(scope,uid,name,state,rows)
+                    result = _view(scope,uid,name,state,rows,raw_session,library)
                 else:
                     if expiry <= time.time() or not hmac.compare_digest(cmd["ticket"],_ticket(scope,uid,state,expiry)):
                         raise State("target_changed")
@@ -222,9 +232,11 @@ async def _run(sid, request, page, cmd=None):
                             or ("enabled" in payload and (after.shuffle != payload["enabled"]
                                 or after.current_id != state.current_id))):
                         raise State("unknown")
-                    result = {"state":"applied","queue":_view(scope,uid,name,after,new_rows)}  # not proof of sound
+                    result = {"state":"applied","queue":_view(scope,uid,name,after,new_rows,raw,library)}  # not proof of sound
     except State as exc:
         result = {"state":str(exc)}
+        if cmd is None and str(exc) in ("no_player","empty","unsupported","too_large"):
+            result.update(account_view)
     except (ValueError, TimeoutError, httpx.HTTPError, store.CredentialUnreadable, store.ServiceChanged, RecursionError):
         result = {"state":"unknown" if sent else "unavailable"}
     if denied := check(): return denied

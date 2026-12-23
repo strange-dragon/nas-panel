@@ -468,7 +468,7 @@ class DashboardACLTests(unittest.TestCase):
         import asyncio
         self.login(self.member)
         sid = self.shared["id"]
-        service = store.get_service(sid)
+        service = store.get_service(sid,self.member["id"])
         async def run():
             runtime.clear_service_cache(sid)
             with patch.object(runtime, "_qbittorrent", new_callable=AsyncMock) as collect:
@@ -477,7 +477,7 @@ class DashboardACLTests(unittest.TestCase):
                 store.save_credentials(sid, self.member["id"], {"username": "fixture-user", "password": "new"}, self.member["id"])
                 with self.assertRaises(store.ServiceChanged):
                     await runtime.collect_service_data(service, self.member)
-                fresh = store.get_service(sid)
+                fresh = store.get_service(sid,self.member["id"])
                 async def change(*args, **kwargs):
                     self.assertTrue(kwargs.get("activity_sample"))
                     store.save_credentials(sid, self.member["id"], {}, self.member["id"])
@@ -487,7 +487,7 @@ class DashboardACLTests(unittest.TestCase):
                     await runtime.collect_service_data(fresh, self.member, refresh=True)
                 collect.side_effect = None
                 collect.return_value = {"state": "credentials_required"}
-                data = await runtime.collect_service_data(store.get_service(sid), self.member)
+                data = await runtime.collect_service_data(store.get_service(sid,self.member["id"]), self.member)
                 self.assertEqual(data["state"], "credentials_required")
             runtime.clear_service_cache(sid)
         asyncio.run(run())
@@ -508,7 +508,7 @@ class DashboardACLTests(unittest.TestCase):
                     json={"credentials": {"username": "fixture-user", "password": "old"}, "revision": before["revision"]})
         self.assertEqual(response.status_code, 409)
         response = self.client.put(f"/api/services/{sid}/credentials", headers=headers,
-                    json={"credentials": {"username": "fixture-user", "password": "new"}, "revision": store.get_service(sid)["revision"]})
+                    json={"credentials": {"username": "fixture-user", "password": "new"}, "revision": store.get_service(sid,self.member["id"])["revision"]})
         self.assertEqual(response.status_code, 200)
         self.assertEqual(store.load_credentials(sid, self.member["id"]), {"username": "fixture-user", "password": "new"})
 
@@ -516,7 +516,7 @@ class DashboardACLTests(unittest.TestCase):
         self.login(self.member)
         sid = self.shared["id"]
         store.save_credentials(sid, self.member["id"], {"username": "old", "password": "old-secret"}, self.member["id"])
-        rev = store.get_service(sid)["revision"]
+        rev = store.get_service(sid,self.member["id"])["revision"]
         url = f"/api/services/{sid}/credentials/verify-and-save"
         headers = {"origin": config.PANEL_PUBLIC_ORIGIN, "X-NAS-User-ID": self.member["id"]}
         payload = {"revision": rev, "credentials": {"username": "new", "password": "new-secret"}}
@@ -526,7 +526,7 @@ class DashboardACLTests(unittest.TestCase):
             self.assertFalse(response.json()["saved"])
             self.assertNotIn("new-secret", response.text)
             self.assertEqual(store.load_credentials(sid, self.member["id"])["password"], "old-secret")
-            self.assertEqual(store.get_service(sid)["revision"], rev)
+            self.assertEqual(store.get_service(sid,self.member["id"])["revision"], rev)
             self.assertEqual(verify.await_args.args[2], payload["credentials"])
             async def verified(service,user,credentials,*,evidence=None):
                 self.assertIsNotNone(evidence)
@@ -547,7 +547,7 @@ class DashboardACLTests(unittest.TestCase):
         self.login(self.member)
         sid = self.shared["id"]
         url = f"/api/services/{sid}/credentials/verify-and-save"
-        rev = store.get_service(sid)["revision"]
+        rev = store.get_service(sid,self.member["id"])["revision"]
         headers = {"origin": config.PANEL_PUBLIC_ORIGIN, "X-NAS-User-ID": self.member["id"]}
         payload = {"revision": rev, "credentials": {"username": "new", "password": "secret"}}
         with patch.object(runtime, "verify_draft_credentials", new_callable=AsyncMock) as verify:
@@ -557,7 +557,7 @@ class DashboardACLTests(unittest.TestCase):
             self.assertEqual(self.client.post(url, headers={**headers,"X-NAS-User-ID":self.other["id"]}, json=payload).status_code, 404)
             store.update_service(sid, {"credential_mode": "shared", "confirm_credentials_reset":True}, self.admin["id"])
             self.login(self.member)
-            self.assertEqual(self.client.post(url, headers=headers, json={**payload, "revision":store.get_service(sid)["revision"]}).status_code, 403)
+            self.assertEqual(self.client.post(url, headers=headers, json={**payload, "revision":store.get_service(sid,self.member["id"])["revision"]}).status_code, 403)
             verify.assert_not_awaited()
 
     def test_verification_discards_draft_on_service_revision_or_session_change(self):
@@ -566,7 +566,7 @@ class DashboardACLTests(unittest.TestCase):
         url = f"/api/services/{sid}/credentials/verify-and-save"
         headers = {"origin": config.PANEL_PUBLIC_ORIGIN, "X-NAS-User-ID": self.member["id"]}
         def payload():
-            return {"revision":store.get_service(sid)["revision"], "credentials":{"username":"draft","password":"secret"}}
+            return {"revision":store.get_service(sid,self.member["id"])["revision"], "credentials":{"username":"draft","password":"secret"}}
         async def change(service,user,credentials,*,evidence=None):
             evidence["observed_version"]="v5.2.0"
             store.update_service(sid, {"name":"Updated"}, self.admin["id"])
@@ -588,7 +588,7 @@ class DashboardACLTests(unittest.TestCase):
     def test_setup_test_and_preview_reject_stale_revision_before_work(self):
         self.login(self.admin)
         sid = self.shared["id"]
-        rev = store.get_service(sid)["revision"]
+        rev = store.get_service(sid,self.member["id"])["revision"]
         headers = {"origin": config.PANEL_PUBLIC_ORIGIN, "X-NAS-User-ID": self.admin["id"],
                    "X-NAS-Service-Revision": str(rev - 1)}
         with patch("app.service_runtime_routes.service_detector.probe_service", new_callable=AsyncMock) as probe, patch("app.service_actions.service_provisioning.build_preview") as preview:

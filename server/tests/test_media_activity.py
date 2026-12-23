@@ -28,7 +28,7 @@ class MediaActivityTests(unittest.IsolatedAsyncioTestCase):
         await store.flush_collection_events(int(time.time()));await store.restore_collection_events(int(time.time()))
         self.assertEqual(len(store.collection_activity(self.a)),2)
     async def test_real_jellyfin_observation_only_newer_timestamp_and_private_evidence(self):
-        s=self.service('jellyfin');store.save_credentials(s['id'],self.a['id'],{'token':'synthetic'},self.a['id']);s=store.get_service(s['id'])
+        s=self.service('jellyfin');store.save_credentials(s['id'],self.a['id'],{'token':'synthetic'},self.a['id']);s=store.get_service(s['id'],self.a['id'])
         when='2026-12-22T01:00:00Z'
         def reply(req):
             if req.url.path=='/System/Info/Public':return httpx.Response(200,json={'ServerName':'Fixture','Version':'10.11.6','ProductName':'Jellyfin','Id':'a'*32})
@@ -52,7 +52,7 @@ class MediaActivityTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(store.collection_activity(self.b),[])
 
     async def test_real_webmusic_mcp_observation_and_no_marker_exposure(self):
-        s=self.service('webmusic');store.save_credentials(s['id'],self.a['id'],{'token':'fixture'},self.a['id']);s=store.get_service(s['id'])
+        s=self.service('webmusic');store.save_credentials(s['id'],self.a['id'],{'token':'fixture'},self.a['id']);s=store.get_service(s['id'],self.a['id'])
         now={'hasQueue':True,'playing':False,'queueLength':1,'track':{'source':'local','id':'private-track','title':'Private Title'}}
         def reply(req):
             if req.method=='DELETE':return httpx.Response(200)

@@ -33,8 +33,12 @@ async function run() {
   button('下一页').click();
   await wait(()=>text().includes('paused-task') && text().includes('已暂停'));
   filter('complete');
-  await wait(()=>text().includes('已发现入库文件') && text().includes('最近媒体记录暂未匹配')
+  await wait(()=>text().includes('已发现入库文件') && text().includes('本批媒体记录暂未匹配')
     && text().includes('未取得可验证的文件路径') && text().includes('未发现不代表入库失败'));
+  document.querySelector('button[aria-label="检查入库：unconfirmed-task"]').click();
+  await wait(()=>document.querySelector('button[aria-label="检查入库：unconfirmed-task"]')?.closest('li')?.textContent.includes('已发现入库文件'));
+  button('检查下一批').click();
+  await wait(()=>text().includes('本批媒体记录暂未匹配'));
   filter('error');
   await wait(()=>text().includes('上游拒绝了当前凭据') && !text().includes('imported-task'));
   filter('all');

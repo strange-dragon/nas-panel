@@ -11,6 +11,7 @@ export interface HealthStatus {
 export interface ServiceRecord {
   id: string;
   revision: number;
+  config_revision?: number;
   favorite?: boolean;
   name: string;
   icon: string;
@@ -25,6 +26,11 @@ export interface ServiceRecord {
   browser_bridge?: boolean;
   health: HealthStatus;
   settings?: Record<string, unknown>;
+}
+
+// Old servers reported only one revision, shared by config and business data.
+export function configRevision(service: Pick<ServiceRecord,'config_revision'|'revision'>): number {
+  return service.config_revision ?? service.revision;
 }
 
 export interface ServiceUpdate {
@@ -84,7 +90,8 @@ export function isService(value: unknown): value is ServiceRecord {
   const { health } = value;
   return typeof value.id === 'string'
     && typeof value.revision === 'number' && Number.isSafeInteger(value.revision) && value.revision >= 1
-    && typeof value.name === 'string' && typeof value.icon === 'string' && typeof value.adapter_id === 'string'
+    && (value.config_revision === undefined || (typeof value.config_revision === 'number' && Number.isSafeInteger(value.config_revision) && value.config_revision >= 1 && value.config_revision <= value.revision))
+    && typeof value.name === 'string'  && typeof value.icon === 'string' && typeof value.adapter_id === 'string'
     && typeof value.url === 'string' && stringOrNull(value.public_url)
     && (value.base_url === undefined || typeof value.base_url === 'string')
     && (value.favorite === undefined || typeof value.favorite === 'boolean')

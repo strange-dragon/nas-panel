@@ -30,7 +30,7 @@ CAPACITY, TTL = 1024, 45
 _VERSION = re.compile(r"12\.[1-4]\.0")
 _GUID = re.compile(r"(?:[a-fA-F0-9]{32}|[a-fA-F0-9]{8}(?:-[a-fA-F0-9]{4}){3}-[a-fA-F0-9]{12})")
 _TICKET = re.compile(r"[A-Za-z0-9_-]{32}")
-_LABEL = re.compile(r"[\w ()·（）+-]{1,64}")
+_LABEL = re.compile(r"[\w ()·（）+.:：-]{1,64}")
 _LIMIT = 512 * 1024
 
 
@@ -172,7 +172,7 @@ def devices(doc, scope, server, owner, iid, pos, token):
 
 async def run(request, sid, *, item=None, server=None, ref=None):
     user = request.state.user
-    initial = store.get_service(sid)
+    initial = store.get_service(sid, user["id"])
     if (not initial or initial.get("adapter_id") != "jellyfin" or initial.get("credential_mode") != "per-user"
             or not store.can_access(initial, user)):
         return JSONResponse({"error":"service_not_found"}, status_code=404)
@@ -185,7 +185,7 @@ async def run(request, sid, *, item=None, server=None, ref=None):
     def check():
         if auth.session_user(cookie) != user:
             raise Denied(401)
-        latest = store.get_service(sid)
+        latest = store.get_service(sid, user["id"])
         if not latest or latest["revision"] != rev or not store.can_access(latest, user):
             raise Denied(409)
 

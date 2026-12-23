@@ -44,8 +44,9 @@ async def exercise(loopback,password):
             mock=lambda obj,name,**kw:stack.enter_context(patch.object(obj,name,**kw))
             mock(launch.ctl.config,'SESSION_SECRET',new='synthetic'*8);mock(launch.ctl.config,'PANEL_PUBLIC_ORIGIN',new='https://panel.test')
             mock(n.auth,'is_configured',return_value=True);mock(n.auth,'session_user',side_effect=lambda c:users.get(c))
-            mock(n.store,'get_service',side_effect=lambda s:svc if s=='fixture' else None);mock(n.store,'can_access',return_value=True)
+            mock(n.store,'get_service',side_effect=lambda s, uid:svc if s=='fixture' else None);mock(n.store,'can_access',return_value=True)
             mock(n.store,'load_music_native_token',side_effect=lambda sid,user,**kw:tokens[0 if user=='a' else 1])
+            mock(n.store,'load_music_library_token',return_value=None)  # independent queue-only grant
             mock(n,'upstream_client',new=exact);mock(launch.main,'_REQUEST_LIMITER',new=launch.SlidingWindowLimiter())
             async with httpx.AsyncClient(base_url='https://panel.test',transport=httpx.ASGITransport(app=launch.main.app)) as panel:
                 async def call(user,body=None):

@@ -39,7 +39,7 @@ class JellyfinResume(IsolatedAsyncioTestCase):
 
     def fixture_session(self,c):
         return {"ServerId":S,"UserId":(self.session_owner or c)*32,"Id":("1" if c=="a" else "2")*32,
-            "DeviceId":"raw-device-"+c,"DeviceName":"客厅电视" if c=="a" else "书房电脑",
+            "DeviceId":"raw-device-"+c,"DeviceName":getattr(self,"device_label","客厅电视") if c=="a" else "书房电脑",
             "AdditionalUsers":[] if not self.shared else [{"UserId":"e"*32}],"IsActive":True,"SupportsMediaControl":True,
             "SupportsRemoteControl":self.caps,"PlayableMediaTypes":["Video"], "RemoteEndPoint":"https://secret.internal",
             "NowPlayingItem":None}
@@ -79,7 +79,7 @@ class JellyfinResume(IsolatedAsyncioTestCase):
 
     def hdr(self,c,rev=None):
         return {"Origin":"https://panel.test","Cookie":auth.SESSION_COOKIE+"="+self.cookies[c],"X-NAS-User-ID":self.users[c]["id"],
-                "X-NAS-Service-Revision":str(rev if rev is not None else store.get_service(self.sid)["revision"])}
+                "X-NAS-Service-Revision":str(rev if rev is not None else store.get_service(self.sid,self.users[c]["id"])["revision"])}
     async def targets(self,c="a",item=I):
         return await self.panel.get(self.base+"/jellyfin-resume/"+S+"/"+item+"/targets",headers=self.hdr(c))
     async def post(self,t,c="a",headers=None,extra=None):
@@ -102,6 +102,24 @@ class JellyfinResume(IsolatedAsyncioTestCase):
         self.assertEqual(self.posts,["a","b"])
         n=len(self.reads);self.assertEqual((await self.targets("c")).status_code,404);self.assertEqual(len(self.reads),n)
 
+    async def test_personal_rotation_preserves_other_users_ticket_and_inflight_read(self):
+        ta = await self.ticket("a")
+        tb = await self.ticket("b")
+        old = self.hdr("b")
+        uid = self.users["b"]["id"]
+        def rotate():
+            self.on_sessions = None
+            store.save_credentials(self.sid, uid, {"resume_token":"personal-b"}, uid)
+        self.on_sessions = rotate
+        self.assertEqual((await self.post(ta,"a")).json()["state"],"sent")
+        self.assertEqual((await self.post(tb,"b",headers=old)).status_code,409)
+        self.assertEqual((await self.post(tb,"b")).json()["state"],"changed")
+        self.assertEqual(self.posts,["a"])
+        store.delete_credentials(self.sid,uid,uid)
+        store.save_credentials(self.sid,uid,{"resume_token":"personal-b"},uid)
+        self.assertEqual((await self.post(tb,"b",headers=old)).status_code,409)
+        self.assertEqual((await self.post(tb,"b")).json()["state"],"changed")
+
     async def test_progress_item_identity_target_and_revoke(self):
         t=await self.ticket();self.ticks+=1;self.assertEqual((await self.post(t)).json()["state"],"changed")
         t=await self.ticket();self.played=True;self.assertEqual((await self.post(t)).json()["state"],"changed");self.played=False
@@ -110,6 +128,14 @@ class JellyfinResume(IsolatedAsyncioTestCase):
         t=await self.ticket();self.session_owner="d";self.assertEqual((await self.post(t)).json()["state"],"changed");self.session_owner=None
         t=await self.ticket();self.on_sessions=lambda:auth.revoke_session(self.cookies["a"])
         self.assertEqual((await self.post(t)).status_code,401);self.assertFalse(self.posts)
+
+    async def test_device_labels_with_normal_punctuation_and_hidden_or_sensitive_text(self):
+        for label in ("TV 1.0", "TV: Living Room", "客厅：电视"):
+            self.device_label=label
+            self.assertEqual((await self.post(await self.ticket())).json(),{"state":"sent"})
+        for label in ("Bad\u202ename", "Tab\tTV", "personal-a TV", "raw-device-a", "/private/path"):
+            self.device_label=label
+            self.assertEqual((await self.targets()).json(),{"state":"no_device"})
 
     async def test_unsafe_versions_privilege_and_empty_devices(self):
         for self.version in ("10.11.15","12.0.0","12.0","12.0-rc.5","12.5.0","12.1.14","13.0","",True):
@@ -134,7 +160,7 @@ class JellyfinResume(IsolatedAsyncioTestCase):
         self.assertEqual((await self.post(t)).json()["state"],"changed")
 
     async def test_credentials_grant_and_revision(self):
-        t=await self.ticket(); rev=store.get_service(self.sid)["revision"];u=self.users["a"]["id"]
+        t=await self.ticket(); rev=store.get_service(self.sid,self.users["a"]["id"])["revision"];u=self.users["a"]["id"]
         store.save_credentials(self.sid,u,{"token":"personal-a"},u)
         self.assertEqual((await self.post(t,headers=self.hdr("a",rev))).status_code,409)
         self.assertEqual((await self.targets()).json()["state"],"not_configured")

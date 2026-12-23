@@ -1,17 +1,19 @@
 """SQLite-backed service instances, isolated credentials and access policies."""
 from __future__ import annotations
 import asyncio, base64, hashlib, hmac, json, logging, re, sqlite3, time, uuid
+from bisect import bisect_right
 from collections import deque
 from contextlib import closing
 from pathlib import Path
 from typing import Any
 from cryptography.fernet import Fernet, InvalidToken
 from .. import config
+from ..credential_epoch_schema import validate_credential_epochs
 from .adapter_settings import validate_settings
 from .detector import normalize_service_url
 from .registry import get_manifest
 
-_STORE_SCHEMA_VERSION = 1
+_STORE_SCHEMA_VERSION = 3
 
 # Service form IDs are local, bundled icons; no supplied HTML, URL or asset loading.
 _SERVICE_ICONS = frozenset("box film music image folder shield activity download globe layers database terminal "
@@ -64,7 +66,7 @@ def initialize_store() -> None:
             )
         """)
         row = db.execute("SELECT version FROM nas_service_schema WHERE id = 1").fetchone()
-        if row is not None and row["version"] != _STORE_SCHEMA_VERSION:
+        if row is not None and row["version"] not in (1, 2, _STORE_SCHEMA_VERSION):
             raise RuntimeError(
                 "Unsupported NAS Panel service-store schema version; use a compatible application version"
             )
@@ -107,6 +109,18 @@ def initialize_store() -> None:
                 FOREIGN KEY (service_id) REFERENCES services(id) ON DELETE CASCADE
             )
         """)
+        try:
+            validate_credential_epochs(db, required=row is not None and row["version"] >= 2)
+        except ValueError as exc:
+            raise RuntimeError(str(exc)) from exc
+        # Credential generations survive clearing, re-binding and account-mode
+        # changes. Removing a generation on deletion would resurrect old tickets.
+        db.execute("""CREATE TABLE IF NOT EXISTS service_credential_epochs (
+            service_id TEXT NOT NULL, user_id TEXT NOT NULL, epoch INTEGER NOT NULL CHECK(epoch > 0),
+            PRIMARY KEY(service_id,user_id),
+            FOREIGN KEY(service_id) REFERENCES services(id) ON DELETE CASCADE
+        ) WITHOUT ROWID""")
+        db.execute("CREATE INDEX IF NOT EXISTS service_epoch_max ON service_credential_epochs(service_id,epoch)")
         # Browser login credentials use a separate encrypted purpose/row;
         # never reuse read-only collection or MCP credentials implicitly.
         db.execute("""
@@ -118,6 +132,7 @@ def initialize_store() -> None:
                 FOREIGN KEY (service_id) REFERENCES services(id) ON DELETE CASCADE
             )
         """)
+        db.execute("CREATE INDEX IF NOT EXISTS browser_binding_owner_revision ON browser_service_bindings(user_id,revision)")
         browser_columns = {row["name"] for row in db.execute("PRAGMA table_info(browser_service_bindings)")}
         if "account_hash" not in browser_columns:
             # Only a previous non-released broker candidate could have this
@@ -154,9 +169,9 @@ def initialize_store() -> None:
                 details_json TEXT NOT NULL DEFAULT '{}', created_at INTEGER NOT NULL
             )
         """)
-        if row is None:
-            db.execute("INSERT INTO nas_service_schema (id, version) VALUES (1, ?)",
-                       (_STORE_SCHEMA_VERSION,))
+        from ..shared_download_schema import schema as shared_schema
+        shared_schema(db, initialize=True,required=row is not None and row["version"]==3)
+        db.execute("INSERT INTO nas_service_schema(id,version) VALUES(1,?) ON CONFLICT(id) DO UPDATE SET version=excluded.version", (_STORE_SCHEMA_VERSION,))
     try: path.chmod(0o600)
     except OSError: pass
 
@@ -204,7 +219,7 @@ def _validate_credential_combination(adapter_id: str, clean: dict[str, str], man
         if clean["token"].strip().startswith("ypm_api_"):
             raise ValueError("不能将原生 API Token 用作 MCP 凭据")
         if any(not re.fullmatch(r"ypm_api_[A-Za-z0-9_-]{43}", clean[key])
-               for key in ("native_token","native_library_token") if key in clean):
+               for key in ("native_token","native_library_token","native_local_favorite_token") if key in clean):
             raise ValueError("原生 Token 格式不正确；不能使用 MCP 凭据")
     if adapter_id == "aria2" and clean["token"].startswith("token:"):
         raise ValueError("RPC Secret 不应包含 token: 前缀")
@@ -344,7 +359,8 @@ def _write_collection_events(now: int, batch: list[dict[str, Any]]) -> int | Non
         db.executemany("""INSERT OR IGNORE INTO panel_collection_events
             (id,service_id,user_id,revision,previous_state,state,status_code,at)
             SELECT :id,:service_id,:user_id,:revision,:previous_state,:state,:status_code,:at
-            WHERE EXISTS (SELECT 1 FROM services WHERE services.id=:service_id AND services.revision=:revision)""", batch)
+            WHERE EXISTS (SELECT 1 FROM services WHERE services.id=:service_id AND MAX(services.revision, COALESCE(
+                (SELECT epoch FROM service_credential_epochs WHERE service_id=:service_id AND user_id=:user_id),0))=:revision)""", batch)
         db.execute("DELETE FROM panel_collection_events WHERE at < ? OR at > ?", (now - _COLLECTION_RETENTION, now))
         db.execute("""DELETE FROM panel_collection_events WHERE rowid IN
             (SELECT rowid FROM panel_collection_events ORDER BY at DESC,rowid DESC LIMIT -1 OFFSET 512)""")
@@ -372,7 +388,21 @@ async def flush_collection_events(now: int) -> None:
     _COLLECTION_PENDING.extend(remaining)
 
 
-def record_download_observation(service_id: str, revision: int, user_id: str, sample: dict[str, bool] | None) -> None:
+def download_transition(prior, sample):
+    current = {k: v for k, v in sample.items() if isinstance(k, str) and len(k) <= 64 and (v is None or type(v) is bool)}
+    # Only unfinished tasks can produce a later completion. Already-complete
+    # torrents must not crowd active downloads out of the bounded baseline.
+    # Compare every valid completion in this response before bounding storage.
+    keys = sorted(k for k, v in current.items() if v is False or (v is None and k in prior))
+    if len(keys) > _DOWNLOAD_IDS_LIMIT:
+        # Rotate bounded evidence rather than permanently ignoring higher IDs.
+        start = bisect_right(keys, next(reversed(prior), "")) % len(keys)
+        keys = keys[start:start + _DOWNLOAD_IDS_LIMIT] + keys[:max(0, start + _DOWNLOAD_IDS_LIMIT - len(keys))]
+    unfinished = dict.fromkeys(keys, False)
+    return unfinished, any(value and prior.get(task_id) is False for task_id, value in current.items())
+
+
+def record_download_observation(service_id: str, revision: int, user_id: str, sample: dict[str, bool | None] | None) -> None:
     """Observe only same-ID transitions between consecutive successful samples.
 
     The bounded task IDs never leave memory. No event for first sample, removed
@@ -384,18 +414,15 @@ def record_download_observation(service_id: str, revision: int, user_id: str, sa
     if sample is None:
         _DOWNLOAD_OBSERVATIONS.pop(key, None)
         return
-    current = {k: v for k, v in sample.items() if isinstance(k, str) and len(k) <= 64 and type(v) is bool}
-    # Only unfinished tasks can produce a later completion. Already-complete
-    # torrents must not crowd active downloads out of the bounded baseline.
-    # Compare every valid completion in this response before bounding storage.
     previous = _DOWNLOAD_OBSERVATIONS.pop(key, None)
-    unfinished = dict(sorted((k, v) for k, v in current.items() if not v)[:_DOWNLOAD_IDS_LIMIT])
+    prior = previous[1] if previous is not None and previous[0] == revision else {}
+    unfinished, completed = download_transition(prior, sample)
     _DOWNLOAD_OBSERVATIONS[key] = (revision, unfinished)
     while len(_DOWNLOAD_OBSERVATIONS) > _COLLECTION_STATUS_LIMIT:
         _DOWNLOAD_OBSERVATIONS.pop(next(iter(_DOWNLOAD_OBSERVATIONS)))
     if previous is None or previous[0] != revision:
         return
-    if not any(value and previous[1].get(task_id) is False for task_id, value in current.items()):
+    if not completed:
         return
     event = {"id": "collection-" + uuid.uuid4().hex, "service_id": service_id, "user_id": user_id,
              "revision": revision, "previous_state": None, "state": "download_completed", "status_code": None,
@@ -447,7 +474,7 @@ def collection_activity(user: dict[str, Any], *, limit: int = 8,
     visible = visible_services if visible_services is not None else list_services(user)
     names = {str(item.get("id")): (str(item.get("name") or "服务"), item.get("revision"))
              for item in visible if isinstance(item, dict) and item.get("id")}
-    result: list[dict[str, Any]] = []
+    result = []
     now = int(time.time())
     for event in reversed(_COLLECTION_EVENTS):
         if not now - _COLLECTION_RETENTION <= event.get("at", 0) <= now:
@@ -492,11 +519,13 @@ def collection_activity(user: dict[str, Any], *, limit: int = 8,
             shown_time = time.strftime("%m-%d %H:%M", time.localtime(int(stamp)))
         except (TypeError, ValueError, OverflowError):
             shown_time = "刚刚"
-        result.append({"id": event["id"], "tone": tone, "title": title,
-                       "time": shown_time, "meta": meta})
+        result.append((stamp, {"id": event["id"], "tone": tone, "title": title,
+                       "time": shown_time, "meta": meta}))
         if len(result) >= limit:
             break
-    return result
+    from ..shared_downloads import shared_events
+    result.extend(shared_events(user,visible,now,limit))
+    return [row for _,row in sorted(result,key=lambda record:record[0],reverse=True)[:limit]]
 
 
 def _collection_view(service_id: str, revision: int, user_id: str) -> dict[str, Any] | None:
@@ -529,7 +558,8 @@ def _row(row: sqlite3.Row) -> dict[str, Any]:
         "credentials_configured": bool(row["shared_credentials_ciphertext"]) if mode == "shared" and "shared_credentials_ciphertext" in row.keys() else False,
         "health": _health_view(row),
         "created_by": row["created_by"], "created_at": row["created_at"], "updated_at": row["updated_at"],
-        "revision": row["revision"],
+        "config_revision": row["revision"],
+        "revision": max(row["revision"], row["personal_epoch"] if "personal_epoch" in row.keys() else 0),
     }
 
 def can_access(service: dict[str, Any], user: dict[str, Any]) -> bool:
@@ -572,7 +602,7 @@ def for_user(service: dict[str, Any], user: dict[str, Any], *,
         # Never expose an internal service hostname to ordinary users.
         result["url"] = "" if service.get("adapter_id")=="ziwei" else service.get("public_url") or ""
     from .bridge_activation import launch_path
-    path = launch_path(service,user)
+    path = launch_path({**service, "revision":service.get("config_revision",service["revision"])},user)
     if path:
         result["browser_bridge"] = True
         result["url"] = path
@@ -666,7 +696,8 @@ def provisioning_snapshot(service_ids: list[str]) -> tuple[dict[str, dict[str, A
 
 def list_services(user: dict[str, Any]) -> list[dict[str, Any]]:
     with _connect() as db:
-        rows = db.execute("SELECT * FROM services ORDER BY name COLLATE NOCASE, created_at").fetchall()
+        db.execute("BEGIN")
+        rows = db.execute(_SCOPED_SERVICES + " ORDER BY name COLLATE NOCASE, created_at", (user["id"],)).fetchall()
         favorites = {row["service_id"] for row in db.execute(
             "SELECT service_id FROM service_favorites WHERE user_id=?", (user["id"],))}
         # Avoid opening one SQLite connection per visible service just to check
@@ -731,7 +762,7 @@ def set_game_favorite(service, user, token, scope, game_id, favorite):
         if auth.session_user(token, read_only=True) != user:
             return "unauthorized"
         row = db.execute("SELECT * FROM services WHERE id=?", (service["id"],)).fetchone()
-        if not row or row["revision"] != service["revision"] or row["adapter_id"] != "es-de" or not can_access(_row(row), user):
+        if not row or _user_revision(db,row,user["id"]) != service["revision"] or row["adapter_id"] != "es-de" or not can_access(_row(row), user):
             return "service_changed"
         if favorite:
             # Bound a user's preferences per service, including any previously selected libraries.
@@ -747,13 +778,34 @@ def set_game_favorite(service, user, token, scope, game_id, favorite):
     return "ok"
 
 
-def get_service(service_id: str) -> dict[str, Any] | None:
+# Unscoped reads are configuration-only. Scope every credential-bearing
+# business read/write to one principal and a single SQLite snapshot.
+_SCOPED_SERVICES = """SELECT services.*, COALESCE(epochs.epoch,0) AS personal_epoch
+    FROM services LEFT JOIN service_credential_epochs AS epochs
+    ON epochs.service_id=services.id AND epochs.user_id=?"""
+
+def _user_revision(db, service, user_id):
+    epoch = db.execute("SELECT epoch FROM service_credential_epochs WHERE service_id=? AND user_id=?",
+                       (service["id"],user_id)).fetchone()
+    return max(service["revision"], epoch[0] if epoch else 0)
+
+def _next_revision(db, service):
+    # Allocate within this service under BEGIN IMMEDIATE, so a config revision
+    # can never collide with an earlier personal revision even in older clients.
+    highest = db.execute("SELECT MAX(epoch) FROM service_credential_epochs WHERE service_id=?",
+                         (service["id"],)).fetchone()[0] or 0
+    value = max(service["revision"], highest) + 1
+    if value >= 2**53:
+        raise ValueError("服务版本号已达上限")
+    return value
+
+def get_service(service_id: str, user_id: str | None = None) -> dict[str, Any] | None:
     with _connect() as db:
-        row = db.execute("SELECT * FROM services WHERE id=?", (service_id,)).fetchone()
+        row = db.execute(_SCOPED_SERVICES + " WHERE services.id=?", (user_id,service_id)).fetchone()
     return _row(row) if row else None
 
 def get_service_for_user(service_id: str, user: dict[str, Any]) -> dict[str, Any] | None:
-    service = get_service(service_id)
+    service = get_service(service_id, user["id"])
     if not service or not can_access(service, user): return None
     with _connect() as db:
         favorite = db.execute("SELECT 1 FROM service_favorites WHERE user_id=? AND service_id=?",
@@ -819,6 +871,7 @@ def update_service(service_id: str, data: dict[str, Any], actor_id: str) -> dict
         row = db.execute("SELECT * FROM services WHERE id=?", (service_id,)).fetchone()
         if not row or row["revision"] != current["revision"]:
             raise ServiceChanged("服务已变更，请刷新后重试")
+        _purge_shared_observation(db,service_id)
         if reset or public_url != current["public_url"]:
             db.execute("DELETE FROM browser_service_bindings WHERE service_id=?", (service_id,))
         if reset:
@@ -827,13 +880,13 @@ def update_service(service_id: str, data: dict[str, Any], actor_id: str) -> dict
                           WHERE id=?""", (service_id,))
         db.execute(f"""
             UPDATE services SET name=?, icon=?, adapter_id=?, base_url=?, public_url=?, visibility=?,
-                allowed_groups_json=?, settings_json=?, credential_mode=?, updated_at=?, revision=revision+1,
+                allowed_groups_json=?, settings_json=?, credential_mode=?, updated_at=?, revision=?,
                 {_CLEAR_HEALTH} WHERE id=?
         """, (name, icon, merged["adapter_id"], base_url, public_url, visibility,
-              json.dumps(groups), json.dumps(settings, ensure_ascii=False), credential_mode, now, service_id))
+              json.dumps(groups), json.dumps(settings, ensure_ascii=False), credential_mode, now, _next_revision(db,row), service_id))
         _audit(db, actor_id, "service.update", service_id, {"visibility": visibility,
                "credential_mode": credential_mode, "credentials_reset": reset})
-        row = db.execute("SELECT * FROM services WHERE id=?", (service_id,)).fetchone()
+        row = db.execute(_SCOPED_SERVICES + " WHERE services.id=?", (actor_id,service_id)).fetchone()
     return _row(row)
 
 
@@ -857,13 +910,13 @@ def _decode_credentials(ciphertext: str, service_id: str, scope: str) -> dict[st
 
 
 def save_credentials(service_id: str, user_id: str, credentials: Any, actor_id: str,
-                     *, expected_revision: int | None = None) -> bool:
+                     *, expected_revision: int | None = None) -> int | bool:
     clean = _clean_credentials(credentials); now = int(time.time())
     with closing(_connect()) as db, db:
         db.execute("BEGIN IMMEDIATE")
         service = db.execute("SELECT * FROM services WHERE id=?", (service_id,)).fetchone()
         if not service: return False
-        if expected_revision is not None and service["revision"] != expected_revision:
+        if expected_revision is not None and _user_revision(db, service, user_id) != expected_revision:
             raise ServiceChanged("服务已变更，请刷新后重新填写凭据")
         adapter_id = service["adapter_id"]
         _validate_credential_combination(adapter_id, clean, get_manifest(adapter_id) or {}, verify=False)
@@ -888,13 +941,19 @@ def save_credentials(service_id: str, user_id: str, credentials: Any, actor_id: 
             else:
                 db.execute("DELETE FROM service_user_credentials WHERE service_id=? AND user_id=?", (service_id, user_id))
             _audit(db, actor_id, "service.credentials.user", service_id, {"user_id": user_id})
-        db.execute(f"UPDATE services SET revision=revision+1, updated_at=?, {_CLEAR_HEALTH} WHERE id=?", (now, service_id))
-    return True
+        new_rev = _next_revision(db, service)
+        if service["credential_mode"] == "shared":
+            _purge_shared_observation(db,service_id)
+            db.execute(f"UPDATE services SET revision=?, updated_at=?, {_CLEAR_HEALTH} WHERE id=?", (new_rev, now, service_id))
+        else:
+            db.execute("""INSERT INTO service_credential_epochs(service_id,user_id,epoch) VALUES(?,?,?)
+                          ON CONFLICT(service_id,user_id) DO UPDATE SET epoch=excluded.epoch""", (service_id,user_id,new_rev))
+    return new_rev
 
 
 def delete_credentials(service_id: str, user_id: str, actor_id: str,
                        *, expected_revision: int | None = None) -> bool:
-    return save_credentials(service_id, user_id, {}, actor_id, expected_revision=expected_revision)
+    return bool(save_credentials(service_id, user_id, {}, actor_id, expected_revision=expected_revision))
 
 
 def _load_service_slot(service_id: str, user_id: str | None,
@@ -904,7 +963,7 @@ def _load_service_slot(service_id: str, user_id: str | None,
         db.execute("BEGIN")
         service = db.execute("SELECT * FROM services WHERE id=?", (service_id,)).fetchone()
         if not service: return {}
-        if expected_revision is not None and service["revision"] != expected_revision:
+        if expected_revision is not None and _user_revision(db, service, user_id) != expected_revision:
             raise ServiceChanged("服务已变更，请重新采集")
         if jellyfin_resume and (service["adapter_id"] != "jellyfin" or service["credential_mode"] != "per-user"): return {}
         if native and (service["adapter_id"] != "webmusic" or service["credential_mode"] != "per-user"): return {}
@@ -916,7 +975,7 @@ def _load_service_slot(service_id: str, user_id: str | None,
         if jellyfin_resume: return {"token": granted} if granted else {}
         if granted and service["credential_mode"] == "per-user": values["token"] = granted
     if service["adapter_id"] == "webmusic":
-        native_values = {key: values.pop(key) for key in ("native_token","native_library_token") if key in values}
+        native_values = {key: values.pop(key) for key in ("native_token","native_library_token","native_local_favorite_token") if key in values}
         if native: return native_values
     return values
 
@@ -931,20 +990,32 @@ def load_jellyfin_resume_token(service_id: str, user_id: str, *, expected_revisi
 
 def load_music_native_token(service_id: str, user_id: str, *, expected_revision: int) -> str | None:
     v = _load_service_slot(service_id, user_id, expected_revision, native=True)
-    return v.get("native_token") or v.get("native_library_token")
+    return v.get("native_token") or v.get("native_library_token") or v.get("native_local_favorite_token")
 
 
 def load_music_library_token(service_id: str, user_id: str, *, expected_revision: int) -> str | None:
     # Previous queue-only grants never confer library access.
-    return _load_service_slot(service_id, user_id, expected_revision, native=True).get("native_library_token")
+    v = _load_service_slot(service_id, user_id, expected_revision, native=True)
+    return v.get("native_library_token") or v.get("native_local_favorite_token")
+
+
+def load_music_favorite_token(service_id: str, user_id: str, *, expected_revision: int) -> str | None:
+    return _load_service_slot(service_id, user_id, expected_revision, native=True).get("native_local_favorite_token")
+
+
+def _purge_shared_observation(db,service_id):
+    db.execute("DELETE FROM panel_shared_download_grants WHERE service_id=?", (service_id,))
+    db.execute("DELETE FROM panel_shared_download_events WHERE service_id=?", (service_id,))
 
 
 def delete_service(service_id: str, actor_id: str) -> bool:
     with _connect() as db:
         db.execute("BEGIN IMMEDIATE")
         if not db.execute("SELECT 1 FROM services WHERE id=?", (service_id,)).fetchone(): return False
+        _purge_shared_observation(db,service_id)
         db.execute("DELETE FROM panel_game_favorites WHERE service_id=?", (service_id,))
         db.execute("DELETE FROM panel_collection_events WHERE service_id=?", (service_id,))
+        db.execute("DELETE FROM service_credential_epochs WHERE service_id=?", (service_id,))
         db.execute("DELETE FROM service_favorites WHERE service_id=?", (service_id,))
         db.execute("DELETE FROM services WHERE id=?", (service_id,))
         db.execute("DELETE FROM service_user_credentials WHERE service_id=?", (service_id,))

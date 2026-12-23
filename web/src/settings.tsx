@@ -4,6 +4,7 @@ import { AdminAudit } from './admin-audit';
 import { Icon } from './primitives';
 import { useLiveStatus } from './store';
 import type { useLayout } from './layout';
+import { LocalBindingRevocation } from './local-binding-revocation';
 import { LayoutImport } from './layout-import';
 
 type LayoutStatusProps = Pick<ReturnType<typeof useLayout>, 'sync' | 'retrySync' | 'loadServerLayout'>;
@@ -163,7 +164,7 @@ function RuntimeSettingsCard() {
     {message && <p role="status" className="mt-3 rounded-lg bg-emerald-500/10 p-2 text-xs text-emerald-200">{message}</p>}
     <div className="mt-4 grid gap-4 md:grid-cols-2">
       <label className="flex items-center gap-2 text-xs text-slate-200"><input type="checkbox" checked={values.METRICS_HISTORY_ENABLE} disabled={loading || saving} onChange={event => setValues(current => ({ ...current, METRICS_HISTORY_ENABLE: event.target.checked }))} />后台资源历史（每分钟 CPU / 网络；不轮询磁盘）</label>
-      <label className="flex items-center gap-2 text-xs text-slate-200"><input type="checkbox" checked={values.DOWNLOAD_ACTIVITY_BACKGROUND} disabled={loading || saving} onChange={event => setValues(current => ({ ...current, DOWNLOAD_ACTIVITY_BACKGROUND: event.target.checked }))} />后台下载活动（仅有效会话，最多两个账号/服务组合每分钟；不能覆盖两次采样间的全部事件）</label>
+      <label className="flex items-center gap-2 text-xs text-slate-200"><input type="checkbox" checked={values.DOWNLOAD_ACTIVITY_BACKGROUND} disabled={loading || saving} onChange={event => setValues(current => ({ ...current, DOWNLOAD_ACTIVITY_BACKGROUND: event.target.checked }))} />后台下载活动（个人凭据仅用于有效会话；逐项授权的共享实例可在无人登录时采样。关闭将撤销无人登录授权。每轮最多 8 项、并发 2；短时任务可能漏记）</label>
       <label className="flex items-center gap-2 text-xs text-slate-200"><input type="checkbox" checked={values.WEATHER_ENABLE} disabled={loading || saving} onChange={event => setValues(current => ({ ...current, WEATHER_ENABLE: event.target.checked }))} />启用天气采集</label>
       <label className="flex items-center gap-2 text-xs text-slate-200"><input type="checkbox" checked={values.UPDATES_ENABLE} disabled={loading || saving} onChange={event => setValues(current => ({ ...current, UPDATES_ENABLE: event.target.checked }))} />显示系统更新提示</label>
       <label className="text-xs text-slate-400">城市显示名<input className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950/70 px-3 py-2 text-sm text-slate-100" maxLength={120} value={values.WEATHER_CITY} disabled={loading || saving} onChange={event => setValues(current => ({ ...current, WEATHER_CITY: event.target.value }))} /></label>
@@ -220,6 +221,7 @@ export function SettingsPage({ user, onServices, onLogout, onExport, onReset, is
           <dt className="text-slate-500">用户组</dt><dd className="break-words text-slate-200">{user.groups?.join('、') || '无'}</dd>
         </dl>
         <p className="mt-4 text-xs leading-5 text-slate-500">账号资料和用户组由登录服务管理。</p>
+        <LocalBindingRevocation userId={user.id}/>
         <button type="button" className={action + ' mt-4'} disabled={busy} onClick={() => void logout()}>{busy ? '退出中…' : '退出登录'}</button>
       </article>
       <article className={card}>

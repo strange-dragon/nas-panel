@@ -23,7 +23,7 @@ class NativeQueueContract(unittest.IsolatedAsyncioTestCase):
         self.cookies=[auth.create_session(user,"") for user in self.users]
         self.admin={"id":"d"*64,"role":"admin","groups":[]}
         self.svc=store.create_service({"name":"music","adapter_id":"webmusic","base_url":"https://music.test","public_url":"https://music.test","visibility":"members"},self.admin["id"])
-        self.sid=self.svc["id"];self.rev=self.svc["revision"]
+        self.sid=self.svc["id"];self.user_revs=[self.svc["revision"]]*2
         self.tokens=["ypm_api_"+c*43 for c in "ab"]; self.rows=[{"source":"local","id":"https://media.invalid/"+str(i),"name":"track "+str(i),"url":"https://secret.test/stream.mp3?token=noexport"} for i in range(97)]
         self.rows[51]["name"]="https://private.test/hidden.mp3"
         self.post=[]; self.calls=[];self.version=2;self.revision=100;self.index=55;self.shuffle=False
@@ -38,8 +38,8 @@ class NativeQueueContract(unittest.IsolatedAsyncioTestCase):
         for i in range(2): self.save(i,{"token":"mcp-of-other-"+str(i),"native_token":self.tokens[i]})
     def save(self,i,creds):
         uid=self.users[i]["id"]
-        self.assertTrue(store.save_credentials(self.sid,uid,creds,uid,expected_revision=self.rev))
-        self.rev+=1
+        self.assertTrue(store.save_credentials(self.sid,uid,creds,uid,expected_revision=self.user_revs[i]))
+        self.user_revs[i]=store.get_service(self.sid,uid)["revision"]
     def session(self):
         return {"authorityVersion":self.version,"activeDeviceId":"device00","revision":self.revision,
                 "leaseExpiresAt":int(time.time()*1000)+20000,"snapshot":{"index":self.index,"tracks":self.rows,"shuffle":self.shuffle}}
@@ -71,7 +71,7 @@ class NativeQueueContract(unittest.IsolatedAsyncioTestCase):
     async def req(self,route="queue",body=None,i=0,rev=None):
         url="/api/services/"+self.sid+"/music-control/native/"+route
         headers={"Cookie":auth.SESSION_COOKIE+"="+self.cookies[i],"Origin":"https://panel.test",
-                 "X-NAS-User-ID":self.users[i]["id"],"X-NAS-Service-Revision":str(self.rev if rev is None else rev)}
+                 "X-NAS-User-ID":self.users[i]["id"],"X-NAS-Service-Revision":str(self.user_revs[i] if rev is None else rev)}
         return await (self.panel.post(url,headers=headers,json=body) if body is not None else self.panel.get(url,headers=headers))
     def intent(self,q,**kw):
         return {"intentId":"a"*32,"ticket":q["ticket"],"action":"playQueueAt","index":56,**kw}
@@ -94,6 +94,22 @@ class NativeQueueContract(unittest.IsolatedAsyncioTestCase):
         q=(await self.req()).json()
         self.assertEqual((await self.req("intent",{"ticket":q["ticket"],"action":"setShuffle","enabled":True,"intentId":"b"*32})).json()["state"],"applied")
         self.assertTrue(self.shuffle);self.assertEqual(len(self.post),2)
+    async def test_projection_and_library_grant_use_only_verified_native_principal(self):
+        self.session_original=self.session
+        self.session=lambda: {**self.session_original(), "observedPlaying":True}
+        q=(await self.req("queue?page=0")).json()
+        self.assertEqual((q["account"],q["currentTitle"],q["playing"],q["libraryGranted"]),("native-0","track 55",True,False))
+        self.assertTrue(all(i==0 for _,i in self.calls))
+        self.index=51
+        self.assertEqual((await self.req()).json()["currentTitle"],"未命名曲目")
+        self.rows[51]["name"]="/private-NAS-path/secret-song.flac"
+        self.assertNotIn("private-NAS-path",(await self.req()).text)
+        self.rows=[]
+        self.save(0,{"token":"mcp-of-other","native_library_token":self.tokens[0]})
+        self.assertEqual((await self.req()).json(),{"state":"empty","accountId":1,"account":"native-0","libraryGranted":True})
+        self.member=False
+        self.assertEqual((await self.req()).json(),{"state":"not_authorized"})
+
     async def test_same_revision_different_track_identity_or_stale_revision(self):
         q=(await self.req()).json();self.rows[56]["id"]="different"
         self.assertEqual((await self.req("intent",self.intent(q))).json()["state"],"target_changed")
@@ -131,20 +147,20 @@ class NativeQueueContract(unittest.IsolatedAsyncioTestCase):
         method=AsyncMock(return_value="verified")
         headers={"Cookie":auth.SESSION_COOKIE+"="+self.cookies[0],"Origin":"https://panel.test","X-NAS-User-ID":uid}
         creds={"token":"only-MCP","native_token":self.tokens[1]}
-        refused=await self.panel.put("/api/services/"+self.sid+"/credentials",headers=headers,json={"revision":self.rev,"credentials":creds})
+        refused=await self.panel.put("/api/services/"+self.sid+"/credentials",headers=headers,json={"revision":self.user_revs[0],"credentials":creds})
         self.assertEqual((refused.status_code,refused.json()["error"]),(400,"native_token_requires_verification"))
         self.assertNotIn(self.tokens[1],refused.text)
         self.member=False
         with patch.object(runtime,"verify_draft_credentials",new=method):
-            denied=await self.panel.post("/api/services/"+self.sid+"/credentials/verify-and-save",headers=headers,json={"revision":self.rev,"credentials":creds})
-        self.assertFalse(denied.json()["saved"]);self.assertEqual(store.get_service(self.sid)["revision"],self.rev)
+            denied=await self.panel.post("/api/services/"+self.sid+"/credentials/verify-and-save",headers=headers,json={"revision":self.user_revs[0],"credentials":creds})
+        self.assertFalse(denied.json()["saved"]);self.assertEqual(store.get_service(self.sid,self.users[0]["id"])["revision"],self.user_revs[0])
         self.member=True
         with patch.object(runtime,"verify_draft_credentials",new=method):
-            r=await self.panel.post("/api/services/"+self.sid+"/credentials/verify-and-save",headers=headers,json={"revision":self.rev,"credentials":creds})
-        self.assertTrue(r.json()["saved"]);self.rev+=1;self.assertEqual(method.await_args.args[2],{"token":"only-MCP"})
+            r=await self.panel.post("/api/services/"+self.sid+"/credentials/verify-and-save",headers=headers,json={"revision":self.user_revs[0],"credentials":creds})
+        self.assertTrue(r.json()["saved"]);self.user_revs[0]=store.get_service(self.sid,self.users[0]["id"])["revision"];self.assertEqual(method.await_args.args[2],{"token":"only-MCP"})
         self.assertNotIn(self.tokens[1],r.text)
         self.assertEqual((await self.req()).json()["account"],"native-1")
-        self.save(0,{"token":"only-MCP"});self.assertIsNone(store.load_music_native_token(self.sid,uid,expected_revision=self.rev))
+        self.save(0,{"token":"only-MCP"});self.assertIsNone(store.load_music_native_token(self.sid,uid,expected_revision=self.user_revs[0]))
 
     async def test_mismatched_success_receipt_never_confirms_other_track(self):
         q=(await self.req()).json()
@@ -154,7 +170,7 @@ class NativeQueueContract(unittest.IsolatedAsyncioTestCase):
 
     async def test_plain_http_blocked_even_when_other_credentials_allowed(self):
         uid=self.users[0]["id"]
-        with patch.object(store,"get_service",return_value={**self.svc,"base_url":"http://music.test","revision":self.rev}):
+        with patch.object(store,"get_service",return_value={**self.svc,"base_url":"http://music.test","revision":self.user_revs[0]}):
             self.assertEqual((await self.req()).json(),{"state":"http_credentials_blocked"})
         self.assertEqual(await n.verify_native_token("http://music.test",self.tokens[0],lambda:None),"http_credentials_blocked")
         self.assertEqual(self.calls,[])

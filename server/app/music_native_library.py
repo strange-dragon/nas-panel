@@ -3,7 +3,9 @@ from __future__ import annotations
 
 import asyncio
 import hmac
+from collections import OrderedDict
 from pathlib import PurePosixPath
+import secrets
 import re
 import time
 from urllib.parse import urlsplit
@@ -63,6 +65,35 @@ def _track(item):
     return result
 
 
+def _favorite_track(track, original):
+    # Preserve only the native album/artist links whose IDs are derivable from
+    # the checked local labels. Never store arbitrary asset URLs in favorites.
+    def fold(s): return " ".join(s.lower().split())
+    def artists(rows):
+        out=[]
+        for item in rows[:8] if isinstance(rows,list) else ():
+            if not isinstance(item,dict):continue
+            label=_label(item.get("name"),"",80)
+            if not label:continue
+            entry={"name":label}
+            if item.get("id")=="ar:"+fold(label):entry["id"]=item["id"]
+            out.append(entry)
+        return out
+    projected=dict(track)
+    entries=artists(original.get("artists"))
+    if entries:projected["artists"]=entries
+    album=original.get("album",{})
+    if "album" in track and isinstance(album,dict):
+        meta=dict(track["album"])
+        credits=artists(album.get("artists"))
+        if credits:meta["artists"]=credits
+        credit=credits[0]["name"] if len(credits)==1 else ""
+        expected="al:"+fold(credit)+"\x01"+fold(meta["name"])
+        if album.get("id")==expected:meta["id"]=expected
+        projected["album"]=meta
+    return projected
+
+
 def _ref(scope, uid, state, q, page, total, slot, track, expires):
     return f"{expires}:{slot}:"+_sig(scope,"local-library-track-v1",[
         uid,state.device,state.revision,q,page,total,slot,track,expires])
@@ -76,13 +107,17 @@ def _parameters(body, write):
             or type(page) is not int or not 0<=page<PAGES):
         raise n.State("invalid_request")
     if write:
-        if (not isinstance(body["ref"],str) or not REF.fullmatch(body["ref"])
-                or not isinstance(body["intentId"],str) or not n.ID.fullmatch(body["intentId"])):
+        _validate_ref(body["ref"])
+        if not isinstance(body["intentId"],str) or not n.ID.fullmatch(body["intentId"]):
             raise n.State("invalid_request")
-        expiry,slot,_=REF.fullmatch(body["ref"]).groups()
-        if not time.time()<int(expiry)<=time.time()+n.TTL+2 or int(slot)>=PAGE:
-            raise n.State("target_changed")
     return q.strip(),page
+
+
+def _validate_ref(ref):
+    parsed=REF.fullmatch(ref) if isinstance(ref,str) else None
+    if not parsed:raise n.State("invalid_request")
+    now=time.time()
+    if not now<int(parsed[1])<=now+n.TTL+2 or int(parsed[2])>=PAGE:raise n.State("target_changed")
 
 
 def _build_page(raw,page):
@@ -111,9 +146,33 @@ def _queue_ids(queue):
     return ids
 
 
-async def _route(request, sid, write):
+async def _favorite_states(client,base,headers,tracks):
+    keys=["local:"+t["id"] for t in tracks]
+    if not keys:return []
+    client.cookies.clear()
+    raw=n._json(await client.post(base+"/api/v1/favorites/batch",headers=headers,json={"keys":keys})).get("liked")
+    if not isinstance(raw,dict) or set(raw)!=set(keys) or not all(type(v) is bool for v in raw.values()):raise n.State("unavailable")
+    return [raw[k] for k in keys]
+
+
+_favorite_refs: OrderedDict[str,tuple[int,str]] = OrderedDict()  # worker-local; eviction or restart requires fresh search
+
+def _favorite_signature(scope,uid,q,page,total,i,t,value,expires):
+    return _sig(scope,"local-favorite-v1",[
+        uid,q,page,total,i,t,value,expires])
+
+
+def _issue_favorite_ref(scope,uid,q,page,total,i,t,value,expires):
+    while _favorite_refs and (len(_favorite_refs)>=2048 or next(iter(_favorite_refs.values()))[0]<=time.time()):
+        _favorite_refs.popitem(last=False)
+    ref=f"{expires}:{i}:"+secrets.token_hex(32)
+    _favorite_refs[ref]=(expires,_favorite_signature(scope,uid,q,page,total,i,t,value,expires))
+    return ref
+
+
+async def _route(request, sid, write, *, favorite=False):
     user=request.state.user
-    svc=store.get_service(sid)
+    svc=store.get_service(sid, user["id"])
     if (not svc or svc.get("adapter_id")!="webmusic" or svc.get("credential_mode")!="per-user"
             or not store.can_access(svc,user)):
         return JSONResponse({"error":"service_not_found"},status_code=404)
@@ -128,9 +187,15 @@ async def _route(request, sid, write):
     except RequestBodyError as exc: return exc.response()
     sent=False
     try:
-        q,page=_parameters(body,write)
+        if favorite:
+            if set(body)!={"q","page","ref","on"} or type(body["on"]) is not bool:raise n.State("invalid_request")
+            q,page=_parameters({"q":body["q"],"page":body["page"]},False)
+            _validate_ref(body["ref"])
+        else:q,page=_parameters(body,write)
         token=store.load_music_library_token(sid,user["id"],expected_revision=rev)
         if not token: raise n.State("not_configured")
+        can_favorite=store.load_music_favorite_token(sid,user["id"],expected_revision=rev)==token
+        if favorite and not can_favorite:raise n.State("not_configured")
         if not isinstance(token,str) or not n.TOKEN.fullmatch(token): raise n.State("invalid_credentials")
         base=svc["base_url"].rstrip("/")
         if urlsplit(base).scheme!="https": raise n.State("http_credentials_blocked")
@@ -141,28 +206,63 @@ async def _route(request, sid, write):
                 uid,name=await n._identity(client,base,headers)
                 if denied:=check(): return denied
                 headers["X-YPM-Account"]=str(uid)
-                client.cookies.clear()
-                raw_session=n._json(await client.get(base+"/api/v1/playback/session",headers=headers))
-                if denied:=check(): return denied
                 state=None; player_state="ready"
-                try: state,_=n._session(raw_session,None,allow_empty=True)
-                except n.State as exc:
-                    if write or str(exc) not in ("no_player","unsupported"): raise
-                    player_state=str(exc)
+                if not favorite:
+                    client.cookies.clear()
+                    raw_session=n._json(await client.get(base+"/api/v1/playback/session",headers=headers))
+                    if denied:=check(): return denied
+                    try: state,_=n._session(raw_session,None,allow_empty=True)
+                    except n.State as exc:
+                        if write or str(exc) not in ("no_player","unsupported"): raise
+                        player_state=str(exc)
                 client.cookies.clear()
                 # Read this bounded local page again on every click. No client-supplied path/ID.
                 res=await client.get(base+"/api/v1/library/search",params={"kind":"tracks","q":q,"offset":page*PAGE},headers=headers)
                 if denied:=check(): return denied
                 if len(res.content)>SEARCH_LIMIT: raise n.State("too_large")
-                tracks,total,more=_build_page(n._json(res),page)
-                if not write:
+                raw_page=n._json(res)
+                tracks,total,more=_build_page(raw_page,page)
+                favorite_tracks=[_favorite_track(t,original) for t,original in zip(tracks,raw_page["tracks"])] if can_favorite else []
+                if favorite:
+                    # Named local library track, not the (possibly unrelated) currently playing track.
+                    expiry,slot,_=REF.fullmatch(body["ref"]).groups(); expiry,slot=int(expiry),int(slot)
+                    if slot>=len(tracks) or expiry<=time.time():raise n.State("target_changed")
+                    t=favorite_tracks[slot];before=not body["on"]
+                    expected=_favorite_signature(scope,uid,q,page,total,slot,t,before,expiry)
+                    record=_favorite_refs.get(body["ref"])
+                    if record is None or not hmac.compare_digest(expected,record[1]):raise n.State("target_changed")
+                    if await _favorite_states(client,base,headers,[t])!=[before]:raise n.State("target_changed")
+                    if denied:=check():return denied
+                    if expiry<=time.time():raise n.State("target_changed")
+                    if _favorite_refs.pop(body["ref"],None)!=record:raise n.State("target_changed")
+                    async def live_write(event,_):
+                        if event.endswith("send_request_headers.started") and (check() is not None or expiry<=time.time()):
+                            raise n.State("target_changed")
+                    # Absolute desired state, never toggle. No retry on lost reply.
+                    body_out={"key":"local:"+t["id"],"on":body["on"]}
+                    if body["on"]:body_out["track"]=t
+                    client.cookies.clear();sent=True
+                    reply=n._json(await client.post(base+"/api/v1/favorites",headers=headers,json=body_out,
+                                                   extensions={"trace":live_write}),write=True)
+                    if reply.get("on") is not body["on"]:raise n.State("unknown")
+                    if denied:=check():return denied
+                    if await _favorite_states(client,base,headers,[t])!=[body["on"]]:raise n.State("unknown")
+                    result={"state":"favorite_saved","account":name,"accountId":uid,"title":t["name"],"on":body["on"]}
+                elif not write:
+                    likes=None
+                    if can_favorite:
+                        try:
+                            async with asyncio.timeout(2.5):likes=await _favorite_states(client,base,headers,tracks)
+                        except (n.State,ValueError,httpx.HTTPError,TimeoutError): pass
+                        if denied:=check():return denied
                     expires=int(time.time())+n.TTL
                     rows=[{"title":t["name"],"artists":[a["name"] for a in t.get("artists",[])],
                            "album":t.get("album",{}).get("name",""),
+                           **({"liked":likes[i],"favoriteRef":_issue_favorite_ref(scope,uid,q,page,total,i,favorite_tracks[i],likes[i],expires)} if likes is not None else {}),
                            **({"ref":_ref(scope,uid,state,q,page,total,i,t,expires)} if state is not None else {})}
                           for i,t in enumerate(tracks)]
                     result={"state":"ready","account":name,"accountId":uid,"page":page,"total":total,"more":more and page+1<PAGES,
-                            "limited":total>PAGES*PAGE,"playerState":player_state,"rows":rows}
+                            **({"favoritesUnavailable":True} if can_favorite and likes is None else {}),"limited":total>PAGES*PAGE,"playerState":player_state,"rows":rows}
                 else:
                     expiry,slot,_=REF.fullmatch(body["ref"]).groups()
                     expiry,slot=int(expiry),int(slot)
@@ -198,7 +298,7 @@ async def _route(request, sid, write):
                     except n.State: raise n.State("unknown") from None
                     result={"state":"applied","account":name,"accountId":uid,"title":track["name"],"inserted":not bool(matches)}
     except n.State as exc:
-        result={"state":str(exc)}
+        result={"state":"unknown" if sent and favorite else str(exc)}
     except (TimeoutError,ValueError,httpx.HTTPError,store.CredentialUnreadable,store.ServiceChanged,RecursionError):
         result={"state":"unknown" if sent else "unavailable"}
     if denied:=check(): return denied
@@ -213,3 +313,8 @@ async def search(service_id:str,request:Request):
 @router.post("/play")
 async def play(service_id:str,request:Request):
     return await _route(request,service_id,True)
+
+
+@router.post("/favorite")
+async def set_local_favorite(service_id:str,request:Request):
+    return await _route(request,service_id,False,favorite=True)

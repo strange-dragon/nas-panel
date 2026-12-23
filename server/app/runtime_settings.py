@@ -24,7 +24,7 @@ class RuntimeSettingsError(ValueError):
 _SETTING_DEFS: dict[str, dict[str, Any]] = {
     "DOWNLOAD_ACTIVITY_BACKGROUND": {
         "kind":"bool","default":"DOWNLOAD_ACTIVITY_BACKGROUND","label":"后台下载活动",
-        "description":"仅对有效登录账号已有授权的下载服务进行有界采样；不下载文件，不监视已退出账号。",
+        "description":"个人凭据仅在有效会话中采样；管理员逐项授权的共享下载实例也可在无人登录时采样。关闭此总开关将撤销无人登录授权。",
     },
     "METRICS_HISTORY_ENABLE": {
         "kind": "bool", "default": "METRICS_HISTORY_ENABLE",
@@ -189,9 +189,14 @@ def initialize_store() -> None:
                 updated_by TEXT NOT NULL
             )"""
         )
+        # A deployment-side disabled default also retires previous grants on restart.
+        db.execute("BEGIN IMMEDIATE")
         rows = db.execute(
             "SELECT key, value_json FROM panel_runtime_settings"
         ).fetchall()
+        raw_switch=next((r["value_json"] for r in rows if r["key"]=="DOWNLOAD_ACTIVITY_BACKGROUND"),None)
+        if not (raw_switch == "true" if raw_switch is not None else defaults["DOWNLOAD_ACTIVITY_BACKGROUND"]):
+            _revoke_shared(db)
     loaded = dict(defaults)
     overrides: set[str] = set()
     for row in rows:
@@ -293,6 +298,16 @@ def public_settings() -> dict[str, Any]:
     }
 
 
+def _revoke_shared(db):
+    # Global opt-out is an epoch boundary, including a rapid off/on toggle.
+    # During bootstrap standalone settings tests may precede service initialization.
+    from .shared_downloads import forget_views
+    forget_views()
+    if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='panel_shared_download_grants'").fetchone():
+        db.execute("DELETE FROM panel_shared_download_grants")
+        db.execute("DELETE FROM panel_shared_download_events")
+
+
 def reset_settings(names: list[str] | tuple[str, ...] | set[str], updated_by: str) -> dict[str, Any]:
     """Remove persisted overrides and restore deployment defaults atomically."""
     if not isinstance(names, (list, tuple, set)) or not names:
@@ -304,6 +319,9 @@ def reset_settings(names: list[str] | tuple[str, ...] | set[str], updated_by: st
     global _CACHE
     with _LOCK:
         with auth._db() as db:
+            if "DOWNLOAD_ACTIVITY_BACKGROUND" in ordered and not _defaults()["DOWNLOAD_ACTIVITY_BACKGROUND"]:
+                db.execute("BEGIN IMMEDIATE")
+                _revoke_shared(db)
             placeholders = ",".join("?" for _ in ordered)
             db.execute(
                 f"DELETE FROM panel_runtime_settings WHERE key IN ({placeholders})",
@@ -337,6 +355,9 @@ def update_settings(values: dict[str, Any], updated_by: str) -> dict[str, Any]:
                     updated_by TEXT NOT NULL
                 )"""
             )
+            if changes.get("DOWNLOAD_ACTIVITY_BACKGROUND") is False:
+                db.execute("BEGIN IMMEDIATE")
+                _revoke_shared(db)
             for name, value in changes.items():
                 db.execute(
                     """INSERT INTO panel_runtime_settings(key, value_json, updated_at, updated_by)

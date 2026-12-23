@@ -39,7 +39,7 @@ class Recommendations(unittest.IsolatedAsyncioTestCase):
         self.enterContext(patch.object(recs, "_clock", lambda:self.clock))
 
     async def get(self,i=1):
-        return await self.panel.get(self.url,headers={**self.headers[i],"X-NAS-Service-Revision":str(store.get_service(self.s["id"])["revision"])})
+        return await self.panel.get(self.url,headers={**self.headers[i],"X-NAS-Service-Revision":str(store.get_service(self.s["id"],self.users[i]["id"])["revision"])})
     async def upstream(self,r):
         self.assertEqual(r.method,"GET"); self.assertEqual(r.url.host,"media.test")
         self.assertNotIn("token",str(r.url));token=r.headers["authorization"].removeprefix('MediaBrowser Client="NAS Panel", Token="').removesuffix('"')
@@ -102,7 +102,7 @@ class Recommendations(unittest.IsolatedAsyncioTestCase):
     async def test_auth_acl_fixed_query_and_shared_scope(self):
         self.assertEqual((await self.get(2)).status_code,404)
         self.assertEqual((await self.panel.get(self.url,headers={**self.headers[1],"X-NAS-User-ID":"other"})).status_code,409)
-        self.assertEqual((await self.panel.get(self.url+"?userId=other",headers={**self.headers[1],"X-NAS-Service-Revision":str(store.get_service(self.s["id"])["revision"])})).status_code,400)
+        self.assertEqual((await self.panel.get(self.url+"?userId=other",headers={**self.headers[1],"X-NAS-Service-Revision":str(store.get_service(self.s["id"],self.users[1]["id"])["revision"])})).status_code,400)
         self.assertEqual((await self.panel.get(self.url,headers={**self.headers[1],"X-NAS-Service-Revision":"old"})).status_code,409)
         self.assertFalse(self.calls)
         store.delete_credentials(self.s["id"],self.users[1]["id"],self.users[1]["id"])

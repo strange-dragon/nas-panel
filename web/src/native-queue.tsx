@@ -1,4 +1,5 @@
 import React,{useEffect,useRef,useState} from 'react';
+import {NativeLibrary} from './native-library';
 import {fetchJson,object} from './service-api';
 
 const states:Record<string,string>={
@@ -15,9 +16,14 @@ const states:Record<string,string>={
   unknown:'未能确认操作结果，不会自动重发。请先刷新队列核对当前状态。',unavailable:'暂时无法读取该账号的队列。'
 };
 type Row={index:number;title:string};
-type Queue={count:number;page:number;index:number;shuffle:boolean;account:string;accountId:number;rows:Row[];ticket:string};
+type Account={account:string;accountId:number;libraryGranted:boolean};
+function account(x:unknown):Account|null{
+  return object(x)&&typeof x.account==='string'&&!!x.account&&x.account.length<=64&&typeof x.accountId==='number'&&Number.isSafeInteger(x.accountId)&&x.accountId>0&&typeof x.libraryGranted==='boolean'?
+    {account:x.account,accountId:x.accountId,libraryGranted:x.libraryGranted}:null;
+}
+type Queue={currentTitle:string;playing:boolean|null;count:number;page:number;index:number;shuffle:boolean;account:string;accountId:number;rows:Row[];ticket:string};
 function parse(x:unknown):Queue|null{
-  if(!object(x)||x.state!=='ready'||typeof x.account!=='string'||!x.account||x.account.length>64||
+  if(!object(x)||x.state!=='ready'||!account(x)||typeof x.currentTitle!=='string'||!x.currentTitle||x.currentTitle.length>240||(x.playing!==null&&typeof x.playing!=='boolean')||typeof x.account!=='string'||!x.account||x.account.length>64||
     typeof x.accountId!=='number'||!Number.isSafeInteger(x.accountId)||x.accountId<1||typeof x.ticket!=='string'||
     x.ticket.length>96||!x.ticket||typeof x.shuffle!=='boolean')return null;
   const {count,page,index,rows}=x;
@@ -25,18 +31,19 @@ function parse(x:unknown):Queue|null{
     !Number.isSafeInteger(page)||page<0||page*40>=count||typeof index!=='number'||!Number.isSafeInteger(index)||
     index<0||index>=count||!Array.isArray(rows)||rows.length!==Math.min(40,count-page*40)||
     !rows.every((r,i)=>object(r)&&r.index===page*40+i&&typeof r.title==='string'&&r.title.length<=240))return null;
-  return {count,page,index,rows:rows as Row[],account:x.account,accountId:x.accountId,ticket:x.ticket,shuffle:x.shuffle};
+  return {currentTitle:x.currentTitle,playing:x.playing===true?true:x.playing===false?false:null,count,page,index,rows:rows as Row[],account:x.account,accountId:x.accountId,ticket:x.ticket,shuffle:x.shuffle};
 }
 const status=(x:unknown,fallback:string)=>object(x)&&typeof x.state==='string'&&Object.prototype.hasOwnProperty.call(states,x.state)?x.state:fallback;
 
 export function NativeQueue({id,rev,owner}:{id:string;rev:number;owner:string}){
   const [q,setQ]=useState<Queue|null>(null), [message,setMessage]=useState(''), [busy,setBusy]=useState(false);
+  const [principal,setPrincipal]=useState<Account|null>(null),[library,setLibrary]=useState(false);
   const [pageInput,setPageInput]=useState('');
   const ref=useRef<AbortController|null>(null), alive=useRef(false);
-  useEffect(()=>{alive.current=true;return()=>{alive.current=false;ref.current?.abort();};},[]);
+  useEffect(()=>{alive.current=true;return()=>{alive.current=false;ref.current?.abort();ref.current=null;};},[]);
   async function call(page?:number,intent?:{action:'playQueueAt'|'setShuffle';index?:number;enabled?:boolean}){
     if(ref.current||(!q&&intent))return;
-    const control=new AbortController();ref.current=control;setBusy(true);setQ(null);setMessage('');
+    const control=new AbortController();ref.current=control;setBusy(true);setQ(null);setPrincipal(null);setLibrary(false);setMessage('');
     try{
       const headers={'X-NAS-User-ID':owner,'X-NAS-Service-Revision':String(rev)};
       const base='/api/services/'+encodeURIComponent(id)+'/music-control/native/';
@@ -49,17 +56,24 @@ export function NativeQueue({id,rev,owner}:{id:string;rev:number;owner:string}){
       if(!alive.current||control.signal.aborted)return;
       const applied=intent&&object(x)&&x.state==='applied';
       const value=applied&&object(x)?parse(x.queue):intent?null:parse(x);
-      if(value){setQ(value);setPageInput('');}
+      if(value){setQ(value);setPageInput('');setPrincipal(account(applied&&object(x)?x.queue:x));}
+      else if(!intent&&object(x)&&['empty','no_player','unsupported','too_large'].includes(String(x.state)))setPrincipal(account(x));
       if(intent||!value)setMessage(status(x,intent?'unknown':'unavailable'));
     }catch{if(alive.current&&!control.signal.aborted)setMessage(intent?'unknown':'unavailable');}
-    finally{ref.current=null;if(alive.current&&!control.signal.aborted)setBusy(false);}
+    finally{if(ref.current===control)ref.current=null;if(alive.current&&!control.signal.aborted)setBusy(false);}
   }
+  // A source switch is an explicit read; never dispatch a playback command on mount.
+  useEffect(()=>{void call();},[]); // component keyed by Panel owner, instance and revision
   return <section aria-label="原生账号队列" className="space-y-2 border-t border-slate-800 pt-3 text-xs">
-    <button type="button" className="focus-ring text-accent" disabled={busy} onClick={()=>void call()}>读取原生账号队列</button>
+    <button type="button" className="focus-ring text-accent" disabled={busy} onClick={()=>void call()}>刷新原生账号队列</button>
     {busy&&<p role="status">正在联系 webMusic。</p>}
     {message&&<p role="status">{states[message]}</p>}
+    {principal&&<p>原生账号：{principal.account}（#{principal.accountId}）。仅显示和控制此账号。</p>}
+    {principal?.libraryGranted&&<button type="button" className="focus-ring text-accent" aria-pressed={library}
+      onClick={()=>{if(library)void call();else {setLibrary(true);setQ(null);setMessage('');}}}>{library?'返回原生播放队列':'打开本地曲库'}</button>}
+    {library&&principal?.libraryGranted&&<NativeLibrary id={id} rev={rev} owner={owner} accountId={principal.accountId}/>}
     {q&&<>
-      <p>原生账号：{q.account}（#{q.accountId}）。以下操作只影响这个账号的队列，与上方 MCP 账号可能不同。</p>
+      <p><strong>{q.playing===true?'正在播放':q.playing===false?'已暂停':'当前曲目'}：{q.currentTitle}</strong></p>
       <p>共 {q.count} 首，当前第 {q.index+1} 首。随机播放：{q.shuffle?'开':'关'}。</p>
       <button type="button" className="focus-ring text-accent" onClick={()=>void call(undefined,{action:'setShuffle',enabled:!q.shuffle})}>{q.shuffle?'关闭随机播放':'开启随机播放'}</button>
       <ol start={q.page*40+1} className="max-h-64 overflow-y-auto">{q.rows.map(row=>

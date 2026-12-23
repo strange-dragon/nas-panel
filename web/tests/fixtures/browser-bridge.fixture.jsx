@@ -3,7 +3,7 @@ import {createRoot} from 'react-dom/client';
 import {flushSync} from 'react-dom';
 import {BrowserBridgePanel} from '../../src/browser-bridge-panel';
 const root=createRoot(document.querySelector('#root'));
-const service={id:'fixture',revision:5,adapter_id:'webmusic',public_url:'https://music.r09.test'};
+const service={id:'fixture',revision:9,config_revision:5,adapter_id:'webmusic',public_url:'https://music.r09.test'};
 let submitted=[];
 HTMLFormElement.prototype.submit=function(){submitted.push({action:this.action,method:this.method,ticket:new FormData(this).get('ticket')});this.remove();};
 function render(user){flushSync(()=>root.render(<BrowserBridgePanel enabled userId={user} service={service}/>));}

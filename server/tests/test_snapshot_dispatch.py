@@ -37,7 +37,7 @@ class SnapshotDispatchTests(IsolatedAsyncioTestCase):
 
         manifests = {"dashboard_view": "home", "default_widgets": []}
         with patch.object(snapshot.store, "list_services", return_value=entries), \
-             patch.object(snapshot.store, "get_service", side_effect=lambda sid: services.get(sid)), \
+             patch.object(snapshot.store, "get_service", side_effect=lambda sid, uid: services.get(sid)), \
              patch.object(snapshot.store, "can_access", return_value=True), \
              patch.object(snapshot.store, "for_user", side_effect=lambda service, current_user: service), \
              patch.object(snapshot.registry, "get_manifest", return_value=manifests), \
@@ -77,7 +77,7 @@ class SnapshotDispatchTests(IsolatedAsyncioTestCase):
             return {"dashboard_view": "home", "default_widgets": ["transfer-list"]} if adapter in {"qbittorrent", "aria2"} else {"dashboard_view": "games", "default_widgets": ["game-pick"]}
 
         with patch.object(snapshot.store, "list_services", return_value=entries), \
-             patch.object(snapshot.store, "get_service", side_effect=lambda sid: services.get(sid)), \
+             patch.object(snapshot.store, "get_service", side_effect=lambda sid, uid: services.get(sid)), \
              patch.object(snapshot.store, "can_access", return_value=True), \
              patch.object(snapshot.store, "for_user", side_effect=lambda service, current_user: service), \
              patch.object(snapshot.registry, "get_manifest", side_effect=manifest), \

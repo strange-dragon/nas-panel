@@ -19,7 +19,7 @@ _CACHE_TTL = 2.0
 _SQLITE_BUSY_TIMEOUT = 0.075
 _REQUIRED_TABLES = frozenset({
     "auth_sessions", "oidc_flows", "services", "service_user_credentials",
-    "service_favorites", "service_audit_events",
+    "panel_shared_download_grants","panel_shared_download_events","service_favorites", "service_audit_events", "service_credential_epochs",
 })
 
 
@@ -32,10 +32,14 @@ def _database_issue(path: Path) -> str | None:
             tables = {name for (name,) in connection.execute(
                 "SELECT name FROM sqlite_schema WHERE type = 'table'"
             )}
+            if not _REQUIRED_TABLES.union({"nas_service_schema"}).issubset(tables):return "database_uninitialized"
+            if connection.execute("SELECT id,version FROM nas_service_schema").fetchall()!=[(1,3)]:return "database_uninitialized"
+            from .shared_download_schema import schema
+            try:
+                schema(connection,required=True,check_rows=False)
+            except ValueError:return "database_uninitialized"
     except (OSError, ValueError, sqlite3.Error):
         return "database_unavailable"
-    if not _REQUIRED_TABLES.issubset(tables):
-        return "database_uninitialized"
     return None
 
 

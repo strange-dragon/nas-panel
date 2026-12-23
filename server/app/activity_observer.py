@@ -1,61 +1,91 @@
-"""Bounded download observation integrated into the existing minute sampler.
-
-Off by default. The existing user-scoped collector preserves ACL, target revision,
-credentials and transition semantics. No new persistent worker or download.
-"""
+"""Optional bounded observation for already authorized live sessions."""
 from __future__ import annotations
 
 import asyncio
 import logging
 import sqlite3
-from . import auth, config, runtime_settings
+from time import monotonic, time
+from . import auth, config, runtime_settings, shared_downloads
 from .integrations import runtime, store
 
-log=logging.getLogger(__name__)
-_MAX_JOBS=2
+log = logging.getLogger(__name__)
+_MAX_JOBS = 8
+_CONCURRENCY = 2
+_START_BUDGET = 8  # do not start another wave after this many seconds
 
 
 class DownloadObserver:
     def __init__(self):
-        self.cursor:tuple[str,str]|None=None
+        # A service cursor revisits the same user; None means their page was exhausted.
+        self.shared_cursor = ""
+        self.cursor: tuple[str, str | None] | None = None
 
     @staticmethod
     def enabled():
-        return runtime_settings.get_bool("DOWNLOAD_ACTIVITY_BACKGROUND",config.DOWNLOAD_ACTIVITY_BACKGROUND)
+        return runtime_settings.get_bool("DOWNLOAD_ACTIVITY_BACKGROUND", config.DOWNLOAD_ACTIVITY_BACKGROUND)
 
     async def tick(self):
         if not self.enabled():
-            self.cursor=None
+            self.cursor = None
+            self.shared_cursor = ""
+            shared_downloads._baselines.clear()
             return
         try:
-            sessions=auth.activity_observer_sessions()
-            candidates=[]
-            for digest,user in sessions:
-                for entry in store.list_services(user):
-                    if entry.get("adapter_id") not in {"qbittorrent","aria2"} or not entry.get("credentials_configured"):
-                        continue
-                    key=(str(user["id"]),str(entry["id"]))
-                    candidates.append((key,digest,user))
-            if not candidates:
-                self.cursor=None
+            if shared_downloads.enabled(): shared_downloads.prune(int(time()))
+            after, service_after = self.cursor or ("", None)
+            sessions = auth.activity_observer_sessions(after, service_after is not None)
+            if not sessions and after:
+                self.cursor = None
+                after, service_after = "", None
+                sessions = auth.activity_observer_sessions()
+            shared = shared_downloads.grants(self.shared_cursor)
+            if not shared and self.shared_cursor:
+                self.shared_cursor = ""
+                shared = shared_downloads.grants()
+            if not shared and not sessions:
                 return
-            candidates.sort(key=lambda row:row[0])
-            start=next((i for i,row in enumerate(candidates) if self.cursor is None or row[0]>self.cursor),0)
-            selected=(candidates[start:]+candidates[:start])[:_MAX_JOBS]
-            self.cursor=selected[-1][0]
-            async def observe(row):
-                key,digest,user=row
-                def guard():
-                    return self.enabled() and auth.activity_observer_session_valid(digest,user)
-                if not guard():
-                    return
-                service=store.get_service(key[1])
-                if not service or not store.can_access(service,user):
-                    return
-                try:
-                    await runtime.collect_service_data(service,user,session_guard=guard)
-                except (store.ServiceChanged,ValueError,TimeoutError):
-                    pass
-            await asyncio.gather(*(observe(row) for row in selected),return_exceptions=True)
-        except (OSError,sqlite3.Error,ValueError,TypeError):
+            candidates = []
+            for digest, user in sessions:
+                for entry in store.list_services(user):
+                    if entry.get("adapter_id") not in {"qbittorrent", "aria2"} or not entry.get("credentials_configured"):
+                        continue
+                    if entry.get("credential_mode") == "shared" and shared_downloads.active(entry["id"],entry.get("config_revision",entry.get("revision"))):
+                        continue
+                    key = str(user["id"]), str(entry["id"])
+                    if key[0] == after and service_after is not None and key[1] <= service_after:
+                        continue
+                    candidates.append((key, digest, user))
+            candidates.sort(key=lambda row: row[0])
+            deadline = monotonic() + _START_BUDGET
+            private_done = shared_done = total = 0
+            while total < _MAX_JOBS and (not total or (self.enabled() and monotonic() < deadline)):
+                wave = []
+                # Offer each source a slot in every wave, fill spare capacity
+                # from the other source, never exceed existing global budget.
+                while len(wave) < min(_CONCURRENCY,_MAX_JOBS-total):
+                    added=False
+                    if shared_done < len(shared):
+                        ticket=shared[shared_done]; shared_done+=1
+                        wave.append(shared_downloads.observe(ticket));self.shared_cursor=ticket[0];added=True
+                    if len(wave) < min(_CONCURRENCY,_MAX_JOBS-total) and private_done<len(candidates):
+                        row=candidates[private_done];private_done+=1
+                        wave.append(self._observe(row));self.cursor=row[0];added=True
+                    if not added:break
+                if not wave:break
+                await asyncio.gather(*wave,return_exceptions=True)
+                total+=len(wave)
+            if private_done == len(candidates) and sessions:
+                self.cursor = (sessions[-1][1]["id"], None) if len(sessions) == auth.ACTIVITY_USER_PAGE else None
+        except (OSError, sqlite3.Error, ValueError, TypeError):
             log.warning("Background download observation unavailable")
+
+    async def _observe(self, row):
+        key, digest, user = row
+
+        def guard():
+            return self.enabled() and auth.activity_observer_session_valid(digest, user)
+        if not guard():
+            return
+        service = store.get_service(key[1], user["id"])
+        if service and store.can_access(service, user):
+            await runtime.collect_service_data(service, user, session_guard=guard)

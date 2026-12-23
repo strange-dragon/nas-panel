@@ -28,3 +28,21 @@ test('exported cards round trip; old service URLs, unsafe actions and untrusted 
   assert.throws(()=>plan('{'),/JSON/);
   assert.deepEqual(base.groups,DEFAULT_LAYOUT.groups);
 });
+
+test('v6 clock upgrade preserves old edits and only auto-adds when absence is unambiguous', async t => {
+  const vite=await createServer({server:{middlewareMode:true,hmr:false},appType:'custom',optimizeDeps:{noDiscovery:true,include:[]}});
+  t.after(()=>vite.close());
+  const {normalizeLayout,withDefaultClock,DEFAULT_LAYOUT}=await vite.ssrLoadModule('/src/layout.tsx');
+  const old={rev:4,services:[],groups:[{id:'clock',view:'home',name:'私有天气',widget:'weather',kind:'widget',zone:'side',span:1,rows:2,order:751}]};
+  const newLayout=normalizeLayout(old);
+  assert.equal(newLayout.rev,6);assert.deepEqual(newLayout.groups[0],old.groups[0]);
+  assert.equal(newLayout.groups[1].widget,'localClock');assert.notEqual(newLayout.groups[1].id,'clock');assert.ok(newLayout.groups[1].order>751);
+  assert.deepEqual(normalizeLayout(newLayout),newLayout);assert.equal(withDefaultClock(newLayout),newLayout);
+  assert.equal(normalizeLayout({...old,rev:5}).groups.length,1,'v5 could have intentionally removed the clock');
+  assert.equal(withDefaultClock(normalizeLayout({...old,rev:5})).groups.length,2);
+  assert.equal(normalizeLayout({...old,groups:[]}).groups.length,0);
+  assert.equal(normalizeLayout({...old,groups:Array(256).fill(old.groups[0])}).groups.length,256);
+  const nearLimit={...old,services:[{name:'x'.repeat(256*1024)}]};
+  assert.equal(withDefaultClock(nearLimit),nearLimit);
+  assert.equal(DEFAULT_LAYOUT.groups.some(g=>g.widget==='musicOutput'),false);
+});

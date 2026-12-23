@@ -49,7 +49,7 @@ class DownloadActivityTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_actual_qbit_adapter_strips_private_sample_before_api_cache(self):
         store.save_credentials(self.s['id'], self.a['id'], {'username':'fixture','password':'synthetic'}, self.a['id'])
-        self.s=store.get_service(self.s['id'])
+        self.s=store.get_service(self.s['id'],self.a['id'])
         torrent='f'*40
         # 128 established seeding tasks must not displace a new download.
         old={format(i,'040x'):{'state':'uploading','progress':1,'name':'historical'} for i in range(128)}
@@ -78,7 +78,7 @@ class DownloadActivityTests(unittest.IsolatedAsyncioTestCase):
     async def test_actual_aria2_completion_and_removed_not_mislabeled(self):
         service=store.create_service({'name':'Aria fixture','adapter_id':'aria2','base_url':'https://aria.test','credential_mode':'shared'},self.a['id'])
         store.save_credentials(service['id'],self.a['id'],{'token':'fixture'},self.a['id'])
-        service=store.get_service(service['id'])
+        service=store.get_service(service['id'],self.a['id'])
         row={'gid':'a'*16,'status':'active','totalLength':'1000','completedLength':'250','downloadSpeed':'10','files':[]}
         def reply(req):
             request=json.loads(req.content);method=request['method']
@@ -96,3 +96,97 @@ class DownloadActivityTests(unittest.IsolatedAsyncioTestCase):
             row.update(status='complete',completedLength='1000');runtime._CACHE.clear()
             await runtime.collect_service_data(service,self.a)
             self.assertEqual(sum('下载完成' in e['title'] for e in store.collection_activity(self.a)),1)
+
+    async def test_qbit_moving_and_checking_preserve_only_previously_unfinished_hash(self):
+        store.save_credentials(self.s['id'], self.a['id'], {'username':'fixture','password':'synthetic'}, self.a['id'])
+        self.s=store.get_service(self.s['id'],self.a['id'])
+        rows={}
+        def reply(req):
+            if req.url.path=='/api/v2/auth/login': return httpx.Response(204)
+            return httpx.Response(200,json={'full_update':True,'torrents':rows,'server_state':{}})
+        async def client(*a,**kw): return httpx.AsyncClient(transport=httpx.MockTransport(reply))
+        async def poll(state,progress):
+            runtime._CACHE.clear()
+            rows['f'*40]={'state':state,'progress':progress,'name':'private'}
+            result=await runtime.collect_service_data(self.s,self.a)
+            self.assertNotIn('_download_observation',result)
+        def events(): return sum('下载完成' in e['title'] for e in store.collection_activity(self.a,limit=64))
+        with patch.object(runtime,'upstream_client',side_effect=client):
+            for i, transitional in enumerate(('moving','checkingDL','checkingUP','checkingResumeData')):
+                await poll(transitional,1);await poll('uploading',1)
+                self.assertEqual(events(),i)
+                await poll('downloading',.9)
+                await poll(transitional,1); await poll(transitional,.99)
+                self.assertEqual(events(),i)
+                await poll('uploading',1); await poll('uploading',1)
+                self.assertEqual(events(),i+1)
+            # Real absence or failure interrupts continuity; no late false event.
+            await poll('downloading',.9);await poll('moving',1)
+            rows.clear();runtime._CACHE.clear();await runtime.collect_service_data(self.s,self.a)
+            await poll('uploading',1)
+            await poll('downloading',.3);await poll('error',.4);await poll('checkingUP',1);await poll('uploading',1)
+            self.assertEqual(events(),4)
+            self.assertEqual(store.collection_activity(self.b),[])
+
+    async def test_aria_ninth_active_and_waiting_finish_outside_the_preview(self):
+        service=store.create_service({'name':'Aria fixture','adapter_id':'aria2','base_url':'https://aria.test','credential_mode':'shared'},self.a['id'])
+        store.save_credentials(service['id'],self.a['id'],{'token':'fixture'},self.a['id'])
+        service=store.get_service(service['id'],self.a['id'])
+        def task(i,status):
+            return {'gid':f'{i:016x}','status':status,'totalLength':'1000','completedLength':'999' if status!='complete' else '1000','downloadSpeed':'1','files':[]}
+        active=[task(i,'active') for i in range(1,10)]
+        waiting=[task(i,'waiting') for i in range(11,21)]
+        stopped=[task(i,'complete') for i in range(101,111)]
+        requests=[]
+        def reply(req):
+            q=json.loads(req.content);method=q['id'];p=q['params'][1:];requests.append((method,p))
+            if method=='getVersion': value={'version':'1.37.0','enabledFeatures':[]}
+            elif method=='getGlobalStat': value={'downloadSpeed':'1','uploadSpeed':'0','numActive':str(len(active)),'numWaiting':str(len(waiting)),'numStopped':str(len(stopped))}
+            elif method=='tellActive': value=active
+            else:
+                off,n,fields=p
+                bank,start=(stopped,-1-off) if method=='tellStopped' else (waiting,off)
+                self.assertGreaterEqual(start,0)
+                if start: self.assertEqual(fields,['gid','status'])
+                value=[{k:v for k,v in t.items() if k in fields} for t in bank[start:start+n]]
+            return httpx.Response(200,json={'jsonrpc':'2.0','id':method,'result':value})
+        async def client(*a,**kw): return httpx.AsyncClient(transport=httpx.MockTransport(reply))
+        async def poll():
+            runtime._CACHE.clear()
+            result=await runtime.collect_service_data(service,self.a)
+            self.assertNotIn('_download_observation',result)
+            self.assertNotIn(f'{9:016x}',str(result['recent']))
+        def events(): return sum('下载完成' in e['title'] for e in store.collection_activity(self.a))
+        with patch.object(owned_services,'upstream_client',side_effect=client):
+            await poll()
+            active.pop();stopped.insert(9,task(9,'complete'))
+            await poll(); self.assertEqual(events(),1)
+            waiting.pop();stopped.insert(9,task(20,'complete'))
+            await poll();await poll();self.assertEqual(events(),2)
+            self.assertTrue(any(method=='tellStopped' and params[:2]==[-9,120] for method,params in requests))
+            self.assertEqual(store.collection_activity(self.b),[])
+
+    async def test_overflow_rotates_bounded_unfinished_ids_and_ignores_completed_baseline(self):
+        ids={f'{i:04}':False for i in range(300)}
+        for _ in range(3):
+            self.observe(self.a, ids)
+            self.assertLessEqual(len(store._DOWNLOAD_OBSERVATIONS[(self.s["id"], self.a["id"])][1]),128)
+        ids['0299']=True
+        self.observe(self.a,ids);self.observe(self.a,ids)
+        self.assertEqual(len(store.collection_activity(self.a)),1)
+
+    async def test_aria_compact_windows_rotate_and_are_isolated_by_user_and_revision(self):
+        service={"id":"fake", "revision":1}
+        counts={"waiting":129,"stopped":300}
+        offsets=owned_services._aria_page_offsets
+        self.assertEqual(offsets(service,"A",counts),[8,8])
+        self.assertEqual(offsets(service,"B",counts),[8,8])
+        self.assertEqual(offsets(service,"A",counts),[128,128])
+        self.assertEqual(offsets(service,"A",counts),[8,248])
+        self.assertEqual(offsets({**service,"revision":2},"A",counts),[8,8])
+        # Failed optional reads never change a known error/removal into completion.
+        async def unavailable(*args): raise TimeoutError
+        gid='a'*16
+        base=[{'gid':gid,'status':'active'}]
+        stopped=[{'gid':gid,'status':'complete'}]*8
+        self.assertEqual(await owned_services._aria_activity(unavailable,base,[],stopped,counts,[8,8]),{})

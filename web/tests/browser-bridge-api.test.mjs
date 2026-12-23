@@ -7,7 +7,7 @@ import {renderToStaticMarkup} from 'react-dom/server';
 test('bridge API validates opaque revision and exact service target; never follows redirects or saves passwords',async t=>{
   const v=await createServer({server:{middlewareMode:true},appType:'custom'}); t.after(()=>v.close());
   const api=await v.ssrLoadModule('/src/browser-bridge-api.ts');
-  const svc={id:'fixture',revision:5,adapter_id:'webmusic',public_url:'https://music.test'};
+  const svc={id:'fixture',revision:9,config_revision:5,adapter_id:'webmusic',public_url:'https://music.test'};
   const rev='9007199254740993';
   const status={supported:true,bound:true,binding_revision:rev,service_revision:5,shared_instance:false};
   const mock=t.mock.method(globalThis,'fetch',async(path,init)=>{

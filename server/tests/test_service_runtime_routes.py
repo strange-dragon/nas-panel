@@ -165,8 +165,10 @@ class ServiceRuntimeRoutes(unittest.IsolatedAsyncioTestCase):
             self.assertIsNone(updated["health"]["checked_at"])
             self.assertEqual(updated["health"]["state"], "unknown")
             self.assertEqual((await self.client.post(path, headers=self.headers[0])).status_code, 200)
+            before = store.get_service(sid)["health"]
             store.save_credentials(sid, uid, {"token": "synthetic-test-secret"}, uid)
-            self.assertIsNone(store.get_service(sid)["health"]["last_success_at"])
+            # Config-only reachability never uses personal credentials.
+            self.assertEqual(store.get_service(sid)["health"], before)
 
             async def finish_after_edit(*args, **kwargs):
                 store.update_service(sid, {"visibility": "admin"}, uid)

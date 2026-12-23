@@ -9,8 +9,8 @@ import { planLayoutImport, type LayoutImportPlan } from './layout-transfer';
 import type { Group, Service, Layout } from './types';
 
 const LS_KEY = 'nas-panel:layout:v1';
-// 出厂配置版本：CONFIG 里新增内置卡片时 +1，老浏览器里存的布局会自动补上新增项
-const CONFIG_REV = 5;
+// 出厂布局版本；升级逻辑必须同时适用于本地草稿、缓存与服务端布局。
+const CONFIG_REV = 6;
 
 /* ---- 尺寸 = 行 × 列，两个维度都是 1~4 --------------------------------
    列（span）：一行 4 轨，占 1/2/3/4 轨
@@ -127,7 +127,7 @@ const compactGroups = (all) => {
 
 const DEFAULT_LAYOUT: Layout = {
   rev: CONFIG_REV,
-  groups: CONFIG.groups.map((g, i) => ({ ...g, span: spanOf(g), rows: rowsOf(g), order: g.order ?? i * 100 })),
+  groups: CONFIG.groups.filter(g => g.widget !== 'musicOutput' || CONFIG.live.mode === 'mock').map((g, i) => ({ ...g, span: spanOf(g), rows: rowsOf(g), order: g.order ?? i * 100 })),
   services: CONFIG.live.mode === 'mock' ? CONFIG.services.map((s) => ({ ...s })) : [],
 };
 
@@ -140,34 +140,35 @@ const loadLayout = (userId = 'anonymous') => {
     if (!raw) return DEFAULT_LAYOUT;
     const j = JSON.parse(raw);
     if (!j || !Array.isArray(j.groups) || !Array.isArray(j.services)) return DEFAULT_LAYOUT;
-    // 出厂配置升版：只补入「新出现的 id」，用户自己加的与改过的顺序都不动
-    if (j.groups.length > 0 && (j.rev || 0) < CONFIG_REV) {
-      const has = new Set(j.groups.map((g) => g.id));
-      const added = DEFAULT_LAYOUT.groups.filter((g) => !has.has(g.id));
-      const factory = new Map(DEFAULT_LAYOUT.groups.map((g) => [g.id, g]));
-      // 规格升级：出厂卡强制回到新规格，用户自己改的顺序/名字/自定义卡都保留
-      const merged = [...j.groups, ...added].map((g) => {
-        const f = factory.get(g.id);
-        return f ? { ...g, span: f.span, rows: f.rows } : g;
-      });
-      const next = { ...j, groups: merged, rev: CONFIG_REV };
-      // 立刻写回，避免每次启动都重算，也让「导出配置」拿到同一份
-      try { localStorage.setItem(storageKey, JSON.stringify(next)); } catch (e) {}
-      return { ...next, groups: next.groups.map((g) => ({ ...g, span: spanOf(g), rows: rowsOf(g) })) };
-    }
-    // 尺寸统一成数字：老版本的 span:'half' 落盘时顺手转成 2，没有 rows 的按 1 行
     return normalizeLayout(j);
   } catch (e) {
     return DEFAULT_LAYOUT;
   }
 };
 
-function normalizeLayout(layout: Layout): Layout {
-  return {
-    ...layout,
-    rev: CONFIG_REV,
+// v5 shipped both before and after the clock was added. A missing v5 clock
+// cannot be distinguished from an intentional deletion; offer explicit restore.
+function homeClock(layout: Layout) {
+  return layout.groups.some(g => g.kind === 'widget' && g.widget === 'localClock' && (g.view || 'home') === 'home');
+}
+export function withDefaultClock(layout: Layout): Layout {
+  if (layout.groups.length >= 256 || homeClock(layout)) return layout;
+  const template = DEFAULT_LAYOUT.groups.find(g => g.id === 'clock')!;
+  const ids = new Set(layout.groups.map(g => g.id));
+  let id = template.id;
+  for (let n = 1; ids.has(id); ++n) id = 'clock-' + n;
+  const orders = layout.groups.filter(g => (g.view || 'home') === 'home' && g.zone === template.zone)
+    .map(g => typeof g.order === 'number' && Number.isSafeInteger(g.order) ? g.order : 0);
+  const candidate = {...layout, groups:[...layout.groups, {...template, id, order:Math.min(1e7, Math.max(0, ...orders) + 1)}]};
+  return new TextEncoder().encode(JSON.stringify(candidate)).length <= 256 * 1024 ? candidate : layout;
+}
+export function normalizeLayout(layout: Layout): Layout {
+  const normalized = {
+    ...layout, rev: CONFIG_REV,
     groups: layout.groups.map(g => ({ ...g, span: spanOf(g), rows: rowsOf(g) })),
   };
+  return Number.isInteger(layout.rev) && layout.rev < 5 && layout.rev >= 0 && layout.groups.length > 0
+    ? withDefaultClock(normalized) : normalized;
 }
 
 function storage(kind: 'localStorage' | 'sessionStorage') {
@@ -231,6 +232,10 @@ function useLayout(userId: string, enabled = true) {
         ...(serviceInstanceId ? { serviceInstanceId } : {}) };
       return { ...current, groups: [...current.groups, group] };
     });
+
+    const clockMissing = !homeClock(layout);
+    const clockFits = clockMissing && withDefaultClock(layout) !== layout;
+    const restoreClock = () => persist(withDefaultClock);
 
     const removeGroup = (id) => persist(current => ({ ...current, groups: current.groups.filter((g) => g.id !== id) }));
 
@@ -320,7 +325,7 @@ function useLayout(userId: string, enabled = true) {
     const exportJSON = () => JSON.stringify(controller.get().layout, null, 2);
 
     return {
-      groups, services, addGroup, removeGroup, patchGroup, moveGroup,
+      groups, services, addGroup, clockMissing, clockFits, restoreClock, removeGroup, patchGroup, moveGroup,
       placeGroup, previewPlaceGroup, info, countIn,
       addService, removeService, reset, exportJSON, isDefault, previewImport, applyImport, missingServiceGroups, restoreServiceGroup, addServiceGroup,
       sync, retrySync: controller.retry, loadServerLayout: controller.readServer,

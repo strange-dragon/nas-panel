@@ -61,7 +61,7 @@ class RecoveredPanelTests(unittest.TestCase):
 
     def save(self, client, url, admin, caller, key):
         return client.put(url + "/credentials", headers=caller, json={
-            "revision": self.revision(client, url, admin), "credentials": {"api_key": key},
+            "revision": self.revision(client, url, caller), "credentials": {"api_key": key},
         })
 
     def dump(self, data):
@@ -86,6 +86,8 @@ class RecoveredPanelTests(unittest.TestCase):
                 expected.append((layout, saved.headers["etag"]))
                 self.assertEqual(original.put("/api/profile/birth", headers=caller, json=PROFILES[i]).status_code, 200)
                 self.assertEqual(self.save(original, url, admin, caller, f"fixture-account-{i}").status_code, 200)
+            saved_revisions = [self.revision(original, url, actor) for actor in (admin, alice, bea)]
+            self.assertEqual(len(set(saved_revisions)), 3)
             self.assertEqual(panel_backup.create_backup(
                 db=source / panel_backup.DB, data_dir=source, env_file=environment, output=bundle), 6)
             self.assertEqual(self.save(original, url, admin, alice, "later-source-only-token").status_code, 200)
@@ -116,6 +118,7 @@ class RecoveredPanelTests(unittest.TestCase):
 
         data = stage / "data"
         with self.app_at(data) as restored, patch.object(runtime, "upstream_client", side_effect=offline_client):
+            self.assertEqual([self.revision(restored, url, actor) for actor in (admin, alice, bea)], saved_revisions)
             data_url = url + "/data"
             self.assertEqual(restored.get(data_url, headers=outsider).status_code, 404)
             self.assertEqual(restored.get(data_url).status_code, 401)
@@ -143,7 +146,7 @@ class RecoveredPanelTests(unittest.TestCase):
                 self.assertIn("SERVICE_ENCRYPTION_KEY", bad.json()["message"])
                 self.assertNotIn(WRONG_KEY, bad.text)
                 failed_save = self.save(restored, url, admin, alice, "wrong-replacement")
-                revision = self.revision(restored, url, admin)
+                revision = self.revision(restored, url, alice)
                 failed_delete = restored.delete(url + "/credentials", headers=alice, params={"revision": revision})
                 for failure in (failed_save, failed_delete):
                     self.assertEqual(failure.status_code, 400, failure.text)

@@ -1,3 +1,4 @@
+import { configRevision } from './service-api';
 import React, { useEffect, useRef, useState } from 'react';
 import { fetchJson, object, type ServiceRecord } from './service-api';
 import { isReviewOnlyPreview, type OidcClientAuthMethod, type ProvisionPreview } from './service-actions-api';
@@ -196,7 +197,7 @@ export function BatchProvisionPreview({ userId, services, allowedModes, renderPr
   const eligible = services.map(s => ({ s, options: allowedModes(s).filter(isMode) }))
     .filter(({ s, options }) => s.public_url && options.length);
   const stale = choices.some(choice => !eligible.some(({ s, options }) =>
-    s.id === choice.service_id && s.revision === choice.revision && options.includes(choice.auth_mode)));
+    s.id === choice.service_id && configRevision(s) === choice.revision && options.includes(choice.auth_mode)));
 
   function reset() {
     active.current?.abort();
@@ -237,7 +238,7 @@ export function BatchProvisionPreview({ userId, services, allowedModes, renderPr
         <div className="max-h-80 space-y-2 overflow-auto">
           {eligible.map(({ s, options }) => {
             const choice = choices.find(c => c.service_id === s.id);
-            const value = choice && choice.revision === s.revision && options.includes(choice.auth_mode) ? choice.auth_mode : '';
+            const value = choice && choice.revision === configRevision(s) && options.includes(choice.auth_mode) ? choice.auth_mode : '';
             return <div key={s.id} className="space-y-1">
             <label className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-300">
               <span>{s.name}</span>
@@ -248,7 +249,7 @@ export function BatchProvisionPreview({ userId, services, allowedModes, renderPr
                   setChoices(previous => {
                     const others = previous.filter(row => row.service_id !== s.id);
                     return isMode(mode) && options.includes(mode) && others.length < 20
-                      ? [...others, { service_id: s.id, revision: s.revision, auth_mode: mode,
+                      ? [...others, { service_id: s.id, revision: configRevision(s), auth_mode: mode,
                           ...(mode === 'oidc' ? { oidc_client_auth_method: 'client_secret_basic' as const } : {}) }] : others;
                   });
                 }}>

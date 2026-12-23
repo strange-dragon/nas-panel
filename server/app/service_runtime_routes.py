@@ -40,7 +40,7 @@ async def test_service(service_id: str, request: Request):
     user = request.state.user
     if not is_admin(user):
         return JSONResponse({"error": "admin_required"}, status_code=403)
-    service = service_store.get_service(service_id)
+    service = service_store.get_service(service_id, user["id"])
     if not service:
         return JSONResponse({"error": "service_not_found"}, status_code=404)
     if request.headers.get("X-NAS-User-ID", user["id"]) != user["id"]:
@@ -78,7 +78,7 @@ async def test_service(service_id: str, request: Request):
     state = result.get("health_state")
     if not isinstance(state, str) or state not in service_store.HEALTH_STATES or (state == "healthy" and not result["reachable"]):
         return JSONResponse({"error": "invalid_service_health_response"}, status_code=502)
-    health = service_store.record_health(service_id, result, expected_revision=service["revision"])
+    health = service_store.record_health(service_id, result, expected_revision=service["config_revision"])
     if health is None:
         return JSONResponse({"error": "service_changed"}, status_code=409)
     summary = {"reachable": result["reachable"], "health_state": state, "status_code": health["status_code"]}
@@ -92,7 +92,7 @@ async def test_service(service_id: str, request: Request):
 @router.get("/api/services/{service_id}/data")
 async def service_data(service_id: str, request: Request):
     user = request.state.user
-    service = service_store.get_service(service_id)
+    service = service_store.get_service(service_id, user["id"])
     if not service or not service_store.can_access(service, user):
         return JSONResponse({"error": "service_not_found"}, status_code=404)
     refresh = request.query_params.get("refresh") == "1"
@@ -104,7 +104,7 @@ async def service_data(service_id: str, request: Request):
         return JSONResponse({"error": "service_configuration_error", "message": str(exc)}, status_code=400)
     if auth.session_user(request.cookies.get(auth.SESSION_COOKIE)) != user:
         return JSONResponse({"error": "unauthorized"}, status_code=401)
-    current = service_store.get_service(service_id)
+    current = service_store.get_service(service_id, user["id"])
     if not current or not same_service_revision(current, service) or not service_store.can_access(current, user):
         return JSONResponse({"error": "service_not_found"}, status_code=404)
     if not isinstance(data, dict) or not valid_state(data.get("state")):
@@ -115,7 +115,7 @@ async def service_data(service_id: str, request: Request):
 async def _game_request(service_id, request, key, read, *, favorite=None):
     from .integrations import esde
     user = request.state.user
-    service = service_store.get_service(service_id)
+    service = service_store.get_service(service_id, user["id"])
     if not service or service["adapter_id"] != "es-de" or not service_store.can_access(service, user):
         return JSONResponse({"error": "service_not_found"}, status_code=404)
     if request.headers.get("X-NAS-User-ID", user["id"] if favorite is None else "") != user["id"]:
@@ -145,7 +145,7 @@ async def _game_request(service_id, request, key, read, *, favorite=None):
         result = None
     if auth.session_user(request.cookies.get(auth.SESSION_COOKIE)) != user:
         return JSONResponse({"error": "unauthorized"}, status_code=401)
-    current = service_store.get_service(service_id)
+    current = service_store.get_service(service_id, user["id"])
     if not same_service_revision(current, service) or not service_store.can_access(current, user):
         return JSONResponse({"error": "service_not_found"}, status_code=404)
     if state.generations.get("local-es-de", 0) != generation:
@@ -209,7 +209,7 @@ async def service_music_library(service_id: str, request: Request):
     from .integrations import music_library, owned_services
     from .sampling import coordinator
     user = request.state.user
-    service = service_store.get_service(service_id)
+    service = service_store.get_service(service_id, user["id"])
     session_token = request.cookies.get(auth.SESSION_COOKIE)
     if (not service or service.get("adapter_id") != "webmusic" or service.get("credential_mode") != "per-user"
             or not service_store.can_access(service, user)):
@@ -234,13 +234,13 @@ async def service_music_library(service_id: str, request: Request):
         async with asyncio.timeout(12), coordinator().adapters:
             if auth.session_user(session_token) != user:
                 return JSONResponse({"error": "unauthorized"}, status_code=401)
-            current = service_store.get_service(service_id)
+            current = service_store.get_service(service_id, user["id"])
             if not same_service_revision(current, service) or not service_store.can_access(current, user) or credentials() != creds:
                 return JSONResponse({"error": "service_changed"}, status_code=409)
             result = await owned_services.webmusic_data(service, creds, user_id=user["id"], library=(shelf, int(off), src, ref))
         if auth.session_user(session_token) != user:
             return JSONResponse({"error": "unauthorized"}, status_code=401)
-        current = service_store.get_service(service_id)
+        current = service_store.get_service(service_id, user["id"])
         if not same_service_revision(current, service) or not service_store.can_access(current, user) or credentials() != creds:
             return JSONResponse({"error": "service_changed"}, status_code=409)
     except (ValueError, TimeoutError, service_store.ServiceChanged, service_store.CredentialUnreadable):
@@ -269,7 +269,8 @@ async def service_overview(service_id: str, request: Request):
 @router.get("/api/services/{service_id}/media/{media_id}")
 async def service_media(service_id: str, media_id: str, request: Request):
     """Serve service-owned artwork only after checking the caller's service ACL."""
-    service = service_store.get_service(service_id)
+    user = request.state.user
+    service = service_store.get_service(service_id, user["id"])
     if not service or not service_store.can_access(service, request.state.user):
         return JSONResponse({"error": "service_not_found"}, status_code=404)
     adapter = service.get("adapter_id")
@@ -286,7 +287,7 @@ async def service_media(service_id: str, media_id: str, request: Request):
             image = None
         if auth.session_user(token) != user:
             return Response(status_code=401)
-        current = service_store.get_service(service_id)
+        current = service_store.get_service(service_id, user["id"])
         if not image or not same_service_revision(current, service) or not current or not service_store.can_access(current, user):
             return Response(status_code=404)
         raw, kind = image
@@ -305,7 +306,7 @@ async def service_media(service_id: str, media_id: str, request: Request):
     user = request.state.user
     if auth.session_user(request.cookies.get(auth.SESSION_COOKIE)) != user:
         return JSONResponse({"error": "unauthorized"}, status_code=401)
-    current = service_store.get_service(service_id)
+    current = service_store.get_service(service_id, user["id"])
     if not current or not same_service_revision(current, service) or not service_store.can_access(current, user):
         return Response(status_code=404)
     if not image_path:
@@ -322,7 +323,7 @@ async def service_media(service_id: str, media_id: str, request: Request):
         return Response(status_code=404)
     if auth.session_user(request.cookies.get(auth.SESSION_COOKIE)) != user:
         return JSONResponse({"error": "unauthorized"}, status_code=401)
-    current = service_store.get_service(service_id)
+    current = service_store.get_service(service_id, user["id"])
     if not same_service_revision(current, service) or not service_store.can_access(current, user):
         return Response(status_code=404)
     return image_response(raw, media_type)
@@ -340,7 +341,7 @@ async def transfer_jobs(service_id: str, request: Request):
     from .integrations import transfer_browser, media_import
     from .sampling import coordinator
     user = request.state.user
-    service = service_store.get_service(service_id)
+    service = service_store.get_service(service_id, user["id"])
     if (not service or service.get("adapter_id") not in {"qbittorrent", "aria2"}
             or not service_store.can_access(service, user)):
         return JSONResponse({"error": "service_not_found"}, status_code=404)
@@ -348,8 +349,11 @@ async def transfer_jobs(service_id: str, request: Request):
         return JSONResponse({"error": "service_user_mismatch"}, status_code=409)
     params = request.query_params
     kind = params.get("filter", "all")
+    wanted = params.get("check")
     try:
-        if set(params) - {"filter", "cursor"} or len(params.multi_items()) != len(params):
+        if wanted is not None and (kind != "complete" or not re.fullmatch(r"[a-f0-9]{64}",wanted)):
+            raise ValueError()
+        if set(params) - {"filter", "cursor", "check"} or len(params.multi_items()) != len(params):
             raise ValueError()
         position = transfer_browser.start(service["adapter_id"], kind, params.get("cursor", ""))
     except ValueError:
@@ -361,7 +365,7 @@ async def transfer_jobs(service_id: str, request: Request):
     def guard(expected):
         if auth.session_user(request.cookies.get(auth.SESSION_COOKIE)) != user:
             return JSONResponse({"error": "unauthorized"}, status_code=401)
-        current = service_store.get_service(service_id)
+        current = service_store.get_service(service_id, user["id"])
         if not same_service_revision(current, service) or not service_store.can_access(current, user):
             return JSONResponse({"error": "service_not_found"}, status_code=404)
         if credentials() != expected:
@@ -375,7 +379,7 @@ async def transfer_jobs(service_id: str, request: Request):
         if kind == "complete":
             mapping = media_import.validate_mapping((service.get("settings") or {}).get("import_mapping"))
         if mapping:
-            candidate = service_store.get_service(mapping["jellyfin_id"])
+            candidate = service_store.get_service(mapping["jellyfin_id"], user["id"])
             if (candidate and candidate.get("adapter_id") == "jellyfin"
                     and candidate.get("credential_mode") == "per-user"
                     and service_store.can_access(candidate, user)):
@@ -387,13 +391,13 @@ async def transfer_jobs(service_id: str, request: Request):
         return service_store.load_credentials(media["id"], user["id"], expected_revision=media["revision"])
 
     def media_current(expected):
-        current = service_store.get_service(media["id"])
+        current = service_store.get_service(media["id"], user["id"])
         return (same_service_revision(current, media) and service_store.can_access(current, user)
                 and media_credentials() == expected)
 
     try:
         creds = credentials()
-        evidence = {}
+        scan = None
         async with asyncio.timeout(18 if media else 12), coordinator().adapters:
             denied = guard(creds)
             if denied is not None:
@@ -401,10 +405,24 @@ async def transfer_jobs(service_id: str, request: Request):
             if media:
                 mcreds = media_credentials()
                 if media_current(mcreds):
-                    result = await transfer_browser.page(service, creds, kind, position, mapping, evidence)
+                    scope = media_import.digest(user["id"], request.cookies.get(auth.SESSION_COOKIE), service_id,
+                                                service["revision"], creds, media["id"], media["revision"], mcreds)
+                    def check_live():
+                        denied = guard(creds)
+                        if denied is not None:
+                            raise media_import.AccessChanged(denied)
+                        if not media_current(mcreds):
+                            raise media_import.AccessChanged(JSONResponse({"error":"service_changed"},status_code=409))
+                    if mcreds.get("token") or mcreds.get("api_key"):
+                        scan = media_import.ImportScan(scope, position, wanted, check_live)
+                    elif wanted:
+                        return JSONResponse({"error":"check_changed"},status_code=409)
+                    result = await transfer_browser.page(service, creds, kind, position, mapping, scan)
                 else:
                     return JSONResponse({"error": "service_changed"}, status_code=409)
             else:
+                if wanted:
+                    return JSONResponse({"error":"check_changed"},status_code=409)
                 result = await transfer_browser.page(service, creds, kind, position)
             denied = guard(creds)
             if denied is not None:
@@ -412,31 +430,20 @@ async def transfer_jobs(service_id: str, request: Request):
             if media and result.get("state") == "ready":
                 if not media_current(mcreds):
                     return JSONResponse({"error": "service_changed"}, status_code=409)
-                # Do not ask Jellyfin for anything if no exact mapped path was
-                # obtained. A media timeout must not discard the download list.
-                paths = None
-                if any(evidence.values()):
-                    try:
-                        async with asyncio.timeout(4):
-                            paths = await media_import.visible_paths(media, mcreds)
-                    except TimeoutError:
-                        pass
-                if not media_current(mcreds):
-                    return JSONResponse({"error": "service_changed"}, status_code=409)
-                for i, row in enumerate(result["items"]):
-                    if i not in evidence or not evidence[i]:
-                        row["import_state"] = "not_checked"
-                    elif paths is None:
-                        row["import_state"] = "unavailable"
-                    elif evidence[i] & paths:
-                        row["import_state"] = "matched"
-                    else:
-                        row["import_state"] = "not_found_recent"
+                if wanted and (not scan or wanted not in scan.chosen):
+                    return JSONResponse({"error":"check_changed"},status_code=409)
+                if scan:
+                    await scan.correlate(result["items"], media, mcreds)
+                else:
+                    for row in result["items"]:
+                        row["import_state"] = "media_credentials_required"
         denied = guard(creds)
         if denied is not None:
             return denied
         if media and not media_current(mcreds):
             return JSONResponse({"error": "service_changed"}, status_code=409)
+    except media_import.AccessChanged as exc:
+        return exc.response
     except service_store.ServiceChanged:
         return JSONResponse({"error": "service_changed"}, status_code=409)
     except (ValueError, TimeoutError):
@@ -448,7 +455,7 @@ async def transfer_jobs(service_id: str, request: Request):
 async def movie_recommendations(service_id: str, request: Request):
     from .integrations import jellyfin_recommendations as recs
     user = request.state.user
-    service = service_store.get_service(service_id)
+    service = service_store.get_service(service_id, user["id"])
     if not service or service["adapter_id"] != "jellyfin" or not service_store.can_access(service, user):
         return JSONResponse({"error": "service_not_found"}, status_code=404)
     if request.headers.get("X-NAS-User-ID") != user["id"]:
@@ -463,7 +470,7 @@ async def movie_recommendations(service_id: str, request: Request):
     def guard():
         if auth.session_user(request.cookies.get(auth.SESSION_COOKIE)) != user:
             return JSONResponse({"error": "unauthorized"}, status_code=401)
-        current = service_store.get_service(service_id)
+        current = service_store.get_service(service_id, user["id"])
         if not same_service_revision(current, service) or not service_store.can_access(current, user):
             return JSONResponse({"error": "service_not_found"}, status_code=404)
 
@@ -496,7 +503,7 @@ async def docker_containers(service_id: str, request: Request):
         return JSONResponse({"error": "admin_required"}, status_code=403)
     if request.headers.get("X-NAS-User-ID") != user.get("id"):
         return JSONResponse({"error": "service_user_mismatch"}, status_code=409)
-    service = service_store.get_service(service_id)
+    service = service_store.get_service(service_id, user["id"])
     if not service or service["adapter_id"] != "docker" or not service_store.can_access(service,user):
         return JSONResponse({"error": "service_not_found"}, status_code=404)
     from .collectors import docker
@@ -506,7 +513,7 @@ async def docker_containers(service_id: str, request: Request):
                                {"state":"unavailable", "containers":[]})
     if auth.session_user(request.cookies.get(auth.SESSION_COOKIE)) != user:
         return JSONResponse({"error":"unauthorized"},status_code=401)
-    current = service_store.get_service(service_id)
+    current = service_store.get_service(service_id, user["id"])
     if not same_service_revision(current, service) or not service_store.can_access(current,user):
         return JSONResponse({"error":"service_not_found"},status_code=404)
     if state.generations.get("local-docker-full",0) != generation:

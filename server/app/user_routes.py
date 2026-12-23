@@ -13,7 +13,10 @@ from . import auth, config, layout_storage, profile
 from .integrations import store as service_store, ziwei_provider
 from .contracts import BirthInput, LayoutInput, RequestBodyError, json_object
 
+from .local_binding_routes import router as local_binding_router
+
 router = APIRouter()
+router.include_router(local_binding_router)
 
 
 def _user_data_dir(user: dict) -> Path:

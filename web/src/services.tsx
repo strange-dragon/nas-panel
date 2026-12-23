@@ -1,3 +1,6 @@
+import {SharedDownloadObservation} from './shared-download-observation';
+import {BrowserBindingManagement} from './browser-bridge-panel';
+import { configRevision } from './service-api';
 import {AuthStrategyHint} from './auth-strategy-view';
 import { ICON_PICKER } from './meta';
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
@@ -140,7 +143,7 @@ export const ManifestWidgetRenderer = ({ instanceId, widgets, definitions, data 
   const has = (name: string) => effectiveWidgets.includes(name);
   // REST mappings are normalized to scalar metrics by service-runtime-api; keep the same renderer allowlist.
   const metricValues = { ...(data.server || {}), ...(data.counts || {}), ...(data.data || {}) };
-  const metrics = Object.entries(metricValues).filter(([, value]) => ['string', 'number'].includes(typeof value));
+  const metrics = Object.entries(metricValues).filter(([, value]) => typeof value === 'string' || typeof value === 'boolean' || (typeof value === 'number' && Number.isFinite(value)));
   // 空数组也是 truthy；仅按 || 选择会吞掉后续可展示的 recent/now 数据。
   const rows = [data.games, data.media, data.recent_albums, data.recent, data.now]
     .find((items): items is SummaryRow[] => Array.isArray(items) && items.length > 0) || [];
@@ -859,7 +862,7 @@ const ServiceCenterAccount = ({ user, registrationRequested, onRegistrationOpene
               ...(!['qbittorrent','aria2'].includes(form.adapter_id) && form.settings.import_mapping ? {import_mapping:null} : {}),
             },
         icon: form.icon, credential_mode: form.credential_mode,
-        ...(editingRecord ? { revision: editingRecord.revision, confirm_credentials_reset: reset } : {}),
+        ...(editingRecord ? { revision: configRevision(editingRecord), confirm_credentials_reset: reset } : {}),
       };
       const service = await saveRegisteredService(user.id, editingId, payload);
       if (!editingId) {
@@ -1062,7 +1065,7 @@ const ServiceCenterAccount = ({ user, registrationRequested, onRegistrationOpene
                       {integration.implementation === 'manifest-only' ? '集成模板' : '已提供集成'} · {integration.default_widgets.length ? '数据组件 ' + integration.default_widgets.length + ' 种' : '链接及状态'}
                     </p>}
                     <p className="mt-1 text-[10px] leading-5 text-slate-500">
-                      {cardAuth.browser}
+                      {service.browser_bridge===true?'已启用自动登录入口；绑定按面板账号管理':cardAuth.browser}
                       {cardAuth.supported.length ? ' · 适配器支持 ' + cardAuth.supported.join(' / ') : ''}
                     </p>
                   </div>
@@ -1098,6 +1101,7 @@ const ServiceCenterAccount = ({ user, registrationRequested, onRegistrationOpene
                     testing={testing === service.id} deleting={deleting === service.id}
                     onView={() => void openDetails(service)} onConfigure={() => openCredentials(service)}
                     onTest={() => void test(service)} onEdit={() => openEdit(service)} onRemove={() => void remove(service)} />
+                  <BrowserBindingManagement enabled={service.browser_bridge===true} userId={user.id} service={service}/>
                 </div>
               </article>
             );
@@ -1139,6 +1143,9 @@ const ServiceCenterAccount = ({ user, registrationRequested, onRegistrationOpene
               </button>
             </header>
             <div className="space-y-4 overflow-y-auto p-5">
+              {isAdmin && detailsService.credential_mode==='shared' && ['aria2','qbittorrent'].includes(detailsService.adapter_id) &&
+                <SharedDownloadObservation key={JSON.stringify([user.id,detailsService.id,configRevision(detailsService)])}
+                    user={user.id} id={detailsService.id} revision={configRevision(detailsService)}/>}
               {loadingDetails && <p className="text-[12px] text-slate-500">正在读取服务数据…</p>}
               {detailsError && <p role="alert" className="rounded-lg bg-rose-500/10 p-3 text-[12px] text-rose-200">{detailsError}</p>}
               {serviceData && (
@@ -1224,7 +1231,7 @@ const ServiceCenterAccount = ({ user, registrationRequested, onRegistrationOpene
             <footer className="flex justify-end gap-2 border-t border-slate-800 px-5 py-3">
               <button type="button" disabled={saving} onClick={closeCredentials}
                 className="focus-ring h-9 rounded-lg border border-slate-700 px-3.5 text-[12px] text-slate-300 hover:bg-slate-800">取消</button>
-              {!(credentialDraft.hasValues && credentialDraft.choice?.fields.some(f => f.key === 'native_token' || f.key === 'native_library_token' || f.key === 'resume_token')) && <button type="button" onClick={() => void saveCredentials(credentialDraft.hasValues ? 'save' : 'clear')}
+              {!(credentialDraft.hasValues && credentialDraft.choice?.fields.some(f => f.key === 'native_token' || f.key === 'native_library_token' || f.key==='native_local_favorite_token' || f.key === 'resume_token')) && <button type="button" onClick={() => void saveCredentials(credentialDraft.hasValues ? 'save' : 'clear')}
                 disabled={saving || (credentialDraft.hasValues && !credentialDraft.ready)} className={setupButton}>
                 {credentialDraft.hasValues ? '仅保存（不验证）' : '清除凭据'}
               </button>}

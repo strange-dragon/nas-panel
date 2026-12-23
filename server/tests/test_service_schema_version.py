@@ -42,12 +42,42 @@ class ServiceSchemaVersionTests(unittest.TestCase):
         with self.connect() as db, db:
             self.assertEqual(db.execute("SELECT id, name, revision, health_last_success_at FROM services").fetchone(),
                              ("stable-id", "local fixture", 1, None))
-            self.assertEqual(db.execute("SELECT version FROM nas_service_schema").fetchone(), (1,))
+            self.assertEqual(db.execute("SELECT version FROM nas_service_schema").fetchone(), (3,))
             self.assertEqual(db.execute("SELECT name FROM sibling_component").fetchone(), ("unchanged",))
             db.execute("UPDATE services SET revision = 2, health_last_success_at = 42")
         store.initialize_store()
         with self.connect() as db:
             self.assertEqual(db.execute("SELECT revision, health_last_success_at FROM services").fetchone(), (2, 42))
+
+    def test_v1_existing_reviews_migrate_as_is_and_personal_epoch_survives_reopen(self):
+        store.initialize_store()
+        svc=store.create_service({"name":"migration","adapter_id":"webmusic","base_url":"https://up.test",
+                                  "public_url":"https://svc.example.test","visibility":"members"},"admin")
+        with self.connect() as db, db:
+            db.execute("DROP TABLE service_credential_epochs")
+            db.execute("UPDATE nas_service_schema SET version=1")
+            db.execute("UPDATE services SET revision=9 WHERE id=?", (svc["id"],))
+        store.initialize_store()
+        uid="account-b";sid=svc["id"]
+        self.assertEqual(store.get_service(sid)["revision"],9)
+        self.assertEqual(store.get_service(sid,uid)["revision"],9)
+        from app.integrations import bridge_activation
+        for review, allowed in ((8,False),(9,True)):
+            policy=bridge_activation.Activation("test-only",("127.0.0.1/32",),{sid:review})
+            with patch.object(bridge_activation,"ACTIVE",policy), patch.object(config,"PANEL_PUBLIC_ORIGIN","https://panel.example.test"):
+                user={"id":uid,"role":"member"}
+                self.assertEqual(bool(store.get_service_for_user(sid,user).get("browser_bridge")),allowed)
+        with patch.object(config,"SERVICE_ENCRYPTION_KEY","test-migration-key"*4):
+            self.assertEqual(store.save_credentials(sid,uid,{"token":"test"},uid,expected_revision=9),10)
+            self.assertTrue(store.delete_credentials(sid,uid,uid,expected_revision=10))
+        store.initialize_store()
+        self.assertEqual(store.get_service(sid)["revision"],9)
+        self.assertEqual(store.get_service(sid,"account-a")["revision"],9)
+        self.assertEqual(store.get_service(sid,uid)["revision"],11)
+        self.assertRaises(store.ServiceChanged,store.load_credentials,sid,uid,expected_revision=9)
+        with self.connect() as db, db: db.execute("DROP TABLE service_credential_epochs")
+        with self.assertRaisesRegex(RuntimeError,"Missing.*epochs"):
+            store.initialize_store()
 
     def test_migration_error_rolls_back_new_columns_and_version_marker(self):
         self.legacy(fail=True)

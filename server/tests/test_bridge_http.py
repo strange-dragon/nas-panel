@@ -65,6 +65,45 @@ class PrivateBridgeHttpTest(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("Domain=",set_cookie);self.assertNotIn(UPSTREAM.cookie_value,set_cookie)
         return r.cookies[COOKIE],rev,t
 
+    async def test_family_token_rotation_leaves_review_and_browser_binding_intact(self):
+        from app.integrations import bridge_activation, runtime
+        sid=self.service["id"]; cfg=self.service["revision"]
+        activation=bridge_activation.Activation(SECRET,("10.20.0.5/32",),{sid:cfg})
+        self.enterContext(patch.object(bridge_activation,"ACTIVE",activation))
+        self.enterContext(patch.object(auth,"is_configured",return_value=True))
+        claims={"iss":ISSUER,"sub":"subject-b","preferred_username":"bob"}
+        b=auth.create_session(auth.build_user(claims),"test-id-token",
+                    verified_bridge_identity=auth.bridge_identity_from_verified_claims(claims))
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=main.app),base_url=PANEL) as panel:
+            url="/api/services/"+sid
+            ha={"Cookie":f"{auth.SESSION_COOKIE}={self.token}","Origin":PANEL}
+            hb={"Cookie":f"{auth.SESSION_COOKIE}={b}","Origin":PANEL}
+            async def svc(h):
+                r=await panel.get(url,headers=h);self.assertEqual(r.status_code,200,r.text)
+                return r.json()["service"]
+            alice=await svc(ha); bob=await svc(hb)
+            self.assertTrue(alice["browser_bridge"] and bob["browser_bridge"])
+            native, binding, _=await self.launch()
+            for u in (auth.session_user(self.token),auth.session_user(b)):
+                runtime._save_cache(sid,u["id"],cfg,{"state":"ready"})
+            write=await panel.put(url+"/credentials",headers=hb,json={"revision":bob["revision"],"credentials":{"token":"fixture-b"}})
+            self.assertEqual(write.status_code,200,write.text)
+            self.assertIsNotNone(runtime._cached(sid,auth.session_user(self.token)["id"],cfg))
+            self.assertIsNone(runtime._cached(sid,auth.session_user(b)["id"],cfg))
+            alice2=await svc(ha);bob2=await svc(hb)
+            self.assertEqual(alice2["url"],alice["url"]);self.assertEqual(bob2["url"],bob["url"])
+            self.assertEqual(alice2["revision"],cfg);self.assertEqual(bob2["config_revision"],cfg)
+            self.assertGreater(bob2["revision"],bob["revision"])
+            stale=await panel.delete(url+"/credentials",params={"revision":bob["revision"]},headers=hb)
+            self.assertEqual(stale.status_code,409)
+            self.assertEqual((await panel.delete(url+"/credentials",params={"revision":bob2["revision"]},headers=hb)).status_code,200)
+            tomb=await svc(hb);self.assertFalse(tomb["credentials_configured"]);self.assertGreater(tomb["revision"],bob2["revision"])
+            self.assertEqual((await self.client.get("/internal/browser-bridge/authorize",headers=self.headers(APP,APP,native))).status_code,204)
+            store.update_service(sid,{"name":"renamed","revision":cfg},"test-admin")
+            self.assertFalse((await svc(ha)).get("browser_bridge"))
+            self.assertFalse((await svc(hb)).get("browser_bridge"))
+            self.assertEqual((await self.client.get("/internal/browser-bridge/authorize",headers=self.headers(APP,APP,native))).status_code,403)
+
     async def test_http_full_loop_private_auth_injection_and_logout(self):
         c,rev,t=await self.launch()
         h=self.headers(APP,APP,c)
@@ -143,3 +182,86 @@ class PrivateBridgeHttpTest(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(allowed.headers["x-nasp-upstream-cookie"],f"ypm_session={UPSTREAM.cookie_value}")
             finally:
                 self.client=old
+
+    async def test_management_rebind_and_revoke_only_own_account(self):
+        sid=self.service["id"]
+        sr=self.service["revision"]
+        status_url="/api/browser-bridge/status/"+sid
+        other={"iss":ISSUER,"sub":"fixture-second","preferred_username":"bob"}
+        bob=auth.create_session(auth.build_user(other),"synthetic-other-idtoken",
+                     verified_bridge_identity=auth.bridge_identity_from_verified_claims(other))
+
+        def headers(who, *, cookie=None):
+            token=self.token if who=="alice" else bob
+            h=self.headers(host=APP if cookie else PANEL,user=who,cookie=cookie)
+            h["X-NAS-User-ID"]=auth.session_user(token)["id"]
+            h["x-nasp-gateway-idp-cookie"]=IDP+who
+            if cookie is None: h["Cookie"]=f"{auth.SESSION_COOKIE}={token}"
+            return h
+
+        async def bind(who, name, previous=None):
+            return await self.client.post("/api/browser-bridge/bind",headers=headers(who),
+                       json={"service_id":sid,"service_revision":sr,"binding_revision":previous,
+                             "username":name,"password":"synthetic-test-password"})
+        async def status(who, manage=False):
+            h=headers(who)
+            if manage: h["X-NAS-Binding-View"]="manage"
+            r=await self.client.get(status_url,headers=h)
+            self.assertEqual(r.status_code,200,r.text)
+            self.assertIn("no-store",r.headers["cache-control"])
+            self.assertNotIn("synthetic-test-password",r.text)
+            return r.json()
+        async def start(who):
+            r=await self.client.post("/api/browser-bridge/start",headers=headers(who),
+                                     json={"service_id":sid,"service_revision":sr})
+            self.assertEqual(r.status_code,200,r.text)
+            h=headers(who);h["x-nasp-gateway-origin"]=APP
+            rr=await self.client.post(APP+"/.nas-panel-bridge/redeem",headers=h,data={"ticket":r.json()["ticket"]})
+            self.assertEqual(rr.status_code,303,rr.text)
+            return rr.cookies[COOKIE]
+        async def authorize(who, cookie):
+            return await self.client.get("/internal/browser-bridge/authorize",headers=headers(who,cookie=cookie))
+
+        def login(adapter, base, username, password):
+            return BrowserSession("webmusic","ypm_session","synthetic-upstream-"+username,
+                                  {"alice1":"10","alice2":"12","bob1":"11"}[username],"per-user")
+        self.login.side_effect=login
+        a=(await bind("alice","alice1")).json()["binding_revision"]
+        b=(await bind("bob","bob1")).json()["binding_revision"]
+        a_old=await start("alice"); b_live=await start("bob")
+        # Ordinary launch/status has no account label and never decrypts the login.
+        with patch("app.integrations.browser_binding.read_binding",side_effect=AssertionError):
+            self.assertNotIn("account_hint",await status("alice"))
+        a_status=await status("alice",True)
+        self.assertEqual((a_status["account_hint"],a_status["binding_revision"]),("a…1",a))
+        self.assertNotIn("alice1",str(a_status))
+        self.assertEqual((await status("bob",True))["account_hint"],"b…1")
+        # Wrong password does not replace or invalidate a working binding.
+        with patch.object(browser_session,"establish_browser_session",
+                          AsyncMock(side_effect=browser_session.BrowserSessionError("login_rejected"))):
+            self.assertNotEqual((await bind("alice","alice2",a)).status_code,200)
+        self.assertEqual((await authorize("alice",a_old)).status_code,204)
+        a_new=(await bind("alice","alice2",a)).json()["binding_revision"]
+        self.assertNotEqual(a_new,a)
+        self.assertEqual((await status("alice",True))["account_hint"],"a…2")
+        self.assertNotEqual((await authorize("alice",a_old)).status_code,204)
+        self.assertEqual((await authorize("bob",b_live)).status_code,204)
+        a_live=await start("alice")
+        r=await self.client.post("/api/browser-bridge/unbind",headers=headers("alice"),
+                                json={"service_id":sid,"service_revision":sr,"binding_revision":a_new})
+        self.assertEqual(r.status_code,200,r.text)
+        self.assertFalse((await status("alice",True))["bound"])
+        self.assertIsNone((await status("alice",True))["account_hint"])
+        self.assertNotEqual((await authorize("alice",a_live)).status_code,204)
+        self.assertEqual((await authorize("bob",b_live)).status_code,204)
+        self.assertEqual((await status("bob",True))["binding_revision"],b)
+        # Loss of access to the encrypted login must not bar the owner from
+        # removing their own unusable binding. No additional native login here.
+        with patch("app.integrations.browser_binding.read_binding",
+                   side_effect=browser_session.BrowserSessionError("binding_unavailable")):
+            degraded=await status("bob",True)
+            self.assertTrue(degraded["bound"])
+            self.assertIsNone(degraded["account_hint"])
+            rr=await self.client.post("/api/browser-bridge/unbind",headers=headers("bob"),
+                       json={"service_id":sid,"service_revision":sr,"binding_revision":degraded["binding_revision"]})
+            self.assertEqual(rr.status_code,200,rr.text)

@@ -24,6 +24,7 @@ window.fetch=async(url,options)=>{
  else {
   if(detail!==ref||params.get('source')!=='local')throw Error('unbound selection');
   if(mode==='tracks'){page.items=[{title:'Fixture song',artist:'Fixture artist'}];page.limited=true;}
+  if(mode==='large'){page.items=Array.from({length:200},(_,i)=>({title:'Large song '+String(i+1).padStart(3,'0'),artist:''}));page.limited=true;}
   if(mode==='error')page={state:'unavailable'};
   if(mode==='slow'){await new Promise(r=>unblock=r);page.items=[{title:'Stale private song',artist:''}];}
  }
@@ -33,6 +34,11 @@ async function run(){
  render();await wait(()=>button('My playlist'));if(button('Legacy without ID'))throw Error('legacy row clickable');
  button('My playlist').click();await wait(()=>body().includes('Fixture song')&&body().includes('仅显示部分曲目'));
  button('返回歌单列表').click();await wait(()=>button('My playlist'));
+ mode='large';button('My playlist').click();await wait(()=>body().includes('Large song 050')&&button('下一页'));
+ const oneRead=requests.length;button('下一页').click();await wait(()=>body().includes('Large song 100')&&!body().includes('Large song 050'));
+ button('下一页').click();await wait(()=>body().includes('Large song 150'));button('下一页').click();await wait(()=>body().includes('Large song 200')&&!button('下一页'));
+ if(requests.length!==oneRead||!body().includes('最多返回 200 首'))throw Error('local-only detail pages must not refetch or hide cap');
+ button('上一页').click();await wait(()=>body().includes('Large song 150'));button('返回歌单列表').click();await wait(()=>button('My playlist'));
  mode='empty';button('My playlist').click();await wait(()=>body().includes('歌单暂无曲目'));
  button('返回歌单列表').click();await wait(()=>button('My playlist'));
  mode='error';button('My playlist').click();await wait(()=>body().includes('当前来源不支持'));

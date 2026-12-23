@@ -8,7 +8,7 @@ export type SummaryRow = {
   playcount?: string | number; progress?: string | number;
   current?: boolean; duration?: string | number; text?: string; translation?: string; startMs?: number;
 };
-type Metrics = Record<string, string | number>;
+type Metrics = Record<string, string | number | boolean>;
 
 export type WidgetDefinition = {
   id: string;
@@ -80,12 +80,12 @@ function scalar(value: unknown): string | number | undefined {
   if (typeof value === 'string') return value;
   return typeof value === 'number' && Number.isFinite(value) ? value : undefined;
 }
-function metrics(value: unknown): Metrics | undefined {
+function metrics(value: unknown, allowBoolean = false): Metrics | undefined {
   if (value === undefined || value === null) return undefined;
   if (!object(value)) return invalid();
-  const entries: [string, string | number][] = [];
+  const entries: [string, string | number | boolean][] = [];
   for (const [key, raw] of Object.entries(value)) {
-    const val = scalar(raw);
+    const val = allowBoolean && typeof raw === 'boolean' ? raw : scalar(raw);
     if (val !== undefined) entries.push([key, val]);
   }
   return Object.fromEntries(entries);
@@ -135,7 +135,7 @@ export async function getServiceSummary(
     compose_projects: projects(data.compose_projects),
     library: object(data.library) ? { media_items: scalar(data.library.media_items) } : undefined,
     account: object(data.account) ? { name: text(data.account.name) } : undefined,
-    server: metrics(data.server), counts: metrics(data.counts), data: metrics(data.data),
+    server: metrics(data.server), counts: metrics(data.counts), data: metrics(data.data, true),
   };
 }
 

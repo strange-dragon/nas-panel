@@ -42,8 +42,8 @@ async def exercise(loopback,password):
                 async def aclose(self):await self.inner.aclose()
                 async def handle_async_request(self,req):
                     assert req.url.scheme=="https" and req.url.host=="only-library-fixture.invalid"
-                    assert (req.method,req.url.path) in {("GET","/api/v1/me"),("GET","/api/v1/library/search"),("GET","/api/v1/playback/session"),("POST","/api/v1/playback/authority/intent")}
-                    if req.method=="POST":writes.append(json.loads(req.content)["action"])
+                    assert (req.method,req.url.path) in {("GET","/api/v1/me"),("GET","/api/v1/library/search"),("GET","/api/v1/playback/session"),("POST","/api/v1/playback/authority/intent"),("POST","/api/v1/favorites"),("POST","/api/v1/favorites/batch")}
+                    if req.url.path=="/api/v1/playback/authority/intent":writes.append(json.loads(req.content)["action"])
                     url=httpx.URL(loopback+req.url.path).copy_with(query=req.url.query)
                     return await self.inner.handle_async_request(httpx.Request(req.method,url,headers=req.headers,stream=req.stream))
             async def exact(base,**kw):
@@ -55,6 +55,7 @@ async def exercise(loopback,password):
                 mock(n.auth,"is_configured",return_value=True);mock(n.auth,"session_user",side_effect=lambda k:users.get(k))
                 mock(n.store,"get_service",return_value=svc);mock(n.store,"can_access",return_value=True)
                 mock(lib.store,"load_music_library_token",side_effect=lambda s,u,**kw:tokens[0 if u=="a" else 1])
+                mock(lib.store,"load_music_favorite_token",side_effect=lambda s,u,**kw:tokens[0 if u=="a" else 1])
                 mock(lib,"upstream_client",new=exact);mock(launch.main,"_REQUEST_LIMITER",new=launch.SlidingWindowLimiter())
                 async with httpx.AsyncClient(base_url="https://panel.test",transport=httpx.ASGITransport(app=launch.main.app)) as panel:
                     async def call(uid,path,body):
@@ -66,6 +67,21 @@ async def exercise(loopback,password):
                     search={"q":"Synthetic Orchard","page":0}
                     view=await call("b","search",search)
                     assert view["total"]==2 and view["playerState"]=="no_player" and all("ref" not in r for r in view["rows"])
+                    # Bob can save a named local track without taking over a renderer.
+                    assert view["rows"][0]["liked"] is False
+                    row=view["rows"][0]
+                    add={**search,"ref":row["favoriteRef"],"on":True}
+                    assert (await call("a","favorite",add))["state"]=="target_changed"
+                    assert (await call("b","favorite",add))["state"]=="favorite_saved"
+                    assert (await call("a","search",search))["rows"][0]["liked"] is False
+                    row=(await call("b","search",search))["rows"][0]
+                    assert row["liked"] is True
+                    saved=launch.check(await bob.get("/api/favorites"),200)["tracks"]
+                    assert len(saved)==1 and saved[0]["source"]=="local" and saved[0]["name"]==row["title"]
+                    assert launch.check(await alice.get("/api/favorites"),200)["tracks"]==[]
+                    assert (await call("b","favorite",{**search,"ref":row["favoriteRef"],"on":False}))["state"]=="favorite_saved"
+                    assert (await call("b","favorite",add))["state"]=="target_changed"
+                    assert launch.check(await bob.get("/api/favorites"),200)["tracks"]==[]
                     for i,(title,inserted,count) in enumerate((("Synthetic Orchard One",True,1),("Synthetic Orchard Two",True,2),("Synthetic Orchard One",False,2))):
                         view=await call("a","search",search)
                         assert view.get("state")=="ready" and view["account"]=="alice",view.get("state")
@@ -81,7 +97,7 @@ async def exercise(loopback,password):
                         assert len(snapshot["tracks"])==count and track["source"]=="local" and track["name"]==title and Path(track["id"])==Path(music)/(title+".wav")
                         launch.check(await alice.post(f"/api/playback/devices/{device}/commands/{row['id']}/complete",headers=h,json={"result":{"controlOutcome":"accepted_by_player"}}),200)
                     assert writes==["playTrack"]*3
-    print("PASS native local library: 2 generated WAVs, 2 ordinary accounts, empty queue → two inserts → select existing, stale duplicate refused, three real AOT renderer projections; no audio fetched.")
+    print("PASS native local library: 2 generated WAVs, 2 ordinary accounts, empty queue → two inserts → select existing, stale duplicate refused, three real AOT renderer projections, ordinary Bob sets and unsets one local favorite without a player, Alice unaffected; no audio fetched.")
 if __name__=="__main__":
     launch.exercise=exercise
     launch.run(startup_timeout=150)

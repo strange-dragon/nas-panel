@@ -44,7 +44,7 @@ async def exercise(base,admin_password):
             mock(ctl.config,'PANEL_PUBLIC_ORIGIN',new='https://panel.test')
             mock(ctl.auth,'is_configured',return_value=True)
             mock(ctl.auth,'session_user',side_effect=lambda t:users.get(t))
-            mock(ctl.store,'get_service',side_effect=lambda sid:s if sid=='fixture' else None)
+            mock(ctl.store,'get_service',side_effect=lambda sid, uid:s if sid=='fixture' else None)
             mock(ctl.store,'can_access',return_value=True)
             mock(ctl.store,'load_credentials',side_effect=lambda sid,uid,**kw:{'token':tokens[0 if uid=='pa' else 1]})
             mock(ctl,'credentials_blocked',side_effect=lambda target:target!=base)

@@ -218,7 +218,8 @@ class TransferBrowser(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(r.headers["authorization"].removeprefix('MediaBrowser Client="NAS Panel", Token="').removesuffix('"'),"personal-media")
                 if r.url.path=="/Users/Me":
                     return httpx.Response(200,json={"Id":"1"*32})
-                self.assertEqual(r.url.path,"/Users/"+"1"*32+"/Items")
+                self.assertEqual(r.url.path,"/Items")
+                self.assertEqual(r.url.params["UserId"],"1"*32)
                 self.assertEqual(r.url.params["Limit"],"100")
                 if revoke: revoke()
                 return httpx.Response(200,json={"Items":[{"Type":"Movie","Path":"/media/folder/real.mkv",
@@ -232,7 +233,7 @@ class TransferBrowser(unittest.IsolatedAsyncioTestCase):
         medcalls=self.media_client()
         r=await self.read(filter="complete"); self.assertEqual(r.status_code,200)
         self.assertEqual([i["import_state"] for i in r.json()["items"]],
-            ["matched","not_found_recent","not_checked","not_found_recent","not_checked"])
+            ["matched","no_match_batch","not_checked","no_match_batch","queued"])
         self.assertEqual(len(medcalls),2)
         self.assertEqual(len([c for c in self.calls if c.url.path.endswith("/files")]),4)
         for secret in ("/media","/download","secret-library-title","personal-media","hash"):
@@ -269,6 +270,106 @@ class TransferBrowser(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(r.json()["items"][0]["import_state"],"matched")
         self.assertEqual(len(medcalls),2)
         self.assertNotIn("/download",r.text)
+
+    async def test_rotates_20_tasks_and_rechecks_specific_identity_not_row_number(self):
+        self.make(); self.link_media()
+        seen=[]; order=list(range(20))
+        def completed(r):
+            if r.url.path.endswith("/auth/login"):
+                return httpx.Response(204,headers={"set-cookie":"SID=temporary; Path=/prefix"})
+            if r.url.path.endswith("/torrents/info"):
+                return httpx.Response(200,json=[{"name":"duplicate","state":"uploading","progress":1,
+                    "dlspeed":0,"size":100,"hash":f"{i:040x}","save_path":"/download"} for i in order])
+            index=int(r.url.params["hash"],16);seen.append(index)
+            return httpx.Response(200,json=[{"name":"folder/real.mkv","progress":1}])
+        self.handle=completed; self.media_client()
+        refs=[]
+        for n in range(5):
+            response=await self.read(filter="complete"); rows=response.json()["items"]
+            self.assertEqual(response.status_code,200)
+            self.assertEqual([i for i,r in enumerate(rows) if r["import_state"]=="matched"],list(range(4*n,4*n+4)))
+            if not refs: refs=[r["import_ref"] for r in rows]
+            self.assertEqual([r["import_ref"] for r in rows],refs)
+        self.assertEqual(seen,list(range(20)))
+        order.reverse()
+        selected=await self.read(filter="complete",check=refs[19])
+        self.assertEqual(selected.json()["items"][0]["import_state"],"matched")
+        self.assertEqual(seen,list(range(20))+[19])
+        order.remove(19)
+        self.assertEqual((await self.read(filter="complete",check=refs[19])).status_code,409)
+        order[1]=order[0] # ambiguous IDs have no check selector
+        self.assertEqual((await self.read(filter="complete",check=refs[18])).status_code,409)
+        self.assertEqual((await self.read(filter="all",check=refs[18])).status_code,400)
+        self.assertEqual((await self.read(filter="complete",check="../file")).status_code,400)
+        self.assertEqual(len(seen),21)
+
+    async def test_multi_file_multimedia_page_aria_exact_match_and_credential_scope(self):
+        from app.integrations import media_import
+        self.make("aria2");target=self.link_media()
+        def completed(r):
+            q=json.loads(r.content)
+            return httpx.Response(200,json={"id":q["id"],"jsonrpc":"2.0","result":[{
+                "gid":"a"*16,"status":"complete","totalLength":"3300","completedLength":"3300",
+                "downloadSpeed":"0","files":[{"path":f"/download/e{i:02}.mkv","length":"100",
+                "completedLength":"100","selected":"true"} for i in range(33)]}]})
+        self.handle=completed
+        offsets=[]; visible=True
+        async def factory(base, **_):
+            def handle(r):
+                if r.url.path=="/Users/Me":
+                    return httpx.Response(200,json={"Id":"b"*32})
+                self.assertEqual(r.url.path,"/Items");self.assertEqual(r.url.params["UserId"],"b"*32)
+                index=int(r.url.params["StartIndex"]);offsets.append(index)
+                self.assertIn(index,[0,100])
+                return httpx.Response(200,json={"Items":([{"Type":"Movie","Path":f"/media/other/e{i:02}.mkv"}
+                          for i in range(100)] if not index else ([{"Type":"Episode","Path":"/media/e32.mkv"}] if visible else []))})
+            return httpx.AsyncClient(transport=httpx.MockTransport(handle))
+        self.enterContext(patch.object(media_import,"upstream_client",side_effect=factory))
+        response=await self.read(filter="complete")
+        ref=response.json()["items"][0]["import_ref"]
+        for state in ["no_match_batch","no_match_batch","matched"]:
+            response=await self.read(filter="complete",check=ref)
+            self.assertEqual(response.json()["items"][0]["import_state"],state)
+            for secret in ["/download","/media","aaaaaaa","personal-media","e32.mkv"]:
+                self.assertNotIn(secret,response.text)
+        self.assertEqual(offsets,[0,100,0,100])
+        # A single matched file is NOT a claim for the other 32. No positive
+        # cache. Removing it yields no match and reaches end-of-library/end-of-
+        # files, then the next check starts at 0 and still requires fresh proof.
+        visible=False
+        for start in [0,100]:
+            response = await self.read(filter="complete",check=ref)
+            self.assertEqual(response.json()["items"][0]["import_state"],"no_match_batch")
+            self.assertEqual(offsets[-1],start)
+        # An independent Panel session cannot replay the previous session's selector.
+        fresh=auth.create_session(self.users[1],"")
+        stale=await self.panel.get(self.url,params={"filter":"complete","check":ref},headers={
+            **self.h[1],"cookie":f"{auth.SESSION_COOKIE}={fresh}"})
+        self.assertEqual(stale.status_code,409)
+        store.save_credentials(target["id"],self.users[1]["id"],{"token":"replacement"},self.users[1]["id"])
+        self.assertEqual((await self.read(filter="complete",check=ref)).status_code,409)
+        self.assertEqual(offsets,[0,100,0,100,0,100])
+
+    async def test_same_task_two_panel_accounts_are_independent_even_same_media_account(self):
+        self.make();target=self.link_media();self.handle=self.complete_qb
+        store.save_credentials(target["id"],self.users[0]["id"],{"token":"personal-media"},self.users[0]["id"])
+        calls=self.media_client()
+        async def scoped(n, **params):
+            return await self.panel.get(self.url,params={"filter":"complete",**params},headers=self.h[n])
+        a=(await scoped(0)).json()["items"];b=(await scoped(1)).json()["items"]
+        self.assertEqual(a[0]["import_state"],b[0]["import_state"])
+        self.assertNotEqual(a[0]["import_ref"],b[0]["import_ref"])
+        calls.clear()
+        self.assertEqual((await scoped(0,check=b[0]["import_ref"])).status_code,409)
+        self.assertEqual((await scoped(1,check=a[0]["import_ref"])).status_code,409)
+        self.assertEqual(calls,[])
+        self.assertEqual((await scoped(1,check=b[0]["import_ref"])).json()["items"][0]["import_state"],"matched")
+        self.calls.clear();calls.clear()
+        store.delete_credentials(target["id"],self.users[1]["id"],self.users[1]["id"])
+        response=await scoped(1)
+        self.assertEqual(response.json()["items"][0]["import_state"],"media_credentials_required")
+        self.assertNotIn("import_ref",response.text);self.assertEqual(calls,[])
+        self.assertFalse(any(r.url.path.endswith("/files") for r in self.calls))
 
     async def test_invalid_mapping_target_rejected_on_write(self):
         self.make()

@@ -27,7 +27,7 @@ test('recent posters can pin an eligible live instance without migrating old lay
   assert.equal(resolveWidgetService(first, [], widgetServicePin(old)), first);
   assert.deepEqual(old, { id: 'old', name: 'Recently added', kind: 'widget', widget: 'posters',
     view: 'media', zone: 'primary', span: 2, rows: 2, order: 100 });
-  assert.equal(CONFIG_REV, 5);
+  assert.equal(CONFIG_REV, 6);
   assert.equal(widgetServicePin({ ...old, serviceInstanceId: 5 }), '');
   const carousel = { ...old, widget: 'carousel', serviceInstanceId: 'second' };
   assert.equal(widgetServiceCapability(carousel), 'media-grid');

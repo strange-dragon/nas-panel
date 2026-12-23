@@ -124,7 +124,7 @@ def _response(op, status, raw, scope, i):
 
 async def _run(request: Request, sid, op, i=None, args=None):
     user = request.state.user
-    current = store.get_service(sid)
+    current = store.get_service(sid, user["id"])
     if (not current or current.get("adapter_id") != "webmusic" or current.get("credential_mode") != "per-user"
             or not store.can_access(current, user)):
         return JSONResponse({"error": "service_not_found"}, status_code=404)
@@ -136,7 +136,7 @@ async def _run(request: Request, sid, op, i=None, args=None):
     def authorized():
         if auth.session_user(cookie) != user:
             return JSONResponse({"error": "unauthorized"}, status_code=401)
-        latest = store.get_service(sid)
+        latest = store.get_service(sid, user["id"])
         if not latest or latest.get("revision") != rev or not store.can_access(latest, user):
             return JSONResponse({"error": "service_changed"}, status_code=409)
         return None

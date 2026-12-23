@@ -68,7 +68,11 @@ def _remember_qbit_version(token: str, service_id: str, revision: int, version: 
 
 
 def _reviewed_qbit_version(token: str, service_id: str, revision: int) -> str | None:
-    key=(auth._hash(token),service_id,revision)
+    user = auth.session_user(token)
+    svc = service_store.get_service(service_id, user["id"]) if user else None
+    if not svc or svc["config_revision"] != revision:
+        return None
+    key=(auth._hash(token),service_id,svc["revision"])
     with _QBIT_REVIEW_LOCK:
         item=_QBIT_REVIEW.get(key)
         if item and item[0]>time.monotonic():
@@ -118,7 +122,7 @@ async def put_service_credentials(service_id: str, request: Request):
     user = request.state.user
     if request.headers.get("X-NAS-User-ID", user["id"]) != user["id"]:
         return JSONResponse({"error": "service_user_mismatch"}, status_code=409)
-    service = service_store.get_service(service_id)
+    service = service_store.get_service(service_id, user["id"])
     if not service or not service_store.can_access(service, user):
         return JSONResponse({"error": "service_not_found"}, status_code=404)
     if service["credential_mode"] == "shared" and user.get("role") != "admin":
@@ -139,14 +143,14 @@ async def put_service_credentials(service_id: str, request: Request):
         return invalid_credentials()
     if service["adapter_id"] == "jellyfin" and draft.credentials.get("resume_token"):
         return JSONResponse({"error":"resume_requires_verification", "message":"个人续播授权必须先经 HTTPS 验证普通账号。"},status_code=400)
-    if service["adapter_id"] == "webmusic" and any(draft.credentials.get(k) for k in ("native_token","native_library_token")):
+    if service["adapter_id"] == "webmusic" and any(draft.credentials.get(k) for k in ("native_token","native_library_token","native_local_favorite_token")):
         return JSONResponse({"error":"native_token_requires_verification",
                              "message":"账号级 Token 必须通过 HTTPS 验证普通账号后才能保存。"},status_code=400)
     try:
         if not service_store.save_credentials(service_id, user["id"], draft.credentials, user["id"],
                                               expected_revision=service["revision"]):
             return JSONResponse({"error": "service_not_found"}, status_code=404)
-        integration_runtime.clear_service_cache(service_id)
+        integration_runtime.clear_service_cache(service_id, user["id"] if service["credential_mode"]=="per-user" else None)
     except service_store.ServiceChanged as exc:
         return JSONResponse({"error": "service_changed", "message": str(exc)}, status_code=409)
     except service_store.CredentialUnreadable:
@@ -161,7 +165,7 @@ async def verify_and_save_credentials(service_id: str, request: Request):
     user = request.state.user
     if request.headers.get("X-NAS-User-ID") != user["id"]:
         return JSONResponse({"error": "service_user_mismatch"}, status_code=409)
-    service = service_store.get_service(service_id)
+    service = service_store.get_service(service_id, user["id"])
     if not service or not service_store.can_access(service, user):
         return JSONResponse({"error": "service_not_found"}, status_code=404)
     if service["credential_mode"] == "shared" and not is_admin(user):
@@ -183,10 +187,10 @@ async def verify_and_save_credentials(service_id: str, request: Request):
     if auth.session_user(request.cookies.get(auth.SESSION_COOKIE)) != user:
         return JSONResponse({"error": "unauthorized"}, status_code=401)
     # Recheck before contacting any upstream, then again prior to committing.
-    current = service_store.get_service(service_id)
+    current = service_store.get_service(service_id, user["id"])
     if not current or current["revision"] != service["revision"] or not service_store.can_access(current, user):
         return JSONResponse({"error": "service_changed", "message": "服务已变更，请重新打开向导"}, status_code=409)
-    native = (credentials.get("native_token") or credentials.get("native_library_token")) if service["adapter_id"] == "webmusic" else None
+    native = (credentials.get("native_token") or credentials.get("native_library_token") or credentials.get("native_local_favorite_token")) if service["adapter_id"] == "webmusic" else None
     if native and urlsplit(service["base_url"]).scheme != "https":
         return JSONResponse({"ok":False,"verification":"http_credentials_blocked","saved":False})
     evidence: dict = {}
@@ -195,14 +199,14 @@ async def verify_and_save_credentials(service_id: str, request: Request):
         def grant_live():
             if auth.session_user(request.cookies.get(auth.SESSION_COOKIE)) != user:
                 raise Denied(401)
-            latest = service_store.get_service(service_id)
+            latest = service_store.get_service(service_id, user["id"])
             if not latest or latest["revision"] != service["revision"] or not service_store.can_access(latest, user):
                 raise Denied(409)
         state = await verify_grant(service, credentials["resume_token"], grant_live)
     elif service["adapter_id"]=="qbittorrent":
         state=await integration_runtime.verify_draft_credentials(service,user,credentials,evidence=evidence)
     else:
-        mcp_or_other = {key: value for key, value in credentials.items() if key not in ("native_token","native_library_token")}
+        mcp_or_other = {key: value for key, value in credentials.items() if key not in ("native_token","native_library_token","native_local_favorite_token")}
         state = await integration_runtime.verify_draft_credentials(service, user, mcp_or_other)
     if state == "verified" and native:
         from .music_native_queue import verify_native_token, guard
@@ -212,16 +216,17 @@ async def verify_and_save_credentials(service_id: str, request: Request):
                                          lambda: guard(request, service_id, user, service["revision"]))
     if auth.session_user(request.cookies.get(auth.SESSION_COOKIE)) != user:
         return JSONResponse({"error": "unauthorized"}, status_code=401)
-    current = service_store.get_service(service_id)
+    current = service_store.get_service(service_id, user["id"])
     if not current or current["revision"] != service["revision"] or not service_store.can_access(current, user):
         return JSONResponse({"error": "service_changed", "message": "服务已变更，请重新打开向导"}, status_code=409)
     if state != "verified":
         return JSONResponse({"ok": False, "verification": state, "saved": False})
     try:
-        if not service_store.save_credentials(service_id, user["id"], credentials, user["id"],
-                                               expected_revision=service["revision"]):
+        committed_revision = service_store.save_credentials(service_id, user["id"], credentials, user["id"],
+                                               expected_revision=service["revision"])
+        if not committed_revision:
             return JSONResponse({"error": "service_not_found"}, status_code=404)
-        integration_runtime.clear_service_cache(service_id)
+        integration_runtime.clear_service_cache(service_id, user["id"] if service["credential_mode"]=="per-user" else None)
     except service_store.ServiceChanged:
         return JSONResponse({"error": "service_changed", "message": "服务已变更，请重新打开向导"}, status_code=409)
     except service_store.CredentialUnreadable:
@@ -231,7 +236,7 @@ async def verify_and_save_credentials(service_id: str, request: Request):
     saved_service = service_store.get_service_for_user(service_id, user)
     if auth.session_user(request.cookies.get(auth.SESSION_COOKIE)) != user:
         return JSONResponse({"error": "unauthorized"}, status_code=401)
-    if not saved_service or saved_service["revision"] != service["revision"] + 1:
+    if not saved_service or saved_service["revision"] != committed_revision:
         return JSONResponse({"error": "service_changed", "message": "服务已变更，请重新打开向导"}, status_code=409)
     if service["adapter_id"]=="qbittorrent" and is_admin(user) and "observed_version" in evidence:
         _remember_qbit_version(request.cookies[auth.SESSION_COOKIE],service_id,saved_service["revision"],evidence["observed_version"])
@@ -245,7 +250,7 @@ async def remove_service_credentials(service_id: str, request: Request):
     user = request.state.user
     if request.headers.get("X-NAS-User-ID", user["id"]) != user["id"]:
         return JSONResponse({"error": "service_user_mismatch"}, status_code=409)
-    service = service_store.get_service(service_id)
+    service = service_store.get_service(service_id, user["id"])
     if not service or not service_store.can_access(service, user):
         return JSONResponse({"error": "service_not_found"}, status_code=404)
     if service["credential_mode"] == "shared" and user.get("role") != "admin":
@@ -261,7 +266,7 @@ async def remove_service_credentials(service_id: str, request: Request):
         return JSONResponse({"error": "service_changed", "message": str(exc)}, status_code=409)
     except service_store.CredentialUnreadable:
         return unreadable_credentials()
-    integration_runtime.clear_service_cache(service_id)
+    integration_runtime.clear_service_cache(service_id, user["id"] if service["credential_mode"]=="per-user" else None)
     return JSONResponse({"ok": True})
 
 

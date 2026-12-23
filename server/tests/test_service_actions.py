@@ -90,7 +90,7 @@ class ServiceActionContracts(unittest.IsolatedAsyncioTestCase):
                 r=await self.client.post(base+"/credentials/verify-and-save",headers=h,json={
                     "revision":q["revision"],"credentials":{"username":"test","password":"test-password"}})
             self.assertEqual(r.status_code,200,r.text)
-            revision=r.json()["service"]["revision"]
+            revision=r.json()["service"]["config_revision"]
             r=await self.client.post(base+"/provision/preview",headers=h,json=mode)
             self.assertEqual(r.status_code,200,r.text)
             self.assertEqual(r.json()["preview"]["required_runtime"]["bridge"]["strategy"],"qbittorrent_native_basic")
@@ -143,7 +143,7 @@ class ServiceActionContracts(unittest.IsolatedAsyncioTestCase):
                     sid = service["id"]
                     path = f"/api/services/{sid}/credentials"
                     store.save_credentials(sid, uid, saved, uid)
-                    revision = store.get_service(sid)["revision"]
+                    revision = store.get_service(sid,uid)["revision"]
                     with store._connect() as db:
                         audit_count = db.execute("SELECT COUNT(*) FROM service_audit_events").fetchone()[0]
                     for method, target in (("PUT", path), ("POST", path + "/verify-and-save")):
@@ -154,7 +154,7 @@ class ServiceActionContracts(unittest.IsolatedAsyncioTestCase):
                         for value in invalid.values():
                             self.assertNotIn(value, response.text)
                     self.assertEqual(store.load_credentials(sid, uid), saved)
-                    self.assertEqual(store.get_service(sid)["revision"], revision)
+                    self.assertEqual(store.get_service(sid,uid)["revision"], revision)
                     with store._connect() as db:
                         self.assertEqual(db.execute("SELECT COUNT(*) FROM service_audit_events").fetchone()[0],
                                          audit_count)
@@ -165,7 +165,7 @@ class ServiceActionContracts(unittest.IsolatedAsyncioTestCase):
         verify = AsyncMock()
         with patch.object(service_actions.integration_runtime, "verify_draft_credentials", verify):
             for credentials in ({"token": "fixture-token"}, {"api_key": "fixture-key"}, {"api_key": ""}, {}):
-                revision = store.get_service(self.service["id"])["revision"]
+                revision = store.get_service(self.service["id"],uid)["revision"]
                 result = await self.client.put(self.credentials, headers=self.headers[1],
                                                json={"revision": revision, "credentials": credentials})
                 self.assertEqual(result.status_code, 200)
@@ -196,10 +196,10 @@ class ServiceActionContracts(unittest.IsolatedAsyncioTestCase):
         verify = AsyncMock()
         uid = self.users[2]["id"]
         store.save_credentials(self.service["id"], uid, {"token": "unrelated-fixture"}, uid)
-        revision = store.get_service(self.service["id"])["revision"]
+        revision = store.get_service(self.service["id"],uid)["revision"]
         with patch.object(service_actions.integration_runtime, "verify_draft_credentials", verify):
             r = await self.client.post(self.credentials + "/verify-and-save", headers=self.headers[1],
-                                       json={"revision": revision - 1, "credentials": {"token": "draft-fixture"}})
+                                       json={"revision": revision, "credentials": {"token": "draft-fixture"}})
             self.assertEqual((r.status_code, r.json()["error"]), (409, "service_changed"))
             verify.assert_not_awaited()
         switched = {**self.headers[2], "X-NAS-User-ID": self.users[1]["id"]}

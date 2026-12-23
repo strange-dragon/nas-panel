@@ -91,7 +91,7 @@ class SubsonicCoverRoutes(IsolatedAsyncioTestCase):
                                         "credential_mode": credential_mode}, self.admin["id"])
         for user, api_key in ((self.first, "synthetic-first-api-key"), (self.second, "synthetic-second-api-key")):
             self.assertTrue(store.save_credentials(service["id"], user["id"], {"api_key": api_key}, user["id"]))
-        return store.get_service(service["id"])
+        return store.get_service(service["id"],self.first["id"])
 
     async def get(self, path, user=None):
         headers = {"cookie": f"{auth.SESSION_COOKIE}={self.tokens[user['id']]}"} if user else {}
@@ -171,7 +171,7 @@ class SubsonicCoverRoutes(IsolatedAsyncioTestCase):
         self.assertEqual(self.calls[-1][1]["u"], "synthetic-user")
         # On the next valid collection, a missing song cover drops that grant even at the same revision.
         del self.playing[1]["coverArt"]
-        current_service = store.get_service(self.service["id"])
+        current_service = store.get_service(self.service["id"],self.first["id"])
         refreshed = await runtime._opensubsonic(current_service, self.first["id"])
         self.assertEqual(refreshed["now"][0]["img"], data["recent_albums"][0]["img"])
         before = len(self.calls)
@@ -188,7 +188,7 @@ class SubsonicCoverRoutes(IsolatedAsyncioTestCase):
     async def test_unconfirmed_track_cover_never_grants_a_foreign_or_name_match(self):
         store.save_credentials(self.service["id"], self.first["id"],
                                {"username": "synthetic-user", "password": "synthetic-password"}, self.first["id"])
-        service = store.get_service(self.service["id"])
+        service = store.get_service(self.service["id"],self.first["id"])
         base = {"username": "synthetic-user", "id": "recorded-song", "title": "Local song", "album": "Album"}
         for override in ({"id": None, "coverArt": TRACK_ART}, {"coverArt": None},
                          {"coverArt": "https://image.example.test/song"}, {"isVideo": True, "coverArt": TRACK_ART},

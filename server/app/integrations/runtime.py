@@ -86,13 +86,13 @@ def clear_adapter_cache(adapter_id: str) -> None:
         clear_service_cache(service_id)
 
 
-def clear_service_cache(service_id: str) -> None:
-    subsonic_covers.clear_service(service_id)
-    for key in [key for key in _PARTIAL_MUSIC if key[0] == service_id]:
+def clear_service_cache(service_id: str, user_id: str | None = None) -> None:
+    subsonic_covers.clear_service(service_id, user_id)
+    for key in [key for key in _PARTIAL_MUSIC if key[0] == service_id and (user_id is None or key[1] == user_id)]:
         _PARTIAL_MUSIC.pop(key, None)
-    for key in [key for key in _CACHE if key[0] == service_id]:
+    for key in [key for key in _CACHE if key[0] == service_id and (user_id is None or key[1] == user_id)]:
         _CACHE.pop(key, None)
-    for key in [key for key in _FAILURES if key[0] == service_id]:
+    for key in [key for key in _FAILURES if key[0] == service_id and (user_id is None or key[1] == user_id)]:
         _FAILURES.pop(key, None)
 
 
@@ -313,7 +313,7 @@ def _qbit_summary(state: dict[str, Any], torrents: list[dict[str, Any]]) -> dict
     }
 
 
-async def _qbittorrent(service: dict[str, Any], user_id: str, credentials: dict[str, str] | None = None, *, activity_sample: bool = False, probe_version: bool = False) -> dict[str, Any]:
+async def _qbittorrent(service: dict[str, Any], user_id: str, credentials: dict[str, str] | None = None, *, activity_sample: bool = False, probe_version: bool = False, read_guard=None) -> dict[str, Any]:
     if credentials is None:
         credentials = store.load_credentials(service["id"], user_id, expected_revision=service["revision"])
     if credentials and credentials_blocked(_base(service)):
@@ -326,6 +326,7 @@ async def _qbittorrent(service: dict[str, Any], user_id: str, credentials: dict[
     async with await upstream_client(base, timeout=_TIMEOUT, credentials=bool(credentials)) as client:
         try:
             headers = {"Referer": base + "/"}
+            if read_guard: read_guard()
             login = await client.post(
                 base + "/api/v2/auth/login",
                 data={"username": username, "password": password},
@@ -333,6 +334,7 @@ async def _qbittorrent(service: dict[str, Any], user_id: str, credentials: dict[
             )
             if not _qbit_login_succeeded(login.status_code, login.text):
                 return {"adapter": "qbittorrent", "state": "invalid_credentials", "status_code": login.status_code}
+            if read_guard: read_guard()
             response = await client.get(base + "/api/v2/sync/maindata", headers=headers)
             if response.status_code != 200:
                 return {"adapter": "qbittorrent", "state": "unhealthy", "status_code": response.status_code}
@@ -370,6 +372,10 @@ async def _qbittorrent(service: dict[str, Any], user_id: str, credentials: dict[
                         observed[torrent_id.lower()] = True
                     elif progress < 1 and task_state in {"downloading", "stalledDL", "forcedDL", "queuedDL", "pausedDL", "stoppedDL"}:
                         observed[torrent_id.lower()] = False
+                    elif task_state in {"moving", "checkingDL", "checkingUP", "checkingResumeData"}:
+                        # Moving/checking can also happen to a historical seed. Carry only
+                        # an existing same-ID unfinished baseline; never create one here.
+                        observed[torrent_id.lower()] = None
                 summary["_download_observation"] = observed
             return summary
         except httpx.HTTPError:
@@ -635,7 +641,7 @@ async def collect_service_data(service: dict[str, Any], user: dict[str, Any], re
             raise store.ServiceChanged("后台观察会话已失效")
         if state.generations.get(source, 0) != generation:
             raise store.ServiceChanged("采集源已变更，请重新采集")
-        current = store.get_service(service_id)
+        current = store.get_service(service_id, user["id"])
         if not current or current["revision"] != revision or not store.can_access(current, user):
             raise store.ServiceChanged("服务已变更，请重新采集")
     check_current()
@@ -662,16 +668,11 @@ async def collect_service_data(service: dict[str, Any], user: dict[str, Any], re
             # Private transition evidence is removed before the result enters any API/cache.
             if service["adapter_id"] in {"qbittorrent", "aria2"}:
                 sample = result.pop("_download_observation", None)
-                if service["adapter_id"] == "aria2" and result.get("state") == "healthy":
-                    sample = {}
-                    for row in result.get("recent") or []:
-                        task_id, task_status = row.get("id"), row.get("status")
-                        if not isinstance(task_id, str) or not re.fullmatch(r"[0-9a-fA-F]{16}", task_id):
-                            continue
-                        if task_status == "complete":
-                            sample[task_id.lower()] = True
-                        elif task_status in {"active", "waiting", "paused"}:
-                            sample[task_id.lower()] = False
+                from ..shared_downloads import active
+                # With explicit service-level observation, personal page views must not
+                # also report the same completion. Clear pre-grant personal baselines.
+                if service.get("credential_mode") == "shared" and active(service_id, service.get("config_revision",revision)):
+                    sample = None
                 store.record_download_observation(service_id, revision, user_id, sample if result.get("state") == "healthy" else None)
             if service["adapter_id"] in {"jellyfin", "webmusic", "es-de"}:
                 sample = result.pop("_media_observation", None)
@@ -717,7 +718,7 @@ def partial_music_snapshot(service: dict[str, Any], user: dict[str, Any]) -> dic
         return None
     key = (service["id"], user["id"], service["revision"])
     partial = _PARTIAL_MUSIC.get(key)
-    current = store.get_service(service["id"])
+    current = store.get_service(service["id"], user["id"])
     if (partial is None or not current or current["revision"] != service["revision"]
             or not store.can_access(current, user)
             or partial[0] != coordinator().generations.get("local-webmusic", 0)
@@ -741,7 +742,7 @@ async def _collect_owned_service(service: dict[str, Any], user_id: str, revision
             return await webmusic_data(service, credentials, user_id=user_id, activity_sample=True, on_partial=partial)
         finally:
             _PARTIAL_MUSIC.pop(key, None)
-    return await aria2_data(service, credentials)
+    return await aria2_data(service, credentials, observation_user=user_id)
 
 
 async def _collect_esde(service: dict[str, Any], user_id: str, revision: int) -> dict[str, Any]:

@@ -88,6 +88,15 @@ async def _json(request: Request,allowed: set[str]) -> dict:
         raise BrowserSessionError("bridge_denied") from None
 
 
+def _account_hint(name: str, password: str) -> str | None:
+    # A recognition hint, not an identifier. Never echo the complete login,
+    # upstream subject, password, or any arbitrary Unicode control characters.
+    if name == password or len(name) < 3 or not name[0].isalnum() or not name[-1].isalnum():
+        return None
+    hint = name[0] + "…" + name[-1]
+    return None if hint in (name, password) else hint
+
+
 def _error(exc: BrowserSessionError) -> JSONResponse:
     code=str(exc)
     allowed={"binding_required","binding_changed","binding_conflict","reauthentication_required","bridge_busy",
@@ -156,8 +165,25 @@ def create_private_bridge_router(*,secret: str,trusted_networks: list[str],
             principal=core._panel_principal(token,ctx)
             user,service=core.coordinator._current(auth._hash(token),principal,service_id)
             approved(service_id,service["revision"])
-            revision=browser_binding.binding_revision(service_id,user,expected_service_revision=service["revision"])
-            return JSONResponse({"supported":True,"bound":revision is not None,
+            extra = {}
+            # Normal launch/status observes revisions without decrypting a password.
+            # The management view opts in after an explicit click, on the same
+            # private gateway route with the same user, service and ACL checks.
+            management = request.headers.getlist("x-nas-binding-view") == ["manage"]
+            if management:
+                try:
+                    binding=browser_binding.read_binding(service_id,user,expected_service_revision=service["revision"])
+                    revision=binding.revision if binding else None
+                    extra["account_hint"]=_account_hint(binding.username,binding.password) if binding else None
+                except BrowserSessionError as exc:
+                    if str(exc) != "binding_unavailable":
+                        raise
+                    # An unreadable credential must still be revocable by its owner.
+                    revision=browser_binding.binding_revision(service_id,user,expected_service_revision=service["revision"])
+                    extra["account_hint"]=None
+            else:
+                revision=browser_binding.binding_revision(service_id,user,expected_service_revision=service["revision"])
+            return JSONResponse({**extra,"supported":True,"bound":revision is not None,
                                  "binding_revision":str(revision) if revision is not None else None,
                                  "service_revision":service["revision"],
                                  "shared_instance":service["adapter_id"]=="qbittorrent"},headers=_NO_STORE)

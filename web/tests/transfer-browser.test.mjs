@@ -22,13 +22,14 @@ test('authorized download card opens read-only filtered pages, handles sparse/de
       if(!u.pathname.startsWith('/api/')) return next();
       requests++;
       if(u.pathname!='/api/services/one/transfer-jobs'||req.method!=='GET'||req.headers['x-nas-user-id']!=='scope-fixture') {bad=true;res.writeHead(404).end();return;}
-      const f=u.searchParams.get('filter'),c=u.searchParams.get('cursor');
+      const f=u.searchParams.get('filter'),c=u.searchParams.get('cursor'),check=u.searchParams.get('check');
+      if(check && (check!=='a'.repeat(64) || f!=='complete')) bad=true;
       const row=name=>({name,status:f==='paused'?'paused':'active',progress:10,speed:0,size:'1 GB'});
       res.setHeader('Content-Type','application/json');
       res.end(JSON.stringify(f==='error'?{state:'invalid_credentials'}:
         f==='complete'?{state:'ready',items:[
           {...row('imported-task'),status:'complete',progress:100,import_state:'matched'},
-          {...row('unconfirmed-task'),status:'complete',progress:100,import_state:'not_found_recent'},
+          {...row('unconfirmed-task'),status:'complete',progress:100,import_state:check?'matched':'no_match_batch',import_ref:'a'.repeat(64)},
           {...row('not-checked-task'),status:'complete',progress:100,import_state:'not_checked'}],next:null}:
         {state:'ready',items:f==='paused'?(c?[row('paused-task')]:[]):[row(c?'second-task':'first-task')],next:c?null:'w:20'}));
     });

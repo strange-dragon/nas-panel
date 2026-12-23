@@ -49,6 +49,12 @@ async function verify() {
     const img = player().querySelector('img[data-local-cover]');
     return img?.complete && img.naturalWidth === 2;
   }, 'new local JPEG did not decode after previous art failed');
+  const playerButton = name => [...player().querySelectorAll('button')].find(b=>b.textContent===name&&!b.disabled);
+  playerButton('原生账号播放器').click();
+  await wait(()=>label(player,'Native B song')&&label(queue,'已隐藏 MCP 数据'),'native source not applied across cards');
+  check(!label(player,'Fixture A2') && !label(queue,'New lyric') && !playerButton('读取播放控制'), 'MCP display/control visible beside native account');
+  playerButton('MCP 播放器').click();
+  await wait(()=>label(player,'Fixture A2')&&!label(player,'Native B song')&&label(queue,'暂无播放队列'),'return failed');
   choose('b'.repeat(32));
   await wait(() => label(player, '服务凭据无效'), 'invalid credential source shown as ready or empty');
   check(!label(player, 'Fixture A2') && !player().querySelector('img[data-local-cover]'), 'previous provider data or art remained');
@@ -57,7 +63,7 @@ async function verify() {
 }
 
 test('live music page switches states and sources without stale track, queue, lyrics or cover', {
-  skip: !chrome, timeout: 70000,
+  skip: !chrome, timeout: 200000,
 }, async t => {
   const profile = await mkdtemp(join(tmpdir(), 'nas-music-state-'));
   let vite, child, exited, settle, stage = 1;
@@ -102,8 +108,9 @@ test('live music page switches states and sources without stale track, queue, ly
           res.setHeader('X-NAS-User-ID', 'music-ui'); res.setHeader('ETag', '"layout-unconfigured"');
           return json({ groups: null, services: null });
         }
+        if (path==='/api/services/'+id+'/music-control/native/queue' && req.method==='GET')return json({state:'ready',account:'Other account',accountId:7,libraryGranted:false,currentTitle:'Native B song',playing:true,count:1,page:0,index:0,shuffle:false,ticket:'test',rows:[{title:'Native B song',index:0}]});
         if (path === '/api/panel') return json({ services: [], music: { instances: [
-          { id, name: 'Music A', state: stage === 1 ? 'partial' : 'ready', now_state: 'ready',
+          { id, name: 'Music A', adapter_id:'webmusic',revision:1,state: stage === 1 ? 'partial' : 'ready', now_state: 'ready',
             now: { title: 'Fixture A' + stage, artist: 'Artist', playing: stage === 1, img: image(String(stage)) },
             queue_state: 'ready', queue: stage === 1 ? [{ title: 'Queued A', duration: 185 }] : [],
             lyrics_state: stage === 1 ? 'unreachable' : 'ready', lyrics: [{ text: 'New lyric' }],
@@ -115,7 +122,7 @@ test('live music page switches states and sources without stale track, queue, ly
       });
     },
   };
-  vite = await createServer({configFile: false, plugins: [react(), middleware], server: { host: '127.0.0.1', port: 0, hmr: false }});
+  vite = await createServer({cacheDir:join(profile,'vite-fixture'),configFile: false, plugins: [react(), middleware], server: { host: '127.0.0.1', port: 0, hmr: false }});
   await vite.listen();
   const url = 'http://127.0.0.1:' + vite.httpServer.address().port + '/#music';
   child = spawn(chrome, ['--headless', '--disable-gpu', '--disable-dev-shm-usage', '--disable-sync',
@@ -124,7 +131,7 @@ test('live music page switches states and sources without stale track, queue, ly
     '--user-data-dir=' + profile, url], { stdio: ['ignore', 'ignore', 'pipe'] });
   child.stderr.on('data', chunk => { diagnostics = (diagnostics + chunk).slice(-2000); });
   exited = once(child, 'close').catch(() => []);
-  const timer = setTimeout(() => settle('browser did not report'), 62000);
+  const timer = setTimeout(() => settle('browser did not report'), 170000);
   const actual = await Promise.race([result, exited]).finally(() => clearTimeout(timer));
   assert.equal(actual, 'passed', String(actual) + '\n' + diagnostics);
   assert.deepEqual([...seen].sort(), ['decoded', 'missing']);

@@ -112,7 +112,7 @@ class MusicLibraryTests(IsolatedAsyncioTestCase):
             self.assertEqual(rpc["method"],"tools/call")
             tool,args=rpc['params']['name'],rpc['params']['arguments'];calls.append((tool,args))
             if tool == 'list_playlists':return self.response({'source':source,'playlists':listing})
-            self.assertEqual(tool,'get_playlist');self.assertEqual(args,{'source':source,'id':private_id,'limit':101})
+            self.assertEqual(tool,'get_playlist');self.assertEqual(args,{'source':source,'id':private_id,'limit':200})
             return self.response(detail)
         async def client(base,**kw):
             self.assertEqual(base,service['base_url']);self.assertTrue(kw['credentials'])
@@ -122,7 +122,7 @@ class MusicLibraryTests(IsolatedAsyncioTestCase):
             mock(routes.config,'SESSION_SECRET',new='test-secret-only'*3)
             mock(routes.auth,'is_configured',return_value=True)
             mock(routes.auth,'session_user',side_effect=lambda cookie:dict(member) if cookie=='session' else None)
-            mock(routes.service_store,'get_service',side_effect=lambda sid:{**service,'id':sid})
+            mock(routes.service_store,'get_service',side_effect=lambda sid, uid:{**service,'id':sid})
             mock(routes.service_store,'can_access',return_value=True)
             mock(routes.service_store,'load_credentials',side_effect=lambda *a,**kw:dict(creds))
             mock(owned,'upstream_client',new=client)
@@ -138,9 +138,12 @@ class MusicLibraryTests(IsolatedAsyncioTestCase):
                 q={'shelf':'playlists','source':source,'detail_ref':ref}
                 res=await get(q);self.assertEqual(res.json(),{'state':'ready','source':source,'items':[],'limited':False,'next_offset':None})
                 self.assertEqual([x[0] for x in calls],['list_playlists','list_playlists','get_playlist'])
-                detail['tracks']=[{'id':'hidden','source':'local','title':'Song','artist':'Artist','url':'https://private.invalid'}]*101
-                detail['trackCount']=151
-                res=await get(q);self.assertEqual(len(res.json()['items']),100);self.assertTrue(res.json()['limited'])
+                detail['tracks']=[{'id':'hidden','source':'local','title':'Song','artist':'Artist','url':'https://private.invalid'}]*200
+                detail['trackCount']=251
+                res=await get(q);self.assertEqual(len(res.json()['items']),200);self.assertTrue(res.json()['limited'])
+                detail['trackCount']=200
+                self.assertFalse((await get(q)).json()['limited'])
+                detail['trackCount']=251
                 self.assertEqual(res.json()['items'][0],{'title':'Song','artist':'Artist'})
                 self.assertNotIn('hidden',res.text);self.assertNotIn('private.invalid',res.text)
                 for field,wrong in [('id','another'),('source','another'),('tracks','invalid')]:

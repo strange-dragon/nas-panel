@@ -1,3 +1,4 @@
+import {SourceNotice,useMusicSource} from './music-source';
 import {MusicControlPanel} from './music-control';
 import {TrackProgress, LiveLyrics, MusicLibraryBrowser} from './live-music';
 import React, { useContext, useState, useEffect, useRef, useMemo, memo } from 'react';
@@ -1059,16 +1060,19 @@ const MusicPlayer = ({ group }) => {
   useEffect(() => { if (n && typeof n.playing === 'boolean') setPlaying(n.playing); }, [n && n.playing]);
   useEffect(() => { if (n && typeof n.liked === 'boolean') setLiked(n.liked); }, [n && n.liked]);
 
-  if (CONFIG.live.mode !== 'mock') return <div className="flex flex-1 flex-col justify-center gap-4 p-5">
-    {n ? <CurrentMusicTrack track={n} instanceId={d.id} />
+  if (CONFIG.live.mode !== 'mock') {
+    const track=<>{n ? <CurrentMusicTrack track={n} instanceId={d.id} />
       : <Empty title={pinned && !d ? WIDGET_SOURCE_UNAVAILABLE : businessEmpty(d,
         d?.now_state === 'ready' ? '当前账号没有正在播放的曲目' : '当前账号的播放状态不可用',
         d?.now_state === 'ready' ? 'ready' : undefined)} desc="仅展示能够确认属于此账号的会话。" hint={null} />}
     {n?.timing && <TrackProgress timing={n.timing} playing={n.playing===true}/>}
-    {d?.adapter_id === 'webmusic' && <MusicControlPanel id={d.id} revision={d.revision}/>}
-    {d?.adapter_id === 'webmusic' && <MusicLibraryBrowser id={d.id} revision={d.revision} state={d.state}/>}
-    {d?.url && <a href={d.url} target="_blank" rel="noopener noreferrer" className="focus-ring w-max rounded-xl bg-accent px-4 py-2 text-xs font-semibold text-slate-950">打开音乐服务</a>}
-  </div>;
+</>;
+    return <div className="flex flex-1 flex-col justify-center gap-4 p-5">
+      {d?.adapter_id === 'webmusic'?<MusicControlPanel id={d.id} revision={d.revision}
+        library={<MusicLibraryBrowser id={d.id} revision={d.revision} state={d.state}/>}>{track}</MusicControlPanel>:track}
+      {d?.url && <a href={d.url} target="_blank" rel="noopener noreferrer" className="focus-ring w-max rounded-xl bg-accent px-4 py-2 text-xs font-semibold text-slate-950">打开音乐服务</a>}
+    </div>;
+  }
   if (!n) return <div className="p-5"><Empty title="没有正在播放" desc="接 YesPlayMusic 或 mpd 后，这里放当前曲目。" /></div>;
 
   const btn = 'focus-ring grid place-items-center rounded-full text-slate-300 transition-colors hover:bg-slate-800/70 hover:text-white';
@@ -1150,6 +1154,8 @@ const MUSIC_SECTIONS = [['queue', '队列', 'list'], ['lyrics', '歌词', 'text'
 const MusicQueue = ({ group }) => {
   const { data, pinned } = useBoundWidgetData(group?.dataKey || 'music', group);
   const [tab, onTabChange] = useState<MusicSection>('queue');
+  const source=useMusicSource(data?.id,data?.revision);
+  if (data?.adapter_id==='webmusic' && source.native) return <SourceNotice/>;
   if (pinned && !data) return <div className="p-5"><Empty title={WIDGET_SOURCE_UNAVAILABLE} desc="请重新绑定音乐服务。" hint={null}/></div>;
   return <MusicQueueView data={data} tab={tab} onTabChange={onTabChange} live={CONFIG.live.mode !== 'mock'} />;
 };
@@ -1257,6 +1263,8 @@ export const MusicQueueView = ({ data: d, tab, onTabChange, live }: {
 };
 const MusicOutput = ({ group }) => {
   const {data:d, pinned} = useBoundWidgetData(group?.dataKey || 'music', group);
+  const source=useMusicSource(d?.id,d?.revision);
+  if (d?.adapter_id==='webmusic' && source.native) return <SourceNotice/>;
   if (pinned && !d) return <div className="p-5"><Empty title={WIDGET_SOURCE_UNAVAILABLE} desc="请重新绑定音乐服务。" hint={null}/></div>;
   const o = (d && d.output) || null;
   if (!o) return <div className="p-5"><Empty title="当前集成不提供输出设备数据" desc="请在音乐服务中查看。" /></div>;
@@ -1277,6 +1285,8 @@ const MusicOutput = ({ group }) => {
 
 const AlbumRow = ({ group }) => {
   const { data: d, pinned } = useBoundWidgetData(group?.dataKey || 'music', group);
+  const source=useMusicSource(d?.id,d?.revision);
+  if (d?.adapter_id==='webmusic' && source.native) return <SourceNotice/>;
   const list = (d && d.albums) || [];
   // Keep existing default layouts correct without rewriting custom layouts.
   if (CONFIG.live.mode !== 'mock' && d?.adapter_id === 'webmusic' && group.id === 'mu-albums' && group.name === '最近播放') {
@@ -1301,6 +1311,8 @@ const AlbumRow = ({ group }) => {
 
 const MusicLibraryCard = ({group}) => {
   const {data:d,pinned}=useBoundWidgetData('music',group);
+  const source=useMusicSource(d?.id,d?.revision);
+  if (d?.adapter_id==='webmusic' && source.native) return <SourceNotice/>;
   if (CONFIG.live.mode === 'mock') return <AlbumRow group={group}/>;
   if (!d) return <div className="p-5"><Empty title={pinned ? WIDGET_SOURCE_UNAVAILABLE : '请选择音乐服务'} desc="显示当前账号的音乐记录。" hint={null}/></div>;
   if (d.adapter_id === 'webmusic') return <div className="min-h-0 flex-1 overflow-y-auto scroll-thin px-5 pb-5"><MusicLibraryBrowser id={d.id} revision={d.revision} state={d.state} initialShelf="recent"/>{!['ready','healthy'].includes(d.state)&&<Empty title={businessEmpty(d,'音乐库暂不可用')} desc="请检查个人凭据与上游音乐页面状态。" hint={null}/>}</div>;
