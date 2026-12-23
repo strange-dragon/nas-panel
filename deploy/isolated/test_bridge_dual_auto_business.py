@@ -1,7 +1,10 @@
 """Local dual automatic fixture invariants only; never real CI evidence."""
 from contextlib import nullcontext
+import hashlib
 import json
+import sqlite3
 from pathlib import Path
+from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock,patch
 
@@ -64,6 +67,69 @@ class AutomaticFixtureTests(unittest.TestCase):
                     [(503,headers),(503,{})],[(503,headers),(503,headers|{b"set-cookie":[b"synthetic"]})],
                     [(503,headers),(503,headers|{b"x-nasp-upstream-cookie":[b"synthetic"]})]):
             self.assertFalse(a.closed_pair(bad))
+
+    def stopped_sqlite(self):
+        # Real SQLite readback, synthetic fixture values only. The actual
+        # Docker runner uses the root-owned file with mode=ro/query_only.
+        from app import enrollment_host as h
+        c,q=self.p["candidates"]
+        for row in (c,q):
+            row.update(label=row["adapter_id"],allowed_groups=["admin"],config_revision=1)
+        self.p.update(admin_groups=["admin"],deployment="d"*32)
+        state={"webmusic":(3,"retired_closed",[]),"qbittorrent":(2,"retired_closed",[])}
+        plan={"generation":5,"bindings":{}}
+        manifest={"key":"e"*64,"plan_sha256":h.digest(plan)}
+        owner=SimpleNamespace(p=self.p,plan=plan,m=manifest,pin="f"*64,last=SimpleNamespace(generation=44))
+        con=sqlite3.connect(":memory:")
+        self.addCleanup(con.close)
+        con.executescript("""CREATE TABLE authority(policy BLOB,generation INTEGER);
+            CREATE TABLE desired(id TEXT,rev INTEGER,state TEXT,groups_json TEXT);
+            CREATE TABLE dual_auto_scope(singleton INTEGER,body BLOB);
+            CREATE TABLE dual_auto_job(singleton INTEGER,body BLOB);
+            CREATE TABLE native_admission_scope(singleton INTEGER,body BLOB);
+            CREATE TABLE active_lease_ledger(singleton INTEGER,deployment TEXT,generation INTEGER,
+                desired_generation INTEGER,digest TEXT,state TEXT);""")
+        con.execute("INSERT INTO authority VALUES(?,?)",(h.data(self.p),5))
+        desired=[{"candidate_id":row["candidate_id"],"revision":state[row["adapter_id"]][0],
+                  "state":"retired","groups":[]} for row in self.p["candidates"]]
+        con.executemany("INSERT INTO desired VALUES(?,?,?,?)",[(row["candidate_id"],row["revision"],"retired","[]") for row in desired])
+        auto={"enabled":False,"private_approved":True,"policy_sha256":h.digest(self.p)}
+        job={"version":1,"candidate_id":c["candidate_id"],"revision":3,"request_id":"9"*32,"generation":5,
+             "plan_sha256":h.digest(plan),"desired":desired,"phase":"retired_closed","runtime_key":manifest["key"],
+             "epoch":None,"private_active":True}
+        native={"phase":"disabled","policy_sha256":h.digest(self.p),"desired_generation":5,
+                "plan_sha256":h.digest(plan),"runtime_key":manifest["key"],"manifest_sha256":h.digest(manifest),
+                "runtime_pin":owner.pin}
+        for name,row in (("dual_auto_scope",auto),("dual_auto_job",job),("native_admission_scope",native)):
+            con.execute("INSERT INTO "+name+" VALUES(1,?)",(h.data(row),))
+        raw=h.data({"schema":2,"deployment":self.p["deployment"],"generation":44,"issued_at":1,"expires_at":46,"services":{}})
+        con.execute("INSERT INTO active_lease_ledger VALUES(1,?,?,5,?,'withdrawn')",
+                    (self.p["deployment"],44,hashlib.sha256(raw).hexdigest()))
+        con.commit()
+        return con,owner,state,raw,native
+
+    def test_stopped_ledger_accepts_historical_private_active_only_when_current_disabled(self):
+        con,owner,state,raw,native=self.stopped_sqlite()
+        con.execute("PRAGMA query_only=ON")
+        before=list(con.iterdump())
+        a.stopped_ledger(con,owner,state,raw)
+        self.assertEqual(list(con.iterdump()),before)
+
+    def test_stopped_ledger_refuses_regressed_uncertain_scope_or_nonempty_or_wrong_root_head(self):
+        from app import enrollment_host as h
+        con,owner,state,raw,native=self.stopped_sqlite()
+        con.execute("UPDATE native_admission_scope SET body=?",(h.data(native|{"phase":"uncertain"}),))
+        with self.assertRaisesRegex(a.Failure,"stopped private and public authority"):
+            a.stopped_ledger(con,owner,state,raw)
+        con.execute("UPDATE native_admission_scope SET body=?",(h.data(native),))
+        con.execute("UPDATE active_lease_ledger SET digest=?",( "0"*64,))
+        with self.assertRaisesRegex(a.Failure,"stopped empty-head ledger"):
+            a.stopped_ledger(con,owner,state,raw)
+        con.execute("UPDATE active_lease_ledger SET digest=?",(hashlib.sha256(raw).hexdigest(),))
+        con.executescript("CREATE TABLE active_release_batch(singleton INTEGER,body BLOB);")
+        con.execute("INSERT INTO active_release_batch VALUES(1,?)",(h.data({}),))
+        with self.assertRaisesRegex(a.Failure,"stopped private and public authority"):
+            a.stopped_ledger(con,owner,state,raw)
 
     def test_automatic_observer_cannot_call_manual_positive_controls(self):
         owner=object.__new__(a.Observed)

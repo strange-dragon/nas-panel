@@ -178,10 +178,21 @@ def _continuity(con,p,a,uid,s,j):
     return {"public":public,"private":None}
 
 
-def _deny(con,p):
+def _deny(con,p,*,preserve_disabled=False):
     # Negative only. No repeated native command after an ambiguous attempt.
     try:deny.withdraw_for_policy(con,p)
-    finally:private.invalidate(con)
+    finally:
+        disabled=False
+        try:
+            if preserve_disabled:
+                q=private.scope(con)
+                disabled=isinstance(q,dict) and q.get("phase")=="disabled"
+        finally:
+            # Explicit stop's durable disarm is not a positive runtime proof.
+            # Preserve only an already disabled scope; unknown/failed state
+            # remains uncertain. Even a scope read error MUST remove the
+            # private cursor via the ordinary deny primitive.
+            private.invalidate(con,disabled=disabled)
 
 
 def _failed(con,p,public,*,a=None,uid=None,completed=False):
@@ -309,7 +320,7 @@ def renew_if_allowed(con,p,a,uid):
     except (OSError,ValueError,TypeError,KeyError):
         _failed(con,p,PUBLIC);raise
     if isinstance(s,dict) and s.get("enabled") is False:
-        _deny(con,p);raise ValueError("dual_auto_disabled")
+        _deny(con,p,preserve_disabled=True);raise ValueError("dual_auto_disabled")
     try:
         h.check(isinstance(s,dict),"dual_auto_scope_invalid")
         s,j,plan,rows,_=_checked(con,p,a,uid,render=False)

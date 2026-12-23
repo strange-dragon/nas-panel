@@ -223,6 +223,35 @@ class DualAutoTest(unittest.TestCase):
             self.assertEqual(a.stop(c,self.p,self.art,self.uid)["physical_gate"],"closed")
             self.assertTrue(a.configured(c));self.assertFalse(a._row(c,a.SCOPE)["enabled"])
         self.assertEqual([r["state"] for r in self.view()["items"]],["disabled","disabled"])
-        with self.assertRaises(ValueError):self.run_renew()
+        self.assertEqual(self.q["phase"],"disabled")
+        self.events.clear()
+        for _ in range(2):
+            with self.assertRaisesRegex(ValueError,"dual_auto_disabled"):self.run_renew()
+            self.assertEqual(self.q["phase"],"disabled")
+            self.assertFalse(self.cursor);self.assertIsNone(self.b)
+        self.assertEqual(self.events,["deny","deny"])
+        self.assertEqual([r["state"] for r in self.view()["items"]],["disabled","disabled"])
+
+    def test_disabled_outer_does_not_upgrade_uncertain_private_scope(self):
+        self.step(req(1,gs=["admin","family"]))
+        with self.host.db() as c:
+            a._write(c,a.SCOPE,a._row(c,a.SCOPE)|{"enabled":False})
+        self.q=self.q|{"phase":"uncertain"}
+        self.events.clear()
+        with self.assertRaisesRegex(ValueError,"dual_auto_disabled"):self.run_renew()
+        self.assertEqual(self.q["phase"],"uncertain")
+        self.assertFalse(self.cursor);self.assertIsNone(self.b)
+        self.assertEqual(self.events,["deny"])
+
+    def test_disabled_outer_scope_read_error_still_denies_both(self):
+        self.step(req(1,gs=["admin","family"]))
+        with self.host.db() as c:
+            a._write(c,a.SCOPE,a._row(c,a.SCOPE)|{"enabled":False})
+        self.events.clear()
+        with patch.object(a.private,"scope",side_effect=ValueError("scope unreadable")):
+            with self.assertRaisesRegex(ValueError,"scope unreadable"):self.run_renew()
+        self.assertEqual(self.q["phase"],"uncertain")
+        self.assertFalse(self.cursor);self.assertIsNone(self.b)
+        self.assertEqual(self.events,["deny"])
 
 if __name__=="__main__":unittest.main()

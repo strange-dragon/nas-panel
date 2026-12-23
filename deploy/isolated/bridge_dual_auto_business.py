@@ -5,10 +5,13 @@ Only the archived production dual automatic CLI may admit or change runtime.
 All observation is read-only; a queued page proposal is not a grant.
 """
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import ExitStack, contextmanager
+from contextlib import ExitStack, closing, contextmanager
+import hashlib
 import os
 from pathlib import Path
 import re
+import sqlite3
+import stat
 import subprocess
 import sys
 import time
@@ -61,7 +64,7 @@ def invoke(source,action,*args,refused=False):
           timeout=240 if action=="runtime-dual-auto-reconcile" else 180 if action=="runtime-dual-auto-enable" else 50)
     if refused:
         # No unexpected positive result or arbitrary raw stderr accepted.
-        require(r.returncode!=0 and manual.safe_cli(r.stderr)!="unclassified",
+        require(r.returncode==1 and not r.stdout.strip() and manual.safe_cli(r.stderr)=="ValueError",
                 "actual disabled automatic renewal refusal")
         return None
     if r.returncode:
@@ -492,6 +495,58 @@ class People:
         owner.keep();manual.qbit_probe(driver,owner.harness("qbittorrent"),503 if closed else 403)
 
 
+def stopped_ledger(con,owner,state,raw):
+    """Read actual durable root records; history is not current admission."""
+    from app import enrollment_dual_auto as automatic,enrollment_release as release
+    p=owner.p;plan=owner.plan;m=owner.m
+    desired=[{"candidate_id":c["candidate_id"],"revision":state[c["adapter_id"]][0],
+              "state":"retired","groups":[]} for c in p["candidates"]]
+    require(not plan["bindings"] and all(v[1]=="retired_closed" and not v[2] for v in state.values()) and
+            con.execute("SELECT policy,generation FROM authority").fetchall()==[(h.data(p),plan["generation"])] and
+            automatic._desired(con,p)==desired,"actual automatic stopped desired lineage")
+    scope=automatic._row(con,automatic.SCOPE)
+    job=automatic._job(con,p)
+    require(type(scope) is dict and scope["enabled"] is False and scope["private_approved"] is True and
+            scope["policy_sha256"]==h.digest(p) and type(job) is dict and job["phase"]=="retired_closed" and
+            job["desired"]==desired and job["generation"]==plan["generation"] and job["plan_sha256"]==h.digest(plan) and
+            job["runtime_key"]==m["key"] and job["epoch"] is None and job["private_active"] is True,
+            "actual automatic stopped scope and historical job")
+    # The prior terminal job recorded successful independent private
+    # admission. Only the separate current private scope/head can show
+    # that it is now actually disabled. A stale renew must not turn a
+    # known explicit disabled stop into an ambiguous/uncertain operation.
+    native=private.scope(con)
+    require(type(native) is dict and native["phase"]=="disabled" and native["policy_sha256"]==h.digest(p) and
+            native["desired_generation"]==plan["generation"] and native["plan_sha256"]==h.digest(plan) and
+            native["runtime_key"]==m["key"] and native["manifest_sha256"]==h.digest(m) and
+            native["runtime_pin"]==owner.pin and release.block(con) is None,"actual automatic stopped private and public authority")
+    head=h.decode(raw)
+    require(head["schema"]==2 and head["deployment"]==p["deployment"] and head["services"]=={} and
+            head["generation"]==owner.last.generation and
+            con.execute("SELECT singleton,deployment,generation,desired_generation,digest,state FROM active_lease_ledger").fetchall()==
+            [(1,p["deployment"],head["generation"],plan["generation"],hashlib.sha256(raw).hexdigest(),"withdrawn")],
+            "actual automatic stopped empty-head ledger")
+
+
+def verify_stopped_ledger(owner,state):
+    from app import enrollment_release as release
+    db=setup.STATE/"authority.sqlite"
+    st=db.lstat()
+    require(stat.S_ISREG(st.st_mode) and st.st_uid==0 and st.st_nlink==1 and stat.S_IMODE(st.st_mode)==0o600,
+            "actual automatic stopped root database")
+    raw=file_bytes(setup.ACTIVE/"active.json",0,0o644,32768)
+    require(not os.path.lexists(private.CURRENT) and not os.path.lexists(release.CURRENT) and
+            file_bytes(setup.STATE/"desired.json",0,0o600,1048576)==h.data(owner.plan),
+            "actual automatic stopped current cursors")
+    # Query-only mode and one read transaction; do not acquire a writable
+    # Host.db handle or change any ledger, selector, gate or worker.
+    with closing(sqlite3.connect(db.as_uri()+"?mode=ro",uri=True,timeout=2)) as con:
+        con.execute("PRAGMA query_only=ON");con.execute("PRAGMA trusted_schema=OFF");con.execute("BEGIN")
+        stopped_ledger(con,owner,state,raw)
+    require(raw==file_bytes(setup.ACTIVE/"active.json",0,0o644,32768),"actual automatic stopped head unchanged")
+    check_projection(owner.p,{k:(v[0],"disabled",v[2]) for k,v in state.items()},None)
+
+
 def run(source,art,p,base,seed,held,browser,ca,proxy_ip,passwords,qbit_password,process_as):
     c,q=p["candidates"];m_sid=c["service_id"];q_sid=q["service_id"]
     state={"webmusic":(0,"ready",[]),"qbittorrent":(0,"ready",[])}
@@ -579,13 +634,24 @@ def run(source,art,p,base,seed,held,browser,ca,proxy_ip,passwords,qbit_password,
             owner.last=owner.observed("closed",active=False,private_active=False)
             require(owner.last.generation>owner.generation and panel_probe(owner.engine,"/api/me")=="gate-closed",
                     "actual automatic full stop")
-            check_projection(p,{k:(v[0],"disabled",v[2]) for k,v in state.items()},None)
+            verify_stopped_ledger(owner,state)
+            stopped_generation=owner.last.generation
             invoke(source,"runtime-dual-renew",refused=True)
+            # A rejected stale scheduling tick may advance the actual empty
+            # head only; it must preserve known explicit disabled state.
+            # If the root prove-closed guard refuses after this, fail rather
+            # than bypassing that guard or silently repeating withdrawal.
+            owner.last=owner.observed("closed",active=False,private_active=False)
+            require(owner.last.generation>stopped_generation,"actual automatic refused renewal advances empty head")
+            verify_stopped_ledger(owner,state)
+            stage="actual automatic final production closed proof"
             key,var=art.current("edge")
             require(var=="target","actual automatic final selected target")
             final=prove_closed(source,dual,runtime,art,p,key,var,owner.plan)
-            require(final["anchors"]==held["anchors"] and final["lease_generation"]>=owner.last.generation,
+            require(final["anchors"]==held["anchors"] and final["worker"]==owner.state["worker"] and
+                    final["idp"]==owner.state["idp"] and final["lease_generation"]==owner.last.generation,
                     "actual automatic final original native roles unchanged")
+            verify_stopped_ledger(owner,state)
             print("PASS dual automatic explicit stop: verified disabled renewal, both routes503 and private closed; same original app and Panel processes.",flush=True)
     except Exception as exc:
         # Stage labels above are fixed; the existing manual browser
@@ -615,6 +681,10 @@ _SAFE_FAILURES={
 "actual automatic pristine hold","actual automatic explicit enable","actual automatic member proposal refusal","actual automatic retained private collector",
 "actual automatic private-only renew","actual automatic final stop","actual automatic full stop",
 "actual automatic final selected target","actual automatic final original native roles unchanged","actual automatic failure stop",
+"actual automatic stopped desired lineage","actual automatic stopped scope and historical job",
+"actual automatic stopped private and public authority","actual automatic stopped empty-head ledger",
+"actual automatic stopped root database","actual automatic stopped current cursors","actual automatic stopped head unchanged",
+"actual automatic refused renewal advances empty head",
 }
 
 
