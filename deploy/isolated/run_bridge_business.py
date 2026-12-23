@@ -174,7 +174,8 @@ def run(sha):
             "candidates":[{"candidate_id":secrets.token_hex(16),"service_id":sid,"label":"Fixture music","adapter_id":"webmusic",
                 "config_revision":rev,"base_url":payload["base_url"],"public_url":b.APP,"visibility":"groups","panel_groups":[b.FAMILY],
                 "credential_mode":"per-user","allowed_groups":sorted(["nas-admins",b.FAMILY]),"qbit_version":None,
-                "upstream_leaf_sha256":wait(lambda:upstream_leaf(payload["base_url"])),"role":roles["witness"]}]}
+                "upstream_tls_name":s.WITNESS_TLS_NAME,
+                "upstream_leaf_sha256":wait(lambda:upstream_leaf(payload["base_url"],s.WITNESS_TLS_NAME)),"role":roles["witness"]}]}
         h.validate(policy)
         stage="bootstrap native accounts"
         # Read synthetic first-run password from the exact new container only;
@@ -227,7 +228,10 @@ def run(sha):
         with host.db() as con:
             plan=h.render(con,policy)
             manifest=art.build(plan,policy,idp_base)
-            s.require(upstream_leaf(payload["base_url"])==policy["candidates"][0]["upstream_leaf_sha256"],"upstream actual TLS pin")
+            reviewed=policy["candidates"][0]
+            s.require(upstream_leaf(reviewed["base_url"],reviewed["upstream_tls_name"])==reviewed["upstream_leaf_sha256"],
+                      "upstream actual TLS dual identity pin")
+            print("PASS setup: fixed upstream IP SAN and reviewed DNS SAN/SNI authenticate the same CA-verified leaf.",flush=True)
             def withdraw_never_opened(_con,_p):
                 s.require(not (root/"active/active.json").exists(),"unexpected prior grant")
             result=apply_closed(con,policy,art,manifest,engine,withdraw_never_opened)

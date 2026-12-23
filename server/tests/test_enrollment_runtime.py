@@ -13,7 +13,7 @@ from app.enrollment_files import Host
 from test_host_enrollment import policy,req
 
 def p1():
-    p=policy();p["candidates"]=p["candidates"][:1];return p
+    p=policy();p["candidates"]=p["candidates"][:1];p["candidates"][0]["upstream_tls_name"]="witness.r09.test";return p
 
 def base(p):
     return {"server":{"address":"tcp://:9091/"},
@@ -45,6 +45,8 @@ class Harness:
         self.call("reload-"+var);self.a.select("edge",m["key"],var);self.w+=1;return self.w
     def prove_idp_policy(self,p):self.call("policy")
     def run_health(self):self.call("idp-health")
+    def verify_upstream(self):self.call("verify-upstream")
+    def backend_ready(self,marker,sid):self.call("backend-ready");return self.w
     def restore(self,m):
         self.shape();self.reload(m,"hold");self.restart_idp(m);self.observe_edge(m,"hold")
     def restart_idp(self,m):
@@ -77,6 +79,9 @@ class Tests(unittest.TestCase):
         self.assertIn("lua.auth-intercept be_authelia /api/authz/forward-auth HEAD",f)
         self.assertIn("lua.auth-intercept be_nasp_broker /internal/browser-bridge/authorize HEAD",f)
         self.assertIn("verify required",f)
+        self.assertIn("server application 172.21.0.5:8443 ssl verify required",f)
+        self.assertIn("verifyhost witness.r09.test sni str(witness.r09.test) check check-sni witness.r09.test",f)
+        self.assertNotIn("verifyhost 172.21.0.5",f)
         self.assertIn("if nasp_managed !nasp_release",f)
         self.assertNotIn("if nasp_managed\n",f);self.assertIn("if nasp_managed\n",hold)
         self.assertEqual(r["closed.map"],b"release closed\n")
@@ -214,3 +219,31 @@ class Tests(unittest.TestCase):
                     with self.assertRaises((ValueError,subprocess.TimeoutExpired)):engine.restart_idp(self.desired)
                     self.assertFalse(any(argv[0]=="start" for argv in events))
                 self.assertEqual(sum(x[0]=="stop" for x in events),1)
+
+
+    def test_managed_runtime_refuses_old_policy_without_dns(self):
+        old=copy.deepcopy(self.p);del old["candidates"][0]["upstream_tls_name"]
+        with self.assertRaisesRegex(ValueError,"upstream_dns_identity_required"):
+            rt.render(self.plan,old,self.base)
+        with self.host.db() as c:
+            e=Harness(self.a)
+            with self.assertRaisesRegex(ValueError,"upstream_dns_identity_required"):
+                apply_closed(c,old,self.a,self.desired,e,e.withdraw)
+            self.assertEqual(e.calls,[])
+
+    def test_exact_worker_actual_backend_stat_parser(self):
+        sid=self.p["candidates"][0]["service_id"]
+        class Stats(DockerEdge):
+            state="UP";check="L6OK";calls=0
+            def worker(self,marker):
+                self.calls+=1
+                return 42
+            def master(self,command):
+                assert command=="@!42 show stat"
+                return f"# pxname,svname,status,check_status,\nbe_nasp_{sid},application,{self.state},{self.check},\n"
+        e=Stats(self.p,self.a)
+        self.assertEqual(e.backend_ready("marker",sid),42)
+        self.assertEqual(e.calls,2)
+        for status,reason in [("DOWN","L6RSP"),("UP","L4OK"),("UP","INI")]:
+            e.state=status;e.check=reason
+            with self.assertRaisesRegex(ValueError,"proxy_upstream_tls_unready"):e.backend_ready("marker",sid)

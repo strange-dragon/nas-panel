@@ -39,6 +39,7 @@
         "family"
       ],
       "qbit_version": null,
+      "upstream_tls_name": "webmusic.internal.example.test",
       "upstream_leaf_sha256": "<64-hex SHA256 of reviewed upstream DER leaf>",
       "role": {
         "compose_project": "home_webmusic",

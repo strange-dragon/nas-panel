@@ -3,6 +3,7 @@
 Production caller holds Host.db's exclusive lock throughout. Never accepts a
 Panel command, parameterized executable, arbitrary Compose file or live proof.
 """
+import csv
 import hashlib
 import json
 import os
@@ -167,7 +168,7 @@ class DockerEdge:
         return self.identity("haproxy"),self.identity("authelia")
 
     def master(self,command):
-        h.check(command in ("show proc","reload") or re.fullmatch(r"@![1-9][0-9]* show (?:info|map "+re.escape(rt.MAP)+")",command),
+        h.check(command in ("show proc","reload") or re.fullmatch(r"@![1-9][0-9]* show (?:info|stat|map "+re.escape(rt.MAP)+")",command),
                 "unsupported_master_operation")
         pid=self.identity("haproxy")
         sock=self.a.root/"control/master.sock";t=sock.lstat()
@@ -209,6 +210,26 @@ class DockerEdge:
                 lines=buf.split(b"\r\n\r\n",1)[0].lower().split(b"\r\n")
                 h.check(re.fullmatch(b"http/1.[01] 503(?: .*)?",lines[0]) and ("x-nasp-generation: "+marker).encode() in lines,"tls_gate_unproved")
         return True
+
+    def verify_upstream(self):
+        c=self.p["candidates"][0];name=h.tls_name(c.get("upstream_tls_name"))
+        # First verify through the host trust store (matching Panel's IP
+        # authority), then with the exact pinned CA file used by HAProxy.
+        h.check(upstream_leaf(c["base_url"],name)==c["upstream_leaf_sha256"],"upstream_tls_changed")
+        ca=str(self.a.root/"edge/inputs/upstream-ca.pem")
+        h.check(upstream_leaf(c["base_url"],name,cafile=ca)==c["upstream_leaf_sha256"],"proxy_upstream_tls_changed")
+
+    def backend_ready(self,marker,service_id):
+        # Read only the exact worker's actual native TLS health check. Socket
+        # output is never logged or used as an external authorization proof.
+        w=self.worker(marker)
+        data=self.master(f"@!{w} show stat")
+        rows=csv.DictReader(data.strip().removeprefix("# ").splitlines())
+        target=[r for r in rows if r.get("pxname")=="be_nasp_"+service_id and r.get("svname")=="application"]
+        h.check(len(target)==1 and target[0].get("status")=="UP" and target[0].get("check_status")=="L6OK",
+                "proxy_upstream_tls_unready")
+        h.check(self.worker(marker)==w,"worker_changed_after_backend_check")
+        return w
 
     def native_validate_edge(self,key,var,m):
         for file,want in m["inputs"].items():self.native_hash(self.hp,rt.LUA+"/"+file,want)
@@ -308,6 +329,8 @@ def apply_closed(con,p,a,desired,engine,withdraw):
     Durable interrupted transitions block subsequent mutation. Root may inspect
     and recover manually; no retry of ambiguous stop/reload. No open operation.
     """
+    h.check(len(p["candidates"])==1 and p["candidates"][0]["adapter_id"]=="webmusic","single_webmusic_profile")
+    h.tls_name(p["candidates"][0].get("upstream_tls_name"))
     h.check(desired["authority_sha256"]==h.digest(p))
     plan=h.render(con,p)
     h.check(desired["desired_generation"]==plan["generation"] and desired["plan_sha256"]==h.digest(plan),"desired_cas_changed")
@@ -323,6 +346,7 @@ def apply_closed(con,p,a,desired,engine,withdraw):
     # Treat the currently running IdP as a prior proven baseline. A stale
     # generated file alone cannot be assumed healthy.
     engine.run_health()
+    if plan["bindings"]:engine.verify_upstream()
     engine.native_validate_edge(desired["key"],"hold",desired)
     engine.native_validate_edge(desired["key"],"target",desired)
     engine.native_validate_idp(desired["key"],desired)
@@ -342,6 +366,9 @@ def apply_closed(con,p,a,desired,engine,withdraw):
         phase="target_reload_intent";log(phase);w=engine.reload(desired,"target")
         engine.shape();h.check(engine.identity("authelia")==ip,"idp_changed")
         h.check(engine.observe_edge(desired,"target")==w,"worker_changed")
+        if plan["bindings"]:
+            h.check(wait(lambda:engine.backend_ready(desired["target_marker"],next(iter(plan["bindings"]))),seconds=25)==w,
+                    "worker_changed_after_backend_check")
         log("closed_installed",worker=w,idp_pid=ip,active=False)
         return h.decode(a.read(journal))
     except BaseException as exc:

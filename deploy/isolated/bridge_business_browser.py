@@ -106,16 +106,18 @@ _RESULTS = frozenset({
     "http-421", "http-429", "http-500", "http-502", "http-503", "http-504", "http-other",
     "unexpected-json", "network-or-redirect", "service-mismatch", "launch-unavailable",
     "unexpected-launch", "wrong-native-identity", "internal-header-exposed", "result-unconfirmed",
+    "unexpected-root-document", "root-status-unavailable",
     "rejected-reauthentication", "rejected-binding-changed", "rejected-binding-conflict",
     "rejected-native-login", "rejected-rate-limited", "rejected-unavailable", "rejected-other",
 })
-_OPERATIONS = frozenset({"registry","bind","native-me","native-logout"})
+_OPERATIONS = frozenset({"registry","bind","root-document","root-probe","native-me","native-logout"})
 _ASSERTIONS = frozenset({
     "fixture plan","runtime lineage","runtime changed","live fixture grant","unexpected fixture grant",
     "withdrawal not fresh","fixture renewal not fresh","binding button action","native verification logout",
     "Panel service visibility and launch status","fresh upstream witness marker","native identity or denial",
     "independent native upstream witness","fixture service identity","fixture IdP credentials","fixture native accounts",
     "separate test identities","fresh root witness","outside root reached upstream","native logout was not confirmed",
+    "native root witness",
 })
 _WAIT_STEPS = frozenset({"binding button","native binding form","native binding","native launch",
                          "outside launch refusal","outside origin","bound account auto-entry"})
@@ -255,6 +257,40 @@ const status=entry?.responseStatus;
 return [200,401,403,404,409,421,429,500,502,503,504].includes(status)?'http-'+status:'http-other';
 """
 ORIGIN_PATH = "return location.origin===arguments[0] && location.pathname===arguments[1];"
+ROOT_DOCUMENT = """
+const [origin]=arguments;
+if(location.origin!==origin||location.pathname!=='/')return 'not-origin';
+const n=performance.getEntriesByType('navigation').at(-1);
+if(!n||typeof n.responseStatus!=='number'||!n.responseStatus)return 'root-status-unavailable';
+if(n.responseStatus!==200)return [401,403,404,409,421,429,500,502,503,504].includes(n.responseStatus)
+    ?'http-'+n.responseStatus:'http-other';
+return document.contentType==='text/html'&&Boolean(document.documentElement&&document.body)
+    ?'ok':'unexpected-root-document';
+"""
+ROOT_PROBE = r"""
+const [origin,marker,done]=arguments;
+if(location.origin!==origin){done('not-origin');return;}
+(async()=>{
+    const r=await fetch('/?nas_probe='+marker,{credentials:'same-origin',cache:'no-store',redirect:'error'});
+    if(r.status!==200)return [401,403,404,409,421,429,500,502,503,504].includes(r.status)?'http-'+r.status:'http-other';
+    if(!/^text\/html(?:;|$)/i.test(r.headers.get('content-type')??''))return 'unexpected-root-document';
+    if(r.headers.has('x-nasp-upstream-cookie'))return 'internal-header-exposed';
+    // The small root HTML document is checked without returning its text.
+    // Drain it so the independent observer can complete its actual relay.
+    const rbody=r.body;
+    if(!rbody)return 'unexpected-root-document';
+    const reader=rbody.getReader();
+    let n=0;
+    try {
+        while(true){
+            const {done,value}=await reader.read();if(done)break;
+            n+=value.length;
+            if(n>524288){await reader.cancel();return 'unexpected-root-document';}
+        }
+    } finally {reader.releaseLock();}
+    return n>0?'ok':'unexpected-root-document';
+})().then(done,()=>done('network-or-redirect'));
+"""
 REGISTRY = """
 const [origin,sid,revision,allowed,done]=arguments;
 if(location.origin!==origin){done('not-origin');return;}
@@ -335,9 +371,20 @@ def bind(driver, sid, who, account):
         raise
 
 
-def open_bound(driver):
+def check_root(driver,harness):
+    # A navigation to the expected URL alone does not prove a successful
+    # application launch: a HAProxy 503 document has that same origin/path.
+    result_ok(driver.script(ROOT_DOCUMENT,[APP]),"root-document")
+    marker=secrets.token_hex(16)
+    require(harness.hits(marker)==(),"fresh root witness")
+    result_ok(driver.script(ROOT_PROBE,[APP,marker],asynchronous=True),"root-probe")
+    require(harness.hits(marker)==(200,),"native root witness")
+
+
+def open_bound(driver,harness):
     click(driver, "自动登录打开")
     chrome.wait_for(driver, ORIGIN_PATH, [APP, "/"], "native launch", 35)
+    check_root(driver,harness)
 
 
 def probe(driver, harness, who, account, *, denied=False):
@@ -417,7 +464,7 @@ def run(root: Path, proxy: str, ca: Path, sid: str, revision: int, marker: str,
                 progress(bind_step,True)
                 progress(launch)
                 fence.check(gate=True, active=True, renew=True)
-                open_bound(drivers[who])
+                open_bound(drivers[who],harness)
                 progress(launch,True)
                 progress(me)
                 fence.check(gate=True, active=True, renew=True)
@@ -458,6 +505,7 @@ def run(root: Path, proxy: str, ca: Path, sid: str, revision: int, marker: str,
             # again, without supplying any native password or a second login.
             alice.go(PANEL+"/bridge-launch/"+sid)
             chrome.wait_for(alice, ORIGIN_PATH, [APP, "/"], "bound account auto-entry", 35)
+            check_root(alice,harness)
             fence.check(gate=True, active=True, renew=True)
             probe(alice, harness, "a", accounts["a"])
             progress(Stage.REOPEN,True)

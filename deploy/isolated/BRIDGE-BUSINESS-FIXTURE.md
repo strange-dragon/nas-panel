@@ -13,7 +13,13 @@ and a separate tmpfs directory mounted RO into the non-root Panel. The runtime
 uses the real host artifact builder, authority poller and transition driver.
 Initial configuration is created from real container IDs before the edge/IdP
 start; only the host renderer creates proxy configuration. TLS is verified
-against a synthetic CA/IP SAN; the isolated image uses a CA mount over
+against a synthetic CA. The pinned numeric upstream IP remains authenticated by
+the certificate's IP SAN for Panel. The separate reviewed DNS SAN
+(witness.r09.test) authenticates the same leaf in HAProxy 3.2 through its
+verifyhost and explicit SNI; the backend connection remains a fixed numeric
+IP and no DNS route or DNS resolver is added. Preflight must verify both names
+and the same CA-authenticated DER leaf fingerprint. Wrong names, wrong IP SAN
+or untrusted CAs remain rejected. The isolated image uses a CA mount over
 certifi's bundle (no modification of host trust or production image). All
 credentials and three MFA identities are generated locally. A/B are distinct
 ordinary upstream accounts. The outsider has no upstream account.

@@ -177,11 +177,21 @@ class FixtureAuthority:
         proc=self.dk(["inspect","--type","container","--format",transition.PROC,self.witness]).split("|")
         h.check(len(proc)==3 and Path(json.loads(proc[0])).name in ("python","python3","python3.12") and
                 json.loads(proc[1])==["/fixture/witness.py","--disposable-peer"],"fixture_witness_process")
-        endpoint=urlsplit(self.p["candidates"][0]["base_url"])
+        candidate=self.p["candidates"][0]
+        endpoint=urlsplit(candidate["base_url"])
+        dns_name=candidate["upstream_tls_name"]
+        h.check(dns_name=="witness.r09.test","actual_witness_tls_leaf")
         ctx=ssl.create_default_context(cafile=str(self.a.root/"edge/inputs/upstream-ca.pem"))
-        with socket.create_connection((endpoint.hostname,endpoint.port or 443),timeout=3) as sock:
-            with ctx.wrap_socket(sock,server_hostname=endpoint.hostname) as tls:
-                h.check(sha(tls.getpeercert(binary_form=True))==self.record["upstream_leaf_sha256"],"actual_witness_tls_leaf")
+        # Both independent TLS clients must reach the exact same leaf on the
+        # pinned numeric IP. HTTPX verifies iPAddress SAN; HAProxy 3.2 uses
+        # dNSName SAN for its strict SNI/verifyhost callback. No DNS dial,
+        # wildcard, CN-only or CA-only fallback is permitted for this fixture.
+        for kind,name in (("IP Address",endpoint.hostname),("DNS",dns_name)):
+            with socket.create_connection((endpoint.hostname,endpoint.port or 443),timeout=3) as sock:
+                with ctx.wrap_socket(sock,server_hostname=name) as tls:
+                    h.check((kind,name) in tls.getpeercert().get("subjectAltName",()) and
+                            sha(tls.getpeercert(binary_form=True))==self.record["upstream_leaf_sha256"],
+                            "actual_witness_tls_leaf")
         return started(pid)
 
     def _runtime(self):

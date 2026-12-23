@@ -7,7 +7,7 @@ from tempfile import TemporaryDirectory
 import threading
 import time
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock,patch
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from http.client import HTTPConnection
 
@@ -104,6 +104,31 @@ class DiagnosticTests(unittest.TestCase):
             with self.assertRaises(b.Failure) as ctx:
                 b.result_ok(value,"native-me")
             self.assertEqual(b.public_failure(ctx.exception),"native-me:"+code)
+
+    def test_root_navigation_only_is_not_success(self):
+        # A 503 page has the right origin/path. It must fail before any
+        # independent root probe, not be counted as a launched business UI.
+        driver=Mock()
+        driver.script.return_value="http-503"
+        harness=Mock()
+        with self.assertRaises(b.Failure) as ctx:
+            b.check_root(driver,harness)
+        self.assertEqual(b.public_failure(ctx.exception),"root-document:http-503")
+        harness.hits.assert_not_called()
+        driver.script.assert_called_once_with(b.ROOT_DOCUMENT,[b.APP])
+
+    def test_root_proof_requires_real_observer_hit_for_unique_marker(self):
+        for hits,accepted in (((200,),True),((),False),((200,200),False),((502,),False)):
+            driver=Mock()
+            driver.script.side_effect=["ok","ok"]
+            harness=Mock()
+            harness.hits.side_effect=[(),hits]
+            with patch.object(b.secrets,"token_hex",return_value="9"*32):
+                if accepted:b.check_root(driver,harness)
+                else:
+                    with self.assertRaises(b.Failure) as ctx:
+                        b.check_root(driver,harness)
+                    self.assertEqual(b.public_failure(ctx.exception),"assertion:native root witness")
 
     def test_stage_logging_is_enum_only(self):
         capture=StringIO()

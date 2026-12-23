@@ -2,6 +2,8 @@
 import hashlib
 import ipaddress
 import json
+import os
+from pathlib import Path
 import re
 import sqlite3
 import unicodedata
@@ -77,6 +79,15 @@ def origin(s):
     return h
 
 
+def tls_name(name):
+    """Exact reviewed DNS identity; never a URL, IP, wildcard, or lookup."""
+    check(isinstance(name,str) and 0<len(name)<=253 and "." in name,"upstream_dns_identity_required")
+    labs=name.split(".")
+    check(all(re.fullmatch(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?",label) for label in labs)
+          and not labs[-1].isdigit(),"invalid_upstream_dns_identity")
+    return name
+
+
 def validate(policy):
     p = obj(policy, "version deployment daemon_id network_id panel_origin issuer_origin admin_groups tls_cert_sha256 roles candidates")
     integer(p["version"], 1, 1); match(p["deployment"], HEX)
@@ -95,7 +106,10 @@ def validate(policy):
     cs = p["candidates"]
     check(isinstance(cs, list) and 1 <= len(cs) <= 32)
     for c in cs:
-        obj(c, "candidate_id service_id label adapter_id config_revision base_url public_url visibility panel_groups credential_mode allowed_groups qbit_version upstream_leaf_sha256 role")
+        fields="candidate_id service_id label adapter_id config_revision base_url public_url visibility panel_groups credential_mode allowed_groups qbit_version upstream_leaf_sha256 role"
+        # Old staged ledgers remain readable, but runtime requires an explicit
+        # reviewed DNS SAN. Never derive it from a label or public hostname.
+        obj(c,fields+(" upstream_tls_name" if isinstance(c,dict) and "upstream_tls_name" in c else ""))
         match(c["candidate_id"], HEX); match(c["service_id"], HEX)
         check(isinstance(c["label"],str) and 1 <= len(c["label"]) <= 64 and
               all(unicodedata.category(ch)[0] != "C" for ch in c["label"]))
@@ -105,6 +119,8 @@ def validate(policy):
         check(up.port != 0 and c["base_url"] == "https://"+endpoint+(":"+str(up.port) if up.port not in (443,None) else ""))
         ah = origin(c["public_url"])
         check(ah not in {ph, ih} and ah.split(".", 1)[1] == ph.split(".", 1)[1])
+        if "upstream_tls_name" in c:
+            check(tls_name(c["upstream_tls_name"]) not in {ph,ih,ah},"upstream_identity_overlaps_public_host")
         ceiling = groups(c["allowed_groups"],1); pg = groups(c["panel_groups"])
         check(set(admin) <= set(ceiling))
         if c["adapter_id"] == "webmusic":
@@ -141,6 +157,37 @@ def schema(con, policy):
         con.executemany("INSERT INTO desired VALUES(?,0,'available','[]')",[(c["candidate_id"],) for c in policy["candidates"]])
 
 
+def review_tls_identity(con,old,new,check_leaf,*,state_root,active_path):
+    """Root operator migration of a never-installed stage, no history reset.
+    Caller must hold the host flock, verify live pins and absence of managed
+    runtime/positive authorization state before invoking this transaction.
+    """
+    validate(old);validate(new)
+    # Conservative staging-only migration: an existing selector or any
+    # lease ledger (even withdrawn/unknown) requires separate reconciliation.
+    r=Path(state_root)/"runtime"
+    check(not any(os.path.lexists(x) for x in (r/"edge/current",r/"idp/current",r/"transition.json",Path(active_path))),
+          "runtime_or_lease_reconciliation_required")
+    check(con.execute("SELECT 1 FROM sqlite_master WHERE name='active_lease_ledger'").fetchone() is None,
+          "runtime_or_lease_reconciliation_required")
+    clean=json.loads(data(new))
+    h_old=json.loads(data(old))
+    for before,after in zip(h_old["candidates"],clean["candidates"],strict=True):
+        check("upstream_tls_name" in after,"upstream_dns_identity_required")
+        if "upstream_tls_name" not in before:
+            name=after.pop("upstream_tls_name")
+            tls_name(name)
+    check(clean==h_old,"only_new_dns_identity_allowed")
+    check(old!=new,"nothing_to_review")
+    for c in new["candidates"]:
+        check(check_leaf(c["base_url"],c["upstream_tls_name"])==c["upstream_leaf_sha256"],"upstream_tls_changed")
+    with con:
+        con.execute("BEGIN IMMEDIATE")
+        row=con.execute("SELECT policy,generation FROM authority").fetchone()
+        check(row is not None and row[0]==data(old),"authority_changed")
+        con.execute("UPDATE authority SET policy=?, generation=generation+1",(data(new),))
+        render(con,new)
+
 def catalog(con, p):
     rows = []
     for c in p["candidates"]:
@@ -162,11 +209,19 @@ def render(con,p):
         s = dict(id=sid,revision=revision,adapter_id=adapter,name=c["label"],public_url=c["public_url"],
                  base_url=c["base_url"],visibility=c["visibility"],allowed_groups=r["groups"],settings={"authelia_groups":r["groups"]})
         plan = build_preview(s,"session_bridge",reviewed_qbit_version=c["qbit_version"],_deployment=cfg)
+        name=c.get("upstream_tls_name")
+        if name is not None:
+            ip=c["role"]["ip"]
+            old=" verifyhost "+ip+("" if ":" in ip else f" sni str({ip}) check-sni {ip}")
+            new=f" verifyhost {name} sni str({name}) check-sni {name}"
+            check(plan["haproxy_backend"].count(old)==1,"renderer_tls_contract_changed")
+            plan["haproxy_backend"]=plan["haproxy_backend"].replace(old,new)
         plans.append(plan)
         vector = ["nas-panel-bridge-binding-v1",p["panel_origin"],sid,revision,adapter,c["base_url"],c["public_url"],
                   c["visibility"],c["panel_groups"],c["credential_mode"],c["qbit_version"]]
         bindings[sid] = {"config_revision":revision,"binding_sha256":digest(vector),"edge_groups":r["groups"],
                          "desired_revision":r["revision"],"qbit_version":c["qbit_version"],"upstream_leaf_sha256":c["upstream_leaf_sha256"]}
+        if name is not None:bindings[sid]["upstream_tls_name"]=name
     review = combine_bridge_previews(plans)
     if review:
         # Never leave mutable Docker DNS aliases in the checked host plan.

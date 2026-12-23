@@ -29,6 +29,7 @@ def render(plan,p,idp_base,*,runtime_inputs=None):
     """
     h.validate(p);h.check(len(p["candidates"])==1,"single_instance_profile")
     c=p["candidates"][0];h.check(c["adapter_id"]=="webmusic","single_webmusic_profile")
+    name=h.tls_name(c.get("upstream_tls_name"))
     h.check(plan["stage"]=="candidate_not_applied" and plan["authority_sha256"]==h.digest(p))
     sid=c["service_id"];b=plan["bindings"].get(sid)
     h.check(set(plan["bindings"])<={sid})
@@ -149,7 +150,8 @@ frontend nasp_broker_relay
 backend {app}
 """
         text+="".join("    "+line+"\n" for line in formal["business_backend_response_rules"])
-        text+=f"    server application {ip}:{port} ssl verify required ca-file {CA} verifyhost {ip} ssl-min-ver TLSv1.2\n"
+        health=f" check check-sni {name} inter 10s" if b else ""
+        text+=f"    server application {ip}:{port} ssl verify required ca-file {CA} verifyhost {name} sni str({name}){health} ssl-min-ver TLSv1.2\n"
         return marker,text.encode()
     hm,hold=cfg("hold");tm,target=cfg("target")
     return {"source_sha256":source,"hold_marker":hm,"target_marker":tm,

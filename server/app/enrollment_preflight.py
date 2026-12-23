@@ -1,6 +1,7 @@
 """Read-only Docker preflight; no mutation or production validity claim."""
 import copy
 import hashlib
+import ipaddress
 import socket
 from urllib.parse import urlsplit
 import os
@@ -56,14 +57,33 @@ def cert_sha(path):
     return hashlib.sha256(ssl.PEM_cert_to_DER_cert(first[0].decode("ascii"))).hexdigest()
 
 
-def upstream_leaf(url):
-    u=urlsplit(url)
-    # This profile supports an internal upstream with a CA-verified IP SAN. Do
-    # not silently downgrade TLS to make legacy deployments appear supported.
-    ctx=ssl.create_default_context()
-    with socket.create_connection((u.hostname,u.port or 443),timeout=3) as sock:
-        with ctx.wrap_socket(sock,server_hostname=u.hostname) as tls:
-            return hashlib.sha256(tls.getpeercert(binary_form=True)).hexdigest()
+def upstream_leaf(url,tls_name=None,*,cafile=None):
+    """Verify IP SAN + optional independent DNS SAN on two exact-IP handshakes.
+
+    HAProxy 3.2 matches DNS SAN/CN, not iPAddress SAN, so the runtime
+    must bind a reviewed DNS identity as static SNI without resolving it.
+    Require the same DER leaf and exact SAN identities (never rely on CN).
+    """
+    u=urlsplit(url);ip=str(ipaddress.ip_address(u.hostname))
+    h.check(u.scheme=="https" and u.hostname==ip and u.username is None and u.password is None
+            and u.port!=0 and u.path in ("","/") and not u.query and not u.fragment,"invalid_upstream_url")
+    if tls_name is not None:h.tls_name(tls_name)
+    ctx=ssl.create_default_context(cafile=cafile)
+    if hasattr(ctx,"hostname_checks_common_name"):ctx.hostname_checks_common_name=False
+    def check_peer(name,san_type):
+        with socket.create_connection((ip,u.port or 443),timeout=3) as sock:
+            with ctx.wrap_socket(sock,server_hostname=name) as tls:
+                sans=tls.getpeercert().get("subjectAltName",())
+                if san_type=="IP Address":
+                    match=any(k==san_type and ipaddress.ip_address(v)==ipaddress.ip_address(name) for k,v in sans)
+                else:
+                    match=any(k==san_type and v.lower()==name for k,v in sans)
+                h.check(match,"upstream_exact_san_required")
+                return hashlib.sha256(tls.getpeercert(binary_form=True)).hexdigest()
+    bound=check_peer(ip,"IP Address")
+    if tls_name is not None:
+        h.check(check_peer(tls_name,"DNS")==bound,"upstream_san_leaf_mismatch")
+    return bound
 
 
 def prepare(template,*,run=docker,cert_check=cert_sha):
@@ -100,7 +120,9 @@ def preflight(con,p,generation,plan_sha,*,run=docker,cert_check=cert_sha,leaf_ch
     pinned(p,run,cert_check)
     for c in p["candidates"]:
         if c["service_id"] in plan["bindings"]:
-            h.check(leaf_check(c["base_url"])==c["upstream_leaf_sha256"],"upstream_tls_changed")
+            name=c.get("upstream_tls_name")
+            got=leaf_check(c["base_url"],name) if name is not None else leaf_check(c["base_url"])
+            h.check(got==c["upstream_leaf_sha256"],"upstream_tls_changed")
     run(["exec","-i",p["roles"]["haproxy"]["cid"],"haproxy","-c","-f","/dev/stdin"],
         stdin=plan["closed_haproxy"].encode(),output=False)
     # Only validates the existing configuration, NEVER the pending groups/fragments.

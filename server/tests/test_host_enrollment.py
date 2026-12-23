@@ -200,3 +200,90 @@ class HostTest(unittest.TestCase):
                 self.assertEqual(upstream_leaf(url),hashlib.sha256(ssl.PEM_cert_to_DER_cert(crt.read_text())).hexdigest())
             with self.assertRaises(ssl.SSLCertVerificationError):upstream_leaf(url)
             thread.join(4);self.assertFalse(thread.is_alive())
+
+
+    def test_dns_review_migration_preserves_rev_receipts_and_retired(self):
+        self.send(req(1));self.send(req(2,verb="retire",rev=1,gs=[]));new=copy.deepcopy(self.p)
+        for c in new["candidates"]:c["upstream_tls_name"]=c["adapter_id"]+".internal.test"
+        active=self.r/"active.json"
+        with self.host.db() as c:
+            prev=c.execute("SELECT * FROM desired ORDER BY id").fetchall()
+            receipts=c.execute("SELECT * FROM receipts ORDER BY id").fetchall()
+            gen=h.render(c,self.p)["generation"]
+            bad=copy.deepcopy(new);bad["candidates"][0]["label"]="bad"
+            with self.assertRaises(ValueError):
+                h.review_tls_identity(c,self.p,bad,lambda *_:"f"*64,state_root=self.host.state,active_path=active)
+            with self.assertRaises(ValueError):
+                h.review_tls_identity(c,self.p,new,lambda *_:"0"*64,state_root=self.host.state,active_path=active)
+            active.write_text("not permitted")
+            with self.assertRaisesRegex(ValueError,"runtime_or_lease"):
+                h.review_tls_identity(c,self.p,new,lambda *_:"f"*64,state_root=self.host.state,active_path=active)
+            active.unlink()
+            rt=self.host.state/"runtime/edge";rt.mkdir(parents=True)
+            current=rt/"current";current.symlink_to("missing")
+            with self.assertRaisesRegex(ValueError,"runtime_or_lease"):
+                h.review_tls_identity(c,self.p,new,lambda *_:"f"*64,state_root=self.host.state,active_path=active)
+            current.unlink()
+            c.execute("CREATE TABLE active_lease_ledger(singleton INT)");c.commit()
+            with self.assertRaisesRegex(ValueError,"runtime_or_lease"):
+                h.review_tls_identity(c,self.p,new,lambda *_:"f"*64,state_root=self.host.state,active_path=active)
+            c.execute("DROP TABLE active_lease_ledger");c.commit() # isolated temporary test DB only
+            h.review_tls_identity(c,self.p,new,lambda *_:"f"*64,state_root=self.host.state,active_path=active)
+            self.assertEqual(c.execute("SELECT * FROM desired ORDER BY id").fetchall(),prev)
+            self.assertEqual(c.execute("SELECT * FROM receipts ORDER BY id").fetchall(),receipts)
+            self.assertEqual(h.render(c,new)["generation"],gen+1)
+            self.assertEqual(h.decode(c.execute("SELECT policy FROM authority").fetchone()[0]),new)
+            self.assertEqual(h.process(c,new,req(9,rev=2))["code"],"invalid_transition")
+
+    def test_dns_identity_validation_and_review_fragment(self):
+        new=copy.deepcopy(self.p)
+        for value in ("172.21.0.5","https://witness.r09.test","*.r09.test","witness.r09.test.","WITNESS.r09.test","panel.example.test","a b.test","-a.test"):
+            new["candidates"][0]["upstream_tls_name"]=value
+            with self.assertRaises(ValueError):h.validate(new)
+        new["candidates"][0]["upstream_tls_name"]="witness.r09.test"
+        with sqlite3.connect(":memory:") as c:
+            h.schema(c,new);h.process(c,new,req(1))
+            plan=h.render(c,new);bk=plan["review_fragments"]["haproxy_backends"]
+            self.assertIn("server application 172.21.0.5:8443",bk)
+            self.assertIn("verifyhost witness.r09.test sni str(witness.r09.test) check-sni witness.r09.test",bk)
+            self.assertNotIn("verifyhost 172.21.0.5",bk)
+
+    def test_two_real_tls_san_handshakes_same_ip_same_leaf_and_sni(self):
+        import hashlib,socket,ssl,subprocess,threading
+        from app.enrollment_preflight import upstream_leaf
+        name="witness.r09.test"
+        # Two separately trusted leaves with identical SANs distinguish
+        # endpoint identity continuity from independent hostname matches.
+        def leaf(stem):
+            crt=self.r/(stem+".crt");key=self.r/(stem+".key")
+            subprocess.run(["/usr/bin/openssl","req","-x509","-newkey","rsa:2048","-nodes","-days","1",
+                "-subj","/CN=not-the-tls-name","-addext","subjectAltName=IP:127.0.0.1,DNS:"+name,
+                "-keyout",str(key),"-out",str(crt)],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,check=True)
+            ctx=ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER);ctx.load_cert_chain(crt,key)
+            return crt,ctx
+        one,a=leaf("one");two,b=leaf("two")
+        ca=self.r/"ca";ca.write_bytes(one.read_bytes()+two.read_bytes())
+        observed=[];change=[False]
+        def sni(sock,asked,ctx):
+            observed.append(asked)
+            if change[0] and asked==name:sock.context=b
+        a.set_servername_callback(sni)
+        with socket.socket() as listener:
+            listener.bind(("127.0.0.1",0));listener.listen();listener.settimeout(4)
+            def server():
+                for _ in range(6):
+                    with listener.accept()[0] as s:
+                        try:a.wrap_socket(s,server_side=True).close()
+                        except ssl.SSLError:pass
+            th=threading.Thread(target=server,daemon=True);th.start()
+            url="https://127.0.0.1:"+str(listener.getsockname()[1])
+            want=hashlib.sha256(ssl.PEM_cert_to_DER_cert(one.read_text())).hexdigest()
+            self.assertEqual(upstream_leaf(url,name,cafile=str(ca)),want)
+            change[0]=True
+            with self.assertRaisesRegex(ValueError,"upstream_san_leaf_mismatch"):
+                upstream_leaf(url,name,cafile=str(ca))
+            change[0]=False
+            with self.assertRaises(ssl.SSLCertVerificationError):
+                upstream_leaf(url,"wrong.r09.test",cafile=str(ca))
+            th.join(4);self.assertFalse(th.is_alive())
+            self.assertEqual(observed,[None,name,None,name,None,"wrong.r09.test"])

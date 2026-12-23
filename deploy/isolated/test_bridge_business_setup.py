@@ -5,6 +5,8 @@ import os
 from pathlib import Path
 import re
 import ssl
+import socket
+import threading
 import tempfile
 import subprocess
 from types import SimpleNamespace
@@ -43,12 +45,80 @@ class SetupTests(unittest.TestCase):
                 tls=s.certificates(root,"172.26.34.14",inputs,browser)
                 for name in ("edge.pem","edge.key","witness.key","ca.key"):
                     self.assertEqual((tls/name).stat().st_mode&0o777,0o600)
-                for user,san in (("edge","music.r09.test"),("witness","172.26.34.14")):
-                    args=["/usr/bin/openssl","verify","-CAfile",str(tls/"ca.pem")]
-                    args+=["-verify_hostname" if user=="edge" else "-verify_ip",san,str(tls/(user+".crt"))]
-                    self.assertIn(b"OK",s.cmd(args))
+                # Test the two separate identity checks against the exact same
+                # CA-issued witness leaf, without resolving its DNS identity.
+                def verify(cert, identity_flag, identity, ca=tls/"ca.pem", *, expected=True):
+                    result=subprocess.run(["/usr/bin/openssl","verify","-CAfile",str(ca),
+                                           identity_flag,identity,str(tls/cert)],
+                                          stdout=subprocess.PIPE,stderr=subprocess.PIPE,timeout=10)
+                    self.assertEqual(result.returncode==0,expected)
+                    if expected:self.assertIn(b"OK",result.stdout)
+                verify("edge.crt","-verify_hostname","music.r09.test")
+                verify("witness.crt","-verify_ip","172.26.34.14")
+                verify("witness.crt","-verify_hostname",s.WITNESS_TLS_NAME)
+                verify("witness.crt","-verify_hostname","wrong.r09.test",expected=False)
+                # Numeric endpoint / CN fallback must not substitute for the
+                # exact distinct DNS SAN. Public app name is not the TLS peer name.
+                verify("witness.crt","-verify_hostname","witness",expected=False)
+                verify("witness.crt","-verify_hostname","music.r09.test",expected=False)
+                verify("witness.crt","-verify_ip","172.26.34.15",expected=False)
+                s.cmd(["/usr/bin/openssl","req","-x509","-newkey","rsa:2048","-noenc","-days","1",
+                       "-subj","/CN=Independent wrong fixture CA","-addext","basicConstraints=critical,CA:TRUE",
+                       "-addext","keyUsage=critical,keyCertSign,cRLSign",
+                       "-keyout",tls/"wrong-ca.key","-out",tls/"wrong-ca.pem"],timeout=30)
+                for flag,identity in (("-verify_ip","172.26.34.14"),("-verify_hostname",s.WITNESS_TLS_NAME)):
+                    verify("witness.crt",flag,identity,tls/"wrong-ca.pem",expected=False)
                 self.assertEqual((inputs/"upstream-ca.pem").read_bytes(),(browser/"ca.pem").read_bytes())
                 self.assertNotIn(b"PRIVATE KEY",(root/"panel-ca.pem").read_bytes())
+
+    def test_real_tls_handshakes_pin_one_leaf_for_both_identities(self):
+        # Local transport only: actual fixture cert generator, two distinct TLS
+        # server_hostname values, same numeric dial, no DNS lookup/redirect.
+        with tempfile.TemporaryDirectory() as temp:
+            root=Path(temp);inputs=root/"inputs";inputs.mkdir();browser=root/"browser";browser.mkdir()
+            with patch.dict(os.environ,{}),patch.object(s,"ensure",side_effect=lambda path:path.mkdir(mode=0o700)):
+                tls=s.certificates(root,"127.0.0.1",inputs,browser)
+                wrong=root/"wrong";wrong.mkdir();wrong_inputs=wrong/"inputs";wrong_inputs.mkdir()
+                wrong_browser=wrong/"browser";wrong_browser.mkdir()
+                wrong_tls=s.certificates(wrong,"127.0.0.1",wrong_inputs,wrong_browser)
+                srv=ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+                srv.load_cert_chain(tls/"witness.crt",tls/"witness.key")
+                sni=[]
+                srv.set_servername_callback(lambda _sock,name,_ctx:sni.append(name))
+                cases=[("127.0.0.1",tls/"ca.pem",True),(s.WITNESS_TLS_NAME,tls/"ca.pem",True),
+                       ("127.0.0.2",tls/"ca.pem",False),("wrong.r09.test",tls/"ca.pem",False),
+                       (s.WITNESS_TLS_NAME,wrong_tls/"ca.pem",False),("127.0.0.1",wrong_tls/"ca.pem",False)]
+                with socket.socket() as listener:
+                    listener.settimeout(5);listener.bind(("127.0.0.1",0));listener.listen()
+                    addr=listener.getsockname()
+                    outcomes=[]
+                    def accept_cases():
+                        for _ in cases:
+                            try:
+                                sock,_=listener.accept()
+                                with sock:
+                                    sock.settimeout(3)
+                                    with srv.wrap_socket(sock,server_side=True):
+                                        outcomes.append(True)
+                            except (ssl.SSLError,OSError):
+                                outcomes.append(False)
+                    worker=threading.Thread(target=accept_cases,daemon=True);worker.start()
+                    leaves=[]
+                    try:
+                        for name,ca,ok in cases:
+                            ctx=ssl.create_default_context(cafile=str(ca))
+                            with socket.create_connection(addr,timeout=3) as channel:
+                                if ok:
+                                    with ctx.wrap_socket(channel,server_hostname=name) as conn:
+                                        leaves.append(hashlib.sha256(conn.getpeercert(binary_form=True)).hexdigest())
+                                else:
+                                    with self.assertRaises(ssl.SSLCertVerificationError):
+                                        ctx.wrap_socket(channel,server_hostname=name)
+                    finally:worker.join(8)
+                    self.assertFalse(worker.is_alive())
+                    self.assertEqual(outcomes,[True,True,False,False,False,False])
+                    self.assertEqual(len(set(leaves)),1)
+                    self.assertEqual(sni[:2],[None,s.WITNESS_TLS_NAME])
 
     def test_public_setup_failure_does_not_reflect_foreign_message_or_type(self):
         raw="https://private.invalid/token?password=synthetic"

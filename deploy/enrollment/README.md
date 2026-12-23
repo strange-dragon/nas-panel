@@ -7,7 +7,7 @@
 此首版只支持**已登记的稳定单实例**。每个角色可以在不同 Compose 项目，但各角色须只接入同一个由 root 管理、无旁路的 internal bridge 且各有一个固定私网 IP；不合规时保持现有登录。应用上游须用 HTTPS，证书的 IP SAN 和信任链有效。qBittorrent 仅管理员，按实际已审核的稳定版本选策略；不要关闭应用原生验证。webMusic 使用个人账号。普通单网或多网、明文上游、反代分散或未审核的环境不可由此工具直接应用。本工具不会自行迁移网络。
 
 1. 在宿主安装受信任版本（例如 `/opt/nas-panel`），其源码、Python 解释器、虚拟环境、依赖和所有父目录均需由 root 管理且普通用户不可写。不要从 Panel 数据卷或可写 checkout 以 root 导入代码。依赖沿用 `server/requirements.txt`。仅支持 Linux、本机 rootful Docker 和固定 `/run/docker.sock`。准备独立非 root Panel 数字 UID，例如 9912。
-2. 将随附 `policy.template.json` 复制到 root 自有目录并设为 0600。填写本机部署 ID、现有三个基础角色的 Compose project/service，及每个目标的 Panel 实例 ID、配置版本、公开域、准确上游地址、凭据模式、原始 ACL、管理员组和授权组上限。候选 ID 和部署 ID 取独立随机 32 位小写 hex；已登记的候选不可换绑。上游证书 SHA256 取**独立审核**的 TLS 叶证书 DER 摘要，不是从不受信网络自动接受的值。HAProxy 上已准备的 `/etc/nas-enrollment/tls.pem` 是宿主 root 私有 0600 文件的只读 bind；首版仅识别确切文件挂载，不复用不明证书目录。
+2. 将随附 `policy.template.json` 复制到 root 自有目录并设为 0600。填写本机部署 ID、现有三个基础角色的 Compose project/service，及每个目标的 Panel 实例 ID、配置版本、公开域、准确上游地址、凭据模式、原始 ACL、管理员组和授权组上限。候选 ID 和部署 ID 取独立随机 32 位小写 hex；已登记的候选不可换绑。新登记请提供 `upstream_tls_name`：上游证书实际的精确 DNS SAN（不是 IP、CN、通配域或 URL）；拨入地址仍是实际固定私网 IP，并要求同证书的 IP SAN。旧登记仅可暂存，受管运行切换必须显式复审，详见 [managed runtime](managed-runtime.md)。上游证书 SHA256 取**独立审核**的 TLS 叶证书 DER 摘要，不是从不受信网络自动接受的值。HAProxy 上已准备的 `/etc/nas-enrollment/tls.pem` 是宿主 root 私有 0600 文件的只读 bind；首版仅识别确切文件挂载，不复用不明证书目录。
 3. 以下命令中的 `9912` 必须改为真实 Panel UID；命令只在宿主本地执行。使用受信任 Python/venv 的绝对路径。
 
 ```sh

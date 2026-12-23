@@ -23,6 +23,9 @@ IDP = "authelia/authelia:4.39.28"
 EDGE = "haproxy:3.2-trixie"
 PANEL_UID = 10001
 HOSTS = ("panel.r09.test", "auth.r09.test", "music.r09.test")
+# HAProxy 3.2 verifyhost authenticates DNS SANs, not IP SANs. The
+# witness retains its separate fixed IP SAN for the Panel connector.
+WITNESS_TLS_NAME = "witness.r09.test"
 LUA = {
     "auth-request.lua": ("https://raw.githubusercontent.com/TimWolla/haproxy-auth-request/f91c81eccc1d2a45ea170a2f6f2474054962a256/auth-request.lua",
                          "f2a504a543ee14d85253df55a68bda418fc3ebc918b8f424f8140395f3faeb75"),
@@ -130,7 +133,7 @@ def certificates(root,witness_ip,inputs,browser):
         return cmd(["/usr/bin/openssl",*args],cwd=tls,timeout=30)
     openssl("req","-x509","-newkey","rsa:2048","-noenc","-days","1","-subj","/CN=Disposable NAS fixture CA",
             "-addext","basicConstraints=critical,CA:TRUE","-addext","keyUsage=critical,keyCertSign,cRLSign","-keyout","ca.key","-out","ca.pem")
-    for name,san in (("edge",",".join("DNS:"+i for i in HOSTS)),("witness","IP:"+witness_ip)):
+    for name,san in (("edge",",".join("DNS:"+i for i in HOSTS)),("witness","IP:"+witness_ip+",DNS:"+WITNESS_TLS_NAME)):
         openssl("req","-new","-newkey","rsa:2048","-noenc","-subj","/CN="+name,"-keyout",name+".key","-out",name+".csr")
         write(tls/(name+".ext"),("subjectAltName="+san+"\nextendedKeyUsage=serverAuth\n").encode())
         openssl("x509","-req","-in",name+".csr","-CA","ca.pem","-CAkey","ca.key","-CAcreateserial","-days","1",

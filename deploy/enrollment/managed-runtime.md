@@ -4,7 +4,7 @@
 
 ## 一次性专用 profile（已有容器，不新增常驻服务）
 
-沿用 enrollment 的部署 ID、现有 Panel、HAProxy、Authelia、单个 webMusic personal 角色。四个角色严格对应固定本地 Compose 项目/服务、单 CID、image ID、同一 root 管理的独立 internal bridge 和静态 IPv4。仍是昂贵的受限 profile；不要求或尝试迁移其他应用。Panel、IdP HTTP 后端仅在该隔离网段，webMusic 上游使用独立审核的 TLS IP SAN、可信 CA 与确切指纹。公开证书覆盖确切三个 sibling 域，禁止通配代理路由。未知 host、Host/SNI 不一致、别名路径均不打向应用；h2 跨域合并返回 421。不影响其他由既有独立入口承载的域。
+沿用 enrollment 的部署 ID、现有 Panel、HAProxy、Authelia、单个 webMusic personal 角色。四个角色严格对应固定本地 Compose 项目/服务、单 CID、image ID、同一 root 管理的独立 internal bridge 和静态 IPv4。仍是昂贵的受限 profile；不要求或尝试迁移其他应用。Panel、IdP HTTP 后端仅在该隔离网段，webMusic 上游证书必须同时含独立审核的精确 IP SAN 和 DNS SAN、可信 CA 与确切指纹。policy 的 `upstream_tls_name` 是该 DNS SAN（非 wildcard，非 CN，非公开域），只用于固定 SNI/证书验证，绝不 DNS 解析或改变固定拨入 IP。HAProxy 3.2 的证书主机匹配只检查 DNS 名及 CN；普通 iPAddress SAN 不能代替这个字段。宿主先以同一个固定 IP 分别用 IP SAN 和该 DNS SAN 建立受信 TLS，两次 DER 叶证书必须相同且匹配已登记指纹；实际驱动亦采用 HAProxy 已审核的 CA 文件单独重复验证。公开证书覆盖确切三个 sibling 域，禁止通配代理路由。未知 host、Host/SNI 不一致、别名路径均不打向应用；h2 跨域合并返回 421。不影响其他由既有独立入口承载的域。
 
 使用受信安装树中的同一 `server/enrollment_admin.py`，root 执行，并继续使用普通 enrollment 的非 root Panel UID。以下称此命令为 `enrollment_admin`。首次（在专用入口启动前）：
 
@@ -46,7 +46,18 @@ enrollment_admin runtime-install-closed <generation> <plan_sha256> <runtime_key>
 - 两份候选均原生配置校验，通过后先收回旧授权，持久记录意图。
 - 原子选中硬拒绝 hold，私有 master reload，等待唯一 worker 且实际 TLS 503/精确 marker。不是仅看退出码；不让旧 workers 继续接流量。
 - 只对同一准确 IdP CID 发 SIGTERM stop（Docker 禁用自动 SIGKILL），观测该 CID 干净退出且无 OOM、重启状态或进程换代，再 start；不 recreate、不 pull、不触碰其他容器。原生健康检查、当前文件 hash、各实际批准组的 Authelia check-policy（two-factor），随机 outsider deny。保留正常 Panel/OIDC 路由。这个检查**不是**实际 TOTP 登录。
-- 重载目标完整配置（仍 closed），重新独立观察实际 worker 和 TLS 闭合响应；记录 `closed_installed`。
+- 重载目标完整配置（仍 closed），重新独立观察实际 worker 和 TLS 闭合响应；对待接入业务的同一 worker，原生 TLS health check 必须 UP/L6OK（无 HTTP 请求，不访问业务账号）；记录 `closed_installed`。
 - 只有两端操作已准确完成且原生只读策略检查明确返回错误策略，重新证明当前代仍闭合后，才能自动恢复已证明闭合的上代。任何超时、取消、身份或操作结果不明均保留 `uncertain` 或未完成意图，不自动再发停止、启动或重载；不因观察到 CID 已停止就猜测先前操作已结束。绝不启动替代或未知容器。必须人工对账，不能删 ledger、重试开启或从旧 receipt 生成 lease。实际开放代次恢复和业务链撤权仍需下一阶段独立验收。
 
 完整的 native gate 打开只在一次性受控私网验收由相同 target 代次做；生产 CLI 没有该操作。真实驱动、MFA、两独立真实 webMusic 账号、端到端 cookie/撤权的集成通过前，不可宣称生产无感进入。若浏览器或实际应用不支持此 profile，仍用原生登录。
+
+
+### 旧登记升级
+
+旧 policy 不含 `upstream_tls_name` 时，只可继续读取原 staging 账本；不得生成或安装 managed runtime，更不能以 IP、CN 或访问头自动推断身份。为尚未安装任何 runtime selector、从未有 active lease 账本的旧阶段，root 可在原登记 JSON 中**只**加入每个候选的审核 DNS SAN，确认证书本身仍是原已登记指纹，然后执行：
+
+```sh
+enrollment_admin review-upstream-tls /etc/nas-panel-enrollment/reviewed-with-dns.json
+```
+
+工具重新核对本机部署与双 SAN 同证书证据，原子迁移根账本并更新期望计划代次，保留所有候选修订号、永久退役标记及原回执。若证书必须换发（指纹变更）、已有 runtime selector/活动租约账本，或其他登记字段也有变化，不允许该命令自动迁移。保持原生登录与关闭，保留账本，另行核对既有运行态与新授权，禁止删除/重建旧账本绕过。

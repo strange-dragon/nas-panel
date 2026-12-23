@@ -28,6 +28,7 @@ def main():
     sub.add_parser("prepare").add_argument("template",type=Path)
     sub.add_parser("enroll").add_argument("policy",type=Path)
     sub.add_parser("poll");sub.add_parser("show")
+    sub.add_parser("review-upstream-tls").add_argument("policy",type=Path)
     sub.add_parser("runtime-init")
     seed=sub.add_parser("runtime-seed")
     seed.add_argument("policy",type=Path);seed.add_argument("idp_base",type=Path)
@@ -73,10 +74,23 @@ def main():
         secure_parents(args.policy)
         policy=h.validate(h.decode(file_bytes(args.policy,0,0o600,131072)))
         pinned(policy,docker,cert_sha)
+        for item in policy["candidates"]:
+            name=item.get("upstream_tls_name")
+            if name is not None:
+                h.check(upstream_leaf(item["base_url"],name)==item["upstream_leaf_sha256"],"upstream_tls_changed")
         host.enroll(policy)
         out={"enrolled":True,"active":False}
     elif args.cmd=="poll":
         out={"processed":host.poll(),"active_not_asserted":True}
+    elif args.cmd=="review-upstream-tls":
+        secure_parents(args.policy)
+        new=h.validate(h.decode(file_bytes(args.policy,0,0o600,131072)))
+        with host.db() as c:
+            old=h.decode(c.execute("SELECT policy FROM authority").fetchone()[0])
+            pinned(old,docker,cert_sha)
+            h.review_tls_identity(c,old,new,upstream_leaf,state_root=STATE,active_path=Path("/run/nas-panel-active/active.json"))
+            host.publish(c,new)
+            out={"reviewed":True,"active":False,"generation":h.render(c,new)["generation"]}
     else:
         with host.db() as c:
             p=h.decode(c.execute("SELECT policy FROM authority").fetchone()[0])
@@ -96,11 +110,6 @@ def main():
                             "desired_changed")
                     from app.enrollment_active import withdraw_for_policy
                     desired=artifacts.get(args.runtime_key,p)
-                    # Reject unmatched/deprecated upstream cert evidence before
-                    # entering an intentional maintenance window.
-                    for a in p["candidates"]:
-                        if a["service_id"] in plan["bindings"]:
-                            h.check(upstream_leaf(a["base_url"])==a["upstream_leaf_sha256"],"upstream_tls_changed")
                     out=apply_closed(c,p,artifacts,desired,DockerEdge(p,artifacts),withdraw_for_policy)
     print(h.data(out).decode())
 

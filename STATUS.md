@@ -5,6 +5,12 @@
 > 历史交付：`nas-panel-framework.html`（单文件 SPA，file:// 可跑，版式基线已迁入 web/）
 > 规范：`CARD-SPEC.md`　启动/接入说明：`README.md`
 
+## 2026-12-24 上游 TLS 身份修复（基线 a5f9c39）
+
+- 真实诊断 CI 51397504157：三账号真实 MFA/OIDC、闭合检查及 A 原生账号绑定通过，但首次浏览器同源业务 API 返回 503，独立上游没有收到页面请求。HAProxy 3.2 的 verifyhost 按 DNS SAN/CN 校验而非 IP SAN；原先数字 IP 作为 verifyhost 与仅 IP 证书不兼容。
+- 受管入口仍固定已审核数字 IP、CA 和证书，新增明确审核 DNS SAN 作为 HAProxy verifyhost/SNI，独立宿主 TLS 直接连接同一 IP 验证 IP SAN 与 DNS SAN、相同 leaf；拒绝错误 CA、IP、DNS、仅 CN、通配及 leaf 漂移。真实 worker 检查固定后端 TLS 健康，未经审核的旧策略只可暂存，未安装旧账本需明确 root TLS 审核迁移。无 DNS 路由变化、无认证降级。
+- 修正隔离业务浏览器断言：必须观察真实 200 HTML、独立上游唯一根路径见证及同源业务请求，不再仅凭 URL 判断启动成功。双身份测试证书、独立 TLS、错误身份拒绝及业务工具 17/17；全后端 600/600 通过。真实 Docker 同版本联合验收待运行，生产正向租约仍未启用。
+
 ## 2026-12-24 真实 Docker 验收结果与脱敏诊断（基线 4b2f2ea）
 
 - `51395447211` 后端 595/595、前端 136/136 无跳过；隔离真实 HAProxy TLS 关闭代次、同 CID 重载、非法配置不重载、同 CID 停起回滚通过；独立 R09 真浏览器管理员/成员 TLS/MFA/OIDC/本地注销通过。双架构镜像已发布。
