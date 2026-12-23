@@ -99,7 +99,7 @@ class Driver:
                                  "true" if live else "false","123" if live else "0",",".join(r["compose_files"]),r["working_dir"],"f"*64])
             if args[-2]==s.NETWORKS_FMT:
                 return "".join("|".join([self.q["networks"][k]["name"],self.netids[k] if live else "",
-                          ip if not self.bad_ip or name!="haproxy" else "172.25.10.99","",ip if live else "",""])+";"
+                          self.J(ip if not self.bad_ip or name!="haproxy" else "172.25.10.99"),self.J(""),self.J(ip if live else ""),self.J("")])+";"
                           for k,ip in r["addresses"].items())
             if args[-2]==tr.PROC:
                 paths={"haproxy":("haproxy",tr.ARGS_EDGE,"0:0"),"authelia":("authelia",tr.ARGS_IDP,"0:0"),
@@ -203,6 +203,27 @@ class SetupTest(unittest.TestCase):
             setattr(self.d,attr,False)
         self.d.running.add("haproxy")
         with self.assertRaisesRegex(ValueError,"setup_existing_running_gateway_refused"):self.plan()
+
+    def test_endpoint_typed_and_legacy_json_scalars_fail_closed(self):
+        self.start();self.d.ready()
+        # Legacy string empty/"IPv4" and v29 netip.Addr serialize identically.
+        original=self.d
+        def reader(args):
+            raw=original(args)
+            if args[:4]==["inspect","--type","container","--format"] and args[-2]==s.NETWORKS_FMT and args[-1]==original.cids[role]:
+                rows=[v.split("|") for v in raw[:-1].split(";")]
+                rows[0][column]=value
+                return ";".join("|".join(row) for row in rows)+";"
+            return raw
+        for role,column,value,reason in [
+            ("panel",1,"f"*64,"network_identity"),("panel",2,"null","configured_ipv"),
+            ("panel",2,'""',"configured_ipv"),("panel",2,'"172.31.99.99"',"configured_ipv"),
+            ("panel",3,'"2001:db8::1"',"ipv_six"),("panel",3,'null',"ipv_six"),
+            ("panel",5,'"2001:db8::2"',"ipv_six"),("panel",5,'"invalid IP"',"ipv_six"),
+            ("panel",4,'""',"observed_ipv"),("panel",4,"null","observed_ipv"),
+            ("haproxy",4,'"172.31.99.99"',"observed_ipv"),("haproxy",4,"null","observed_ipv")]:
+            with self.subTest(role=role,column=column,value=value),self.assertRaisesRegex(ValueError,reason):
+                s.setup_plan(self.q,run=reader)
 
     def test_source_image_idp_drift_refuses(self):
         self.start();p=self.plan();self.d.ready()

@@ -6,7 +6,7 @@ import {createServer} from 'vite';
 
 test('service center: independent desired and running states; uncertain/mismatched/rejected and admin-only behavior', async t=>{
   const s=await createServer({server:{middlewareMode:true,hmr:false},appType:'custom'});t.after(()=>s.close());
-  const {EnrollmentRow,validEnrollment}=await s.ssrLoadModule('/src/sso-enrollment.tsx');
+  const {EnrollmentRow,validEnrollment,GlobalMaintenanceNotice}=await s.ssrLoadModule('/src/sso-enrollment.tsx');
   const {ServiceCenter}=await s.ssrLoadModule('/src/services.tsx');
   for(const role of ['member','admin']){
     const html=render(React.createElement(ServiceCenter,{user:{id:'123',username:'user',role,groups:[]}}));
@@ -40,5 +40,16 @@ test('service center: independent desired and running states; uncertain/mismatch
   assert.match(markup({auto_apply:'admission_unconfirmed',service_available:false}),/申请退役<\/button>/);
   assert.doesNotMatch(markup({auto_apply:'admission_unconfirmed',service_available:false}),/申请更改授权组<\/button>/);
   assert.match(markup({auto_apply:'retired_closed',state:'retired'}),/受管入口已关闭（503）/);
+  const dual={mode:'stage_only',delivery_available:true,maintenance_scope:'all_managed_routes',
+    items:[{...r,auto_apply:'applying'},{...r,candidate_id:'2'.repeat(32),adapter_id:'qbittorrent',auto_apply:'applying'}]};
+  assert.ok(validEnrollment(dual));
+  assert.equal(validEnrollment({...dual,items:dual.items.slice(0,1)}),false);
+  assert.equal(validEnrollment({...dual,maintenance_scope:'arbitrary'}),false);
+  assert.equal(validEnrollment({...dual,items:[r,dual.items[1]]}),false);
+  const notice=render(React.createElement(GlobalMaintenanceNotice,{scope:'all_managed_routes'}));
+  assert.match(notice,/短暂关闭全部受管入口/);
+  assert.match(notice,/不会清除已有的个人账号绑定/);
+  assert.match(notice,/退役也不会停止或删除应用/);
+  assert.equal(render(React.createElement(GlobalMaintenanceNotice,{})),'');
 
 });

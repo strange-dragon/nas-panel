@@ -34,6 +34,7 @@ ROLE_STATE=('{{.Id}}|{{.Image}}|{{.State.Status}}|{{.State.Running}}|'
             '{{.State.Pid}}|{{.State.StartedAt}}|{{.RestartCount}}')
 PLAN_FAILURE=r"Setup refused \(([A-Za-z_]{1,90})\)\. No persistent Docker configuration was changed\."
 CREATE_FAILURE=r"Create-only operation refused \(([A-Za-z_]{1,90})\)\. If a creation intent exists, retain stopped candidates and reconcile; no automatic retry\."
+START_FAILURE=r"Closed start refused \(([A-Za-z_]{1,90})\)\. Keep the recorded state; no automatic retry or rollback\."
 SEED_FAILURE=r"Enrollment operation refused \(([A-Za-z_]+(?:/[A-Za-z_]+){0,2})\)\. Check operator policy, directory ownership, capacity and container pins\."
 
 
@@ -47,12 +48,16 @@ class SafeCLIError(RuntimeError):
 def cli(source,script,action,*args,rejected=None):
     # Production root CLI and literal paths from this disposable fixture.
     prefixes={"enrollment_setup.py":PLAN_FAILURE,
-              "enrollment_setup_create.py":CREATE_FAILURE,
+              "enrollment_setup_create.py":CREATE_FAILURE,"enrollment_setup_start.py":START_FAILURE,
               "enrollment_admin.py":SEED_FAILURE}
     s.require(script in prefixes,"fixture CLI script")
     cmd=[sys.executable,"-IB",str(source/"server"/script)]
     if script=="enrollment_admin.py":cmd+=["--panel-uid",str(s.PANEL_UID)]
-    result=subprocess.run([*cmd,action,*map(str,args)],env=s.CLEAN,stdout=subprocess.PIPE,stderr=subprocess.PIPE,timeout=420)
+    env=s.CLEAN
+    if script=="enrollment_setup_start.py":
+        # Process-local, disposable CA only for the actual public TLS proof.
+        env=env|{"SSL_CERT_FILE":os.environ["SSL_CERT_FILE"]}
+    result=subprocess.run([*cmd,action,*map(str,args)],env=env,stdout=subprocess.PIPE,stderr=subprocess.PIPE,timeout=420)
     s.require(len(result.stdout)<=8192 and len(result.stderr)<=8192,"fixture CLI bounded result")
     if result.returncode:
         match=re.fullmatch(prefixes[script],result.stderr.decode("ascii","ignore").strip())
@@ -168,7 +173,7 @@ def replace_review(path,content):
         f.write(content);f.flush();os.fsync(f.fileno())
 
 
-def run(sha):
+def run(sha,*,start_closed=False):
     owner.root_guard(sha)
     os.umask(0o077)
     # The production review writer intentionally excludes /run; a private
@@ -343,6 +348,34 @@ def run(sha):
                   not (s.ACTIVE/"active.json").exists() and not (PRIVATE_CONNECTOR/"current.json").exists(),
                   "fixture seed did not start or authorize")
         print("PASS actual root runtime-seed: exact created-review policy generated immutable closed files; dedicated edge and IdP remain stopped, no authority or positive head.",flush=True)
+        if start_closed:
+            stage="actual separate first startup review"
+            sp=root/"start-review.json"
+            target=cli(source,"enrollment_setup_start.py","start-plan",reviewed,policy,"--output",sp)
+            sd=target["start_sha256"]
+            s.require(sd==h.digest(private_read(sp)) and target["state"]=="NOT_APPLIED" and
+                      target["edge_published_ports"]==[] and target["order"]==["authelia","haproxy"] and
+                      snapshot(project)==after,"fixture read-only start plan")
+            startargs=[sp,"--approve-sha256",sd,"--confirm-start-new-pair"]
+            cli(source,"enrollment_setup_start.py","start-closed",sp,"--approve-sha256","0"*64,"--confirm-start-new-pair",
+                rejected={"start_approval_digest"})
+            s.require(snapshot(project)==after and not (s.STATE/"setup-start-v1.json").exists(),"fixture wrong digest no startup")
+            stage="actual production start closed"
+            truth=cli(source,"enrollment_setup_start.py","start-closed",*startargs)
+            end_state=snapshot(project)
+            s.require(truth["state"]=="RUNNING_CLOSED" and truth["enrolled"] is False and truth["authorization_issued"] is False and
+                      truth["closed_proof"]["public"]=="closed" and truth["closed_proof"]["private"]=="empty" and
+                      all(end_state[k]==before[k] for k in READY) and
+                      all(end_state[k][:2]==after[k][:2] and end_state[k][2:4]==["running","true"] for k in MISSING),
+                      "fixture only exact created roles started")
+            native_ok()
+            s.require(not (s.STATE/"authority.sqlite").exists() and not (s.ACTIVE/"active.json").exists() and
+                      not (PRIVATE_CONNECTOR/"current.json").exists() and
+                      private_read(s.STATE/"setup-start-v1.json")["stage"]=="running_closed_not_enrolled",
+                      "fixture no active authority")
+            cli(source,"enrollment_setup_start.py","start-closed",*startargs,rejected={"start_prior_attempt_requires_reconciliation"})
+            s.require(snapshot(project)==end_state,"fixture replay after terminal start")
+            print("PASS actual explicit first startup: only newly created IdP and edge running; both original service processes unchanged; live hold TLS 503, actual empty private table, no enrollment or admission.",flush=True)
         return True
     except Exception as exc:
         code=exc.reason if isinstance(exc,SafeCLIError) else owner.safe_setup_failure(exc)
@@ -355,6 +388,10 @@ def run(sha):
         job=s.STATE/"setup-create-v1.json"
         if s.STATE in fixed and os.path.lexists(job):
             try:cleanup=private_read(job).get("stage")=="prepared_not_applied"
+            except Exception:cleanup=False
+        start_job=s.STATE/"setup-start-v1.json"
+        if cleanup and s.STATE in fixed and os.path.lexists(start_job):
+            try:cleanup=private_read(start_job).get("stage")=="running_closed_not_enrolled"
             except Exception:cleanup=False
         if cleanup and orphan is not None:
             try:s.docker("rm",orphan)
@@ -383,8 +420,8 @@ def run(sha):
 
 if __name__=="__main__":
     p=argparse.ArgumentParser();p.add_argument("--disposable-runner",action="store_true",required=True)
-    p.add_argument("--expected-sha",required=True);args=p.parse_args()
+    p.add_argument("--expected-sha",required=True);p.add_argument("--start-closed",action="store_true");args=p.parse_args()
     def interrupted(signum,_frame):raise SystemExit(128+signum)
     signal.signal(signal.SIGTERM,interrupted);signal.signal(signal.SIGINT,interrupted)
-    try:sys.exit(0 if run(args.expected_sha) else 1)
+    try:sys.exit(0 if run(args.expected_sha,start_closed=args.start_closed) else 1)
     except Exception:sys.exit("Disposable setup runner prerequisites or cleanup failed.")

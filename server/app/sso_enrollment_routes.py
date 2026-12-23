@@ -92,8 +92,19 @@ def active_observation(service):
         return "unknown",None
 
 
-def auto_state(projected,c,epoch):
+def auto_state(projected,c,epoch,candidates=None):
     if projected is None:return None
+    is_dual=projected["version"]==2
+    if is_dual:
+        by_id={r["candidate_id"]:r for r in projected["items"]}
+        if candidates is None or set(by_id)!=set(candidates):
+            raise ValueError("dual status catalog mismatch")
+        # A catalog commit precedes the outer applying projection. A mismatch
+        # on either candidate fences all UI changes during that small window.
+        if any(r["revision"]!=candidates[cid]["revision"] for cid,r in by_id.items()):return "unknown"
+        projected=by_id[c["candidate_id"]]
+        expected={"ready":"available","applied":"staged","retired_closed":"retired"}
+        if projected["state"] in expected and c["state"]!=expected[projected["state"]]:return "unknown"
     if projected["candidate_id"]!=c["candidate_id"] or projected["revision"]!=c["revision"]:
         return "unknown"
     if projected["state"]=="applied" and projected["epoch"]!=epoch:
@@ -123,7 +134,11 @@ async def view(request: Request):
                         status.update(request_id=proposal["request_id"], verb=proposal["verb"], expected_revision=proposal["expected_revision"],
                                       groups=json.loads(proposal["groups_json"]))
                     active,epoch=active_observation(s)
-                    ap=auto_state(automatic,c,epoch)
+                    ap=auto_state(automatic,c,epoch,candidates)
+                    if automatic is not None and automatic["version"]==2 and active=="active" and ap!="applied":
+                        # A partially committed outer automatic attempt must
+                        # not be advertised as verified active in this view.
+                        active="unknown"
                     row={k: v for k, v in c.items() if k not in ("service_id", "config_revision")} | {
                         "service_available": s is not None, "active": active, "last_proposal": status}
                     if ap is not None:row["auto_apply"]=ap
@@ -133,7 +148,9 @@ async def view(request: Request):
                         delivery_available = True
                 except ERR:
                     delivery_available = False
-                return identity(request) or success({"mode": "stage_only", "items": rows, "delivery_available": delivery_available})
+                result={"mode":"stage_only","items":rows,"delivery_available":delivery_available}
+                if automatic is not None and automatic["version"]==2:result["maintenance_scope"]="all_managed_routes"
+                return identity(request) or success(result)
         except ERR:
             return error("projection_unavailable", 503)
     return await run_in_threadpool(read)
@@ -179,13 +196,13 @@ async def propose(request: Request):
     def write():
         rid = uuid.uuid4().hex
         def matching(fd, db):
-            c = io.catalog(fd).get(cid)
+            candidates=io.catalog(fd);c=candidates.get(cid)
             if not (c and c["revision"] == rev and rev < io.MAX_REV and allowed(c,verb,groups)):return None
             s=selected_service(db,c)
             auto=io.automatic(fd)
             if auto is None:return c if s is not None else None
             _,epoch=active_observation(s)
-            state=auto_state(auto,c,epoch)
+            state=auto_state(auto,c,epoch,candidates)
             # Precise retire is deny-only and does not need a usable Panel
             # service revision. Host independently proves/withdraws its route.
             if verb=="retire" and state in ("applied","admission_unconfirmed"):return c

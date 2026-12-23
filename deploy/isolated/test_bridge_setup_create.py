@@ -67,6 +67,19 @@ class SetupCreateFixtureTests(unittest.TestCase):
             self.assertEqual(cm.exception.reason,"unclassified")
             self.assertNotIn("secret-value",str(cm.exception))
 
+    def test_approved_start_cli_only_uses_disposable_ca_and_redacts_errors(self):
+        safe=b"Closed start refused (start_existing_idp_data). Keep the recorded state; no automatic retry or rollback."
+        with patch.dict(os.environ,{"SSL_CERT_FILE":"/root/disposable/ca.pem"}),patch.object(
+                f.subprocess,"run",return_value=SimpleNamespace(returncode=1,stdout=b"",stderr=safe)) as run:
+            self.assertEqual(f.cli(Path("/root/source"),"enrollment_setup_start.py","start-closed","plan",
+                rejected={"start_existing_idp_data"}),"start_existing_idp_data")
+            self.assertEqual(run.call_args.kwargs["env"]["SSL_CERT_FILE"],"/root/disposable/ca.pem")
+            self.assertIn("/root/source/server/enrollment_setup_start.py",run.call_args.args[0])
+        with patch.dict(os.environ,{"SSL_CERT_FILE":"/root/disposable/ca.pem"}),patch.object(
+                f.subprocess,"run",return_value=SimpleNamespace(returncode=1,stdout=b"",stderr=b"sensitive")):
+            with self.assertRaises(f.SafeCLIError) as cm:f.cli(Path("/root/source"),"enrollment_setup_start.py","start-plan")
+            self.assertEqual(cm.exception.reason,"unclassified")
+
     def test_actual_state_shape_and_unchanged_no_mutation_guard(self):
         cid="a"*64;img="sha256:"+"b"*64
         with patch.object(f.s,"docker",return_value=f"{cid}|{img}|created|false|0|0001-01-01T00:00:00Z|0".encode()):

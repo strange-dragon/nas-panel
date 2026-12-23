@@ -100,6 +100,51 @@ class SsoEnrollment(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await self.post(verb="update",expected_revision=2,groups=["admin","family"])).status_code,409)
         self.assertEqual((await self.post(verb="retire",expected_revision=2,groups=[])).status_code,202)
 
+    async def test_dual_status_global_pending_and_stale_revision_fence(self):
+        # Actual SQLite services, real ASGI route, typed projection files.
+        # Runtime epoch observation is isolated in this display/queue test.
+        q=store.create_service({"name":"qbit","base_url":"https://qbit.test","adapter_id":"qbittorrent",
+                                "visibility":"admin","credential_mode":"shared"},self.admin["id"])
+        c1=self.c|{"state":"staged","revision":1,"groups":["admin","family"]}
+        c2={"candidate_id":"d"*32,"service_id":q["id"],"config_revision":q["revision"],
+            "adapter_id":"qbittorrent","label":"下载","allowed_groups":["admin"],"required_groups":["admin"],
+            "groups":["admin"],"revision":1,"state":"staged"}
+        self.project("catalog.json",{"version":1,"candidates":[c1,c2]})
+        def project(state,other=None):
+            rows=[{"candidate_id":c["candidate_id"],"revision":c["revision"],"state":state,
+                   "epoch":99 if state=="applied" else None} for c in (c1,c2)]
+            if other:rows[1].update(other)
+            self.project("auto-apply.json",{"version":2,"maintenance_scope":"all_managed_routes","items":rows})
+        async def all_rows():
+            r=await self.client.get(BASE,headers=self.headers())
+            self.assertEqual(r.status_code,200,r.text)
+            self.assertEqual(r.json()["maintenance_scope"],"all_managed_routes")
+            return r.json()["items"]
+        with patch.object(routes,"active_observation",return_value=("active",99)):
+            for phase in ("applying","blocked","disabled"):
+                project(phase)
+                rows=await all_rows()
+                self.assertEqual([row["auto_apply"] for row in rows],[phase,phase])
+                self.assertEqual([row["active"] for row in rows],["unknown","unknown"])
+                self.assertEqual((await self.post(verb="retire",expected_revision=1,groups=[])).status_code,409)
+            project("applied")
+            self.assertEqual([row["active"] for row in await all_rows()],["active","active"])
+            project("applied",{"revision":0})
+            rows=await all_rows()
+            self.assertEqual([row["auto_apply"] for row in rows],["unknown","unknown"])
+            self.assertEqual([row["active"] for row in rows],["unknown","unknown"])
+            self.assertEqual((await self.post(verb="retire",expected_revision=1,groups=[])).status_code,409)
+            project("applied",{"epoch":100})
+            r=await self.client.get(BASE,headers=self.headers())
+            self.assertEqual(r.status_code,503)
+            project("applying",{"state":"ready"})
+            self.assertEqual((await self.client.get(BASE,headers=self.headers())).status_code,503)
+        project("applied")
+        with patch.object(routes,"active_observation",side_effect=lambda service:("active",99 if service["id"]==self.s["id"] else 100)):
+            rows=await all_rows()
+            self.assertEqual([row["auto_apply"] for row in rows],["applied","admission_unconfirmed"])
+            self.assertEqual([row["active"] for row in rows],["active","unknown"])
+
     async def test_automatic_invalid_projection_and_blocked_state_refuse_delivery(self):
         self.project("auto-apply.json",{"version":1,"candidate_id":CID,"revision":0,
                                        "state":"blocked","epoch":None})

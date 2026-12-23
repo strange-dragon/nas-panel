@@ -62,13 +62,23 @@ class Host:
         self.uid=uid;self.panel_uid=panel_uid
 
     @contextmanager
-    def db(self):
+    def db(self,*,enrollment_policy=None):
         directory(self.state,self.uid,0o700)
         directory(self.public,self.uid,0o755)
         directory(self.inbox,self.panel_uid,0o700)
         fd=os.open(self.state/"lock",os.O_RDWR|os.O_CREAT|os.O_NOFOLLOW,0o600)
         try:
             fcntl.flock(fd,fcntl.LOCK_EX)
+            # If a second-stage start was attempted, only its exact successful
+            # closed completion may lead to *first* enrollment. Check under
+            # the same lock and before SQLite can create an empty authority.
+            # Existing deployments without that install journal are unchanged.
+            receipt=self.state/"setup-start-v1.json"
+            if os.path.lexists(receipt) and (enrollment_policy is not None or not os.path.lexists(self.state/"authority.sqlite")):
+                body=h.decode(file_bytes(receipt,self.uid,0o600,8192))
+                h.check(isinstance(body,dict) and body.get("version")==1 and
+                        body.get("stage")=="running_closed_not_enrolled" and enrollment_policy is not None and
+                        body.get("policy_sha256")==h.digest(enrollment_policy),"startup_not_reconciled_for_enrollment")
             con=sqlite3.connect(self.state/"authority.sqlite",timeout=3)
             con.execute("PRAGMA synchronous=FULL")
             try: yield con
@@ -76,7 +86,7 @@ class Host:
         finally: os.close(fd)
 
     def enroll(self,p):
-        with self.db() as con:
+        with self.db(enrollment_policy=p) as con:
             h.schema(con,p)
             self.publish(con,p)
 
@@ -92,6 +102,9 @@ class Host:
             from . import enrollment_auto
             h.check(not enrollment_auto.configured(con),"automatic_requires_reconciliation")
             p=h.decode(con.execute("SELECT policy FROM authority").fetchone()[0])
+            if "managed_profile" in p:
+                from . import enrollment_dual_auto
+                h.check(not enrollment_dual_auto.configured(con),"dual_automatic_requires_reconciliation")
             return self.poll_locked(con,p)
 
     def poll_locked(self,con,p,*,limit=4,details=False):

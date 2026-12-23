@@ -80,6 +80,32 @@ class RelayFixtureTests(unittest.TestCase):
                         self.assertEqual(r.listener_addresses(Path("/proc/self/net"),port),["127.0.0.1"])
                     finally:server.shutdown();th.join(5)
 
+    def test_bootstrap_httpresponse_classification_never_echoes_cookie_or_body(self):
+        # Execute the actual transport parser against bounded HTTP wire bytes.
+        # The fake socket only permits a local read-only structural test.
+        from contextlib import redirect_stdout
+        from io import BytesIO, StringIO
+        import sys
+        def parse(kind,status,body=b"{}",header=b""):
+            sock=Mock()
+            sock.makefile.return_value=BytesIO(b"HTTP/1.1 "+status+b"\r\nContent-Length: "+
+                str(len(body)).encode()+b"\r\n"+header+b"\r\n"+body)
+            out=StringIO()
+            argv=["probe","http","127.0.0.1","12345","127.0.0.1","","","GET","/api/me","localhost",kind]
+            with patch.object(sys,"argv",argv),patch.object(socket,"create_connection",return_value=sock),redirect_stdout(out):
+                exec(compile(r.PROBE,"bootstrap-probe.py","exec"),{})
+            return out.getvalue().strip()
+        for kind,status,body,header,expected in (
+            ("bootstrap-version",b"200 OK",b'{"version":"3.1.1-web"}',b"","native-version"),
+            ("bootstrap-version",b"503 Unavailable",b"startup HTML",b"","http-503"),
+            ("bootstrap-version",b"200 OK",b'{"version":"unreviewed"}',b"","incorrect-native-version"),
+            ("bootstrap-anonymous",b"401 Unauthorized",b"{}",b"","native-anonymous"),
+            ("bootstrap-anonymous",b"503 Unavailable",b"{}",b"","http-503"),
+            ("bootstrap-anonymous",b"200 OK",b"{}",b"","http-200"),
+            ("bootstrap-anonymous",b"401 Unauthorized",b"{}",b"Set-Cookie: synthetic-private\r\n","incorrect-native-anonymous"),
+        ):
+            with self.subTest(kind=kind,status=status):self.assertEqual(parse(kind,status,body,header),expected)
+
     def test_actual_local_synthetic_egress_probe(self):
         with ThreadingHTTPServer(("127.0.0.1",0),r.EgressHandler) as server:
             th=threading.Thread(target=server.serve_forever,daemon=True);th.start()

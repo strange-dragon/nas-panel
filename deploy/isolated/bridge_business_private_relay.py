@@ -177,6 +177,14 @@ try:
     if kind=='version':
         doc=json.loads(body)
         print('native-version' if response.status==200 and doc.get('version')=='3.1.1-web' else 'incorrect-native-version')
+    elif kind=='bootstrap-version':
+        if response.status!=200:print('http-'+str(response.status))
+        else:
+            doc=json.loads(body)
+            print('native-version' if isinstance(doc,dict) and doc.get('version')=='3.1.1-web' else 'incorrect-native-version')
+    elif kind=='bootstrap-anonymous':
+        if response.status!=401:print('http-'+str(response.status))
+        else:print('native-anonymous' if response.getheader('Set-Cookie') is None else 'incorrect-native-anonymous')
     elif kind=='egress':
         print('egress-ok' if response.status==200 and body==b'nasp-private-egress-fixture' else 'incorrect-egress')
     elif kind=='anonymous':

@@ -109,6 +109,8 @@ def main():
     else:
         with host.db() as c:
             p=h.decode(c.execute("SELECT policy FROM authority").fetchone()[0])
+            # A dual ledger is never a single-profile runtime operation.
+            h.check("managed_profile" not in p or args.cmd=="show","dual_requires_dedicated_cli")
             # Renewal only compares committed generation and exact private
             # desired/manifest bytes; don't re-render every timer tick.
             if args.cmd in ("runtime-activate","runtime-renew","runtime-withdraw","runtime-private-enable","runtime-private-renew","runtime-private-withdraw"):

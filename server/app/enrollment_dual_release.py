@@ -177,6 +177,18 @@ def _records(p,plan,epoch):
             for sid,r in bs.items()}
 
 
+def require_continuous(con,p,a,uid,b):
+    """Read-only outer CAS prerequisite. Never a live proof or fresh issuer."""
+    context(con,p,a,uid)
+    h.check(b is not None and one.block(con)==b,"dual_prior_public_changed")
+    one._valid_block(con,p,b,deny._clock())
+    plan=one._plan(con,p,b);m=a.get(b["runtime_key"],p);j=one._journal(a)
+    h.check(h.digest(m)==b["manifest_sha256"] and j["profile"]==dual.PROFILE and
+            j["stage"]=="dual_active_admission" and j["target"]==m["key"],"dual_activation_uncertain")
+    state,_=_previous(b,p,plan)
+    return state
+
+
 def _public_body(p,plan,b,gen,now):
     h.integer(gen,b["start"],b["end"])
     grants=_records(p,plan,b["epoch"])
@@ -313,7 +325,7 @@ def _negative_edge(proof):
     proof.pids={"haproxy":process(int(f[6]))}
 
 
-def _close(con,p,a,uid,m=None,*,stop_private=False,uncertain=False,known_intent=False):
+def _close(con,p,a,uid,m=None,*,stop_private=False,uncertain=False,known_intent=False,expected_private=None):
     # Independent deny first. Never derive authority from the old head.
     error=None
     try:deny.withdraw_for_policy(con,p)
@@ -323,7 +335,7 @@ def _close(con,p,a,uid,m=None,*,stop_private=False,uncertain=False,known_intent=
         if stop_private:private.invalidate(con,disabled=True)
         if error is not None:raise error
         return {"state":"dual_withdrawn","physical_gate":"unknown","private_revoked":False}
-    proof=DualAdmissionProof(p,a,m,uid,10)
+    proof=DualAdmissionProof(p,a,m,uid,20 if expected_private is not None else 10)
     try:
         j=one._journal(a);structural=True
         # Revoke the actually known edge first, even when an application
@@ -334,6 +346,22 @@ def _close(con,p,a,uid,m=None,*,stop_private=False,uncertain=False,known_intent=
             w,_=proof.worker("open");proof.switch(w,"open","closed")
         proof.closed();h.check(proof.worker("closed")[0]==w,"dual_worker_changed")
         if stop_private and proof.relay is not None:
+            if expected_private is not None:
+                # The typed desired commit may already be the next revision.
+                # Observe the still exact old actual table before clearing;
+                # a missed continuity window cannot become an automatic
+                # fresh authorization. This input is used only for DENIAL.
+                q,state=expected_private
+                try:
+                    pin,observed=proof.snapshot("closed")
+                    h.check(observed==w and private.scope(con)==q and private._cursor(q)==state and
+                            q["policy_sha256"]==h.digest(p) and q["runtime_key"]==m["key"] and
+                            q["manifest_sha256"]==h.digest(m) and q["runtime_pin"]==pin,
+                            "dual_private_scope_changed")
+                    private._live(proof,w,state)
+                except BaseException:
+                    private.invalidate(con,proof,disabled=True)
+                    raise
             h.check(private.invalidate(con,proof,disabled=True),"dual_private_clear_unproved")
         try:proof.role_snapshot()
         except (OSError,ValueError,RuntimeError):
@@ -507,3 +535,23 @@ def private_renew(con,p,a,uid):
 def withdraw(con,p,a,uid,*,stop_private=False):
     context(con,p,a,uid)
     return _close(con,p,a,uid,stop_private=stop_private)
+
+
+def withdraw_for_transition(con,p,a,uid,prior):
+    """Root internal deny-only path before an automatic structural mutation."""
+    context(con,p,a,uid)
+    h.obj(prior,"public private")
+    expected=prior["public"]
+    if expected is not None:
+        b,state=expected
+        # A proposal has committed the NEXT desired revision. This old
+        # root lineage is useful only to deny, and must still be continuous
+        # at the explicit maintenance boundary (no missed-lease reopening).
+        h.check(one.block(con)==b and h.decode(one._read(one.CURRENT,0o600))==state and
+                sha(one._read(one.HEAD,0o644))==state["head_sha256"],"dual_prior_public_changed")
+        one._continuous(state,deny._clock())
+    else:h.check(one.block(con) is None,"dual_prior_public_changed")
+    expected_private=prior["private"]
+    h.check(h.native_transport(p["candidates"][0]) is not None if expected_private is not None else True,
+            "dual_private_scope_changed")
+    return _close(con,p,a,uid,stop_private=True,expected_private=expected_private)

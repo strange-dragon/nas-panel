@@ -390,3 +390,71 @@ restored, and failed/unknown mutation or expired authorization cannot
 automatically reopen. Actual browser MFA, per-user music identity and
 shared-admin qBit separate native SID/cleanup/retirement must be proved in a
 real dual Docker fixture before calling this feature production-ready.
+
+## 后续实验性双应用页面自动应用候选（仍需真实双应用验收）
+
+这是一份独立的双应用自动编排候选，不是把目前手动验收中的 profile
+自动升级为正式生产、不是现有单应用部署迁移、不是开机恢复，也不
+允许不同角色或镜像未经审核自动接管。默认不启用。必须先完成实际
+双应用手动业务、多身份隔离、全局撤权与独立私网验收，再在单独的
+真实自动应用夹具中验证以下流程。
+
+新的、实际闭合的双应用部署处于 dual_seed_verified、期望代次 0、
+两个服务均未接入时，宿主管理员可明确一次批准固定双应用范围：
+
+```sh
+sudo python3 -IB /opt/nas-panel/server/enrollment_dual_admin.py --panel-uid 9912 runtime-dual-auto-enable /root/dual-idp-base.json --maintenance
+```
+
+如果审核的 webMusic 使用原版 HTTP 私网 TLS relay，必须另外明确加
+--enable-private，表示允许**独立音乐采集**在准确新代次的真实
+证明后重新发行短私网权限；即使两个公开入口均退役，也只保留获此
+明确批准的独立采集连接。不会要求家庭成员提供宿主密码或 MFA。
+该许可不公开原生 HTTP，不改变第三方应用，不扩大组上限。
+
+返回 dual_automatic_ready 后，管理员可从页面对已审核的两个
+服务提交接入、更改授权组、退役申请。宿主每轮最多处理一个准确
+CAS proposal；在同一个 Host.db 根锁中先记录持久 attempt、实际撤回
+全局旧授权和私网 gate，核验真实闭合并安装准确新代次，再对所有
+仍 staged 的服务发行一个新全局 epoch。两项共用一个网关/认证配置，
+全局维护时两项受管入口可能短时中断，旧会话票据换发，不会清除
+个人账号绑定，退役本身不停止、不卸载应用。未接受或者被拒绝的
+proposal 不触发 reload；旧租约失续、scope/源/角色漂移或未明确
+完成的外层操作不会被自动重发或重新激活。
+
+可选 nas-panel-sso-dual-auto@.service/.timer 与已有
+nas-panel-sso-dual-renew@.service/.timer 是同一 UID 的 root oneshot
+样例。完成真实自动验收、明确 root 批准后才由操作者安装并启动：
+
+```sh
+sudo systemctl stop nas-panel-sso-poll@9912.timer nas-panel-sso-auto@9912.timer nas-panel-sso-renew@9912.timer
+sudo systemctl start nas-panel-sso-dual-auto@9912.timer nas-panel-sso-dual-renew@9912.timer
+```
+
+两个双应用 timer 均没有 [Install] 或开机恢复，不增加常驻进程；
+auto 每轮结束 30 秒后处理下一项，renew 仍以实际短租约为限。
+双应用自动历史一旦存在，手动 stage/install/activate/private
+mutation 及独立 stage-only poll 入口就不能绕开这份外层账本，
+即使明示停用也不能隐式退回手动模式。外层 attempt 未完成或
+blocked 时，续租会独立撤回正向 projection，不因内层曾写过
+head 就继续；真实已知闭合与未知物理运行态须分别报告。
+
+页面的只读 auto-apply.json v2 是一个原子两行状态集合，保留旧
+单应用 v1 格式。每行期望 revision 必须准确对应目前 catalog，
+任何一个 revision 不一致时两行都显示待核对、不再接收新申请。
+全局 applying/blocked/disabled 不显示为已验证 active；applied
+仍需实际匹配当前 service 的活动 epoch，并不等同于每个用户已
+成功完成其业务登录。
+
+完全停止此双自动范围：
+
+```sh
+sudo systemctl stop nas-panel-sso-dual-auto@9912.timer nas-panel-sso-dual-renew@9912.timer
+sudo python3 -IB /opt/nas-panel/server/enrollment_dual_admin.py --panel-uid 9912 runtime-dual-auto-stop
+```
+
+停止同时持久 disarm、撤销两个公开入口和此前独立批准的 private
+连接，必须实际回读确认物理闸门；如果根操作结果不明，不删除
+authority/attempt/highwater 或强制重试。若只想退役公开入口且保留
+已明确批准的独立音乐采集，使用页面退役操作而非完整 root stop。
+自动恢复、升级与未知中断后的独立根对账属于另行验收功能。

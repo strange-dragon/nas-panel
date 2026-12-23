@@ -22,7 +22,7 @@ def main():
     if not stat.S_ISREG(st.st_mode) or st.st_uid or st.st_mode&0o022:raise SystemExit("untrusted release")
     os.umask(0o077);sys.path.insert(0,str(script.parent))
     from app import enrollment_host as h, enrollment_dual as d
-    from app import enrollment_dual_runtime as runtime, enrollment_dual_release as active
+    from app import enrollment_dual_runtime as runtime, enrollment_dual_release as active, enrollment_dual_auto as automatic
     from app.enrollment_files import Host,directory,secure_parents,file_bytes
     parser=argparse.ArgumentParser(description="Explicit manual dual-app managed runtime candidate; real disposable acceptance required.")
     parser.add_argument("--panel-uid",type=int,required=True)
@@ -45,6 +45,11 @@ def main():
     sub.add_parser("runtime-dual-withdraw")
     sub.add_parser("runtime-dual-private-renew")
     sub.add_parser("runtime-dual-private-withdraw")
+    q=sub.add_parser("runtime-dual-auto-enable");q.add_argument("idp_base",type=Path)
+    q.add_argument("--maintenance",action="store_true",required=True)
+    q.add_argument("--enable-private",action="store_true")
+    sub.add_parser("runtime-dual-auto-reconcile")
+    sub.add_parser("runtime-dual-auto-stop")
     args=parser.parse_args();uid=h.integer(args.panel_uid,1,2**31-1)
     for path,owner,mode in [(STATE,0,0o700),(PUB,0,0o755),(INBOX,uid,0o700)]:
         secure_parents(path)
@@ -75,13 +80,22 @@ def main():
             h.check(not con.execute("SELECT 1 FROM sqlite_master WHERE name='authority'").fetchone(),"dual_existing_authority")
             h.schema(con,p);host.publish(con,p)
             out=runtime.verify_seed(con,p,a,uid)
+    elif args.cmd=="runtime-dual-auto-enable":
+        out=automatic.enable(host,uid,args.idp_base,enable_private=args.enable_private)
+    elif args.cmd=="runtime-dual-auto-reconcile":
+        out=automatic.reconcile(host,uid)
     else:
         with host.db() as con:
             p=d.validate(h.decode(con.execute("SELECT policy FROM authority").fetchone()[0]))
             active.context(con,p,a,uid)
-            if args.cmd=="runtime-dual-activate":
+            # Once root has chosen automatic orchestration, all manual
+            # mutators remain unavailable even after durable disable.
+            if args.cmd not in ("runtime-dual-renew","runtime-dual-prove-closed","runtime-dual-auto-stop"):
+                h.check(not automatic.configured(con),"dual_automatic_requires_reconciliation")
+            if args.cmd=="runtime-dual-auto-stop":out=automatic.stop(con,p,a,uid)
+            elif args.cmd=="runtime-dual-activate":
                 out=active.activate(con,p,a,args.generation,args.sha256,args.runtime_key,uid,enable_private=args.enable_private)
-            elif args.cmd=="runtime-dual-renew":out=active.renew(con,p,a,uid)
+            elif args.cmd=="runtime-dual-renew":out=automatic.renew_if_allowed(con,p,a,uid)
             elif args.cmd=="runtime-dual-withdraw":out=active.withdraw(con,p,a,uid)
             elif args.cmd=="runtime-dual-private-enable":
                 out=active.private_enable(con,p,a,args.generation,args.sha256,args.runtime_key,uid)

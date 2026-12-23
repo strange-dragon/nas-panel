@@ -41,10 +41,13 @@ ROLE_FMT = ('{{.Id}}|{{.Image}}|{{index .Config.Labels "com.docker.compose.proje
             '{{.State.Running}}|{{.State.Pid}}|{{index .Config.Labels "com.docker.compose.project.config_files"}}|'
             '{{index .Config.Labels "com.docker.compose.project.working_dir"}}|'
             '{{index .Config.Labels "com.docker.compose.config-hash"}}')
+# Moby 29+ typed inspect fields use netip.Addr: an unset address stringifies
+# as "invalid IP" but marshals to the same JSON empty string as older Engines.
+# Encode only these address scalars, not the complete inspect (may hold secrets).
 NETWORKS_FMT = ('{{range $name,$v := .NetworkSettings.Networks}}{{$name}}|{{$v.NetworkID}}|'
-                '{{if $v.IPAMConfig}}{{$v.IPAMConfig.IPv4Address}}{{end}}|'
-                '{{if $v.IPAMConfig}}{{$v.IPAMConfig.IPv6Address}}{{end}}|'
-                '{{$v.IPAddress}}|{{$v.GlobalIPv6Address}};{{end}}')
+                '{{if $v.IPAMConfig}}{{json $v.IPAMConfig.IPv4Address}}{{else}}null{{end}}|'
+                '{{if $v.IPAMConfig}}{{json $v.IPAMConfig.IPv6Address}}{{else}}null{{end}}|'
+                '{{json $v.IPAddress}}|{{json $v.GlobalIPv6Address}};{{end}}')
 IMAGE_FMT = "{{.Id}}|{{.Os}}|{{.Architecture}}"
 NETWORK_FMT = ('{{.Id}}|{{.Name}}|{{.Driver}}|{{.Scope}}|{{.Internal}}|{{.EnableIPv6}}|'
                '{{json .IPAM.Config}}|{{range $id,$v := .Containers}}{{$id}}={{$v.IPv4Address}},{{$v.IPv6Address}};{{end}}')
@@ -350,7 +353,7 @@ def _safe_mounts(q,name,rows):
     return h.digest(sorted(rows))
 
 
-def _roles(q,images,nets,run):
+def _roles(q,images,nets,run,*,started=None):
     out={}
     for name,r in sorted(q["roles"].items()):
         raw=run(["ps","--all","--no-trunc","--quiet","--filter","label=com.docker.compose.project="+r["compose_project"],
@@ -367,7 +370,10 @@ def _roles(q,images,nets,run):
         running=f[4]=="running"
         h.check((running and f[5]=="true" and int(f[6])>1) or
                 (f[4]=="created" and f[5]=="false" and f[6]=="0"),"setup_role_not_fresh_or_running")
-        h.check(name not in ("haproxy","authelia") or not running,"setup_existing_running_gateway_refused")
+        # The original plan/create APIs never pass started. Only the second
+        # host-approved start transaction supplies its own already-started CID.
+        h.check(name not in ("haproxy","authelia") or not running or
+                (started is not None and started.get(name)==cid),"setup_existing_running_gateway_refused")
         # Read configured and actual endpoints independently; a Created role
         # may legitimately lack an assigned runtime IP or network peer.
         raw=run(["inspect","--type","container","--format",NETWORKS_FMT,cid])
@@ -377,11 +383,16 @@ def _roles(q,images,nets,run):
         wanted={q["networks"][k]["name"]:k for k in r["addresses"]}
         h.check(set(v[0] for v in entries)==set(wanted),"setup_role_networks_changed")
         observed={}
-        for n,nid,expected,v6,actual,actual_v6 in entries:
+        for n,nid,*raw_ips in entries:
             key=wanted[n];net=nets[key];ip=r["addresses"][key]
-            h.check(net is not None and (nid==net["id"] if running else nid in ("",net["id"])) and
-                    expected==ip and v6==actual_v6=="" and (actual==ip if running else actual in ("",ip)),
-                    "setup_endpoint_expected_or_actual_mismatch")
+            h.check(net is not None and (nid==net["id"] if running else nid in ("",net["id"])),
+                    "setup_endpoint_network_identity_mismatch")
+            expected,v6,actual,actual_v6=(h.decode(v.encode()) for v in raw_ips)
+            # Null/missing static config is not authority for an endpoint.
+            # Created may have no live IPv4 yet; running must match exactly.
+            h.check(expected==ip,"setup_endpoint_configured_ipv_mismatch")
+            h.check(v6==actual_v6=="","setup_endpoint_ipv_six_not_supported")
+            h.check(actual==ip if running else actual in ("",ip),"setup_endpoint_observed_ipv_mismatch")
             observed[key]=actual or None
         # Check exact program, user and critical mounts without running it.
         proc=run(["inspect","--type","container","--format",tr.PROC,cid]).split("|")

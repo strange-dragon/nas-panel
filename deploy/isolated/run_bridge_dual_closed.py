@@ -3,7 +3,8 @@
 Only the genuine root dual closed CLI may create selectors, stage, reload,
 restart and prove the shared runtime. The explicit --positive mode delegates
 actual dual root admission and browser checks to the independent fixture.
-No renderer, fake publisher or torrents in this runner.
+The separate --auto-reconcile mode uses genuine page proposals and the actual
+dual root reconciler on the pristine verified seed. No renderer, fake publisher or torrents in this runner.
 """
 from __future__ import annotations
 
@@ -187,13 +188,15 @@ def install_stage(source,dual,rt_dual,art,p,base_path,previous,expected_generati
     return plan,now
 
 
-def run(sha,*,positive=False):
+def run(sha,*,positive=False,auto_reconcile=False):
+    setup.require(not (positive and auto_reconcile),"exclusive dual runner mode")
+    browser_mode=positive or auto_reconcile
     process_as=root_guard(sha);checkout(sha)
     os.umask(0o077)
     root=Path("/run")/("nasp-biz-"+secrets.token_hex(16));setup.ensure(root)
-    browser=(Path("/run")/("nasp-biz-browser-"+secrets.token_hex(16)) if positive else root/"tls-public-ca")
+    browser=(Path("/run")/("nasp-biz-browser-"+secrets.token_hex(16)) if browser_mode else root/"tls-public-ca")
     setup.ensure(browser)
-    if positive:browser.chmod(0o711)
+    if browser_mode:browser.chmod(0o711)
     project="naspbiz"+secrets.token_hex(8)
     networks=[];owned_paths=[];mounts=[];command=None;compose_created=False
     images=(project+"-panel:fixture",project+"-edge:fixture")
@@ -310,6 +313,13 @@ def run(sha,*,positive=False):
         old=prove_closed(source,dual,rt_dual,art,p,manifest["key"],"hold",art.plan(manifest["key"],p))
         print("PASS dual actual root hold proof: both public routes closed 503, native counters unchanged, private empty, actual cross-link isolation.",flush=True)
 
+        if auto_reconcile:
+            stage="actual dual automatic page and native business"
+            import bridge_dual_auto_business as automatic
+            automatic.run(source,art,p,base,manifest,old,browser,browser/"ca.pem",ips["haproxy"],
+                          _passwords,qbit_password,process_as)
+            return True
+
         stage="actual typed create for both applications"
         c,q=p["candidates"]
         r1=proposal(c,"create",0,c["allowed_groups"]);r2=proposal(q,"create",0,q["allowed_groups"])
@@ -356,8 +366,8 @@ def run(sha,*,positive=False):
         print("Disposable dual closed fixture refused at "+stage+" ("+safe_setup_failure(exc)+").",file=sys.stderr,flush=True)
         return False
     finally:
-        # Default CLI paths are CLOSED-only. In --positive mode the actual
-        # independent dual issuer owns final full withdrawal; never run the
+        # Default CLI paths are CLOSED-only. The explicit positive/auto
+        # fixture owns actual final full withdrawal; never run the
         # old single-profile issuer or mutate a worker here.
         # Cleanup exclusively the exact isolated project and newly created
         # paths. Failure retains private evidence until runner reset.
@@ -379,7 +389,7 @@ def run(sha,*,positive=False):
             for path in reversed(owned_paths):
                 shutil.rmtree(path)
             shutil.rmtree(root)
-            if positive:shutil.rmtree(browser)
+            if browser_mode:shutil.rmtree(browser)
         else:
             print("Dual disposable cleanup not confirmed; own private artifacts retained until runner reset.",file=sys.stderr)
             raise SystemExit(1)
@@ -389,10 +399,12 @@ if __name__=="__main__":
     parser=argparse.ArgumentParser()
     parser.add_argument("--disposable-runner",action="store_true",required=True)
     parser.add_argument("--expected-sha",required=True)
-    parser.add_argument("--positive",action="store_true")
+    mode=parser.add_mutually_exclusive_group()
+    mode.add_argument("--positive",action="store_true")
+    mode.add_argument("--auto-reconcile",action="store_true")
     args=parser.parse_args()
     def interrupted(signum,_frame):
         raise SystemExit(128+signum)
     signal.signal(signal.SIGTERM,interrupted);signal.signal(signal.SIGINT,interrupted)
-    try:sys.exit(0 if run(args.expected_sha,positive=args.positive) else 1)
+    try:sys.exit(0 if run(args.expected_sha,positive=args.positive,auto_reconcile=args.auto_reconcile) else 1)
     except Exception:sys.exit("Disposable dual runner prerequisites or cleanup failed.")

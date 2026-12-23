@@ -269,25 +269,74 @@ def withdraw(source,readback=None):
         assert_denied(readback)
 
 
-def verify_root_bootstrap(readback,tls):
+# Only the deliberately restarted disposable native process may use this
+# bounded readiness retry. Authentication/version/TLS mismatches are hard
+# failures, not transient readiness. Existing hold/expiry proof stays a
+# single strict pair. No request here can issue private admission.
+_BOOTSTRAP_TRANSIENT={"http-500","http-502","http-503","http-504","network-denied"}
+_BOOTSTRAP_DIAGNOSTIC=_BOOTSTRAP_TRANSIENT|{"native-version","native-anonymous","incorrect-native-version",
+    "incorrect-native-anonymous","tls-denied","probe-invalid"}
+
+
+def bootstrap_status(value):
+    return value if type(value) is str and (value in _BOOTSTRAP_DIAGNOSTIC or
+        re.fullmatch(r"http-[1-5][0-9]{2}",value)) else "unclassified"
+
+
+def verify_root_bootstrap(readback,tls,*,after_restart=False):
     # Actual root gateway exception, not the nonroot Panel connector. Even
     # while private admission is absent/expired, only these anonymous fixed
     # targets are available for the next root proof.
     from bridge_business_private_relay import request
     p=readback.e.p;c=p["candidates"][0];t=c["native_transport"];edge=p["roles"]["haproxy"]["ip"]
-    current=readback.gate()
-    s.require(current is None or not current.live(),"private bootstrap while closed")
+    def closed():
+        current=readback.gate()
+        s.require((current is None or not current.live()) and not readback.public_gate(),"private bootstrap while closed")
     def req(**kwargs):
         return request(edge,t["relay_port"],source=t["host_probe_ip"],ca=tls/"ca.pem",sni=edge,**kwargs)
-    before=readback.counter(rt.RELAY_BACKEND)
-    s.require(req(path="/api/version",kind="version")=="native-version" and
-              req(path="/api/me",kind="anonymous")=="native-anonymous" and
-              readback.counter(rt.RELAY_BACKEND)>=before+2,"private bootstrap actual native")
+    deadline=time.monotonic()+60 if after_restart else None
+    while True:
+        closed()
+        before=readback.counter(rt.RELAY_BACKEND)
+        # Always exercise both paths. A successful version response alone
+        # after startup does not prove that native account/auth is ready.
+        version=req(path="/api/version",kind="bootstrap-version")
+        identity=req(path="/api/me",kind="bootstrap-anonymous")
+        if version=="native-version" and identity=="native-anonymous":
+            # Same exact selected worker, real backend counters. A small
+            # read-only catchup covers stat observation lag; never send
+            # extra HTTP requests to make an insufficient counter pass.
+            end=time.monotonic()+2
+            count=readback.counter(rt.RELAY_BACKEND)
+            s.require(count>=before,"private bootstrap native counter")
+            while count<before+2 and time.monotonic()<end:
+                time.sleep(.10)
+                nxt=readback.counter(rt.RELAY_BACKEND)
+                s.require(nxt>=count,"private bootstrap native counter")
+                count=nxt
+            s.require(count>=before+2,"private bootstrap native counter")
+            if after_restart:s.require(time.monotonic()<=deadline,"private native restart unready")
+            closed()
+            break
+        print("Disposable root bootstrap observation: version="+bootstrap_status(version)+
+              ", anonymous="+bootstrap_status(identity),flush=True)
+        retry=(version=="native-version" or version in _BOOTSTRAP_TRANSIENT) and (
+               identity=="native-anonymous" or identity in _BOOTSTRAP_TRANSIENT)
+        if not after_restart or not retry:
+            if version!="native-version" and version not in _BOOTSTRAP_TRANSIENT:
+                raise RuntimeError("private bootstrap native version mismatch")
+            if identity!="native-anonymous" and identity not in _BOOTSTRAP_TRANSIENT:
+                raise RuntimeError("private bootstrap native anonymous mismatch")
+            raise RuntimeError("private bootstrap actual native")
+        s.require(time.monotonic()<deadline,"private native restart unready")
+        time.sleep(min(1,max(0,deadline-time.monotonic())))
+        s.require(time.monotonic()<deadline,"private native restart unready")
     before=readback.counter(rt.RELAY_BACKEND)
     for options in ({"path":"/api/version?synthetic=1"},{"path":"/api/me","kind":"authorization"},
                     {"path":"/api/me","kind":"cookie"},{"path":"/api/login","method":"POST"}):
         s.require(req(**options) in ("http-400","http-403","http-405"),"private bootstrap credential/path refusal")
     s.require(readback.counter(rt.RELAY_BACKEND)==before,"private bootstrap denied backend hit")
+    closed()
     print("PASS timed private gate closed: exact root anonymous probes reach native; root credential/other targets denied before backend.",flush=True)
 
 
@@ -349,7 +398,7 @@ def verify_native_stop(source,readback,plan,tls):
     # public authority already closed. No same-IP replacement is fabricated;
     # this proves actual native process disappearance and same-approved-CID
     # revival never automatically reauthorizes the connector.
-    from bridge_business_private_relay import ns_pid,request
+    from bridge_business_private_relay import ns_pid
     p=readback.e.p;c=p["candidates"][0];native=c["role"]
     gate=readback.gate()
     s.require(gate is not None and gate.live() and not readback.public_gate(),"private native fault precondition")
@@ -362,18 +411,15 @@ def verify_native_stop(source,readback,plan,tls):
         wait_refused(readback)
     finally:
         s.docker("start",cid,timeout=30)
-    t=c["native_transport"];edge=p["roles"]["haproxy"]["ip"]
-    deadline=time.monotonic()+45
-    while time.monotonic()<deadline:
-        status=request(edge,t["relay_port"],source=t["host_probe_ip"],ca=tls/"ca.pem",sni=edge,
-                       path="/api/version",kind="version")
-        if status=="native-version":break
-        time.sleep(1)
-    else:
-        raise RuntimeError("private native restart unready")
-    s.require(started(ns_pid(native))!=old,"private native process did not restart")
+    restarted=started(ns_pid(native))
+    s.require(restarted!=old,"private native process did not restart")
+    # Prove actual Panel denial independently of any root readiness query.
+    # Root's narrowly allowed anonymous responses may recover only while
+    # the same process and the physical private/public gates stay closed.
     assert_denied(readback)
-    verify_root_bootstrap(readback,tls)
+    verify_root_bootstrap(readback,tls,after_restart=True)
+    s.require(started(ns_pid(native))==restarted,"private native process changed during restart proof")
+    assert_denied(readback)
     enable(source,readback,plan)
     print("PASS timed private gate: actual original CID stop blocked renewal; same approved CID restart did not rearm, fresh actual root proof restored.",flush=True)
 
@@ -387,8 +433,9 @@ _FAILURES={"private gate Panel denial","private gate denied backend hit","privat
            "private gate initial default closed","private expiry renewal rearmed","private drift precondition",
            "private drift fixture CID","private drift extended grant","private drift admission","private hold must be closed",
            "private bootstrap while closed","private bootstrap actual native","private bootstrap credential/path refusal",
+           "private bootstrap native version mismatch","private bootstrap native anonymous mismatch","private bootstrap native counter",
            "private bootstrap denied backend hit","private native fault precondition","private native actual stop",
-           "private native restart unready","private native process did not restart",
+           "private native restart unready","private native process did not restart","private native process changed during restart proof",
            "fixture_private_table_shape","fixture_private_readback","fixture_private_worker","fixture_private_socket",
            "fixture_private_output","fixture_private_generation","fixture_private_counter","fixture_private_probe",
            "fixture_private_command"}

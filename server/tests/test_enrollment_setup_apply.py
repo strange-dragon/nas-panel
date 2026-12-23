@@ -8,6 +8,7 @@ import copy
 import os
 from pathlib import Path
 import subprocess
+import sys
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -214,6 +215,28 @@ class CreateTests(unittest.TestCase):
         svc["volumes"][0]["bind"]["create_host_path"]=True;self.save_models()
         with self.assertRaisesRegex(ValueError,"create_no_implicit_host_paths"):self.plan()
         self.assertEqual(self.d.mutations,[])
+    def test_compose_effective_empty_ipam_only(self):
+        external={"edge":{"external":True,"name":"physical-net"}}
+        names={"physical-net":"identity"}
+        canonical=copy.deepcopy(external);canonical["edge"]["ipam"]={}
+        self.assertEqual(a._net(canonical,names,effective=True),a._net(external,names))
+        with self.assertRaises(ValueError):a._net(canonical,names)
+        for val in (None,[],{"driver":"default"},{"config":[]},{"config":[{"subnet":"172.24.0.0/24"}]}):
+            wrong=copy.deepcopy(external);wrong["edge"]["ipam"]=val
+            with self.assertRaises(ValueError):a._net(wrong,names,effective=True)
+        wrong=copy.deepcopy(canonical);wrong["edge"]["driver"]="bridge"
+        with self.assertRaises(ValueError):a._net(wrong,names,effective=True)
+
+    def test_dedicated_canonical_reader_bounded_without_broad_docker_budget(self):
+        def cmd(source):
+            return subprocess.Popen([sys.executable,"-I","-B","-c",source],
+                                    stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,start_new_session=True)
+        self.assertEqual(a._read_canonical(cmd("import json;print(json.dumps('x'*10000))")),"x"*10000)
+        with self.assertRaisesRegex(ValueError,"too_large"):
+            a._read_canonical(cmd("import sys;sys.stdout.write('x'*280000)"))
+        with self.assertRaisesRegex(ValueError,"read_failed"):
+            a._read_canonical(cmd("raise SystemExit(1)"))
+
     def test_canonical_effective_changed_refused(self):
         self.d.bad_effective=True
         with self.assertRaises(ValueError):self.plan()

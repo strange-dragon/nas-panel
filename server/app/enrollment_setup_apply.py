@@ -10,6 +10,10 @@ import fcntl
 import os
 from pathlib import Path
 import re
+import select
+import signal
+import subprocess
+import time
 import stat
 from contextlib import contextmanager
 
@@ -70,10 +74,15 @@ def _literal(path):
     return h.decode(raw),setup.sha(raw)
 
 
-def _net(networks,names):
+def _net(networks,names,*,effective=False):
     h.check(isinstance(networks,dict) and networks and len(networks)<=3,"create_network_manifest")
     out={}
     for key,v in networks.items():
+        # Compose 5.1.3 adds precisely ipam:{} to canonical external networks.
+        # Validate source JSON with no such extension; never accept a driver,
+        # subnet, gateway, config, option or any other effective IPAM change.
+        if effective and isinstance(v,dict) and v.get("ipam")=={}:
+            v={k:x for k,x in v.items() if k!="ipam"}
         h.match(key,h.NAME);h.obj(v,"name external")
         h.check(v["external"] is True and v["name"] in names,"create_external_network_required")
         out[key]=names[v["name"]]
@@ -223,7 +232,7 @@ def _service(q,role,v,aliases,missing):
             "readonly":readonly}
 
 
-def _model(q,project,raw,missing):
+def _model(q,project,raw,missing,*,effective=False):
     # Strict root literal JSON subset; no Compose dependency graph, extensions,
     # includes, env-file, labels, builds, health hooks or new named volumes.
     _strings(raw)
@@ -231,7 +240,7 @@ def _model(q,project,raw,missing):
     h.check(raw["name"]==project["name"],"create_project_name")
     services=raw["services"]
     h.check(isinstance(services,dict) and set(services)==set(project["roles"].values()),"create_project_unknown_service")
-    aliases=_net(raw["networks"],{v["name"]:k for k,v in q["networks"].items()})
+    aliases=_net(raw["networks"],{v["name"]:k for k,v in q["networks"].items()},effective=effective)
     needed={key for role in project["roles"] for key in q["roles"][role]["addresses"]}
     h.check(set(aliases.values())==needed,"create_project_network_scope")
     return {role:_service(q,role,services[name],aliases,role in missing) for role,name in sorted(project["roles"].items())}
@@ -263,6 +272,47 @@ def _hashes(project,run):
     return dict(rows)
 
 
+# Private fixed read only: the ordinary Docker runner retains its smaller cap.
+# The literal input (<=128 KiB) was already schema-checked. A normal four-role
+# canonical JSON with OIDC can exceed 8 KiB purely from indentation and defaults.
+CANONICAL_LIMIT=262144
+
+def _read_canonical(proc):
+    end=time.monotonic()+20
+    with proc.stdout:
+        try:
+            data=bytearray()
+            while True:
+                remaining=end-time.monotonic()
+                h.check(remaining>0 and select.select([proc.stdout],[],[],remaining)[0],"create_canonical_read_timeout")
+                part=os.read(proc.stdout.fileno(),min(16384,CANONICAL_LIMIT+1-len(data)))
+                if not part:break
+                data.extend(part)
+                h.check(len(data)<=CANONICAL_LIMIT,"create_canonical_read_too_large")
+            h.check(proc.wait(timeout=max(0,end-time.monotonic()))==0,"create_canonical_read_failed")
+        finally:
+            if proc.returncode is None:
+                # Bound both the CLI and its Compose plugin, never a daemon.
+                try:os.killpg(proc.pid,signal.SIGKILL)
+                except ProcessLookupError:pass
+                proc.wait()
+    return h.decode(bytes(data))
+
+
+def _effective(project,run):
+    args=[*_compose(project),"config","--format","json"]
+    if run is not pf.docker:
+        raw=run(args).encode()
+        h.check(len(raw)<=CANONICAL_LIMIT,"create_canonical_read_too_large")
+        return h.decode(raw)
+    st=os.lstat(pf.SOCKET)
+    h.check(stat.S_ISSOCK(st.st_mode) and st.st_uid==0 and not st.st_mode&0o002,"untrusted_docker")
+    proc=subprocess.Popen(["/usr/bin/docker","--host","unix://"+pf.SOCKET,*args],
+                          stdin=subprocess.DEVNULL,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,
+                          env={"PATH":"/usr/bin:/bin","HOME":"/var/empty"},start_new_session=True)
+    return _read_canonical(proc)
+
+
 def _verify(q,facts,projects,missing,run):
     h.check(all(n is not None for n in facts["networks"].values()),"create_preexisting_external_networks_required")
     for role in missing:
@@ -285,8 +335,8 @@ def _verify(q,facts,projects,missing,run):
         want=_model(q,project,source,missing)
         # Only after source has passed the restrictive JSON validator let the
         # Compose CLI load it. No ambient dotenv/extra project configuration.
-        eff=h.decode(run([*_compose(project),"config","--format","json"]).encode())
-        actual=_model(q,project,eff,missing)
+        eff=_effective(project,run)
+        actual=_model(q,project,eff,missing,effective=True)
         h.check(actual==want,"create_effective_model_changed")
         hashes=_hashes(project,run)
         volumes={}

@@ -124,19 +124,34 @@ def catalog(fd):
 AUTO_STATES = {"ready", "applying", "applied", "retired_closed", "blocked", "disabled"}
 
 
-def automatic(fd):
-    """Optional, strictly typed host-owned display/reconciliation projection."""
-    try:
-        r=projected_json(fd,"auto-apply.json",2048)
-    except FileNotFoundError:
-        return None
-    if (not isinstance(r,dict) or set(r)!={"version","candidate_id","revision","state","epoch"}
-            or type(r["version"]) is not int or r["version"]!=1
+def _automatic_row(r,*,legacy=False):
+    fields={"candidate_id","revision","state","epoch"}|({"version"} if legacy else set())
+    if (not isinstance(r,dict) or set(r)!=fields
             or not identifier(r["candidate_id"]) or not revision(r["revision"])
             or not isinstance(r["state"],str) or r["state"] not in AUTO_STATES
             or (r["state"]=="applied" and not (type(r["epoch"]) is int and 1<=r["epoch"]<=2**53-1))
             or (r["state"]!="applied" and r["epoch"] is not None)):
         raise ValueError("invalid automatic status")
+    return r
+
+
+def automatic(fd):
+    """Optional root-owned display only; legacy single row or exact dual set."""
+    try:
+        r=projected_json(fd,"auto-apply.json",2048)
+    except FileNotFoundError:
+        return None
+    if not isinstance(r,dict) or type(r.get("version")) is not int:
+        raise ValueError("invalid automatic status")
+    if r["version"]==1:return _automatic_row(r,legacy=True)
+    if (r["version"]!=2 or set(r)!={"version","maintenance_scope","items"}
+            or r["maintenance_scope"]!="all_managed_routes" or not isinstance(r["items"],list) or len(r["items"])!=2):
+        raise ValueError("invalid dual automatic status")
+    items=[_automatic_row(v) for v in r["items"]]
+    states={v["state"] for v in items};epochs={v["epoch"] for v in items if v["state"]=="applied"}
+    if (len({v["candidate_id"] for v in items})!=2 or len(epochs)>1 or
+            (states&{"applying","blocked","disabled"} and len(states)!=1)):
+        raise ValueError("invalid dual automatic status")
     return r
 
 

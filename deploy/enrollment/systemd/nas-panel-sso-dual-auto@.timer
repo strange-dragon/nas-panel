@@ -1,0 +1,11 @@
+[Unit]
+Description=Apply preauthorized dual NAS Panel SSO changes
+Conflicts=nas-panel-sso-poll@%i.timer nas-panel-sso-auto@%i.timer nas-panel-sso-renew@%i.timer
+
+[Timer]
+Unit=nas-panel-sso-dual-auto@%i.service
+OnActiveSec=1s
+OnUnitInactiveSec=30s
+AccuracySec=1s
+Persistent=false
+WakeSystem=false

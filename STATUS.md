@@ -1120,3 +1120,11 @@
 - 安装助手提供只读配置计划与精确批准的 create-only：仅创建缺失的停止态容器，禁止重建已有 Panel/webMusic、禁止 pull/build/start、禁止重试未知变更；拒绝配置和来源漂移。实际 Compose 停止态及原容器身份由专门 CI 判定，尚不等同于启动或激活。
 - 保留现有单应用运维路径，不触及用户实际 NAS，不修改第三方应用源码、不发出真实下载或播放请求。真实用户环境、自动双应用审批及实际重启恢复仍待完成；只有全部常规 CI 必需门均通过才允许镜像发布。
 - 本轮本地整合：后端 717/717、双应用 fixture 10/10、安装 fixture 6/6、原浏览器 harness 17/17、原业务 fixture 36/36，Python 编译通过；实际 Docker/MFA 尚须 CI。
+
+### 2026-12-24 实际双应用手工验收与自动应用/安装兼容候选
+- 5c2ab4e 的独立 CI 51426197084 双应用 job 158907049042 已通过真实五容器同一 HAProxy/Authelia、五真实 MFA/OIDC 角色、各自 webMusic、两管理员 qBit 独立原生 SID/HTML/API、组外拒绝无原生请求、仅 X 注销并回读旧 SID 401/403 且 Y 与音乐 A/B 不变、全局公共撤回仍可独立私网采集、四旧能力新 epoch 全失效而两服务新入口实际成功、真实封闭改组和退役。没有真实下载、家庭 NAS 或第三方源码改动。原版 qBit 5.2.4、webMusic 原始 HTTP 定时私有 TLS 中继。
+- 同批新安装实际 CI 158907049310 因 Docker 29 的 Go netip 空 IPv6 直接模板输出 invalid IP，正确拒绝未能完成实际创建。官方 Go 模板复现新旧区别；用严格 JSON 标量安全解析，实际 IPv6 仍拒绝。官方 Compose 5.1.3 真实无 daemon config JSON 输出 8247 字节、正常 external network 规范化 ipam:{}；增加仅此已审核固定只读命令有界读取，严格只允许空 IPAM，其余不放松。本轮实际安装需重新证明。
+- 新双应用自动编排保持 root 明确一次授权，在 Panel 页面逐项申请受管实例、变更组/退役时短暂同时闭合两域、全新 epoch，独立私网读授权。宿主结果/页面状态对应实际 live grant，不冒称 staged 即生效。真实页面/MFA/原版业务由单独 actual auto job 验证，默认禁用；不迁移旧 profile，不含真实重启恢复。
+- 新独立安装第二审核启动仅支持刚创建的专用单 webMusic 网关两角色，保留既有 Panel/webMusic 原 CID 和进程，首次新 IdP 本地数据库、再启动已 seed 的闭合网关；不接管已有数据库、不开通任何应用或正向授权，不自动重试中断的启动。实际 CI 先证明 create-only 再证明启动 CLOSED，无家庭部署。
+- 原单应用直接 HTTPS 手动/自动实测在 5c2ab4e 本轮同 CI 通过；HTTP 私网中继的原 CID 实际 stop/start 在首次就绪复查失败，已完成自然过期、额外 peer 拒绝等前序实证。仅修验收 fixture：停止/启动后有界等待两个真实匿名版本与身份接口、同 worker 后端计数 +2，Panel 拒绝零命中在前后独立检验；身份、TLS 或 Cookie 异常立即拒绝，生产授权不改，下一实际 CI 确认。原稳定镜像保持 131403f。
+- 本地最终全量后端 742/742、双应用 fixture 15/15、setup fixture 7/7、原业务 fixture 43/43（含新重启就绪负例），Python 编译、前端受影响 SSR、TypeScript、Vite 构建通过；实际自动应用、首次启动、修正后中继均待真实 CI。
