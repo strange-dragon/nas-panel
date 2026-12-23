@@ -21,13 +21,20 @@ def main():
     sys.path.insert(0,str(root))
     from app import enrollment_host as h
     from app.enrollment_files import Host,directory,secure_parents,file_bytes,put
-    from app.enrollment_preflight import preflight,prepare,pinned,docker,cert_sha
+    from app.enrollment_preflight import preflight,prepare,pinned,docker,cert_sha,upstream_leaf
     parser=argparse.ArgumentParser(description="审核本机预先授权的 NAS Panel SSO 配置；不会更改运行服务。")
     parser.add_argument("--panel-uid",type=int,required=True)
     sub=parser.add_subparsers(dest="cmd",required=True)
     sub.add_parser("prepare").add_argument("template",type=Path)
     sub.add_parser("enroll").add_argument("policy",type=Path)
     sub.add_parser("poll");sub.add_parser("show")
+    sub.add_parser("runtime-init")
+    seed=sub.add_parser("runtime-seed")
+    seed.add_argument("policy",type=Path);seed.add_argument("idp_base",type=Path)
+    sub.add_parser("runtime-stage").add_argument("idp_base",type=Path)
+    # Actual closed install is explicitly maintenance-only and not called by poll.
+    r=sub.add_parser("runtime-install-closed");r.add_argument("generation",type=int);r.add_argument("sha256")
+    r.add_argument("runtime_key");r.add_argument("--maintenance",action="store_true",required=True)
     q=sub.add_parser("preflight");q.add_argument("generation",type=int);q.add_argument("sha256")
     args=parser.parse_args()
     h.integer(args.panel_uid,1,2**31-1)
@@ -38,7 +45,26 @@ def main():
         else: os.chown(p,uid,-1);os.chmod(p,mode)
         directory(p,uid,mode)
     host=Host(STATE,PUB,INBOX,0,args.panel_uid)
-    if args.cmd=="prepare":
+    if args.cmd in ("runtime-init","runtime-seed"):
+        import sqlite3
+        from app.enrollment_transition import Artifacts
+        art=Artifacts(STATE/"runtime")
+        if args.cmd=="runtime-init":
+            out={"initialized":True,"active":False}
+        else:
+            # Initial explicit seed, before dedicated proxy/IdP start. This
+            # does not create or restart any container; never take over existing
+            # selects or a registered production deployment.
+            h.check(not any(os.path.lexists(art.root/role/"current") for role in ("edge","idp")),"runtime_already_seeded")
+            h.check(not (STATE/"authority.sqlite").exists(),"enroll_after_initial_seed")
+            secure_parents(args.policy);secure_parents(args.idp_base)
+            p=h.validate(h.decode(file_bytes(args.policy,0,0o600,131072)))
+            base=h.decode(file_bytes(args.idp_base,0,0o600,1048576))
+            with sqlite3.connect(":memory:") as db:
+                h.schema(db,p);m=art.build(h.render(db,p),p,base)
+            art.select("edge",m["key"],"hold");art.select("idp",m["key"],"idp")
+            out={"runtime_key":m["key"],"active":False,"seeded":True}
+    elif args.cmd=="prepare":
         secure_parents(args.template)
         policy=prepare(h.decode(file_bytes(args.template,0,0o600,131072)))
         put(STATE/"reviewed-policy.json",h.data(policy),0o600)
@@ -57,8 +83,25 @@ def main():
             plan=h.render(c,p)
             if args.cmd=="show":
                 out={"generation":plan["generation"],"sha256":h.digest(plan),"plan_file":str(STATE/"desired.json"),"applied":False}
-            else:
+            elif args.cmd=="preflight":
                 out=preflight(c,p,args.generation,h.match(args.sha256,h.HASH))
+            else:
+                from app.enrollment_transition import Artifacts,DockerEdge,apply_closed
+                artifacts=Artifacts(STATE/"runtime")
+                if args.cmd=="runtime-stage":
+                    secure_parents(args.idp_base)
+                    out=artifacts.build(plan,p,h.decode(file_bytes(args.idp_base,0,0o600,1048576)))
+                else:
+                    h.check(args.maintenance and plan["generation"]==args.generation and h.digest(plan)==h.match(args.sha256,h.HASH),
+                            "desired_changed")
+                    from app.enrollment_active import withdraw_for_policy
+                    desired=artifacts.get(args.runtime_key,p)
+                    # Reject unmatched/deprecated upstream cert evidence before
+                    # entering an intentional maintenance window.
+                    for a in p["candidates"]:
+                        if a["service_id"] in plan["bindings"]:
+                            h.check(upstream_leaf(a["base_url"])==a["upstream_leaf_sha256"],"upstream_tls_changed")
+                    out=apply_closed(c,p,artifacts,desired,DockerEdge(p,artifacts),withdraw_for_policy)
     print(h.data(out).decode())
 
 

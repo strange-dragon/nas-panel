@@ -3,6 +3,7 @@ import base64
 from contextlib import contextmanager
 import hashlib
 import hmac
+import ipaddress
 from http.client import HTTPException
 import json
 import os
@@ -81,17 +82,28 @@ def totp_code(key, seconds):
     return f"{(int.from_bytes(mac[offset:offset + 4], 'big') & 0x7fffffff) % 1000000:06}"
 
 
-def webdriver_args(root, proxy):
-    if not re.fullmatch(r"127\.0\.0\.1:[1-9][0-9]{3,4}", proxy) or not (
-        1024 <= int(proxy.rsplit(":", 1)[1]) <= 65535
-    ):
+def webdriver_args(root, proxy, *, business=False):
+    local = bool(re.fullmatch(r"127\.0\.0\.1:[1-9][0-9]{3,4}", proxy)) and (
+        1024 <= int(proxy.rsplit(":", 1)[1]) <= 65535)
+    internal = False
+    if business and proxy.endswith(":443"):
+        try:
+            ip = ipaddress.IPv4Address(proxy[:-4])
+            internal = any(ip in ipaddress.IPv4Network(cidr) for cidr in
+                           ("10.0.0.0/8","172.16.0.0/12","192.168.0.0/16"))
+        except ValueError:
+            pass
+    if not (local or internal):
         raise SmokeError("invalid disposable loopback endpoint")
     # URL, Host, SNI and cookie scope remain on the two fixed HTTPS origins.
+    rules = f"MAP auth.r09.test {proxy},MAP panel.r09.test {proxy}"
+    if business:
+        rules += f",MAP music.r09.test {proxy}"
     return {
         "acceptInsecureCerts": False,
         "browserName": "chrome",
         "pageLoadStrategy": "eager",
-        "timeouts": {"pageLoad": 8000, "script": 4000, "implicit": 0},
+        "timeouts": {"pageLoad": 40000 if business else 8000, "script": 38000 if business else 4000, "implicit": 0},
         "goog:chromeOptions": {"args": [
             "--headless",
             "--remote-debugging-pipe",
@@ -100,22 +112,30 @@ def webdriver_args(root, proxy):
             "--no-first-run",
             "--no-default-browser-check",
             f"--user-data-dir={root / 'profile'}",
-            f"--host-resolver-rules=MAP auth.r09.test {proxy},MAP panel.r09.test {proxy},MAP * ^NOTFOUND",
+            f"--host-resolver-rules={rules},MAP * ^NOTFOUND",
         ]},
     }
 
 
-def setup_trust(root, ca):
+def setup_trust(root, ca, *, process_as=None):
     env = {**os.environ, "HOME": str(root), "XDG_CONFIG_HOME": str(root / "config"),
            "XDG_CACHE_HOME": str(root / "cache"), "XDG_DATA_HOME": str(root / ".local/share")}
     for name in ("CHROME_LOG_FILE", "SSLKEYLOGFILE"):
         env.pop(name, None)
     nss = root / ".local/share/pki/nssdb"
     nss.mkdir(parents=True, mode=0o700)
+    process_options = {}
+    if process_as is not None:
+        uid, gid = process_as
+        if (os.geteuid()!=0 or type(uid) is not int or uid<=0 or type(gid) is not int or gid<=0):
+            raise SmokeError("invalid disposable browser identity")
+        for p in (root,root/".local",root/".local/share",root/".local/share/pki",nss):
+            os.chown(p,uid,gid)
+        process_options = {"user":uid,"group":gid,"extra_groups":[]}
     for args in (["-N", "--empty-password"], ["-A", "-n", "R09 temporary CA", "-t", "C,,", "-i", str(ca)]):
         result = subprocess.run(
             ["certutil", "-d", f"sql:{nss}", *args], env=env, timeout=5,
-            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, **process_options,
         )
         if result.returncode:
             raise SmokeError("temporary Chromium trust store")
@@ -173,7 +193,8 @@ def driver_rejection(response):
 
 
 class Driver:
-    def __init__(self, port):
+    def __init__(self, port, *, business=False):
+        self.timeout = 45 if business else 10
         self.base = f"http://127.0.0.1:{port}"
         self.opener = build_opener(ProxyHandler({}), NoRedirects())
         self.session = None
@@ -183,7 +204,7 @@ class Driver:
         body = None if data is None else json.dumps(data).encode()
         try:
             with self.opener.open(Request(self.base + path, body, {"Content-Type": "application/json"},
-                                          method=method), timeout=10) as response:
+                                          method=method), timeout=self.timeout) as response:
                 return json.load(response)["value"]
         except HTTPError as exc:
             with exc:
@@ -252,18 +273,22 @@ def driver_port(process):
 
 
 @contextmanager
-def browser(root, proxy, ca):
-    options = webdriver_args(root, proxy)
-    env = setup_trust(root, ca)
+def browser(root, proxy, ca, *, business=False, process_as=None):
+    options = webdriver_args(root, proxy, business=business)
+    if process_as is not None and not business:
+        raise SmokeError("invalid disposable browser identity")
+    env = setup_trust(root, ca, process_as=process_as)
+    process_options = ({"user":process_as[0],"group":process_as[1],"extra_groups":[]}
+                       if process_as is not None else {})
     driver = None
     with subprocess.Popen(
         # ChromeDriver binds loopback by default. Passing --allowed-ips would
         # enable its remote-listener mode even with a loopback-only allowlist.
         ["chromedriver", "--port=0"], env=env, start_new_session=True,
-        stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+        stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, **process_options,
     ) as process:
         try:
-            driver = Driver(driver_port(process))
+            driver = Driver(driver_port(process), business=business)
             new = driver.request("POST", "/session", {"capabilities": {"alwaysMatch": options}})
             session = new["sessionId"]
             if not isinstance(session, str) or not re.fullmatch(r"[A-Za-z0-9_-]+", session):
@@ -503,9 +528,9 @@ def verify_logout(driver, role):
         raise SmokeError(LOGOUT_FAILURES.get(step, "Panel logout request"))
 
 
-def verify_login(driver, password, key, role, *, progress=None):
+def verify_login(driver, password, key, role, *, progress=None, fixture_identity=None):
     progress = progress or SmokeProgress()
-    username, group = FIXTURES[role]
+    username, group = fixture_identity if fixture_identity is not None else FIXTURES[role]
     # Test both exact origins with full browser TLS verification before secrets.
     progress.start("Panel TLS preflight")
     driver.go(READY)
@@ -548,6 +573,7 @@ def verify_login(driver, password, key, role, *, progress=None):
 # wraps raw browser, server, or fixture data in SmokeError.
 _SAFE_SMOKE_CAUSES = frozenset({
     "fixture permissions", "fixture length", "TOTP provisioning output",
+    "invalid disposable browser identity",
     "unexpected temporary TOTP configuration", "invalid disposable loopback endpoint",
     "temporary Chromium trust store", "unexpected ChromeDriver element reference",
     "expected the Authelia TOTP slots", "local ChromeDriver startup",

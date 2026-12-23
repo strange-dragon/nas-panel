@@ -5,6 +5,13 @@
 > 历史交付：`nas-panel-framework.html`（单文件 SPA，file:// 可跑，版式基线已迁入 web/）
 > 规范：`CARD-SPEC.md`　启动/接入说明：`README.md`
 
+## 2026-12-24 SSO 受管原生运行代次与业务验收（基线 0b7ecca）
+
+- **R04/R21/R25 / M02：受限闭合切换执行器，待真实环境验收。** 首版限定一次性明确登记、专用受管入口、一个 webMusic 个人服务及现有 HAProxy/Authelia/Panel，不自动接管任意代理，不增加新常驻服务。完整原生配置复用正式 `bridge_proxy_plan`；严格域名/SNI、明确的 HTTP/2 合法错配 421、已有默认拒绝和绑定策略不放松。根目录分角色挂载、固定 daemon/Compose/CID/image/网络、TLS 和代次、真实 root 私有 HAProxy master peer／worker／map／TLS 503 检查、真实 Authelia 原生配置与 policy 检查。现行 host 工具新增 `runtime-init`、`runtime-seed`、`runtime-stage`、`runtime-install-closed --maintenance`；普通页面提交/poll 不触发真实运行变更。仅在明确维护选择后能切至经核对的闭合代次，不将 `closed_installed` 称为已登录。
+- **撤回与恢复：** 独立 root tmpfs 授权头只允许主动空授权撤回，宿主持久单调账本防回退；没有任意 proof 的正向生产签发入口。先撤回、硬闭合、同代 readback 后实际切换 IdP；SIGTERM 仅正常退出，不自动 SIGKILL。宿主等待有界，超时、进程/身份漂移或操作结果不明记录 uncertain，禁止盲重试／重复 start／猜测回滚。仅已确认操作完成且独立查证关闭状态的明确策略错配才尝试恢复先前已知关闭代次，不恢复已撤授权。
+- **真实业务验收入口（仅隔离 runner）：** 当前精确源码构建 candidate Panel，官方 HAProxy/Authelia 与已发布 webMusic 固定 amd64 digest，独立五个真实 Compose 角色、私网无公开端口、临时专用 CA、三个合成 Authelia 账号真实 TOTP 和两个原版 webMusic 普通账号，复用上述完整原生 renderer/driver 和独立 TLS 上游观察器。隔离测试专用 gate/lease 不进入生产签发。当前改动加入一次可信 main CI 观测（Python 固定 3.12，修正上一轮 Python 3.14 导致依赖安装失败），验证实际闭合/重载/拒绝/回滚及真业务；结果与正常发布单独记录，失败不计通过。
+- **本地验证：** 后端 595/595；原生浏览器 harness 17/17、新业务观察和真实本地 TLS/结构 10/10；Python 编译通过。现有前端源码未变，上一轮 CI 136/136。真实 Docker/MFA/Chrome 联合验收待同版本 runner，实际 NAS 未接入；生产正向租约、开启自动应用与全部用户实机验收尚未完成。
+
 ## 2026-12-24 SSO 页面审核、动态准入与宿主预检（基线 ed661e1）
 
 - **R04/R21/R25 / M02：页面送审闭环，待环境验收。** 只支持独立 root 一次预登记的 webMusic 个人绑定和 qBittorrent 管理员共享 WebUI，未知应用保留原登录。管理员可通过服务中心在预授权范围内接入、改组、退役，读取只读候选和回执。请求仅含候选 ID、操作、期望版本和组；服务配置修订和现行 ACL 独立复核，SQLite 与宿主事务阻止竞态、重复、越权和含糊重发。目标不会因为面板提交而生效；`candidate_not_applied` 只表示已审核。保留原静态部署与本人解绑，默认关闭。备份支持新增辅助表，旧 schema3 读视图不建表。

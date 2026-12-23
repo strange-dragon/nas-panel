@@ -100,12 +100,19 @@ jobs:
           else
             echo 'Host primitive probe not run: inputs unavailable.' >> "$GITHUB_STEP_SUMMARY"
           fi
-          if git diff --quiet "$base" "$GITHUB_SHA" -- deploy/enrollment server/enrollment_admin.py server/app/enrollment_files.py server/app/enrollment_host.py server/app/enrollment_preflight.py server/app/integrations/provisioning.py server/tests/test_host_enrollment.py; then
+          if git diff --quiet "$base" "$GITHUB_SHA" -- deploy/enrollment server/enrollment_admin.py server/app/enrollment_files.py server/app/enrollment_host.py server/app/enrollment_preflight.py server/app/enrollment_runtime.py server/app/enrollment_transition.py server/app/enrollment_active.py server/app/integrations/provisioning.py server/tests/test_host_enrollment.py; then
             echo "enrollment_probe=false" >> "$GITHUB_OUTPUT"
           elif [[ $? == 1 && -f deploy/enrollment/check_closed_runner.py ]]; then
             echo "enrollment_probe=true" >> "$GITHUB_OUTPUT"
           else
             echo 'Enrollment probe not run: inputs unavailable.' >> "$GITHUB_STEP_SUMMARY"
+          fi
+          if git diff --quiet "$base" "$GITHUB_SHA" -- deploy/isolated/run_bridge_business.py deploy/isolated/bridge_business_setup.py deploy/isolated/bridge_business_authority.py deploy/isolated/bridge_business_browser.py deploy/isolated/bridge_business_tls_witness.py deploy/isolated/test_bridge_business_browser.py deploy/enrollment server/app/enrollment_runtime.py server/app/enrollment_transition.py server/app/enrollment_active.py server/app/integrations/bridge_lease.py server/app/integrations/bridge_proxy_plan.py server/app/integrations/browser_session.py; then
+            echo "business_probe=false" >> "$GITHUB_OUTPUT"
+          elif [[ $? == 1 && -f deploy/isolated/run_bridge_business.py ]]; then
+            echo "business_probe=true" >> "$GITHUB_OUTPUT"
+          else
+            echo 'Business probe not run: inputs unavailable.' >> "$GITHUB_STEP_SUMMARY"
           fi
       - name: Observe disposable Compose mount and Unix gate primitives (not production SSO)
         id: host_primitives
@@ -125,6 +132,10 @@ jobs:
           if [[ "$OUTCOME" != success ]]; then
             echo '::warning::Host primitives not verified. Do not treat this optional observation as passed.'
           fi
+      - uses: actions/setup-python@v5
+        if: steps.r09.outputs.enrollment_probe == 'true' || steps.r09.outputs.business_probe == 'true'
+        with:
+          python-version: "3.12"
       - name: Observe disposable SSO enrollment closed-generation reload and rollback
         id: enrollment_closed
         if: steps.r09.outputs.enrollment_probe == 'true'
@@ -143,6 +154,24 @@ jobs:
         run: |
           echo "Isolated closed enrollment generations: **$OUTCOME** (not production activation)." >> "$GITHUB_STEP_SUMMARY"
           if [[ "$OUTCOME" != success ]]; then echo '::warning::Closed enrollment generations not verified.'; fi
+      - name: Observe managed native webMusic business on isolated Docker
+        id: business_native
+        if: steps.r09.outputs.business_probe == 'true'
+        continue-on-error: true
+        timeout-minutes: 18
+        run: |
+          set -eu
+          python3 -m venv "$RUNNER_TEMP/nasp-biz-venv"
+          "$RUNNER_TEMP/nasp-biz-venv/bin/python" -m pip install --disable-pip-version-check -r server/requirements.txt
+          PYTHONPATH="$GITHUB_WORKSPACE/server" "$RUNNER_TEMP/nasp-biz-venv/bin/python" -B -m unittest discover -s deploy/isolated -p 'test_bridge_business_*.py' -v
+          sudo -n --preserve-env=CI,GITHUB_ACTIONS,RUNNER_ENVIRONMENT,GITHUB_REF,GITHUB_REPOSITORY,GITHUB_EVENT_NAME,GITHUB_SHA,GITHUB_WORKSPACE,RUNNER_OS,RUNNER_ARCH "$RUNNER_TEMP/nasp-biz-venv/bin/python" -B deploy/isolated/run_bridge_business.py --disposable-runner --expected-sha "$GITHUB_SHA"
+      - name: Record actual native business observation separately from publication
+        if: always() && steps.r09.outputs.business_probe == 'true'
+        env:
+          OUTCOME: ${{ steps.business_native.outcome }}
+        run: |
+          echo "Isolated native webMusic business: **$OUTCOME** (not production activation)." >> "$GITHUB_STEP_SUMMARY"
+          if [[ "$OUTCOME" != success ]]; then echo '::warning::Native business not verified.'; fi
       - name: Smoke test the disposable R09 stack
         if: steps.r09.outputs.changed == 'true'
         timeout-minutes: 20
