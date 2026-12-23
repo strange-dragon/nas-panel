@@ -1,5 +1,7 @@
 """Fixture-harness invariants; not evidence of a real managed-browser pass."""
 from dataclasses import replace
+from contextlib import redirect_stdout
+from io import StringIO
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import threading
@@ -74,6 +76,44 @@ class GuardTests(unittest.TestCase):
         self.assertEqual(rules,["--host-resolver-rules=MAP auth.r09.test 127.0.0.1:49123,MAP panel.r09.test 127.0.0.1:49123,MAP music.r09.test 127.0.0.1:49123,MAP * ^NOTFOUND"])
 
 
+class DiagnosticTests(unittest.TestCase):
+    def test_failure_output_is_finite_and_unknown_secret_is_never_echoed(self):
+        secret="https://private.invalid/?cookie=SECRET"
+        pairs=(
+            (b.Failure("live fixture grant"),"assertion:live fixture grant"),
+            (b.Failure("registry:launch-unavailable"),"registry:launch-unavailable"),
+            (b.Failure("bind:rejected-native-login"),"bind:rejected-native-login"),
+            (b.Failure("native-me:http-502"),"native-me:http-502"),
+            (b.Failure(secret),"assertion:unclassified"),
+            (b.Failure("native-me:"+secret),"assertion:unclassified"),
+            (ValueError("fixture_runtime_pin_changed"),"runtime:fixture_runtime_pin_changed"),
+            (ValueError(secret),"invalid-runtime-observation"),
+            (smoke_browser.SmokeError("native binding"),"browser:native binding"),
+            (smoke_browser.SmokeError(secret),"browser:unexpected smoke failure"),
+            (OSError(secret),"local-io"),
+            (RuntimeError(secret),"unexpected-disposable-failure"),
+        )
+        for error,expected in pairs:
+            with self.subTest(expected=expected):
+                self.assertEqual(b.public_failure(error),expected)
+
+    def test_browser_result_requires_explicit_ok_and_fixed_diagnostics_only(self):
+        b.result_ok("ok","registry")
+        for value,code in ((True,"unexpected-json"),({"ok":True},"unexpected-json"),("private-url","unexpected-json"),
+                           ("http-403","http-403"),("wrong-native-identity","wrong-native-identity")):
+            with self.assertRaises(b.Failure) as ctx:
+                b.result_ok(value,"native-me")
+            self.assertEqual(b.public_failure(ctx.exception),"native-me:"+code)
+
+    def test_stage_logging_is_enum_only(self):
+        capture=StringIO()
+        with redirect_stdout(capture):
+            b.progress(b.Stage.MFA_A)
+            b.progress(b.Stage.MFA_A,True)
+            b.progress("secret private URL")
+        self.assertEqual(capture.getvalue(),"Disposable browser stage mfa-oidc-a: starting\nDisposable browser stage mfa-oidc-a: passed\n")
+
+
 class ObserverTests(unittest.TestCase):
     def test_sqlite_witness_records_pending_and_exact_order(self):
         with TemporaryDirectory() as tmp:
@@ -126,6 +166,10 @@ class ObserverTests(unittest.TestCase):
                         self.assertEqual(seen,[("/api/me?nas_probe="+"1"*32,"native-only")])
                         self.assertEqual(w.hits(path,"1"*32),(200,))
                         self.assertEqual(w.hits(path,"2"*32),(0,))
+                        summary=w.safe_summary(path)
+                        self.assertEqual(summary,{"root":{},"login":{},"me":{"arrived":2,"200":1,"relay-exception":1},"logout":{}})
+                        self.assertNotIn("native-only",repr(summary))
+                        self.assertNotIn("synthetic",repr(summary))
                     finally:
                         for s in (native,relay):s.shutdown()
                         for t in threads:t.join(2)

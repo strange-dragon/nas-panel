@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from contextlib import ExitStack
 from dataclasses import dataclass, field
+from enum import Enum
 from pathlib import Path
 import re
 import secrets
@@ -71,9 +72,104 @@ class Failure(Exception):
     """Contains only fixed test-stage labels."""
 
 
+class Stage(Enum):
+    INPUTS = "fixture-inputs"
+    CLOSED = "closed-runtime"
+    MFA_A = "mfa-oidc-a"
+    MFA_B = "mfa-oidc-b"
+    MFA_OUTSIDE = "mfa-oidc-outside"
+    CLOSED_AGAIN = "closed-runtime-after-mfa"
+    RELEASE = "fixture-release"
+    REGISTRY_A = "registry-a"
+    REGISTRY_B = "registry-b"
+    BIND_A = "native-bind-a"
+    BIND_B = "native-bind-b"
+    OPEN_A = "browser-launch-a"
+    OPEN_B = "browser-launch-b"
+    ME_A = "native-me-a"
+    ME_B = "native-me-b"
+    A_AFTER_B = "native-a-after-b"
+    OUTSIDE = "excluded-group"
+    LOGOUT = "native-logout-isolation"
+    REOPEN = "bound-a-reentry"
+    WITHDRAW = "lease-withdrawal"
+    CLOSED_END = "final-closed-runtime"
+
+
+def progress(stage, completed=False):
+    if type(stage) is Stage:
+        print("Disposable browser stage "+stage.value+(": passed" if completed else ": starting"),flush=True)
+
+
+_RESULTS = frozenset({
+    "not-origin", "http-200", "http-401", "http-403", "http-404", "http-409",
+    "http-421", "http-429", "http-500", "http-502", "http-503", "http-504", "http-other",
+    "unexpected-json", "network-or-redirect", "service-mismatch", "launch-unavailable",
+    "unexpected-launch", "wrong-native-identity", "internal-header-exposed", "result-unconfirmed",
+    "rejected-reauthentication", "rejected-binding-changed", "rejected-binding-conflict",
+    "rejected-native-login", "rejected-rate-limited", "rejected-unavailable", "rejected-other",
+})
+_OPERATIONS = frozenset({"registry","bind","native-me","native-logout"})
+_ASSERTIONS = frozenset({
+    "fixture plan","runtime lineage","runtime changed","live fixture grant","unexpected fixture grant",
+    "withdrawal not fresh","fixture renewal not fresh","binding button action","native verification logout",
+    "Panel service visibility and launch status","fresh upstream witness marker","native identity or denial",
+    "independent native upstream witness","fixture service identity","fixture IdP credentials","fixture native accounts",
+    "separate test identities","fresh root witness","outside root reached upstream","native logout was not confirmed",
+})
+_WAIT_STEPS = frozenset({"binding button","native binding form","native binding","native launch",
+                         "outside launch refusal","outside origin","bound account auto-entry"})
+# Only literal, reviewed fixture-authority assertion categories. Never print a
+# ValueError message from HTTPX, subprocess, JSON parsing, user input, or OS.
+_AUTHORITY_ASSERTIONS = frozenset({
+    "actual_host_driver_required","fixture_paths_only","private_fixture_root","fixture_artifact_root",
+    "fixture_project","fixture_origins","selected_plan","fresh_private_lease_required",
+    "fixture_must_start_closed","fixture_mount_shape","fixture_active_dir","fixture_lease_bind",
+    "overlapping_lease_mount","fixture_panel_no_root_controls","actual_witness_mount","fixture_tmpfs_required",
+    "fixture_master_command","fixture_master_socket","fixture_master_peer","fixture_master_reply",
+    "fixture_single_worker","fixture_worker_generation","fixture_map_shape","actual_webmusic_digest",
+    "actual_webmusic_container","actual_witness_target","fixture_witness_source_mount","fixture_witness_process",
+    "actual_witness_tls_leaf","actual_generation_selection","actual_panel_nonroot","actual_panel_binding",
+    "fixture_runtime_changed","fixture_runtime_pin_changed","fixture_head_bytes_changed","actual_panel_lease_read",
+    "fixture_gate_not_observed","fixture_open_once","fixture_renew_continuity","worker_pid_incarnation",
+    "runtime_bytes_changed","role_identity_changed","master_socket_unsafe","master_peer_changed",
+    "worker_not_drained","worker_generation_changed","tls_gate_unproved","idp_policy_mismatch",
+})
+
+
+def public_failure(exc):
+    # Type and exact finite sets, not arbitrary exception strings/class names.
+    label=exc.args[0] if len(exc.args)==1 and type(exc.args[0]) is str else None
+    if type(exc) is Failure:
+        if label in _ASSERTIONS:
+            return "assertion:"+label
+        if label and ":" in label:
+            op,result=label.split(":",1)
+            if op in _OPERATIONS and result in _RESULTS:
+                return op+":"+result
+        return "assertion:unclassified"
+    if type(exc) is chrome.SmokeError:
+        if label in _WAIT_STEPS:
+            return "browser:"+label
+        return "browser:"+chrome.public_smoke_cause(exc)
+    if type(exc) is ValueError and label in _AUTHORITY_ASSERTIONS:
+        return "runtime:"+label
+    if isinstance(exc,OSError):
+        return "local-io"
+    if type(exc) is ValueError:
+        return "invalid-runtime-observation"
+    return "unexpected-disposable-failure"
+
+
 def require(ok, label):
     if not ok:
         raise Failure(label)
+
+
+def result_ok(result, op):
+    if result != "ok":
+        code=result if type(result) is str and result in _RESULTS else "unexpected-json"
+        raise Failure(op+":"+code)
 
 
 class Fence:
@@ -136,45 +232,71 @@ return [...document.querySelectorAll('section[aria-label="自动登录"] input')
 BIND_DONE = """
 if(location.origin!==arguments[0]) return false;
 const s=document.querySelector('section[aria-label="自动登录"]');
-if(s?.querySelector('[role=alert]')) return 'rejected';
+const e=s?.querySelector('[role=alert]');
+if(e) {
+    const categories={
+        '需要先重新登录面板以确认当前身份。':'rejected-reauthentication',
+        '服务或账号已变更，请刷新后重试。':'rejected-binding-changed',
+        '此应用账号已存在绑定，不能用于独立账号自动登录。':'rejected-binding-conflict',
+        '应用未接受这组登录凭据，请检查用户名和密码。':'rejected-native-login',
+        '登录尝试过多，请稍后再试。':'rejected-rate-limited',
+        '自动登录暂不可用，请检查服务绑定和代理配置。':'rejected-unavailable',
+    };
+    const key=e.textContent.trim();
+    return Object.hasOwn(categories,key)?categories[key]:'rejected-other';
+}
 return [...(s?.querySelectorAll('[role=status]')??[])].some(e=>e.textContent==='已绑定应用账号。')
     ? 'confirmed' : false;
+"""
+BIND_HTTP = """
+if(location.origin!==arguments[0])return 'not-origin';
+const entry=performance.getEntriesByName(location.origin+'/api/browser-bridge/bind').at(-1);
+const status=entry?.responseStatus;
+return [200,401,403,404,409,421,429,500,502,503,504].includes(status)?'http-'+status:'http-other';
 """
 ORIGIN_PATH = "return location.origin===arguments[0] && location.pathname===arguments[1];"
 REGISTRY = """
 const [origin,sid,revision,allowed,done]=arguments;
-if(location.origin!==origin){done(false);return;}
+if(location.origin!==origin){done('not-origin');return;}
+const status=r=>[200,401,403,404,409,421,429,500,502,503,504].includes(r.status)?'http-'+r.status:'http-other';
 (async()=>{
     const r=await fetch('/api/services/'+sid,{credentials:'same-origin',cache:'no-store',redirect:'error'});
-    if (!allowed && [403,404].includes(r.status)) return true;
-    if (r.status!==200) return false;
-    const s=(await r.json()).service;
-    if (!s||s.id!==sid||s.config_revision!==revision) return false;
-    return allowed ? s.browser_bridge===true&&s.url==='/bridge-launch/'+sid :
-        !s.browser_bridge;
-})().then(done,()=>done(false));
+    if (!allowed && [403,404].includes(r.status)) return 'ok';
+    if (r.status!==200) return status(r);
+    const j=await r.json().catch(()=>null);
+    if(!j||typeof j!=='object')return 'unexpected-json';
+    const s=j.service;
+    if (!s||s.id!==sid||s.config_revision!==revision) return 'service-mismatch';
+    if(allowed)return s.browser_bridge===true&&s.url==='/bridge-launch/'+sid?'ok':'launch-unavailable';
+    return !s.browser_bridge?'ok':'unexpected-launch';
+})().then(done,()=>done('network-or-redirect'));
 """
 ME_PROBE = """
 const [origin,marker,account,id,expect,done]=arguments;
-if(location.origin!==origin){done(false);return;}
+if(location.origin!==origin){done('not-origin');return;}
+const status=r=>[200,401,403,404,409,421,429,500,502,503,504].includes(r.status)?'http-'+r.status:'http-other';
 (async()=>{
     const r=await fetch('/api/me?nas_probe='+marker, {credentials:'same-origin',
         redirect:'error',cache:'no-store'});
-    if(r.status!==expect || r.headers.has('x-nasp-upstream-cookie'))return false;
-    if(expect!==200)return true;
-    const j=await r.json();
-    return j.user?.name===account && j.user?.id===id;
-})().then(done,()=>done(false));
+    if(r.status!==expect)return status(r);
+    if(r.headers.has('x-nasp-upstream-cookie'))return 'internal-header-exposed';
+    if(expect!==200)return 'ok';
+    const j=await r.json().catch(()=>null);
+    if(!j||typeof j!=='object')return 'unexpected-json';
+    return j.user?.name===account && j.user?.id===id?'ok':'wrong-native-identity';
+})().then(done,()=>done('network-or-redirect'));
 """
 LOGOUT = """
 const [origin,done]=arguments;
-if(location.origin!==origin){done(false);return;}
+if(location.origin!==origin){done('not-origin');return;}
+const status=r=>[200,401,403,404,409,421,429,500,502,503,504].includes(r.status)?'http-'+r.status:'http-other';
 (async()=>{
     const r=await fetch('/api/logout',{method:'POST',credentials:'same-origin',redirect:'error',cache:'no-store'});
-    if(r.status!==200)return false;
-    const j=await r.json();
-    return j.ok===true&&j.upstream_logout_confirmed===true;
-})().then(done,()=>done(false));
+    if(r.status!==200)return status(r);
+    const j=await r.json().catch(()=>null);
+    if(!j||typeof j!=='object')return 'unexpected-json';
+    return j.ok===true&&j.upstream_logout_confirmed===true?'ok':'result-unconfirmed';
+})().then(done,()=>done('network-or-redirect'));
 """
 OUTSIDE = """
 return location.origin===arguments[0] && location.pathname===arguments[1] &&
@@ -188,8 +310,7 @@ def click(driver, label):
 
 
 def expect_registry(driver, sid, revision, allowed):
-    require(driver.script(REGISTRY, [PANEL, sid, revision, allowed], asynchronous=True) is True,
-            "Panel service visibility and launch status")
+    result_ok(driver.script(REGISTRY, [PANEL, sid, revision, allowed], asynchronous=True),"registry")
 
 
 def bind(driver, sid, who, account):
@@ -199,8 +320,19 @@ def bind(driver, sid, who, account):
     driver.send('section[aria-label="自动登录"] input:not([type=password])', SUBJECTS[who][0])
     driver.send('section[aria-label="自动登录"] input[type=password]', account.native_password)
     click(driver, "验证并绑定")
-    require(chrome.wait_for(driver, BIND_DONE, [PANEL], "native binding", 35) == "confirmed",
-            "native verification logout")
+    try:
+        result=chrome.wait_for(driver, BIND_DONE, [PANEL], "native binding", 35)
+        result_ok("ok" if result=="confirmed" else result,"bind")
+    except Exception:
+        # Browser's read-only resource timing entry, not its response body.
+        # If unavailable, do not conceal the original failure.
+        try:
+            status=driver.script(BIND_HTTP,[PANEL])
+            if type(status) is str and status in _RESULTS:
+                print("Disposable native bind HTTP classification: "+status,flush=True)
+        except Exception:
+            pass
+        raise
 
 
 def open_bound(driver):
@@ -214,8 +346,8 @@ def probe(driver, harness, who, account, *, denied=False):
     marker = secrets.token_hex(16)
     require(harness.hits(marker) == (), "fresh upstream witness marker")
     expected = 403 if denied else 200
-    require(driver.script(ME_PROBE, [APP, marker, SUBJECTS[who][0], account.native_id, expected],
-                          asynchronous=True) is True, "native identity or denial")
+    result_ok(driver.script(ME_PROBE, [APP, marker, SUBJECTS[who][0], account.native_id, expected],
+                          asynchronous=True),"native-me")
     # The upstream has completed the successful response before the browser
     # fetch resolves. The fixture witness records each forwarded request before
     # writing to its browser-facing client (including failed responses).
@@ -232,6 +364,7 @@ def run(root: Path, proxy: str, ca: Path, sid: str, revision: int, marker: str,
     release temporary fixture leases only after independent runtime readback.
     On any exception close_fixture MUST be fail-closed and cleanup must run.
     """
+    progress(Stage.INPUTS)
     require(re.fullmatch(r"[a-f0-9]{32}", sid) and type(revision) is int and revision > 0 and
             set(accounts) == set(SUBJECTS), "fixture service identity")
     for who, account in accounts.items():
@@ -245,13 +378,18 @@ def run(root: Path, proxy: str, ca: Path, sid: str, revision: int, marker: str,
             len({a.totp for a in accounts.values()}) == 3 and
             accounts["a"].native_password != accounts["b"].native_password, "separate test identities")
     fence = Fence(harness, marker, binding_sha256)
+    progress(Stage.INPUTS,True)
     try:
+        progress(Stage.CLOSED)
         fence.check(gate=False, active=False)
+        progress(Stage.CLOSED,True)
         with ExitStack() as browsers:
             drivers = {}
             for who in SUBJECTS:
                 # Before any release, attest real MFA/OIDC and exact group in
                 # the independent browser. No IdP cookie/session injection.
+                stage={"a":Stage.MFA_A,"b":Stage.MFA_B,"outside":Stage.MFA_OUTSIDE}[who]
+                progress(stage)
                 profile = root / ("business-" + who)
                 profile.mkdir(mode=0o700)
                 driver = browsers.enter_context(chrome.browser(profile, proxy, ca, business=True, process_as=process_as))
@@ -259,20 +397,39 @@ def run(root: Path, proxy: str, ca: Path, sid: str, revision: int, marker: str,
                 chrome.verify_login(driver, account.password, account.totp, "member",
                                     fixture_identity=SUBJECTS[who])
                 drivers[who] = driver
+                progress(stage,True)
+            progress(Stage.CLOSED_AGAIN)
             fence.check(gate=False, active=False)
+            progress(Stage.CLOSED_AGAIN,True)
+            progress(Stage.RELEASE)
             harness.open_fixture()
+            progress(Stage.RELEASE,True)
             for who in ("a", "b"):
+                registry,bind_step,launch,me=(
+                    (Stage.REGISTRY_A,Stage.BIND_A,Stage.OPEN_A,Stage.ME_A) if who=="a" else
+                    (Stage.REGISTRY_B,Stage.BIND_B,Stage.OPEN_B,Stage.ME_B))
+                progress(registry)
                 fence.check(gate=True, active=True, renew=True)
                 expect_registry(drivers[who], sid, revision, True)
+                progress(registry,True)
+                progress(bind_step)
                 bind(drivers[who], sid, who, accounts[who])
+                progress(bind_step,True)
+                progress(launch)
                 fence.check(gate=True, active=True, renew=True)
                 open_bound(drivers[who])
+                progress(launch,True)
+                progress(me)
                 fence.check(gate=True, active=True, renew=True)
                 probe(drivers[who], harness, who, accounts[who])
+                progress(me,True)
             # Check A after B's distinct native login, both profiles still live.
+            progress(Stage.A_AFTER_B)
             probe(drivers["a"], harness, "a", accounts["a"])
+            progress(Stage.A_AFTER_B,True)
             print("PASS disposable Chromium: three MFA/OIDC subjects, separate native A/B identities.", flush=True)
 
+            progress(Stage.OUTSIDE)
             outside = drivers["outside"]
             fence.check(gate=True, active=True, renew=True)
             expect_registry(outside, sid, revision, False)
@@ -286,32 +443,43 @@ def run(root: Path, proxy: str, ca: Path, sid: str, revision: int, marker: str,
             outside.go(APP + "/api/me")
             chrome.wait_for(outside, ORIGIN_PATH, [APP, "/api/me"], "outside origin")
             probe(outside, harness, "outside", accounts["outside"], denied=True)
+            progress(Stage.OUTSIDE,True)
             print("PASS disposable Chromium: excluded group denied on launch and /api/me, no upstream hit.", flush=True)
 
+            progress(Stage.LOGOUT)
             fence.check(gate=True, active=True, renew=True)
             alice, bob = drivers["a"], drivers["b"]
-            require(alice.script(LOGOUT, [APP], asynchronous=True) is True,
-                    "native logout was not confirmed")
+            result_ok(alice.script(LOGOUT, [APP], asynchronous=True),"native-logout")
             probe(alice, harness, "a", accounts["a"], denied=True)
             probe(bob, harness, "b", accounts["b"])
+            progress(Stage.LOGOUT,True)
+            progress(Stage.REOPEN)
             # Existing valid OIDC subject and own binding must auto-enter
             # again, without supplying any native password or a second login.
             alice.go(PANEL+"/bridge-launch/"+sid)
             chrome.wait_for(alice, ORIGIN_PATH, [APP, "/"], "bound account auto-entry", 35)
             fence.check(gate=True, active=True, renew=True)
             probe(alice, harness, "a", accounts["a"])
+            progress(Stage.REOPEN,True)
             print("PASS disposable Chromium: native A logout, B retained, bound A auto-entry.", flush=True)
 
             # Deliberately withdraw ONLY the temporary read-side grant first:
             # the old browser capabilities must fail in a still-open test gate.
+            progress(Stage.WITHDRAW)
             harness.withdraw_fixture()
             fence.check(gate=True, active=False)
             probe(alice, harness, "a", accounts["a"], denied=True)
             probe(bob, harness, "b", accounts["b"], denied=True)
+            progress(Stage.WITHDRAW,True)
             # Then close the real managed runtime, not a second config.
+            progress(Stage.CLOSED_END)
             harness.close_fixture()
             fence.check(gate=False, active=False)
+            progress(Stage.CLOSED_END,True)
             print("PASS disposable Chromium: withdrawn lease denied both old capabilities; gate closed.", flush=True)
+    except Exception as exc:
+        print("Disposable browser check failed: "+public_failure(exc),flush=True)
+        raise
     finally:
         harness.close_fixture()  # idempotent even after failure; never re-open
     # Log deliberately lacks any machine-consumable activation proof or secret.

@@ -5,6 +5,11 @@
 > 历史交付：`nas-panel-framework.html`（单文件 SPA，file:// 可跑，版式基线已迁入 web/）
 > 规范：`CARD-SPEC.md`　启动/接入说明：`README.md`
 
+## 2026-12-24 真实 Docker 验收结果与脱敏诊断（基线 4b2f2ea）
+
+- `51395447211` 后端 595/595、前端 136/136 无跳过；隔离真实 HAProxy TLS 关闭代次、同 CID 重载、非法配置不重载、同 CID 停起回滚通过；独立 R09 真浏览器管理员/成员 TLS/MFA/OIDC/本地注销通过。双架构镜像已发布。
+- 全组合 webMusic 验收已完成真实隔离 Docker 堆栈准备并进入业务阶段，但出现浏览器 `Failure`，原日志不足以唯一定位，未通过。此次只补验收的固定阶段起/终、固定 HTTP/业务枚举及独立上游操作状态计数，禁止输出账号、凭据、Cookie、URL/完整异常/响应体或探针标记，不调整认证、租约、通过条件、重试或生产行为。14 项组合工具回归与编译通过。新的一次普通 CI 是带有可定位证据的诊断，不是声称已经修复；生产正向授权发布仍未启用。
+
 ## 2026-12-24 SSO 受管原生运行代次与业务验收（基线 0b7ecca）
 
 - **R04/R21/R25 / M02：受限闭合切换执行器，待真实环境验收。** 首版限定一次性明确登记、专用受管入口、一个 webMusic 个人服务及现有 HAProxy/Authelia/Panel，不自动接管任意代理，不增加新常驻服务。完整原生配置复用正式 `bridge_proxy_plan`；严格域名/SNI、明确的 HTTP/2 合法错配 421、已有默认拒绝和绑定策略不放松。根目录分角色挂载、固定 daemon/Compose/CID/image/网络、TLS 和代次、真实 root 私有 HAProxy master peer／worker／map／TLS 503 检查、真实 Authelia 原生配置与 policy 检查。现行 host 工具新增 `runtime-init`、`runtime-seed`、`runtime-stage`、`runtime-install-closed --maintenance`；普通页面提交/poll 不触发真实运行变更。仅在明确维护选择后能切至经核对的闭合代次，不将 `closed_installed` 称为已登录。

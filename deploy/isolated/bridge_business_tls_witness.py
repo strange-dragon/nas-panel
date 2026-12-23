@@ -22,12 +22,43 @@ HOP = frozenset({"connection", "proxy-connection", "keep-alive", "transfer-encod
                  "te", "trailer", "upgrade", "proxy-authorization", "proxy-authenticate"})
 MAX_REQUEST = 128*1024
 MAX_RESPONSE = 64*1024*1024
+# A finite schema of diagnostic operation/status counters. No raw paths,
+# headers, cookies, payloads, subjects or arbitrary error text.
+_OPS = {("GET","/"):"root",("POST","/api/login"):"login",
+        ("GET","/api/me"):"me",("POST","/api/logout"):"logout"}
+_STATES = {0:"arrived",1:"other-native-response",2:"relay-exception",
+           **{i:str(i) for i in (200,204,301,302,303,307,308,400,401,403,404,409,421,429,500,502,503,504)}}
 
 
 def initialize(path):
     with sqlite3.connect(path) as db:
         db.execute("CREATE TABLE IF NOT EXISTS hits(id INTEGER PRIMARY KEY, marker TEXT NOT NULL, status INTEGER NOT NULL)")
         db.execute("CREATE INDEX IF NOT EXISTS hits_marker ON hits(marker)")
+        db.execute("CREATE TABLE IF NOT EXISTS diagnostics(op TEXT NOT NULL, code INTEGER NOT NULL, count INTEGER NOT NULL, PRIMARY KEY(op,code))")
+
+
+def tally(path, operation, code):
+    if operation not in _OPS.values():
+        return
+    if type(code) is not int or code not in _STATES:
+        code=1
+    with sqlite3.connect(path,timeout=3) as db:
+        db.execute("INSERT INTO diagnostics(op,code,count) VALUES (?,?,1) "
+                   "ON CONFLICT(op,code) DO UPDATE SET count=MIN(count+1,100000)", (operation,code))
+
+
+def safe_summary(path):
+    """Only fixed operation/status labels and bounded counts leave the fixture."""
+    with sqlite3.connect(Path(path).resolve().as_uri()+"?mode=ro",uri=True) as db:
+        result={}
+        for operation in _OPS.values():
+            row={}
+            for code,label in _STATES.items():
+                count=db.execute("SELECT count FROM diagnostics WHERE op=? AND code=?",(operation,code)).fetchone()
+                if count and type(count[0]) is int and 0<count[0]<=100000:
+                    row[label]=count[0]
+            result[operation]=row
+    return result
 
 
 def arrival(path, marker):
@@ -75,10 +106,13 @@ class Relay(BaseHTTPRequestHandler):
         row = None
         started = False
         forwarded = None
+        operation = None
         try:
             target = urlsplit(self.path)
             if target.scheme or target.netloc or target.fragment or not target.path.startswith("/"):
                 raise ValueError
+            operation=_OPS.get((self.command,target.path))
+            tally(self.server.witness,operation,0)
             if target.path in ("/","/api/me") and target.query.startswith("nas_probe="):
                 marker = target.query.removeprefix("nas_probe=")
                 if not MARKER.fullmatch(marker):
@@ -107,6 +141,7 @@ class Relay(BaseHTTPRequestHandler):
                     forwarded.putheader(k,v)
             forwarded.endheaders(body)
             native=forwarded.getresponse()
+            tally(self.server.witness,operation,native.status)
             if row is not None:
                 completed(self.server.witness,row,native.status)
             response_headers=native.getheaders()
@@ -126,6 +161,8 @@ class Relay(BaseHTTPRequestHandler):
                         raise ValueError
                     self.wfile.write(chunk)
         except (OSError,ValueError,HTTPException,sqlite3.Error):
+            try:tally(self.server.witness,operation,2)
+            except sqlite3.Error:pass
             if not started:
                 self.send_response_only(502)
                 self.send_header("Content-Length","0")

@@ -6,10 +6,12 @@ from pathlib import Path
 import re
 import ssl
 import tempfile
+import subprocess
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 import bridge_business_setup as s
+from run_bridge_business import safe_setup_failure
 
 class SetupTests(unittest.TestCase):
     def test_compose_has_no_published_port_and_separated_authorities(self):
@@ -47,6 +49,16 @@ class SetupTests(unittest.TestCase):
                     self.assertIn(b"OK",s.cmd(args))
                 self.assertEqual((inputs/"upstream-ca.pem").read_bytes(),(browser/"ca.pem").read_bytes())
                 self.assertNotIn(b"PRIVATE KEY",(root/"panel-ca.pem").read_bytes())
+
+    def test_public_setup_failure_does_not_reflect_foreign_message_or_type(self):
+        raw="https://private.invalid/token?password=synthetic"
+        Foreign=type("secret_cid_and_ip", (Exception,), {})
+        cases=[(Foreign(raw),"setup_unclassified"),(OSError(raw),"setup_io"),
+               (ValueError(raw),"setup_validation"),(RuntimeError(raw),"setup_operation_refused"),
+               (subprocess.TimeoutExpired(["private_command",raw],1),"setup_timeout")]
+        for exc,expected in cases:
+            self.assertEqual(safe_setup_failure(exc),expected)
+            self.assertNotIn(raw,safe_setup_failure(exc))
 
     def test_source_urls_locked_and_distinct(self):
         for url,sha in s.LUA.values():

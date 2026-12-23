@@ -66,6 +66,19 @@ def source_archive(root,expected):
     return source
 
 
+def safe_setup_failure(exc):
+    # Never reflect a foreign class name or exception value in a public log.
+    if isinstance(exc, subprocess.TimeoutExpired):
+        return "setup_timeout"
+    if isinstance(exc, OSError):
+        return "setup_io"
+    if isinstance(exc, (ValueError, TypeError, KeyError, AssertionError)):
+        return "setup_validation"
+    if isinstance(exc, RuntimeError):
+        return "setup_operation_refused"
+    return "setup_unclassified"
+
+
 def run(sha):
     uid,gid=root_guard(sha)
     root=Path("/run")/("nasp-biz-"+secrets.token_hex(16));s.ensure(root)
@@ -140,6 +153,7 @@ def run(sha):
         s.require(s.docker("image","inspect","--format",'{{index .Config.Labels "org.opencontainers.image.revision"}}',
                            roles["panel"]["image_id"]).decode().strip()==sha,"actual Panel checkout image")
         s.require(s.docker("image","inspect","--format","{{.Id}}",s.NATIVE).decode().strip()==roles["webmusic"]["image_id"],"pinned published native image")
+        print("PASS setup: exact candidate Panel revision, pinned released webMusic and five distinct Compose container identities.",flush=True)
         stage="start data plane"
         compose("start","panel","witness","webmusic")
         panel=roles["panel"]["cid"];native=roles["webmusic"]["cid"]
@@ -189,6 +203,7 @@ def run(sha):
                 native_accounts[who]=(i,pw)
             s.require(native_accounts["a"][0]!=native_accounts["b"][0],"independent native accounts")
             s.require(c.post("/api/logout").status_code in (200,204),"native bootstrap logout")
+        print("PASS setup: actual released webMusic created two independent ordinary fixture accounts.",flush=True)
         stage="initialize authoritative closed generation"
         host=Host(root/"authority",root/"catalog",root/"inbox",0,s.PANEL_UID)
         host.enroll(policy)
@@ -217,6 +232,7 @@ def run(sha):
                 s.require(not (root/"active/active.json").exists(),"unexpected prior grant")
             result=apply_closed(con,policy,art,manifest,engine,withdraw_never_opened)
             s.require(result["stage"]=="closed_installed" and result["active"] is False,"actual closed installation")
+        print("PASS setup: actual host intake and native closed transition succeeded; no active grant issued.",flush=True)
         stage="enroll MFA"
         idp=roles["authelia"]["cid"];accounts={}
         for who,(name,group) in b.SUBJECTS.items():
@@ -224,16 +240,31 @@ def run(sha):
             key=smoke_browser.totp_config(out.decode())
             i,pw=native_accounts.get(who,(None,""))
             accounts[who]=b.Account(passwords[who],key,i,pw)
-        stage="actual disposable business acceptance"
+        print("PASS setup: three independent Authelia TOTP seeds enrolled (interactive MFA not yet checked).",flush=True)
+        stage="fixture-only runtime authority readback"
         auth=FixtureAuthority(engine,manifest,plan,root/"active",roles["webmusic"],root/"observer/observations.sqlite")
+        print("PASS setup: actual runtime lineage, non-root Panel read-only lease and closed gate rechecked.",flush=True)
+        stage="actual disposable browser business"
         binding=plan["bindings"][sid]["binding_sha256"]
         b.run(browser,ips["haproxy"]+":443",browser/"ca.pem",sid,rev,manifest["target_marker"],binding,accounts,
               auth.as_harness(),process_as=(uid,gid))
         return True
     except Exception as exc:
-        # Phase only: no private fixture path, secret, browser screenshot or
-        # response body escapes into Actions diagnostics.
-        print("Disposable business observation failed at "+stage+" ("+type(exc).__name__+").",file=sys.stderr)
+        # Business classifiers are strict allowlists and never stringify a raw
+        # browser/HTTP exception. Setup stages disclose a fixed phase and class
+        # only. No private path, identity, secret, screenshot, or body is logged.
+        cause=(b.public_failure(exc) if stage=="actual disposable browser business"
+               else safe_setup_failure(exc))
+        print("Disposable business observation failed at "+stage+" ("+cause+").",file=sys.stderr,flush=True)
+        if stage=="actual disposable browser business":
+            try:
+                from bridge_business_tls_witness import safe_summary
+                # Fixed aggregate operation/status counters only. Never return
+                # or display raw witness data, user IDs, markers or requests.
+                print("Disposable witness counts: "+json.dumps(safe_summary(root/"observer/observations.sqlite"),
+                                                               sort_keys=True),flush=True)
+            except Exception:
+                print("Disposable witness counts unavailable.",flush=True)
         return False
     finally:
         cleanup=True
