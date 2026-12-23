@@ -8,6 +8,8 @@ from __future__ import annotations
 import argparse
 import asyncio
 import base64
+import configparser
+import errno
 import hashlib
 import ipaddress
 import json
@@ -37,6 +39,11 @@ IMAGES={
 EDGE=("docker.io/amd64/haproxy","sha256:607db61d91ae5c9ae3694e21d5bb66bce7d17f470de2e0337698ce3234d737a7")
 UID=10003
 PORT=8443
+# Actual upstream release tags have migration schema 8 and 12 respectively.
+PROFILE_MIGRATIONS={"5.2.4":8,"5.3.0":12}
+PROFILE_SUBDIR=Path("qBittorrent")
+PROFILE_CONFIG=PROFILE_SUBDIR/"config/qBittorrent.conf"
+PROFILE_LOG=PROFILE_SUBDIR/"data/logs/qbittorrent.log"
 PUBLIC="qb.r09.test"
 TLS_NAME="qb-native.r09.test"
 ID=r"[0-9a-f]{64}"
@@ -195,21 +202,24 @@ def certs(root,ip):
         s.write(native/n,(d/n).read_bytes());os.chown(native/n,UID,UID)
     return d,native
 
-def qbit_config(state,ip,password):
+def qbit_config(state,ip,password,version="5.2.4"):
+    # Official image entrypoint passes --profile=/config; its CustomProfile
+    # is qBittorrent/{config,data,cache,downloads} beneath that exact root.
     s.ensure(state,uid=UID,gid=UID)
-    for n in ("config","data","cache","home","downloads"):s.ensure(state/n,uid=UID,gid=UID)
-    d=state/"config/qBittorrent";s.ensure(d,uid=UID,gid=UID)
+    for n in ("home","runtime"):s.ensure(state/n,uid=UID,gid=UID)
+    profile=state/PROFILE_SUBDIR;s.ensure(profile,uid=UID,gid=UID)
+    for n in ("config","data","cache","downloads"):s.ensure(profile/n,uid=UID,gid=UID)
     salt=secrets.token_bytes(16);digest=hashlib.pbkdf2_hmac("sha512",password.encode(),salt,100000,64)
     encoded=base64.b64encode(salt).decode()+":"+base64.b64encode(digest).decode()
-    lines=["[BitTorrent]",r"Session\DHTEnabled=false",r"Session\LSDEnabled=false",r"Session\PeXEnabled=false",
-           r"Session\InterfaceAddress="+ip,r"Session\UseUPnP=false",r"Session\DefaultSavePath=/fixture/state/downloads",
+    lines=["[Meta]",f"MigrationVersion={PROFILE_MIGRATIONS[version]}","[BitTorrent]",r"Session\DHTEnabled=false",r"Session\LSDEnabled=false",r"Session\PeXEnabled=false",
+           r"Session\InterfaceAddress="+ip,r"Session\UseUPnP=false",r"Session\DefaultSavePath=/fixture/state/qBittorrent/downloads",
            "[Preferences]",r"Connection\UPnP=false",r"WebUI\Enabled=true",r"WebUI\Address="+ip,
            rf"WebUI\Port={PORT}",r"WebUI\Username=fixture-admin",r"WebUI\Password_PBKDF2=@ByteArray("+encoded+")",
            r"WebUI\HTTPS\Enabled=true",r"WebUI\HTTPS\CertificatePath=/fixture/native-tls/leaf.crt",
            r"WebUI\HTTPS\KeyPath=/fixture/native-tls/leaf.key",r"WebUI\LocalHostAuth=true",
            r"WebUI\AuthSubnetWhitelistEnabled=false",r"WebUI\UseUPnP=false",r"WebUI\ServerDomains="+f'"{ip};{PUBLIC}"',
            r"WebUI\CSRFProtection=true",r"WebUI\HostHeaderValidation=true",r"WebUI\ReverseProxySupportEnabled=false",""]
-    f=d/"qBittorrent.conf";s.write(f,"\n".join(lines).encode());os.chown(f,UID,UID)
+    f=state/PROFILE_CONFIG;s.write(f,"\n".join(lines).encode());os.chown(f,UID,UID)
 
 def canonical_cfg(ip):
     """Isolated root-Unix fixture, NOT the full managed SSO renderer."""
@@ -250,6 +260,161 @@ def wait(fn,seconds=30):
         except (OSError,ValueError,RuntimeError):pass
         if time.monotonic()>=end:raise RuntimeError("fixture endpoint not proven ready")
         time.sleep(.25)
+
+def private_native_read(state,relative,limit):
+    """Only bounded fixture-owned regular files; never emit their contents."""
+    try:
+        fd=os.open(state/relative,os.O_RDONLY|os.O_NONBLOCK|os.O_NOFOLLOW)
+        with os.fdopen(fd,"rb") as stream:
+            st=os.fstat(stream.fileno())
+            opened=Path("/proc/self/fd")/str(stream.fileno())
+            if (st.st_uid!=UID or not stat.S_ISREG(st.st_mode) or st.st_nlink!=1 or
+                    st.st_size>limit or not opened.resolve(strict=True).is_relative_to(state.resolve(strict=True))):
+                return None
+            data=stream.read(limit+1)
+            return data if len(data)<=limit else None
+    except (OSError,ValueError,RuntimeError):
+        return None
+
+
+def profile_observation(state,ip,version):
+    data=private_native_read(state,PROFILE_CONFIG,131072)
+    result={"config_readable":data is not None}
+    flags=("https_enabled","cert_path_exact","key_path_exact","address_exact","port_exact",
+           "password_present","migration_exact")
+    result.update(dict.fromkeys(flags,False))
+    if data is None:return result
+    try:
+        conf=configparser.ConfigParser(interpolation=None,strict=True)
+        conf.optionxform=str;conf.read_string(data.decode("utf-8"))
+        prefs=conf["Preferences"]
+        password=prefs.get(r"WebUI\Password_PBKDF2","")
+        result.update(https_enabled=prefs.get(r"WebUI\HTTPS\Enabled")=="true",
+                      cert_path_exact=prefs.get(r"WebUI\HTTPS\CertificatePath")=="/fixture/native-tls/leaf.crt",
+                      key_path_exact=prefs.get(r"WebUI\HTTPS\KeyPath")=="/fixture/native-tls/leaf.key",
+                      address_exact=prefs.get(r"WebUI\Address")==ip,port_exact=prefs.get(r"WebUI\Port")==str(PORT),
+                      password_present=re.fullmatch(r"@ByteArray\([A-Za-z0-9+/=]+:[A-Za-z0-9+/=]+\)",password) is not None,
+                      migration_exact=conf["Meta"].get("MigrationVersion")==str(PROFILE_MIGRATIONS[version]))
+    except (configparser.Error,KeyError,UnicodeError,ValueError):
+        pass
+    return result
+
+
+def log_observation(data):
+    # Release 5.2.4 webui.cpp and application.cpp exact English messages.
+    # Match fixed byte fragments only; no line/argv/URL/password echoed.
+    return {name:fragment in data for name,fragment in {
+        "https_setup_ok":b"WebUI: HTTPS setup successful",
+        "http_fallback":b"WebUI: HTTPS setup failed, fallback to HTTP",
+        "listener_announced":b"WebUI: Now listening on IP:",
+        "bind_failed":b"Unable to bind to IP:",
+        "https_announced":b"To control qBittorrent, access the WebUI at: https://",
+        "http_announced":b"To control qBittorrent, access the WebUI at: http://",
+        "credentials_missing":b"Credentials are not set",
+        "temp_password":b"A temporary password is provided for this session:",
+        "disabled":b"The WebUI is disabled!",
+        "no_ssl_backend":b"No functional TLS backend was found",
+        "no_ssl_support":b"QSslSocket::supportsSsl() is false",
+    }.items()}
+
+
+def tls_failure(exc):
+    # No exception message or upstream body ever leaves this function.
+    if isinstance(exc,ssl.SSLCertVerificationError):
+        return {62:"hostname_mismatch",64:"ip_mismatch",10:"expired"}.get(exc.verify_code,"chain_verification")
+    if isinstance(exc,ssl.SSLEOFError):return "tls_eof"
+    if isinstance(exc,ssl.SSLError):
+        return {"WRONG_VERSION_NUMBER":"tls_wrong_protocol","UNEXPECTED_EOF_WHILE_READING":"tls_eof",
+                "SSLV3_ALERT_HANDSHAKE_FAILURE":"tls_handshake_alert"}.get(exc.reason,"tls_other")
+    if isinstance(exc,TimeoutError):return "timeout"
+    if isinstance(exc,ConnectionRefusedError):return "connection_refused"
+    if isinstance(exc,OSError):
+        return "unreachable" if exc.errno in (errno.EHOSTUNREACH,errno.ENETUNREACH) else "socket_error"
+    return "contract_error"
+
+
+def native_tls_wait(base,tls_name,ca,expected_leaf,upstream_leaf,seconds=30):
+    """Retry only anonymous readiness, never a password or HTTP write."""
+    end=time.monotonic()+seconds
+    result={"tcp":"not_checked","ip":"not_checked","dns":"not_checked","production_peer":"not_checked"}
+    from urllib.parse import urlsplit
+    u=urlsplit(base);addr=(u.hostname,u.port)
+    ctx=ssl.create_default_context(cafile=str(ca))
+    if hasattr(ctx,"hostname_checks_common_name"):ctx.hostname_checks_common_name=False
+    def remaining():return max(0.01,min(3,end-time.monotonic()))
+    def peer(name,san_type):
+        with socket.create_connection(addr,timeout=remaining()) as sock:
+            with ctx.wrap_socket(sock,server_hostname=name) as tls:
+                sans=tls.getpeercert().get("subjectAltName",())
+                if san_type=="IP Address":
+                    exact=any(k==san_type and ipaddress.ip_address(v)==ipaddress.ip_address(name) for k,v in sans)
+                else:
+                    exact=any(k==san_type and v.lower()==name for k,v in sans)
+                if not exact:return "exact_san_missing"
+                if hashlib.sha256(tls.getpeercert(binary_form=True)).hexdigest()!=expected_leaf:return "leaf_mismatch"
+                return "verified"
+    while time.monotonic()<end:
+        result.update(tcp="not_checked",ip="not_checked",dns="not_checked",production_peer="not_checked")
+        try:
+            with socket.create_connection(addr,timeout=remaining()):pass
+            result["tcp"]="connected"
+        except OSError as exc:result["tcp"]=tls_failure(exc)
+        if result["tcp"]=="connected":
+            try:result["ip"]=peer(u.hostname,"IP Address")
+            except (OSError,ValueError,RuntimeError) as exc:result["ip"]=tls_failure(exc)
+            if result["ip"]=="verified":
+                try:result["dns"]=peer(tls_name,"DNS")
+                except (OSError,ValueError,RuntimeError) as exc:result["dns"]=tls_failure(exc)
+                if result["dns"]=="verified":
+                    # Keep the actual unchanged production verifier as the
+                    # required success condition, not our diagnostic alone.
+                    try:
+                        if upstream_leaf(base,tls_name,cafile=str(ca))==expected_leaf:
+                            result["production_peer"]="verified";return result
+                        result["production_peer"]="leaf_mismatch"
+                    except (OSError,ValueError,RuntimeError) as exc:result["production_peer"]=tls_failure(exc)
+        time.sleep(min(.25,max(0,end-time.monotonic())))
+    return result
+
+
+def anonymous_plaintext_observation(ip):
+    # Only on a failed TLS readiness check, on our exact private fixture IP.
+    # No creds; a plaintext response is diagnostic FAILURE, never success.
+    try:
+        with socket.create_connection((ip,PORT),timeout=1) as sock:
+            sock.sendall(("GET / HTTP/1.0\r\nHost: "+ip+":"+str(PORT)+"\r\n\r\n").encode("ascii"))
+            return re.match(rb"HTTP/1\.[01] [1-5][0-9]{2}(?: |\r)",sock.recv(128)) is not None
+    except OSError:return False
+
+
+def native_failure_observation(fixture,app,appimage,state,ip,version):
+    # Verify our exact disposable lineage before read-only docker diagnostics;
+    # stopped containers retain a label/image even if endpoint is absent.
+    result={"container":"unverified","plaintext_http":False}
+    try:
+        if dk("info","--format","{{.ID}}")!=fixture.daemon:return result
+        fmt='{{.Id}}|{{.Image}}|{{index .Config.Labels "'+LABEL+'"}}|{{.State.Status}}'
+        v=dk("inspect","--type","container","--format",fmt,app).split("|")
+        if len(v)!=4 or v[:3]!=[app,appimage,fixture.tag]:return result
+        result["container"]=v[3] if v[3] in ("created","running","paused","restarting","removing","exited","dead") else "unknown"
+    except Exception:return result
+    result.update(profile_observation(state,ip,version))
+    log=private_native_read(state,PROFILE_LOG,262144) or b""
+    try:stdout=s.docker("logs","--tail","80",app,timeout=5,limit=262144,include_stderr=True)
+    except Exception:stdout=b""
+    result.update(log_observation(log+b"\n"+stdout))
+    if result["container"]=="running":
+        try:fixture.pinned(app,appimage,ip)
+        except Exception:return result
+        for name,path in (("config",str(Path("/fixture/state")/PROFILE_CONFIG)),("cert","/fixture/native-tls/leaf.crt"),
+                          ("key","/fixture/native-tls/leaf.key")):
+            try:
+                dk("exec","--user",f"{UID}:{UID}",app,"/bin/busybox","test","-r",path,timeout=3)
+                result["native_"+name+"_readable"]=True
+            except Exception:result["native_"+name+"_readable"]=False
+        result["plaintext_http"]=anonymous_plaintext_observation(ip)
+    return result
+
 
 async def exercise(base,password,version,ca,edge_root,fixture,appcid,appimage,appip,edgecid,edgeimage,edgeip):
     import certifi
@@ -358,7 +523,7 @@ def run(expected,version):
         sys.path.insert(0,str(source/"server"))
         from app.enrollment_preflight import upstream_leaf
         expected_leaf=hashlib.sha256(ssl.PEM_cert_to_DER_cert((tls/"leaf.crt").read_text())).hexdigest()
-        password=secrets.token_urlsafe(30);state=root/"state";qbit_config(state,ip,password)
+        password=secrets.token_urlsafe(30);state=root/"state";qbit_config(state,ip,password,version)
         config=root/"edge-config";s.ensure(config);control=root/"edge-control";s.ensure(control)
         s.write(config/"haproxy.cfg",canonical_cfg(ip));s.write(config/"ca.crt",ca.read_bytes())
         base=f"https://{ip}:{PORT}"
@@ -367,15 +532,23 @@ def run(expected,version):
             def mount(src,dst,ro=False):return ["--mount",f"type=bind,source={src},target={dst}"+(",readonly" if ro else "")]
             app=fixture.run("app",qimage,ip,["--user",f"{UID}:{UID}","--entrypoint","/usr/bin/qbittorrent-nox",
                  "--tmpfs","/tmp:rw,nosuid,nodev,size=32m,mode=1777","--env","HOME=/fixture/state/home",
-                 "--env","XDG_CONFIG_HOME=/fixture/state/config","--env","XDG_DATA_HOME=/fixture/state/data",
-                 "--env","XDG_CACHE_HOME=/fixture/state/cache",*mount(native,"/fixture/native-tls",True),*mount(state,"/fixture/state")],
-                 ["--confirm-legal-notice",f"--webui-port={PORT}","--torrenting-port=6881"])
+                 "--env","XDG_RUNTIME_DIR=/fixture/state/runtime","--env","LANG=C",*mount(native,"/fixture/native-tls",True),*mount(state,"/fixture/state")],
+                 ["--confirm-legal-notice","--profile=/fixture/state",f"--webui-port={PORT}","--torrenting-port=6881"])
             actual=dk("exec",app,"/usr/bin/qbittorrent-nox","--version")
             require(re.search(r"\bv?"+re.escape(version)+r"\b",actual),"native binary version mismatch")
-            phase("native_tls");wait(lambda:upstream_leaf(base,TLS_NAME,cafile=str(ca))==expected_leaf)
+            phase("native_tls")
+            readback=native_tls_wait(base,TLS_NAME,ca,expected_leaf,upstream_leaf)
+            print("Disposable native TLS readiness: "+json.dumps(readback,sort_keys=True),flush=True)
+            if readback["production_peer"]!="verified":
+                print("Disposable native TLS diagnostics: "+json.dumps(native_failure_observation(
+                    fixture,app,qimage,state,ip,version),sort_keys=True),flush=True)
+                raise FixtureRefusal("native TLS readiness not verified")
             try:upstream_leaf(base,"wrong.r09.test",cafile=str(ca))
-            except ssl.SSLCertVerificationError:pass
+            except ssl.SSLCertVerificationError as exc:
+                require(tls_failure(exc)=="hostname_mismatch","wrong name was not specifically rejected")
             else:raise RuntimeError("unreviewed TLS name accepted")
+            print("Disposable native profile readback: "+json.dumps(profile_observation(state,ip,version),sort_keys=True),flush=True)
+            print("PASS native TLS: exact IP and DNS SAN, same expected leaf, production verifier, wrong DNS rejected.",flush=True)
             phase("haproxy_start");edge=fixture.run("edge",edgeimage,edgeip,["--user","0:0","--entrypoint","haproxy",
                  *mount(config,"/fixture/config",True),*mount(control,"/fixture/control")],
                  ["-db","-f","/fixture/config/haproxy.cfg"])

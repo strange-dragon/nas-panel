@@ -5,6 +5,11 @@
 > 历史交付：`nas-panel-framework.html`（单文件 SPA，file:// 可跑，版式基线已迁入 web/）
 > 规范：`CARD-SPEC.md`　启动/接入说明：`README.md`
 
+## 2026-12-24 组权限真实验收通过、qBit 原版 TLS 诊断（基线 7d5507b）
+
+- CI 51408471320 全量后端646、真实前端137、闭合运行及实际生产手动/自动 webMusic SSO 全部通过；真实改组后 A 保持授权、B 仍可见 Panel 服务但不再有 SSO registry/controls，旧票据拒绝且无业务请求到原版；退役真实503。独立 qBit 原版 adapter 测试在 native_tls 启动阶段出现未细分错误，未确认真实认证；发布保护跳过，保留已验证22f406f。
+- 仅改 qBit 隔离 fixture：采用官方原版镜像显式 --profile 与对应版本实际配置迁移号，固定配置/证书路径、真实生产 TLS verifier 不改；TCP、IP SAN、DNS SAN、leaf及错误域名独立验证，失败仅报告原版日志固定布尔、路径/可读性与安全分类，不回显任何凭据、原始日志、Cookie或响应内容。10/10 本地工具通过，仍需真实 Docker 验收，不声称根因已确定或真实 qBit 完成。生产策略未改。
+
 ## 2026-12-24 页面改组权限与原版 qBit 验收扩展（基线 22f406f）
 
 - 基线真实 CI 51405307032 已完整通过真实生产 root CLI 手动和自动两条联合业务：隔离角色、实际 MFA/原生 WebMusic A/B、同代真实续租、撤回/重授旧能力拒绝、真实过期并闭闸；独立自动 create/group update/retire 产生新实际 worker 与 IdP/epoch，A 重新认证允许、B 被拒，退役后双方503且无上游命中。真实观察到改组后原 Panel registry 仍广告入口的体验差异，本轮 schema2 明确修正。

@@ -16,7 +16,7 @@ class CheckFixture(unittest.TestCase):
             # test user owns its own temporary files; no production mounts
             root=Path(path)
             f.qbit_config(root/"state","172.29.80.10","fixture-only")
-            s=(root/"state/config/qBittorrent/qBittorrent.conf").read_text()
+            s=(root/"state"/f.PROFILE_CONFIG).read_text()
             for want in (r"Session\DHTEnabled=false",r"Session\LSDEnabled=false",r"Session\PeXEnabled=false",
                          r"WebUI\HTTPS\Enabled=true",r"WebUI\HTTPS\CertificatePath=/fixture/native-tls/leaf.crt",
                          r"WebUI\HTTPS\KeyPath=/fixture/native-tls/leaf.key",r"WebUI\LocalHostAuth=true",
@@ -26,6 +26,43 @@ class CheckFixture(unittest.TestCase):
                 self.assertIn(want,s)
             self.assertNotIn("fixture-only",s)
             self.assertEqual((root/"state").stat().st_mode&0o777,0o700)
+            self.assertIn("MigrationVersion=8",s)
+            self.assertEqual(f.profile_observation(root/"state","172.29.80.10","5.2.4"),dict.fromkeys((
+                "config_readable","https_enabled","cert_path_exact","key_path_exact","address_exact","port_exact",
+                "password_present","migration_exact"),True))
+
+    def test_safe_diagnostics_never_echo_raw_logs_or_native_values(self):
+        secret=b"secret-password-SID-abc.example"
+        report=f.log_observation(b"WebUI: HTTPS setup failed, fallback to HTTP\n"
+            b"The WebUI administrator password was not set. A temporary password is provided for this session: "+secret
+            +b"\nTo control qBittorrent, access the WebUI at: http://example.invalid:8443")
+        self.assertTrue(report["http_fallback"])
+        self.assertTrue(report["temp_password"])
+        self.assertTrue(report["http_announced"])
+        self.assertFalse(report["https_setup_ok"])
+        self.assertTrue(all(type(v) is bool for v in report.values()))
+        self.assertNotIn(secret.decode(),repr(report))
+
+    def test_profile_readback_refuses_symlink_and_oversize(self):
+        with tempfile.TemporaryDirectory() as path,patch.object(f,"UID",os.getuid()):
+            root=Path(path);state=root/"state";f.qbit_config(state,"172.29.80.10","fixture-only","5.3.0")
+            p=state/f.PROFILE_CONFIG
+            self.assertTrue(f.profile_observation(state,"172.29.80.10","5.3.0")["migration_exact"])
+            p.write_bytes(b"x"*131073)
+            self.assertFalse(f.profile_observation(state,"172.29.80.10","5.3.0")["config_readable"])
+            p.unlink();outside=root/"outside";outside.write_text("private-data");p.symlink_to(outside)
+            self.assertFalse(f.profile_observation(state,"172.29.80.10","5.3.0")["config_readable"])
+
+    def test_tls_failure_fixed_categories_and_no_secret(self):
+        exc=ssl.SSLCertVerificationError("sensitive issuer and hostname")
+        exc.verify_code=62
+        self.assertEqual(f.tls_failure(exc),"hostname_mismatch")
+        exc.verify_code=64
+        self.assertEqual(f.tls_failure(exc),"ip_mismatch")
+        exc.verify_code=20
+        self.assertEqual(f.tls_failure(exc),"chain_verification")
+        self.assertEqual(f.tls_failure(ConnectionRefusedError("sensitive IP")),"connection_refused")
+        self.assertEqual(f.tls_failure(RuntimeError("sensitive body")),"contract_error")
 
     def test_real_dual_san_certificate_and_wrong_identity(self):
         def local_directory(path,mode=0o700,uid=0,gid=0):
