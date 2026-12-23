@@ -137,7 +137,7 @@ class BridgeCoordinator:
             self._recheck(scope, principal, public_origin)
             return self.state.finish(attempt,scope,provider_username=principal.preferred_username,upstream=upstream)
         except BrowserSessionError:
-            await browser_session.revoke_browser_session(service["base_url"],upstream)
+            await browser_session.retire_login_session(service["base_url"],upstream)
             raise
 
     def authorize(self, cookie: str, principal: VerifiedPrincipal, public_origin: str) -> BrowserSession:

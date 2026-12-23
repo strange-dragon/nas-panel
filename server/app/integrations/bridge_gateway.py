@@ -70,7 +70,7 @@ class BridgeGateway:
         finally:
             # Only the original pinned adapter and registered target, never
             # a different destination after a config change.
-            cleaned=await browser_session.revoke_browser_session(service["base_url"],upstream)
+            cleaned=await browser_session.retire_login_session(service["base_url"],upstream)
         return revision,cleaned
 
     def start_from_panel(self, session_token: str, service_id: str,

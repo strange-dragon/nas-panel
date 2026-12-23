@@ -39,7 +39,7 @@ def _identity_rules(protected: str, authelia_backend: str, idp_cookie_name: str)
       f"http-request set-header X-Forwarded-Proto https if {protected}",
       f"http-request set-header X-Forwarded-Host %[req.hdr(Host)] if {protected}",
       f"http-request set-header X-Forwarded-Method %[method] if {protected}",
-      f"http-request set-header X-Forwarded-URI %[url] if {protected}",
+      f"http-request set-header X-Forwarded-URI %[pathq] if {protected}",
       f"http-request lua.auth-intercept {authelia_backend} /api/authz/forward-auth HEAD cookie,x-forwarded-for,x-forwarded-proto,x-forwarded-host,x-forwarded-method,x-forwarded-uri remote-user - if {protected}",
     ]
 

@@ -1,5 +1,5 @@
 import unittest
-from app.integrations.bridge_proxy_plan import build_preview
+from app.integrations.bridge_proxy_plan import build_panel_gateway, build_preview
 from app.integrations.browser_session import BrowserSessionError
 
 class ProxyPlanTest(unittest.TestCase):
@@ -28,6 +28,17 @@ class ProxyPlanTest(unittest.TestCase):
         self.assertIn("req.hdr(Upgrade) -m found",text)
         self.assertIn("text/event-stream",text)
         self.assertIn("use_backend be_broker",text)
+
+    def test_all_identity_subrequests_forward_only_origin_form_including_query(self):
+        panel = build_panel_gateway("https://panel.example.test", authelia_backend="be_auth", broker_backend="be_broker")
+        for lines in (panel, self.plan("webmusic")["frontend_rules"], self.plan("qbittorrent")["frontend_rules"]):
+            forwarded = [line for line in lines if "set-header X-Forwarded-URI" in line]
+            self.assertTrue(forwarded)
+            for line in forwarded:
+                self.assertTrue(line.startswith("http-request set-header X-Forwarded-URI %[pathq] if "))
+                auth_rule = lines[lines.index(line) + 1]
+                self.assertIn("lua.auth-intercept be_auth /api/authz/forward-auth HEAD", auth_rule)
+                self.assertEqual(line.rsplit(" if ", 1)[-1], auth_rule.rsplit(" if ", 1)[-1])
 
     def test_native_login_block_and_logout_routing(self):
         for adapter,login,logout in (("webmusic","/api/login","/api/logout"),

@@ -126,7 +126,10 @@ def credentials_blocked(base: str) -> bool:
 
 
 async def upstream_client(base: str, *, timeout: httpx.Timeout, limit: int = 2 * 1024 * 1024,
-                          credentials: bool = False) -> httpx.AsyncClient:
+                          credentials: bool = False, request_deadline: float | None = None) -> httpx.AsyncClient:
+    # A server-selected per-request ceiling; no caller can disable the deadline.
+    if request_deadline is not None and not 0 < request_deadline <= 20:
+        raise ValueError("Invalid upstream request deadline")
     normalized = normalize_service_url(base)
     parsed = urlsplit(normalized)
     port = parsed.port or (443 if parsed.scheme == "https" else 80)
@@ -155,5 +158,6 @@ async def upstream_client(base: str, *, timeout: httpx.Timeout, limit: int = 2 *
     validated.sort(key=lambda item: (":" in item, item))
     primary = validated[0]
     alternate = next((item for item in validated if (":" in item) != (":" in primary)), None)
-    transport = PinnedTransport(httpx.URL(normalized), primary, alternate=alternate, limit=limit)
+    transport = PinnedTransport(httpx.URL(normalized), primary, alternate=alternate, limit=limit,
+                                **({"deadline": request_deadline} if request_deadline is not None else {}))
     return httpx.AsyncClient(timeout=timeout, follow_redirects=False, trust_env=False, transport=transport)

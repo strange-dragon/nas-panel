@@ -7,6 +7,7 @@ The production transport is the existing pinned, bounded connector.
 """
 from __future__ import annotations
 
+import asyncio
 from dataclasses import dataclass, field
 from http.cookies import SimpleCookie, CookieError
 import re
@@ -19,6 +20,12 @@ from .detector import normalize_service_url
 from .upstream import upstream_client
 
 _TIMEOUT = httpx.Timeout(8, connect=3)
+# Human webMusic password verification on low-power hosts can take >12 s.
+# DNS + admission + login + /me share 22 s, leaving 4 s for known-cookie
+# cleanup and headroom under the broker's 30 s pending / proxy's 35 s limits.
+_WEBMUSIC_AUTH_BUDGET = 22.0
+_WEBMUSIC_CLEANUP_BUDGET = 4.0
+_WEBMUSIC_AUTH_TIMEOUT = httpx.Timeout(8, connect=3, read=18)
 _QBIT_COOKIE = re.compile(r"^(?:SID|QBT_SID_[0-9]{1,5})$")
 _TOKEN = re.compile(r"^[A-Za-z0-9._~%+/=-]{16,512}$")
 _VERSION = re.compile(r"^v?\d+\.\d+(?:\.\d+){0,2}(?:[-+][A-Za-z0-9_.-]+)?$")
@@ -92,12 +99,17 @@ async def establish_browser_session(adapter: str, base_url: str, username: str,
                                     password: str, *, expected_qbit_version: str | None = None) -> BrowserSession:
     base = _validate_binding(adapter, base_url, username, password)
     try:
+        if adapter == "webmusic":
+            async with asyncio.timeout(_WEBMUSIC_AUTH_BUDGET):
+                async with await upstream_client(base, timeout=_WEBMUSIC_AUTH_TIMEOUT, limit=128 * 1024,
+                                                 credentials=True, request_deadline=20) as client:
+                    return await _login(client, adapter, base, username, password)
         async with await upstream_client(base, timeout=_TIMEOUT, limit=128 * 1024,
                                          credentials=True) as client:
             return await _login(client, adapter, base, username, password, expected_qbit_version=expected_qbit_version)
     except BrowserSessionError:
         raise
-    except (httpx.HTTPError, ValueError, TypeError, KeyError):
+    except (httpx.HTTPError, TimeoutError, ValueError, TypeError, KeyError):
         raise BrowserSessionError("upstream_unavailable") from None
 
 
@@ -207,7 +219,13 @@ async def _login(client: httpx.AsyncClient, adapter: str, base: str, username: s
             return BrowserSession(adapter, cookie_name, cookie_value, str(user["id"]), "per-user")
         finally:
             if not verified:
-                await _retire_failed_login(client, base, adapter, cookie_name, cookie_value)
+                # Even when login was cancelled during /me, we know exactly
+                # which newly issued cookie (and only that cookie) to retire.
+                try:
+                    async with asyncio.timeout(_WEBMUSIC_CLEANUP_BUDGET):
+                        await _retire_failed_login(client, base, adapter, cookie_name, cookie_value)
+                except TimeoutError:
+                    pass
 
     headers = {"Referer": base + "/", "Origin": _origin(base)}
     # Native qBittorrent can bypass auth for a local or allowlisted subnet.
@@ -267,6 +285,17 @@ async def _retire_failed_login(client: httpx.AsyncClient, base: str, adapter: st
     except (httpx.HTTPError, ValueError, TypeError, KeyError):
         pass
 
+
+
+async def retire_login_session(base_url: str, session: BrowserSession) -> bool:
+    """Bound webMusic cleanup during bind/redeem, not logout or maintenance."""
+    if session.adapter_id == "webmusic":
+        try:
+            async with asyncio.timeout(_WEBMUSIC_CLEANUP_BUDGET):
+                return await revoke_browser_session(base_url, session)
+        except TimeoutError:
+            return False
+    return await revoke_browser_session(base_url, session)
 
 
 async def revoke_browser_session(base_url: str, session: BrowserSession) -> bool:
