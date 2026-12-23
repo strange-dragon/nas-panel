@@ -1,0 +1,218 @@
+"""Host-only enrollment authority. Never imported by the Panel HTTP application."""
+import hashlib
+import ipaddress
+import json
+import re
+import sqlite3
+import unicodedata
+from types import SimpleNamespace
+from urllib.parse import urlsplit
+
+from .integrations.browser_session import qbit_stable_version
+from .integrations.provisioning import build_preview, combine_bridge_previews, _host_label
+
+HEX = r"[a-f0-9]{32}"
+HASH = r"[a-f0-9]{64}"
+NAME = r"[a-z0-9][a-z0-9_-]{0,62}"
+GROUP = r"[A-Za-z0-9][A-Za-z0-9_.-]{0,31}"
+MAXREV = 2**31-1
+MAX_RECORDS = 4096
+ROLES = {"haproxy", "authelia", "panel"}
+
+
+def check(ok, msg="invalid_request"):
+    if not ok:
+        raise ValueError(msg)
+
+
+def obj(val, keys):
+    check(isinstance(val, dict) and set(val) == set(keys.split()))
+    return val
+
+
+def match(val, pattern):
+    check(isinstance(val, str) and re.fullmatch(pattern, val))
+    return val
+
+
+def integer(val, low, high):
+    check(type(val) is int and low <= val <= high)
+    return val
+
+
+def data(val):
+    return json.dumps(val, sort_keys=True, separators=(",", ":"), ensure_ascii=False, allow_nan=False).encode()
+
+
+def digest(val):
+    return hashlib.sha256(data(val)).hexdigest()
+
+
+def decode(blob):
+    def pairs(items):
+        d = dict(items)
+        check(len(d) == len(items))
+        return d
+    return json.loads(blob.decode("utf-8"), object_pairs_hook=pairs, parse_constant=lambda _: check(False))
+
+
+def groups(gs, minimum=0):
+    check(isinstance(gs, list) and minimum <= len(gs) <= 16)
+    for g in gs:
+        match(g, GROUP)
+    check(gs == sorted(set(gs)))
+    return gs
+
+
+def addr(value):
+    ip = ipaddress.ip_address(value)
+    check(ip.is_private and not (ip.is_loopback or ip.is_unspecified or ip.is_multicast or ip.is_link_local or ip.is_reserved))
+    check(str(ip) == value)
+    return value
+
+
+def origin(s):
+    h = _host_label(s)[1]
+    check(s == "https://"+h)
+    return h
+
+
+def validate(policy):
+    p = obj(policy, "version deployment daemon_id network_id panel_origin issuer_origin admin_groups tls_cert_sha256 roles candidates")
+    integer(p["version"], 1, 1); match(p["deployment"], HEX)
+    match(p["daemon_id"], r"[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}")
+    match(p["network_id"], HASH); match(p["tls_cert_sha256"], HASH)
+    admin = groups(p["admin_groups"], 1)
+    ph, ih = origin(p["panel_origin"]), origin(p["issuer_origin"])
+    check(ph != ih and ph.split(".", 1)[1] == ih.split(".", 1)[1])
+    roles = p["roles"]
+    check(isinstance(roles, dict) and ROLES == set(roles))
+    def role(r):
+        obj(r, "compose_project compose_service cid image_id ip")
+        match(r["compose_project"], NAME); match(r["compose_service"], NAME); match(r["cid"], HASH); match(r["image_id"], "sha256:"+HASH); addr(r["ip"])
+    for r in roles.values():
+        role(r)
+    cs = p["candidates"]
+    check(isinstance(cs, list) and 1 <= len(cs) <= 32)
+    for c in cs:
+        obj(c, "candidate_id service_id label adapter_id config_revision base_url public_url visibility panel_groups credential_mode allowed_groups qbit_version upstream_leaf_sha256 role")
+        match(c["candidate_id"], HEX); match(c["service_id"], HEX)
+        check(isinstance(c["label"],str) and 1 <= len(c["label"]) <= 64 and
+              all(unicodedata.category(ch)[0] != "C" for ch in c["label"]))
+        integer(c["config_revision"],1,MAXREV); match(c["upstream_leaf_sha256"],HASH); role(c["role"])
+        up = urlsplit(c["base_url"]); ip = addr(c["role"]["ip"])
+        endpoint = "["+ip+"]" if ":" in ip else ip
+        check(up.port != 0 and c["base_url"] == "https://"+endpoint+(":"+str(up.port) if up.port not in (443,None) else ""))
+        ah = origin(c["public_url"])
+        check(ah not in {ph, ih} and ah.split(".", 1)[1] == ph.split(".", 1)[1])
+        ceiling = groups(c["allowed_groups"],1); pg = groups(c["panel_groups"])
+        check(set(admin) <= set(ceiling))
+        if c["adapter_id"] == "webmusic":
+            check(c["qbit_version"] is None and c["credential_mode"] == "per-user" and c["visibility"] in ("groups","members"))
+            if c["visibility"] == "groups":
+                check(pg and set(ceiling) <= set(pg+admin))
+        else:
+            check(c["adapter_id"] == "qbittorrent" and qbit_stable_version(c["qbit_version"])
+                  and c["visibility"] == "admin" and c["credential_mode"] in ("per-user","shared")
+                  and ceiling == admin)
+    for key in ("candidate_id", "service_id","public_url","base_url"):
+        check(len({c[key] for c in cs}) == len(cs))
+    allroles = list(roles.values())+[c["role"] for c in cs]
+    check(len({(r["compose_project"],r["compose_service"]) for r in allroles}) == len(allroles))
+    for key in ("ip","cid"):
+        check(len({r[key] for r in allroles}) == len(allroles))
+    return p
+
+
+def schema(con, policy):
+    validate(policy)
+    con.executescript("""
+    CREATE TABLE IF NOT EXISTS authority(policy BLOB NOT NULL,generation INTEGER NOT NULL);
+    CREATE TABLE IF NOT EXISTS desired(id TEXT PRIMARY KEY, rev INTEGER NOT NULL, state TEXT NOT NULL, groups_json TEXT NOT NULL);
+    CREATE TABLE IF NOT EXISTS receipts(id TEXT PRIMARY KEY, body_hash TEXT NOT NULL, receipt BLOB NOT NULL);
+    """)
+    with con:
+        con.execute("BEGIN IMMEDIATE")
+        old = con.execute("SELECT policy FROM authority").fetchone()
+        if old:
+            check(old[0] == data(policy), "authority_changed")
+            return
+        con.execute("INSERT INTO authority VALUES(?,0)",(data(policy),))
+        con.executemany("INSERT INTO desired VALUES(?,0,'available','[]')",[(c["candidate_id"],) for c in policy["candidates"]])
+
+
+def catalog(con, p):
+    rows = []
+    for c in p["candidates"]:
+        rev,state,gs = con.execute("SELECT rev,state,groups_json FROM desired WHERE id=?",(c["candidate_id"],)).fetchone()
+        rows.append({**{k:c[k] for k in ("candidate_id","service_id","label","adapter_id","allowed_groups","config_revision")},
+                     "required_groups":p["admin_groups"],"groups":json.loads(gs),"revision":rev,"state":state})
+    return {"version":1,"candidates":rows}
+
+
+def render(con,p):
+    gen = con.execute("SELECT generation FROM authority").fetchone()[0]
+    cfg = SimpleNamespace(PANEL_PUBLIC_ORIGIN=p["panel_origin"],OIDC_ISSUER_URL=p["issuer_origin"],
+                          AUTHELIA_COOKIE_DOMAIN=origin(p["panel_origin"]).split(".",1)[1],
+                          OIDC_ADMIN_GROUPS=p["admin_groups"],SESSION_COOKIE_SECURE=True)
+    plans, bindings = [], {}
+    for c,r in zip(p["candidates"],catalog(con,p)["candidates"],strict=True):
+        if r["state"] != "staged": continue
+        sid, revision, adapter = c["service_id"],c["config_revision"],c["adapter_id"]
+        s = dict(id=sid,revision=revision,adapter_id=adapter,name=c["label"],public_url=c["public_url"],
+                 base_url=c["base_url"],visibility=c["visibility"],allowed_groups=r["groups"],settings={"authelia_groups":r["groups"]})
+        plan = build_preview(s,"session_bridge",reviewed_qbit_version=c["qbit_version"],_deployment=cfg)
+        plans.append(plan)
+        vector = ["nas-panel-bridge-binding-v1",p["panel_origin"],sid,revision,adapter,c["base_url"],c["public_url"],
+                  c["visibility"],c["panel_groups"],c["credential_mode"],c["qbit_version"]]
+        bindings[sid] = {"config_revision":revision,"binding_sha256":digest(vector),"edge_groups":r["groups"],
+                         "desired_revision":r["revision"],"qbit_version":c["qbit_version"],"upstream_leaf_sha256":c["upstream_leaf_sha256"]}
+    review = combine_bridge_previews(plans)
+    if review:
+        # Never leave mutable Docker DNS aliases in the checked host plan.
+        for old,role,port in [("authelia:9091","authelia",9091),("nas-panel:8788","panel",8788)]:
+            ip=p["roles"][role]["ip"]
+            check(review["haproxy_backends"].count(old)==1,"renderer_contract_changed")
+            review["haproxy_backends"]=review["haproxy_backends"].replace(old,(("["+ip+"]") if ":" in ip else ip)+":"+str(port))
+    # A standalone, *closed* candidate: no forwarding backend, no forwarding rules,
+    # no client identity headers, no reliance on the state of an old runtime map.
+    # Deliberately NOT a replacement for the operator's existing shared HAProxy config.
+    closed = ("global\n    master-worker no-exit-on-failure\n    maxconn 256\ndefaults\n    mode http\n    timeout connect 3s\n"
+              "    timeout client 10s\n    timeout server 10s\nfrontend enrollment_closed\n"
+              "    bind :443 ssl crt /etc/nas-enrollment/tls.pem\n"
+              f"    http-request return status 503 content-type text/plain string closed hdr X-Nasp-Closed {p['deployment']}-{gen}\n")
+    return {"version":1,"generation":gen,"stage":"candidate_not_applied","authority_sha256":digest(p),
+            "bindings":bindings,"review_fragments":review,"closed_haproxy":closed}
+
+
+def process(con,p,request):
+    req=obj(request,"version request_id candidate_id verb expected_revision groups")
+    key=match(req["request_id"],HEX); cid=match(req["candidate_id"],HEX)
+    integer(req["version"],1,1); integer(req["expected_revision"],0,MAXREV)
+    verb=req["verb"];check(verb in ("create","update","retire")); gs=groups(req["groups"])
+    with con:
+        con.execute("BEGIN IMMEDIATE")
+        old=con.execute("SELECT body_hash,receipt FROM receipts WHERE id=?",(key,)).fetchone()
+        if old:
+            check(old[0]==digest(req),"id_conflict")
+            return decode(old[1])
+        check(con.execute("SELECT COUNT(*) FROM receipts").fetchone()[0]<MAX_RECORDS,"capacity")
+        c=next((c for c in p["candidates"] if c["candidate_id"]==cid),None)
+        revision=0; code="unknown_candidate"
+        if c is not None:
+            revision,state,oldgs=con.execute("SELECT rev,state,groups_json FROM desired WHERE id=?",(cid,)).fetchone()
+            if req["expected_revision"]!=revision or revision==MAXREV: code="revision_conflict"
+            elif (verb=="create" and state!="available" or verb!="create" and state!="staged"
+                  or verb=="update" and json.loads(oldgs)==gs): code="invalid_transition"
+            elif (verb=="retire" and gs or verb!="retire" and
+                  not set(p["admin_groups"]) <= set(gs) <= set(c["allowed_groups"])): code="group_scope"
+            else:
+                revision+=1; code="ok"
+                con.execute("UPDATE desired SET rev=?,state=?,groups_json=? WHERE id=?",
+                            (revision,"retired" if verb=="retire" else "staged",json.dumps(gs),cid))
+                con.execute("UPDATE authority SET generation=generation+1")
+                render(con,p) # renderer failure rolls back both desired state and receipt
+        receipt={"version":1,"request_id":key,"candidate_id":cid,"revision":revision,"code":code,
+                 "state":"candidate_not_applied" if code=="ok" else "rejected"}
+        con.execute("INSERT INTO receipts VALUES(?,?,?)",(key,digest(req),data(receipt)))
+        return receipt

@@ -13,6 +13,7 @@ from types import MappingProxyType
 from collections.abc import Mapping
 
 from .. import config
+from .bridge_lease import ActiveLease
 
 log = logging.getLogger(__name__)
 
@@ -23,6 +24,7 @@ class Activation:
     networks: tuple[str, ...]
     services: Mapping[str, int]
     qbit_versions: Mapping[str,str] = field(default_factory=lambda: MappingProxyType({}))
+    lease: ActiveLease | None = None
 
 
 def read_activation(env: Mapping[str, str]) -> Activation | None:
@@ -37,6 +39,14 @@ def read_activation(env: Mapping[str, str]) -> Activation | None:
         # Exact peer identities, not an entire shared LAN.
         if not networks or len(networks) > 8 or any(ipaddress.ip_network(n, strict=True).prefixlen != ipaddress.ip_network(n).max_prefixlen for n in networks):
             raise ValueError
+        if not config.PANEL_PUBLIC_ORIGIN.startswith("https://") or not config.SESSION_COOKIE_SECURE:
+            raise ValueError
+        if "NASP_BRIDGE_ACTIVE_DEPLOYMENT" in env:
+            # Mutually exclusive. A broken or absent file never enables static grants.
+            if "NASP_BRIDGE_REVIEWED_REVISIONS" in env or "NASP_BRIDGE_QBIT_VERSIONS" in env:
+                raise ValueError
+            return Activation(secret, networks, MappingProxyType({}),
+                              lease=ActiveLease(env["NASP_BRIDGE_ACTIVE_DEPLOYMENT"]))
         raw = env.get("NASP_BRIDGE_REVIEWED_REVISIONS", "")
         if len(raw) > 8192:
             raise ValueError
@@ -58,8 +68,6 @@ def read_activation(env: Mapping[str, str]) -> Activation | None:
         versions=json.loads(versions_raw,object_pairs_hook=unique)
         if not isinstance(versions,dict) or any(k not in services or not qbit_stable_version(v) for k,v in versions.items()):
             raise ValueError
-        if not config.PANEL_PUBLIC_ORIGIN.startswith("https://") or not config.SESSION_COOKIE_SECURE:
-            raise ValueError
         return Activation(secret,networks,MappingProxyType(services),MappingProxyType(versions))
     except (ValueError,TypeError,OverflowError):
         log.warning("Browser bridge disabled: invalid opt-in configuration")
@@ -69,13 +77,24 @@ def read_activation(env: Mapping[str, str]) -> Activation | None:
 ACTIVE = read_activation(os.environ)
 
 
+def active_status(service: dict) -> str:
+    """Deployment observation only; never an approval or a write path."""
+    return ACTIVE.lease.inspect(service)[0] if ACTIVE and ACTIVE.lease else "unknown"
+
+
 def launch_path(service: dict, user: dict) -> str | None:
-    if ACTIVE is None or not user.get("id") or ACTIVE.services.get(service.get("id")) != service.get("revision"):
+    if ACTIVE is None or not user.get("id"):
         return None
     from . import store
     if not store.can_access(service,user):
         return None
-    if service.get("adapter_id")=="qbittorrent" and (user.get("role")!="admin" or service.get("id") not in ACTIVE.qbit_versions):
+    if ACTIVE.lease is not None:
+        if ACTIVE.lease.inspect(service)[1] is None:
+            return None
+    elif ACTIVE.services.get(service.get("id")) != service.get("revision"):
+        return None
+    if service.get("adapter_id")=="qbittorrent" and (user.get("role")!="admin" or
+            (ACTIVE.lease is None and service.get("id") not in ACTIVE.qbit_versions)):
         return None
     if service.get("adapter_id") not in {"webmusic","qbittorrent"}:
         return None
@@ -94,7 +113,7 @@ def install_router(app, activation: Activation | None = ACTIVE) -> bool:
     from .bridge_http import create_private_bridge_router
     from .bridge_coordinator import BridgeCoordinator
     from .bridge_gateway import BridgeGateway
-    gateway=BridgeGateway(coordinator=BridgeCoordinator(qbit_versions=dict(activation.qbit_versions)))
+    gateway=BridgeGateway(coordinator=BridgeCoordinator(qbit_versions=dict(activation.qbit_versions), lease=activation.lease))
     app.include_router(create_private_bridge_router(
-        secret=activation.secret,trusted_networks=list(activation.networks),enabled_services=dict(activation.services),gateway=gateway))
+        secret=activation.secret,trusted_networks=list(activation.networks),enabled_services=None if activation.lease else dict(activation.services),gateway=gateway))
     return True

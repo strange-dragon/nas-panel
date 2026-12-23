@@ -107,11 +107,11 @@ def _required_runtime(auth_mode: str) -> dict[str, Any]:
 def build_preview(service: dict[str, Any], auth_mode: str = "forward_auth", *,
                   registered_services: Iterable[dict[str, Any]] = (),
                   oidc_client_auth_method: str | None = None,
-                  reviewed_qbit_version: str | None = None) -> dict[str, Any]:
+                  reviewed_qbit_version: str | None = None, _deployment=config) -> dict[str, Any]:
     if auth_mode == "session_bridge":
         if oidc_client_auth_method is not None:
             raise ValueError("会话中间层不使用应用 OIDC 客户端")
-        return _bridge_preview(service,registered_services=registered_services,reviewed_qbit_version=reviewed_qbit_version)
+        return _bridge_preview(service,registered_services=registered_services,reviewed_qbit_version=reviewed_qbit_version, _deployment=_deployment)
     if auth_mode not in _AUTH_MODES:
         raise ValueError("auth_mode 必须是 oidc、trusted_proxy、forward_auth 或 local")
     if oidc_client_auth_method is not None and (
@@ -132,8 +132,8 @@ def build_preview(service: dict[str, Any], auth_mode: str = "forward_auth", *,
     site, host = _host_label(public_url)
     protected_hosts = {
         parsed_host for parsed_host in (
-            _safe_hostname(config.PANEL_PUBLIC_ORIGIN),
-            _safe_hostname(config.OIDC_ISSUER_URL),
+            _safe_hostname(_deployment.PANEL_PUBLIC_ORIGIN),
+            _safe_hostname(_deployment.OIDC_ISSUER_URL),
         ) if parsed_host
     }
     if host in protected_hosts:
@@ -150,8 +150,8 @@ def build_preview(service: dict[str, Any], auth_mode: str = "forward_auth", *,
         if other_host == host:
             raise ValueError("其他已注册服务使用相同的代理公开域名，请先为服务分配独立域名")
     if auth_mode != "oidc":
-        domain = config.AUTHELIA_COOKIE_DOMAIN
-        issuer_host = _safe_hostname(config.OIDC_ISSUER_URL)
+        domain = _deployment.AUTHELIA_COOKIE_DOMAIN
+        issuer_host = _safe_hostname(_deployment.OIDC_ISSUER_URL)
         if not domain or not issuer_host or not all(h == domain or h.endswith("." + domain) for h in (host, issuer_host)):
             raise ValueError("请先配置与 Authelia 及服务域名匹配的 AUTHELIA_COOKIE_DOMAIN")
     slug = str(service.get("slug") or service.get("id") or "service")
@@ -204,17 +204,17 @@ def build_preview(service: dict[str, Any], auth_mode: str = "forward_auth", *,
 
     settings = service.get("settings") if isinstance(service.get("settings"), dict) else {}
     if service.get("visibility") == "admin":
-        groups = list(config.OIDC_ADMIN_GROUPS)
+        groups = list(_deployment.OIDC_ADMIN_GROUPS)
     elif service.get("visibility") == "groups":
         groups = [item for item in (service.get("allowed_groups") or []) if isinstance(item, str)]
         if not groups:
             raise ValueError("指定组权限缺少组映射")
-        groups += list(config.OIDC_ADMIN_GROUPS)
+        groups += list(_deployment.OIDC_ADMIN_GROUPS)
     elif service.get("visibility") == "members":
         raw_groups = settings.get("authelia_groups") or []
         if auth_mode != "oidc" and (not isinstance(raw_groups, list) or not raw_groups):
             raise ValueError("成员权限缺少 Authelia 用户组映射，拒绝生成可访问路由")
-        groups = (raw_groups if isinstance(raw_groups, list) else []) + list(config.OIDC_ADMIN_GROUPS)
+        groups = (raw_groups if isinstance(raw_groups, list) else []) + list(_deployment.OIDC_ADMIN_GROUPS)
     else:
         raise ValueError("未知的服务权限")
     if any(not isinstance(group, str) or not group.strip() or len(group) > 128 or any(ord(c) < 32 for c in group) for group in groups):
@@ -310,7 +310,7 @@ def build_preview(service: dict[str, Any], auth_mode: str = "forward_auth", *,
 
 
 def _bridge_preview(service: dict[str, Any], *, registered_services: Iterable[dict[str, Any]],
-                    reviewed_qbit_version: str | None) -> dict[str, Any]:
+                    reviewed_qbit_version: str | None, _deployment=config) -> dict[str, Any]:
     """Formal single-instance preview. Never grants activation or writes files.
 
     The shared Panel gateway is deliberately a separate fragment from the app
@@ -321,7 +321,7 @@ def _bridge_preview(service: dict[str, Any], *, registered_services: Iterable[di
     adapter=service.get("adapter_id")
     if adapter not in {"webmusic","qbittorrent"}:
         raise ValueError("此服务没有受支持的 WebUI 会话适配")
-    if not config.SESSION_COOKIE_SECURE:
+    if not _deployment.SESSION_COOKIE_SECURE:
         raise ValueError("中间层必须使用安全 HTTPS Panel 会话")
     revision=service.get("revision")
     if type(revision) is not int or not 0<revision<2**53:
@@ -334,15 +334,15 @@ def _bridge_preview(service: dict[str, Any], *, registered_services: Iterable[di
     elif reviewed_qbit_version is not None:
         raise ValueError("版本证据只适用于 qBittorrent")
     # Reuse exact host, upstream, duplicate-domain and group validation.
-    base=build_preview(service,"local",registered_services=registered_services)
-    _, panel_host=_host_label(config.PANEL_PUBLIC_ORIGIN)
+    base=build_preview(service,"local",registered_services=registered_services,_deployment=_deployment)
+    _, panel_host=_host_label(_deployment.PANEL_PUBLIC_ORIGIN)
     _, app_host=_host_label(service["public_url"])
-    domain=config.AUTHELIA_COOKIE_DOMAIN
+    domain=_deployment.AUTHELIA_COOKIE_DOMAIN
     if not domain or not panel_host.endswith("."+domain):
         raise ValueError("Panel 与服务必须使用同一受信 Authelia Cookie 域")
     backend="be_nasp_"+str(service["id"])
     try:
-        plan=proxy_plan(service,config.PANEL_PUBLIC_ORIGIN,authelia_backend="be_authelia",
+        plan=proxy_plan(service,_deployment.PANEL_PUBLIC_ORIGIN,authelia_backend="be_authelia",
                         broker_backend="be_nasp_broker",app_backend=backend)
     except BrowserSessionError:
         raise ValueError("中间层需要独立且相同父域的 HTTPS 子域名") from None
@@ -351,7 +351,7 @@ def _bridge_preview(service: dict[str, Any], *, registered_services: Iterable[di
     if credentials_blocked(normalized_upstream):
         raise ValueError("中间层传输凭据，必须使用 HTTPS 或已明确配置的受信 HTTP 网段")
     upstream=urlsplit(normalized_upstream)
-    if upstream.hostname in {panel_host,app_host,_safe_hostname(config.OIDC_ISSUER_URL)}:
+    if upstream.hostname in {panel_host,app_host,_safe_hostname(_deployment.OIDC_ISSUER_URL)}:
         raise ValueError("中间层上游必须是独立内部应用地址，不能回到公开代理")
     endpoint=f"[{upstream.hostname}]" if ":" in (upstream.hostname or "") else upstream.hostname
     endpoint+=":"+str(upstream.port or (443 if upstream.scheme=="https" else 80))

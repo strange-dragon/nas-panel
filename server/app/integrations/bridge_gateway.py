@@ -60,12 +60,13 @@ class BridgeGateway:
             current,latest=self.coordinator._current(digest,principal,service_id)
             self.authority.for_authenticated_request(digest,authenticated.idp_cookie,
                                                      validated_remote_user=authenticated.remote_user)
-            if latest["revision"]!=service_revision:
+            if latest["revision"]!=service_revision or latest.get("_bridge_grant") != service.get("_bridge_grant"):
                 raise BrowserSessionError("binding_changed")
             revision=browser_binding.save_verified_binding(service_id,current,
                          expected_service_revision=service_revision,expected_binding_revision=binding_revision,
                          username=username,password=password,verified=upstream,
-                         shared_instance_confirmed=shared_instance_confirmed)
+                         shared_instance_confirmed=shared_instance_confirmed,
+                         before_commit=lambda row:self.coordinator.check_grant(row,service.get("_bridge_grant")))
             self.coordinator.state.revoke(user_id=current["id"],service_id=service_id)
         finally:
             # Only the original pinned adapter and registered target, never

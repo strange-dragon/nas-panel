@@ -109,23 +109,32 @@ def _error(exc: BrowserSessionError) -> JSONResponse:
 
 
 def create_private_bridge_router(*,secret: str,trusted_networks: list[str],
-                                 enabled_services: dict[str,int],gateway: BridgeGateway|None=None) -> APIRouter:
+                                 enabled_services: dict[str,int] | None,gateway: BridgeGateway|None=None) -> APIRouter:
     """Private test/deployment contract; fail closed unless explicitly constructed."""
     if not isinstance(secret,str) or len(secret)<32 or not secret.isascii() or any(ord(c)<33 for c in secret):
         raise ValueError("invalid gateway secret")
     networks=tuple(ipaddress.ip_network(value,strict=True) for value in trusted_networks)
     if not networks or any(net.prefixlen==0 for net in networks):
         raise ValueError("explicit gateway peer allowlist required")
-    if (not isinstance(enabled_services,dict) or not 1<=len(enabled_services)<=128
+    dynamic = gateway is not None and gateway.coordinator.lease is not None
+    if dynamic and enabled_services is not None:
+        raise ValueError("dynamic and static service grants cannot be combined")
+    if not dynamic and (not isinstance(enabled_services,dict) or not 1<=len(enabled_services)<=128
             or any(not isinstance(key,str) or len(key)!=32 or any(c not in "0123456789abcdef" for c in key)
                    or type(rev) is not int or rev<=0 for key,rev in enabled_services.items())):
         raise ValueError("explicit reviewed service revisions required")
-    enabled=dict(enabled_services)
+    enabled=dict(enabled_services or {})
     core=gateway if gateway is not None else BridgeGateway()
     router=APIRouter()
 
     def approved(service_id:str,revision:int):
-        if enabled.get(service_id)!=revision:
+        if dynamic:
+            from . import store
+            service=store.get_service(service_id)
+            if service is None or service["revision"] != revision:
+                raise BrowserSessionError("bridge_denied")
+            core.coordinator.lease.require(service)
+        elif enabled.get(service_id)!=revision:
             raise BrowserSessionError("bridge_denied")
 
     def approved_capability(token:str,*,launch:bool):
@@ -183,6 +192,7 @@ def create_private_bridge_router(*,secret: str,trusted_networks: list[str],
                     extra["account_hint"]=None
             else:
                 revision=browser_binding.binding_revision(service_id,user,expected_service_revision=service["revision"])
+            core.coordinator.check_grant(service,service.get("_bridge_grant"))
             return JSONResponse({**extra,"supported":True,"bound":revision is not None,
                                  "binding_revision":str(revision) if revision is not None else None,
                                  "service_revision":service["revision"],

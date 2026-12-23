@@ -15,6 +15,7 @@ from threading import Lock
 import time
 from urllib.parse import urlsplit
 
+from .bridge_lease import Grant
 from .browser_session import BrowserSession, BrowserSessionError
 
 _TICKET_TTL = 45
@@ -40,6 +41,7 @@ class BridgeScope:
     upstream_account_id: str = field(repr=False)
     shared_instance_confirmed: bool = False
     upstream_origin: str = field(default="",repr=False)
+    grant: Grant | None = field(default=None,repr=False)
 
 
 def _validate_scope(scope: BridgeScope) -> bool:

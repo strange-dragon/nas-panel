@@ -5,6 +5,13 @@
 > 历史交付：`nas-panel-framework.html`（单文件 SPA，file:// 可跑，版式基线已迁入 web/）
 > 规范：`CARD-SPEC.md`　启动/接入说明：`README.md`
 
+## 2026-12-24 SSO 页面审核、动态准入与宿主预检（基线 ed661e1）
+
+- **R04/R21/R25 / M02：页面送审闭环，待环境验收。** 只支持独立 root 一次预登记的 webMusic 个人绑定和 qBittorrent 管理员共享 WebUI，未知应用保留原登录。管理员可通过服务中心在预授权范围内接入、改组、退役，读取只读候选和回执。请求仅含候选 ID、操作、期望版本和组；服务配置修订和现行 ACL 独立复核，SQLite 与宿主事务阻止竞态、重复、越权和含糊重发。目标不会因为面板提交而生效；`candidate_not_applied` 只表示已审核。保留原静态部署与本人解绑，默认关闭。备份支持新增辅助表，旧 schema3 读视图不建表。
+- **运行态独立准入：** 受信 root 独立 tmpfs 只读目录，固定部署 ID、真实配置修订、授权 epoch、双端绑定摘要及最多 60s 的短租约。服务独立授权每次实际绑定/发起/兑换/访问/退出重查；撤回、过期空窗、损坏或身份/配置变化拒绝，重授同服务不复活旧票/会话。正常重叠续租不影响未撤权的账号。没有内置租约发布器或生产自动放行路径；没有独立真实宿主运行证明则不能启用。
+- **宿主工具：** `server/enrollment_admin.py` prepare/enroll/poll/show/preflight。root 一次登记固定本机 Docker/Compose 项目、容器、镜像、私网与审核证书，受限候选 ID/组边界；独立 root SQLite 账本、限量队列、只读回执；使用现有 `build_preview`/原生方案渲染，合法 qBit 稳定版本和本人绑定。预检只验证固定角色、TLS 与原生语法，提交产生精确关闭候选，不覆盖实际共享代理，不重载生产，不发活动租约。不增加服务或给 Panel Docker socket；见 `deploy/enrollment/README.md`。生产自动应用仍未实现，已有 HAProxy/Authelia 和第三方应用不变。
+- **验证：** 580 项全量后端通过，包含跨模块真实 ASGI/SQLite/物理 inbox→宿主审核账本→页面回执场景（送审三步 create→update→retire，active 始终 unknown）；页面 SSR、双 TypeScript 与 Vite 构建通过。真实本地 TCP/ASGI 绑定、撤权、过期/重授回归通过，临时单 UID namespace 读取 root-only RO tmpfs/原子替换验证通过；真实双 UID Docker 及完整原版应用浏览器联合验收尚未执行。正常 main CI 增加一次隔离 closed 503 队列代次、HAProxy 同容器重载、错误配置不重载及 stop/start 回滚观测；仅真实执行成功才计入结果，不等同于生产 SSO。
+
 ## 2026-12-24 SSO 兼容性与慢登录修复（基线 55c81a9）
 
 - **R04 / M02，待环境验收。** 两个实际问题已定位：真实 Chromium 的 HTTP/2 保护路由将完整 URL 转发至 Authelia，触发 400 并被 HAProxy 拒绝；webMusic 一次原生密码登录耗时 8.892s，超过原读超时 8s，绑定返回 `upstream_unavailable`；重新进入时也观测到 12.061s。共用代理渲染把 `X-Forwarded-URI` 改为 `pathq`，保持原路径与查询参数、认证策略及权限检查，不改第三方项目。

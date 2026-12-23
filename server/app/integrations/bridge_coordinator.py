@@ -14,6 +14,7 @@ from urllib.parse import urlsplit
 from .. import auth, config
 from ..rate_limit import SlidingWindowLimiter
 from . import browser_binding, browser_session, store
+from .bridge_lease import ActiveLease
 from .bridge_state import BridgeScope, BridgeState
 from .browser_session import BrowserSession, BrowserSessionError
 
@@ -49,7 +50,9 @@ def _public_origin(service: dict) -> str:
 
 
 class BridgeCoordinator:
-    def __init__(self, state: BridgeState | None = None, *, qbit_versions: dict[str,str] | None = None):
+    def __init__(self, state: BridgeState | None = None, *, qbit_versions: dict[str,str] | None = None,
+                 lease: ActiveLease | None = None):
+        self.lease = lease
         self.qbit_versions=dict(qbit_versions or {})
         self.state = state if state is not None else BridgeState()
         self._login_limits = SlidingWindowLimiter(max_keys=1024,window_seconds=60)
@@ -70,13 +73,23 @@ class BridgeCoordinator:
         service = store.get_service(service_id)
         if service is None or not store.can_access(service, user):
             raise BrowserSessionError("bridge_denied")
-        if service["adapter_id"]=="qbittorrent" and (user.get("role")!="admin" or not browser_session.qbit_stable_version(self.qbit_versions.get(service_id))):
+        if self.lease is not None:
+            service = {**service, "_bridge_grant": self.lease.require(service)}
+        if service["adapter_id"]=="qbittorrent" and (user.get("role")!="admin" or not browser_session.qbit_stable_version(self._qbit_version(service))):
             raise BrowserSessionError("bridge_denied")
         return user, service
 
+    def _qbit_version(self, service):
+        return service["_bridge_grant"].version if self.lease is not None else self.qbit_versions.get(service["id"])
+
+    def check_grant(self, service, expected):
+        if self.lease is not None and self.lease.require(service) != expected:
+            raise BrowserSessionError("bridge_denied")
+
     async def native_login(self,service:dict,username:str,password:str) -> BrowserSession:
+        self.check_grant(service, service.get("_bridge_grant"))
         if service["adapter_id"]=="qbittorrent":
-            version=self.qbit_versions.get(service["id"])
+            version=self._qbit_version(service)
             if not browser_session.qbit_stable_version(version):
                 raise BrowserSessionError("bridge_denied")
             if browser_session.qbit_native_basic_supported(version):
@@ -99,7 +112,8 @@ class BridgeCoordinator:
         scope = BridgeScope(user["id"], principal.preferred_username, digest,
                             service_id, service["revision"], binding.revision, _public_origin(service),
                             service["adapter_id"], binding.account_id, binding.shared_instance,
-                            upstream_origin=service["base_url"])
+                            upstream_origin=service["base_url"],grant=service.get("_bridge_grant"))
+        self.check_grant(service, scope.grant)
         return self.state.issue(scope), scope.public_origin
 
     def _recheck(self, previous: BridgeScope, principal: VerifiedPrincipal,
@@ -115,6 +129,7 @@ class BridgeCoordinator:
             raise BrowserSessionError("bridge_denied")
         rev = browser_binding.binding_revision(previous.service_id,user,
                                               expected_service_revision=service["revision"])
+        self.check_grant(service, previous.grant)
         if rev != previous.credential_revision:
             raise BrowserSessionError("bridge_denied")
         return user, service

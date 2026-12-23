@@ -1,3 +1,4 @@
+import { SsoEnrollment } from './sso-enrollment';
 import {SharedDownloadObservation} from './shared-download-observation';
 import {BrowserBindingManagement} from './browser-bridge-panel';
 import { configRevision } from './service-api';
@@ -999,6 +1000,7 @@ const ServiceCenterAccount = ({ user, registrationRequested, onRegistrationOpene
         </div>
       </header>
 
+      {isAdmin && <SsoEnrollment key={user.id} userId={user.id}/>}
       {shouldRenderDockerInventory(isAdmin) && <>
         <DockerInventory key="docker-inventory" userId={user.id} onLink={openDockerLink} />
         <DockerAssociationPanel userId={user.id} onChanged={() => void load()} />

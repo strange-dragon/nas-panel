@@ -100,6 +100,13 @@ jobs:
           else
             echo 'Host primitive probe not run: inputs unavailable.' >> "$GITHUB_STEP_SUMMARY"
           fi
+          if git diff --quiet "$base" "$GITHUB_SHA" -- deploy/enrollment server/enrollment_admin.py server/app/enrollment_files.py server/app/enrollment_host.py server/app/enrollment_preflight.py server/app/integrations/provisioning.py server/tests/test_host_enrollment.py; then
+            echo "enrollment_probe=false" >> "$GITHUB_OUTPUT"
+          elif [[ $? == 1 && -f deploy/enrollment/check_closed_runner.py ]]; then
+            echo "enrollment_probe=true" >> "$GITHUB_OUTPUT"
+          else
+            echo 'Enrollment probe not run: inputs unavailable.' >> "$GITHUB_STEP_SUMMARY"
+          fi
       - name: Observe disposable Compose mount and Unix gate primitives (not production SSO)
         id: host_primitives
         if: steps.r09.outputs.host_probe == 'true'
@@ -118,6 +125,24 @@ jobs:
           if [[ "$OUTCOME" != success ]]; then
             echo '::warning::Host primitives not verified. Do not treat this optional observation as passed.'
           fi
+      - name: Observe disposable SSO enrollment closed-generation reload and rollback
+        id: enrollment_closed
+        if: steps.r09.outputs.enrollment_probe == 'true'
+        continue-on-error: true
+        timeout-minutes: 8
+        run: |
+          set -eu
+          docker image inspect haproxy:3.2-trixie >/dev/null 2>&1 || timeout 75 docker pull -q haproxy:3.2-trixie
+          python3 -m venv "$RUNNER_TEMP/nasp-enrollment-venv"
+          "$RUNNER_TEMP/nasp-enrollment-venv/bin/python" -m pip install --disable-pip-version-check -r server/requirements.txt
+          "$RUNNER_TEMP/nasp-enrollment-venv/bin/python" -B deploy/enrollment/check_closed_runner.py --disposable-runner
+      - name: Record actual enrollment observation separately from publication
+        if: always() && steps.r09.outputs.enrollment_probe == 'true'
+        env:
+          OUTCOME: ${{ steps.enrollment_closed.outcome }}
+        run: |
+          echo "Isolated closed enrollment generations: **$OUTCOME** (not production activation)." >> "$GITHUB_STEP_SUMMARY"
+          if [[ "$OUTCOME" != success ]]; then echo '::warning::Closed enrollment generations not verified.'; fi
       - name: Smoke test the disposable R09 stack
         if: steps.r09.outputs.changed == 'true'
         timeout-minutes: 20

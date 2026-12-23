@@ -144,6 +144,14 @@ def _verify_sqlite(path: Path, *, check_restore_compatibility: bool = False) -> 
             from app.shared_download_schema import schema
             schema(db,required=version==3)
 
+        # Optional v1 local journal: old schema 1–3 backups without it remain valid.
+        # Check objects (including an invalid view), not only table names.
+        if db.execute("SELECT 1 FROM sqlite_schema WHERE name='sso_enrollment_requests'").fetchone():
+            if __package__ in (None, "") and str(Path(__file__).resolve().parents[1]) not in sys.path:
+                sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
+            from app.sso_enrollment_schema import validate
+            validate(db, check_rows=True)
+
 
 def _read_manifest(file) -> dict:
     content = file.read(MAX_MANIFEST_BYTES + 1)

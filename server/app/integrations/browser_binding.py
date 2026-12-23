@@ -62,7 +62,8 @@ def _box(service_id: str, uid: str, target: str):
 
 def save_verified_binding(service_id: str, user: dict, *, expected_service_revision: int,
                           expected_binding_revision: int | None, username: str, password: str,
-                          verified: BrowserSession, shared_instance_confirmed: bool = False) -> int:
+                          verified: BrowserSession, shared_instance_confirmed: bool = False,
+                          before_commit=None) -> int:
     """Save only after a confirmed successful adapter login. Server-only method."""
     if (not isinstance(username, str) or not username.strip() or len(username) > 256
             or not isinstance(password, str) or not password or len(password) > 4096):
@@ -105,6 +106,8 @@ def save_verified_binding(service_id: str, user: dict, *, expected_service_revis
         except sqlite3.IntegrityError:
             raise BrowserSessionError("binding_conflict") from None
         store._audit(db, uid, "browser.binding.saved", service_id)
+        if before_commit is not None:
+            before_commit(service)  # raising here rolls back binding AND audit
         return revision
 
 

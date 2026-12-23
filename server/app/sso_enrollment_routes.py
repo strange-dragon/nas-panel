@@ -1,0 +1,211 @@
+"""Typed, default-off admin requests; the Panel cannot apply a proxy/IdP change."""
+from __future__ import annotations
+
+import json
+import os
+import sqlite3
+import time
+import uuid
+from contextlib import closing
+from fastapi import APIRouter, Request
+from fastapi.responses import JSONResponse
+from starlette.concurrency import run_in_threadpool
+from starlette.requests import ClientDisconnect
+
+from . import auth, config, sso_enrollment_io as io
+from .sso_enrollment_schema import validate as schema
+from .integrations import bridge_activation, store
+
+router = APIRouter(prefix="/api/admin/sso-enrollment")
+ERR = (OSError, ValueError, RecursionError, sqlite3.Error)
+
+
+
+def error(code, status):
+    return JSONResponse({"error": code}, status_code=status, headers={"Cache-Control": "no-store"})
+
+
+def success(data, status=200):
+    return JSONResponse(data, status_code=status, headers={"Cache-Control": "no-store", "Vary": "Cookie"})
+
+
+def readonly():
+    db = sqlite3.connect(config.AUTH_DB_PATH.resolve().as_uri() + "?mode=ro", uri=True, timeout=2)
+    db.row_factory = sqlite3.Row
+    db.execute("PRAGMA trusted_schema=OFF")
+    return db
+
+
+def enabled():
+    return os.environ.get("NASP_SSO_ENROLLMENT_ENABLED") == "1"
+
+
+def identity(req):
+    user = req.state.user
+    if user.get("role") != "admin":
+        return error("admin_required", 403)
+    if req.headers.getlist("x-nas-user-id") != [user["id"]]:
+        return error("account_changed", 409)
+    if auth.session_user(req.cookies.get(auth.SESSION_COOKIE), read_only=True) != user:
+        return error("account_changed", 401)
+    return None
+
+
+def request_state(fd, row):
+    if row is None:
+        return None
+    try:
+        rec = io.receipt(fd, row)
+        if rec is not None:
+            return {"state": rec["state"], "code": rec["code"], "revision": rec["revision"]}
+        if row["queued"] and io.in_queue(row["request_id"]):
+            return {"state": "queued"}
+    except ERR:
+        pass
+    # Missing/corrupt readback or interruption; never resend or bless a grant.
+    return {"state": "uncertain"}
+
+
+def selected_service(db, c):
+    # Only fields required by the runtime binding digest. Never select ciphertext
+    # or personal credential epochs, even for an administrator.
+    s = db.execute("""SELECT id,revision,adapter_id,base_url,public_url,visibility,allowed_groups_json,credential_mode
+        FROM services WHERE id=? AND adapter_id=? AND revision=?""",
+        (c["service_id"], c["adapter_id"], c["config_revision"])).fetchone()
+    if s is None:
+        return None
+    out = dict(s)
+    out["config_revision"] = s["revision"]
+    out["allowed_groups"] = json.loads(out.pop("allowed_groups_json"))
+    out["public_url"] = out["public_url"] or None
+    return out
+
+
+def active_state(service):
+    fn = getattr(bridge_activation, "active_status", None)
+    if service is None or fn is None:
+        return "unknown"
+    try:
+        val = fn(service)
+        return val if val in ("active", "inactive") else "unknown"
+    except ERR:
+        return "unknown"
+
+
+@router.get("")
+async def view(request: Request):
+    def read():
+        if denied := identity(request):
+            return denied
+        if not enabled():
+            return success({"mode": "disabled", "items": []})
+        try:
+            with io.directory(io.PROJECTION, projection=True) as fd, closing(readonly()) as db:
+                db.execute("BEGIN")
+                candidates = io.catalog(fd)
+                has_journal = schema(db)
+                rows = []
+                for cid, c in candidates.items():
+                    s = selected_service(db, c)
+                    proposal = db.execute("SELECT * FROM sso_enrollment_requests WHERE candidate_id=?", (cid,)).fetchone() if has_journal else None
+                    status = request_state(fd, proposal)
+                    if status:
+                        status.update(request_id=proposal["request_id"], verb=proposal["verb"], expected_revision=proposal["expected_revision"],
+                                      groups=json.loads(proposal["groups_json"]))
+                    rows.append({k: v for k, v in c.items() if k not in ("service_id", "config_revision")} | {
+                        "service_available": s is not None, "active": active_state(s), "last_proposal": status})
+                try:
+                    with io.directory(io.INBOX, projection=False):
+                        delivery_available = True
+                except ERR:
+                    delivery_available = False
+                return identity(request) or success({"mode": "stage_only", "items": rows, "delivery_available": delivery_available})
+        except ERR:
+            return error("projection_unavailable", 503)
+    return await run_in_threadpool(read)
+
+
+def allowed(c, verb, groups):
+    if verb == "retire":
+        return c["state"] == "staged" and not groups
+    return ((verb == "create" and c["state"] == "available" or verb == "update" and c["state"] == "staged")
+            and groups != c["groups"] and set(c["required_groups"]) <= set(groups) <= set(c["allowed_groups"])
+            and (c["adapter_id"] != "qbittorrent" or groups == c["required_groups"]))
+
+
+@router.post("/proposals")
+async def propose(request: Request):
+    if denied := identity(request):
+        return denied
+    if not enabled():
+        return error("enrollment_disabled", 403)
+    origins = request.headers.getlist("origin")
+    if len(origins) != 1 or not auth.origin_allowed(origins[0]):
+        return error("csrf_origin_rejected", 403)
+    if request.headers.getlist("content-type") != ["application/json"]:
+        return error("expected_json", 415)
+    raw = bytearray()
+    try:
+        async for chunk in request.stream():
+            if len(raw) + len(chunk) > 2048:
+                return error("request_body_too_large", 413)
+            raw.extend(chunk)
+    except ClientDisconnect:
+        return error("incomplete_body", 400)
+    try:
+        data = json.loads(raw.decode("utf-8"), object_pairs_hook=io.unique)
+    except (ValueError, RecursionError):
+        return error("invalid_proposal", 400)
+    if (not isinstance(data, dict) or set(data) != {"candidate_id", "expected_revision", "verb", "groups"}
+            or not io.identifier(data["candidate_id"]) or not io.revision(data["expected_revision"])
+            or data["verb"] not in ("create", "update", "retire") or not io.valid_groups(data["groups"])):
+        return error("invalid_proposal", 400)
+    cid, rev, verb, groups = (data[k] for k in ("candidate_id", "expected_revision", "verb", "groups"))
+
+    def write():
+        rid = uuid.uuid4().hex
+        def matching(fd, db):
+            c = io.catalog(fd).get(cid)
+            return c if (c and c["revision"] == rev and rev < io.MAX_REV and allowed(c, verb, groups)
+                         and selected_service(db, c) is not None) else None
+        try:
+            with io.directory(io.INBOX, projection=False):
+                pass  # Fail before creating a durable reservation if the required mount is absent.
+            with io.directory(io.PROJECTION, projection=True) as fd, closing(store._connect()) as db:
+                # Commit reservation BEFORE external delivery. If interrupted at any
+                # point after this, retain the ID for host receipt reconciliation.
+                with db:
+                    db.execute("BEGIN IMMEDIATE")
+                    if denied := identity(request):
+                        return denied
+                    c = matching(fd, db)
+                    if not c:
+                        return error("candidate_changed_or_out_of_scope", 409)
+                    schema(db, create=True, check_rows=True)
+                    prev = db.execute("SELECT * FROM sso_enrollment_requests WHERE candidate_id=?", (cid,)).fetchone()
+                    last = request_state(fd, prev)
+                    if last and (last["state"] in ("uncertain", "queued") or
+                                 (last["state"] == "candidate_not_applied" and rev < last["revision"])):
+                        return error("previous_proposal_pending", 409)
+                    if prev and last["state"] == "rejected" and prev["expected_revision"] == rev and prev["verb"] == verb and json.loads(prev["groups_json"]) == groups:
+                        return error("duplicate_proposal", 409)
+                    if not prev and db.execute("SELECT count(*) FROM sso_enrollment_requests").fetchone()[0] >= 256:
+                        return error("proposal_capacity", 409)
+                    db.execute("INSERT OR REPLACE INTO sso_enrollment_requests VALUES(?,?,?,?,?,?,0,?)",
+                               (cid, rid, rev, verb, json.dumps(groups), request.state.user["id"], int(time.time())))
+                    store._audit(db, request.state.user["id"], "sso.enrollment.requested", c["service_id"],
+                                 {"request_id": rid, "verb": verb, "expected_revision": rev})
+                with db:
+                    db.execute("BEGIN IMMEDIATE")
+                    if denied := identity(request):
+                        return denied
+                    if not matching(fd, db) or db.execute(
+                        "SELECT 1 FROM sso_enrollment_requests WHERE candidate_id=? AND request_id=? AND queued=0",
+                        (cid, rid)).fetchone() is None:
+                        return error("candidate_changed_or_out_of_scope", 409)
+                    io.publish({"version": 1, "request_id": rid, **data})
+                    db.execute("UPDATE sso_enrollment_requests SET queued=1 WHERE request_id=?", (rid,))
+                return success({"state": "queued", "applied": False}, 202)
+        except ERR:
+            return error("proposal_unconfirmed", 503)
+    return await run_in_threadpool(write)

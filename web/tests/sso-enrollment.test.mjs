@@ -1,0 +1,35 @@
+import assert from 'node:assert/strict';
+import {test} from 'node:test';
+import React from 'react';
+import {renderToStaticMarkup as render} from 'react-dom/server';
+import {createServer} from 'vite';
+
+test('service center: independent desired and running states; uncertain/mismatched/rejected and admin-only behavior', async t=>{
+  const s=await createServer({server:{middlewareMode:true,hmr:false},appType:'custom'});t.after(()=>s.close());
+  const {EnrollmentRow,validEnrollment}=await s.ssrLoadModule('/src/sso-enrollment.tsx');
+  const {ServiceCenter}=await s.ssrLoadModule('/src/services.tsx');
+  for(const role of ['member','admin']){
+    const html=render(React.createElement(ServiceCenter,{user:{id:'123',username:'user',role,groups:[]}}));
+    assert.equal(html.includes('应用单点登录接入'),role==='admin');
+  }
+  const r={candidate_id:'1'.repeat(32),label:'合成音乐',adapter_id:'webmusic',revision:1,groups:['admin'],
+    allowed_groups:['admin','family'],required_groups:['admin'],state:'staged',active:'unknown',service_available:true,last_proposal:null};
+  const markup=over=>render(React.createElement(EnrollmentRow,{row:{...r,...over},userId:'123',delivery:true,done:()=>{}}));
+  const props=v=>({mode:'stage_only',delivery_available:true,items:[v]});
+  assert.ok(validEnrollment(props(r)));
+  for(const invalid of [{...r,active:'activated'},{...r,revision:true},{...r,required_groups:[]},{...r,last_proposal:{state:'active'} }]){
+    assert.equal(validEnrollment(props(invalid)),false);
+  }
+  assert.match(markup({}),/期望配置：已暂存/);
+  assert.match(markup({}),/实际运行：无法确认运行授权/);
+  assert.match(markup({}),/申请退役<\/button>/);
+  assert.doesNotMatch(markup({service_available:false}),/申请退役<\/button>/);
+  const last={request_id:'f'.repeat(32),state:'uncertain',verb:'create',groups:['admin'],expected_revision:0};
+  assert.match(markup({last_proposal:last}),/结果不明，需由宿主核对/);
+  assert.doesNotMatch(markup({last_proposal:last}),/<fieldset/);
+  assert.match(markup({last_proposal:{...last,state:'candidate_not_applied',code:'ok',revision:1},active:'active'}),/宿主已暂存，尚未应用/);
+  assert.match(markup({last_proposal:{...last,state:'rejected',code:'group_scope',revision:1}}),/宿主已拒绝（组别超出范围）/);
+  assert.doesNotMatch(markup({state:'retired'}),/<fieldset/);
+  assert.doesNotMatch(markup({adapter_id:'qbittorrent'}),/family/);
+  assert.match(markup({state:'available',revision:0,groups:[]}),/申请接入<\/button>/);
+});

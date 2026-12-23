@@ -28,6 +28,8 @@ from .metric_history import MetricHistory, WINDOWS
 from .activity_observer import DownloadObserver
 
 app = FastAPI(title="NAS Panel API", version="1.1.0", docs_url=None, redoc_url=None, openapi_url=None)
+from .sso_enrollment_routes import router as sso_enrollment_router
+app.include_router(sso_enrollment_router)
 from .shared_downloads import router as shared_download_router
 app.include_router(shared_download_router)
 app.include_router(health_router)
@@ -65,7 +67,9 @@ _RATE_LIMITS = {
 
 def _rate_limit_bucket(request: Request) -> tuple[str, int] | None:
     path, method = request.url.path, request.method.upper()
-    if path.startswith("/api/services/") and "/jellyfin-resume/" in path and method in {"GET", "POST"}:
+    if path.startswith("/api/admin/sso-enrollment") and method in {"GET", "POST"}:
+        bucket = "credentials" if method == "POST" else "discovery"
+    elif path.startswith("/api/services/") and "/jellyfin-resume/" in path and method in {"GET", "POST"}:
         bucket = "jellyfin_resume_write" if method == "POST" else "jellyfin_resume_read"
     elif path.startswith("/api/services/") and "/music-control/" in path and method in {"GET", "POST"}:
         bucket = "music_control_write" if method == "POST" and not path.endswith("/music-control/native/library/search") else "music_control_read"

@@ -1,0 +1,50 @@
+# 已有 Compose 的登录接入审核（可选，默认关闭）
+
+在**现有** NAS Panel、HAProxy、Authelia 和 webMusic/qBittorrent 之间建立有限的配置申请通道。不要为此把 Docker socket、宿主状态、TLS 私钥或特权容器给 Panel。页面可申请建立、调整用户组及停用；通过表示「候选已暂存」，并非「已应用」或「账号已登录」。停用申请也不会声称已经撤销一个正在运行的代理。
+
+### 一次性登记
+
+此首版只支持**已登记的稳定单实例**。每个角色可以在不同 Compose 项目，但各角色须只接入同一个由 root 管理、无旁路的 internal bridge 且各有一个固定私网 IP；不合规时保持现有登录。应用上游须用 HTTPS，证书的 IP SAN 和信任链有效。qBittorrent 仅管理员，按实际已审核的稳定版本选策略；不要关闭应用原生验证。webMusic 使用个人账号。普通单网或多网、明文上游、反代分散或未审核的环境不可由此工具直接应用。本工具不会自行迁移网络。
+
+1. 在宿主安装受信任版本（例如 `/opt/nas-panel`），其源码、Python 解释器、虚拟环境、依赖和所有父目录均需由 root 管理且普通用户不可写。不要从 Panel 数据卷或可写 checkout 以 root 导入代码。依赖沿用 `server/requirements.txt`。仅支持 Linux、本机 rootful Docker 和固定 `/run/docker.sock`。准备独立非 root Panel 数字 UID，例如 9912。
+2. 将随附 `policy.template.json` 复制到 root 自有目录并设为 0600。填写本机部署 ID、现有三个基础角色的 Compose project/service，及每个目标的 Panel 实例 ID、配置版本、公开域、准确上游地址、凭据模式、原始 ACL、管理员组和授权组上限。候选 ID 和部署 ID 取独立随机 32 位小写 hex；已登记的候选不可换绑。上游证书 SHA256 取**独立审核**的 TLS 叶证书 DER 摘要，不是从不受信网络自动接受的值。HAProxy 上已准备的 `/etc/nas-enrollment/tls.pem` 是宿主 root 私有 0600 文件的只读 bind；首版仅识别确切文件挂载，不复用不明证书目录。
+3. 以下命令中的 `9912` 必须改为真实 Panel UID；命令只在宿主本地执行。使用受信任 Python/venv 的绝对路径。
+
+```sh
+sudo /opt/nas-panel/venv/bin/python -IB /opt/nas-panel/server/enrollment_admin.py --panel-uid 9912 prepare /etc/nas-panel-enrollment/policy.json
+```
+
+这只读取**提名的** Compose 角色，不扫描其他容器的环境或凭据。确认输出的 root 私有 `reviewed-policy.json` 中的 daemon、CID、image ID、IP、网络、TLS 指纹及范围，再登记：
+
+```sh
+sudo /opt/nas-panel/venv/bin/python -IB /opt/nas-panel/server/enrollment_admin.py --panel-uid 9912 enroll /var/lib/nas-panel-enrollment/reviewed-policy.json
+```
+
+登记相同数据可重试；同一账本不接受静默更换 CID/域名/组上限。容器重建或证书轮转后需重新审核；首版未实现在线换绑/换权。勿删除账本强制绕过：它包含永久退役标记和幂等记录。备份/恢复必须保留整套 root 私有状态、单写者和独立运行授权，不可倒带旧活动租约。
+
+### 面板连接及处理
+
+只向非 root Panel 挂载两个**目录**（不挂单个文件，以支持原子替换）：
+
+```yaml
+volumes:
+  - /run/nas-panel-enrollment:/run/nas-panel-enrollment:ro
+  - /run/nas-panel-enrollment-inbox:/run/nas-panel-enrollment-inbox:rw
+```
+
+`/run` 重启会清空；每次开机**先**运行一次宿主 poll 创建目录并恢复投影，再启动有以上挂载的 Panel（防止 Docker 自动建成错误 UID）。把以下命令加入**已有**分钟级调度器，或者手动执行；不增加常驻 root 服务。每轮最多处理 4 份申请、检查 128 个目录项；SQLite 最多 4096 份唯一回执。遇积压、冲突或容量不足保留现状给操作员对账，禁止自动强制执行或清理永久记录。在同一文件系统上设置 inbox 独立容量/文件数配额，专用 Panel UID，不与其他容器共享。
+
+```sh
+sudo /opt/nas-panel/venv/bin/python -IB /opt/nas-panel/server/enrollment_admin.py --panel-uid 9912 poll
+sudo /opt/nas-panel/venv/bin/python -IB /opt/nas-panel/server/enrollment_admin.py --panel-uid 9912 show
+```
+
+只读 root 投影包含已审核的候选、权限上限、所需管理员组和当前期望版本；每份申请仅含随机 ID、候选 ID、操作、CAS 版本、组。接入/修改不得增加宿主未批准的组，retire 为永久 tombstone。重复相同申请只返回同一回执。崩溃可从 SQLite 重新投影，最新回执优先。页面不提供路径、IP、配置文本、镜像或命令。
+
+### 原生预检与执行边界
+
+`show` 给出准确代次、计划摘要和私有计划文件。`preflight <generation> <sha256>` 对**当前**代次和摘要执行固定只读检查：前后核对同一 daemon/CID/Compose role/image/network；本机证书、上游 IP SAN/TLS 指纹匹配；让上述 HAProxy 容器实际检查独立 503 候选语法，并让同一 Authelia 容器验证其**现有**配置。不会重载，不会验证待合并的 Authelia 片段或声称运行网络已经闭闸。计划的审核片段由正式应用 `build_preview(..., "session_bridge")` 合并产生；所有目标/组只来自登记或其子集，临时关闭配置没有任何转发 backend。**不要把这个 503 测试配置覆盖现有共享入口**。
+
+正式切换器仍未启用。其接口须消费 `deployment + generation + sha256 + 固定 daemon/role pins`，不接受页面参数；以独立 root 单写账本记录每个意图和操作结果。必须在宿主锁内做以下步骤：准备完整、独立渲染且兼容已有路由的代次，原子换目录选择器（非单文件 bind），验证两端实际读取的是同一代；先保持受影响域与控制路由关闭，在确切 worker 上观测 503，同时验证不相关服务不受影响；对同一容器重载，或确认停/起始终是同一 CID。校验实际 Authelia 策略、TLS、用户组/退出、多用户业务授权及 ACL，撤权立即生效、旧连接/票据不可复活；只在独立实时证据有效后发短期 active lease。新代次失败回到此前**已知关闸**代次并再读真实 worker；恢复证据不足则标 uncertain、保持拒绝、阻止后续推进，交操作员核对。不允许 `candidate_not_applied`、语法通过或旧回执自发激活。
+
+一次性 Linux GitHub-hosted runner 可取同一正式队列生成的两代字节运行 `python deploy/enrollment/check_closed_runner.py --disposable-runner`（仅可信 main 运行；先安装现有 Python 依赖、准备本地官方 `haproxy:3.2-trixie` 镜像）。仅在新建 internal 网络/临时容器观察 TLS 503 代次、同 CID 重载、拒绝非法配置及 stop/start 回滚；不验证 Authelia 或 SSO，不操作已有容器。这份检查不默认触发 CI。
