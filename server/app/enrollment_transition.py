@@ -61,6 +61,7 @@ def wait(fn,seconds=20):
 
 class Artifacts:
     """Root-private two-view directory tree with relative atomic selectors."""
+    input_names=INPUTS
     def __init__(self,root,uid=0):
         self.root=Path(root);self.uid=uid
         ensure_dir(self.root,uid)
@@ -76,12 +77,15 @@ class Artifacts:
     def inputs(self):
         d=self.root/"edge/inputs"
         directory(d,self.uid,0o700)
-        h.check(set(p.name for p in d.iterdir())==set(INPUTS),"lua_ca_inputs")
-        return {n:sha(self.read(d/n)) for n in INPUTS}
+        h.check(set(p.name for p in d.iterdir())==set(self.input_names),"lua_ca_inputs")
+        return {n:sha(self.read(d/n)) for n in self.input_names}
+
+    def _render(self,plan,p,base,inputs):
+        return rt.render(plan,p,base,runtime_inputs=inputs)
 
     def build(self,plan,p,base):
         inputs=self.inputs()
-        r=rt.render(plan,p,base,runtime_inputs=inputs)
+        r=self._render(plan,p,base,inputs)
         key=h.digest([r["source_sha256"],inputs])
         h.check((self.root/("manifest-"+key+".json")).exists() or len(list(self.root.glob("manifest-*.json")))<MAX_GENERATIONS,"generation_capacity")
         state={"version":1,"key":key,"authority_sha256":h.digest(p),"desired_generation":plan["generation"],
@@ -150,8 +154,11 @@ class DockerEdge:
         n=int(s[5]);h.check(n>1 if running else n==0,"wrong_process")
         return n
 
-    def shape(self):
+    def _pinned(self):
         pinned(self.p,self.run,cert_sha)
+
+    def shape(self):
+        self._pinned()
         for role,cid,path in (("edge",self.hp,"haproxy"),("idp",self.idp,"authelia")):
             rows=[s.split("|") for s in self.run(["inspect","--type","container","--format",MOUNTS,cid]).splitlines() if s]
             h.check(all(len(r)==4 for r in rows),"mount_format")
@@ -168,9 +175,11 @@ class DockerEdge:
                         "exact_private_master_bind")
         return self.identity("haproxy"),self.identity("authelia")
 
+    def _master_allowed(self,command):
+        return command in ("show proc","reload") or re.fullmatch(r"@![1-9][0-9]* show (?:info|stat|map "+re.escape(rt.MAP)+")",command)
+
     def master(self,command):
-        h.check(command in ("show proc","reload") or re.fullmatch(r"@![1-9][0-9]* show (?:info|stat|map "+re.escape(rt.MAP)+")",command),
-                "unsupported_master_operation")
+        h.check(self._master_allowed(command),"unsupported_master_operation")
         pid=self.identity("haproxy")
         sock=self.a.root/"control/master.sock";t=sock.lstat()
         h.check(stat.S_ISSOCK(t.st_mode) and stat.S_IMODE(t.st_mode)==0o600 and t.st_uid==0,"master_socket_unsafe")
@@ -194,12 +203,15 @@ class DockerEdge:
         h.check(re.fullmatch(r"0x[0-9a-fA-F]+ release closed",self.master(f"@!{i} show map "+rt.MAP).strip()),"worker_not_closed")
         return i
 
+    def _closed_routes(self):
+        return [(h.origin(self.p["candidates"][0]["public_url"]),"/"),
+                (h.origin(self.p["panel_origin"]),"/api/browser-bridge/start")]
+
     def tls_closed(self,marker):
         # Probe actual TLS listener with trusted host CA and exact enrolled leaf,
         # not a header asserted by the proxy itself or a browser-supplied URL.
         ctx=ssl.create_default_context()
-        for host,path in [(h.origin(self.p["candidates"][0]["public_url"]),"/"),
-                          (h.origin(self.p["panel_origin"]),"/api/browser-bridge/start")]:
+        for host,path in self._closed_routes():
             with socket.create_connection((self.p["roles"]["haproxy"]["ip"],443),timeout=3) as s,ctx.wrap_socket(s,server_hostname=host) as t:
                 h.check(sha(t.getpeercert(binary_form=True))==self.p["tls_cert_sha256"],"public_tls_changed")
                 t.sendall(f"GET {path} HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n\r\n".encode())

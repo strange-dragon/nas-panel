@@ -40,6 +40,7 @@ def docker(args,stdin=None,output=True,*,timeout=20):
 def role_networks(p):
     """Expected actual attachment sets, keyed by immutable role CID."""
     h.validate(p)
+    h.check("managed_profile" not in p,"dual_closed_candidate_only")
     n=h.native_transport(p["candidates"][0])
     roles=list(p["roles"].values())+[c["role"] for c in p["candidates"]]
     out={r["cid"]:{p["network_id"]:r["ip"]} for r in roles}
@@ -149,6 +150,9 @@ def _relay_shape(p,run):
 
 def pinned(p,run,cert_check):
     h.validate(p)
+    # Existing root CLI must not enroll, preflight or activate an unproved
+    # two-instance runtime through the old single-instance native driver.
+    h.check("managed_profile" not in p,"dual_closed_candidate_only")
     h.check(run(["info","--format","{{.ID}}"])==p["daemon_id"],"daemon_changed")
     roles=list(p["roles"].values())+[c["role"] for c in p["candidates"]]
     relay=h.native_transport(p["candidates"][0])

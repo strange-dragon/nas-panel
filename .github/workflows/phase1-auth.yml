@@ -227,11 +227,83 @@ jobs:
           python3 -m unittest discover -s deploy/isolated -p test_smoke_browser.py -v
           bash deploy/isolated/smoke.sh --browser-login
 
+  dual-closed:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && '0' || '1' }}
+      - name: Check dedicated dual gateway inputs
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        id: dual
+        env:
+          PREVIOUS_SHA: ${{ github.event.before }}
+        run: |
+          set -eu
+          base="$PREVIOUS_SHA"
+          if [[ "$base" == 0000000000000000000000000000000000000000 ]]; then base="$(git hash-object -t tree /dev/null)"; fi
+          if git diff --quiet "$base" "$GITHUB_SHA" -- server/app/enrollment_dual.py server/app/enrollment_dual_runtime.py server/app/enrollment_dual_probe.py server/app/enrollment_dual_release.py server/enrollment_dual_admin.py server/app/enrollment_host.py server/app/enrollment_runtime.py server/app/enrollment_preflight.py server/app/enrollment_transition.py server/app/enrollment_release_runtime.py server/app/enrollment_relay_runtime.py server/app/integrations/bridge_lease.py server/app/integrations/browser_session.py deploy/isolated/bridge_dual_closed_fixture.py deploy/isolated/run_bridge_dual_closed.py deploy/isolated/test_bridge_dual_closed_fixture.py deploy/isolated/test_bridge_dual_closed_runner.py deploy/isolated/bridge_dual_positive_business.py deploy/isolated/test_bridge_dual_positive_business.py deploy/isolated/smoke_browser.py; then
+            echo "run=false" >> "$GITHUB_OUTPUT"
+          else
+            rc=$?; [[ $rc == 1 ]] || exit "$rc"
+            echo "run=true" >> "$GITHUB_OUTPUT"
+          fi
+      - uses: actions/setup-python@v5
+        if: steps.dual.outputs.run == 'true'
+        with:
+          python-version: "3.12"
+      - name: Verify both original apps on one production gateway
+        if: steps.dual.outputs.run == 'true'
+        timeout-minutes: 25
+        run: |
+          set -eu
+          python3 -m venv "$RUNNER_TEMP/nasp-dual-venv"
+          "$RUNNER_TEMP/nasp-dual-venv/bin/python" -m pip install --disable-pip-version-check -r server/requirements.txt
+          PYTHONPATH="$GITHUB_WORKSPACE/server" "$RUNNER_TEMP/nasp-dual-venv/bin/python" -B -m unittest discover -s deploy/isolated -p 'test_bridge_dual_*.py' -v
+          sudo -n --preserve-env=CI,GITHUB_ACTIONS,RUNNER_ENVIRONMENT,GITHUB_REF,GITHUB_REPOSITORY,GITHUB_EVENT_NAME,GITHUB_SHA,GITHUB_WORKSPACE,RUNNER_OS,RUNNER_ARCH "$RUNNER_TEMP/nasp-dual-venv/bin/python" -B deploy/isolated/run_bridge_dual_closed.py --positive --disposable-runner --expected-sha "$GITHUB_SHA"
+          echo 'Actual isolated dual closed and manual positive profile passed; no household deployment.' >> "$GITHUB_STEP_SUMMARY"
+
+  setup-created:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && '0' || '1' }}
+      - name: Check dedicated approved setup inputs
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        id: setup
+        env:
+          PREVIOUS_SHA: ${{ github.event.before }}
+        run: |
+          set -eu
+          base="$PREVIOUS_SHA"
+          if [[ "$base" == 0000000000000000000000000000000000000000 ]]; then base="$(git hash-object -t tree /dev/null)"; fi
+          if git diff --quiet "$base" "$GITHUB_SHA" -- server/app/enrollment_setup.py server/enrollment_setup.py server/app/enrollment_setup_apply.py server/enrollment_setup_create.py server/app/enrollment_host.py server/app/enrollment_preflight.py server/app/enrollment_runtime.py deploy/isolated/bridge_setup_create.py deploy/isolated/test_bridge_setup_create.py; then
+            echo "run=false" >> "$GITHUB_OUTPUT"
+          else
+            rc=$?; [[ $rc == 1 ]] || exit "$rc"
+            echo "run=true" >> "$GITHUB_OUTPUT"
+          fi
+      - uses: actions/setup-python@v5
+        if: steps.setup.outputs.run == 'true'
+        with:
+          python-version: "3.12"
+      - name: Verify typed setup plan and create-only on disposable Compose
+        if: steps.setup.outputs.run == 'true'
+        timeout-minutes: 18
+        run: |
+          set -eu
+          python3 -m venv "$RUNNER_TEMP/nasp-setup-venv"
+          "$RUNNER_TEMP/nasp-setup-venv/bin/python" -m pip install --disable-pip-version-check -r server/requirements.txt
+          PYTHONPATH="$GITHUB_WORKSPACE/server" "$RUNNER_TEMP/nasp-setup-venv/bin/python" -B -m unittest discover -s deploy/isolated -p 'test_bridge_setup_create.py' -v
+          sudo -n --preserve-env=CI,GITHUB_ACTIONS,RUNNER_ENVIRONMENT,GITHUB_REF,GITHUB_REPOSITORY,GITHUB_EVENT_NAME,GITHUB_SHA,GITHUB_WORKSPACE,RUNNER_OS,RUNNER_ARCH "$RUNNER_TEMP/nasp-setup-venv/bin/python" -B deploy/isolated/bridge_setup_create.py --disposable-runner --expected-sha "$GITHUB_SHA"
+          echo 'Actual approved setup create-only verified; not production activation.' >> "$GITHUB_STEP_SUMMARY"
+
   publish-image:
     # A main image must come from the same revision that passed every gate.
     # Pull requests/scheduled tests never publish or gain package-write permission.
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-    needs: [backend, frontend, authelia-config]
+    needs: [backend, frontend, authelia-config, dual-closed, setup-created]
     permissions:
       contents: read
       packages: write

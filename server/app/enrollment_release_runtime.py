@@ -149,13 +149,14 @@ class RuntimeProof:
             h.check(len(raw)<=65536,"master_output")
         return raw.decode("ascii")
 
-    def worker(self,gate):
+    def worker(self,gate,*,variant="target"):
+        h.check(variant in ("hold","target"),"worker_generation")
         rows=[r.split() for r in self.master("show proc").splitlines() if r.strip() and not r.startswith("#")]
         h.check(len(rows)==2 and rows[0][:2]==["1","master"] and rows[1][1]=="worker","old_worker")
         worker=int(rows[1][0]);h.integer(worker,2,2**31-1)
         info=self.master(f"@!{worker} show info").splitlines()
         h.check(f"Pid: {worker}" in info and "Stopping: 0" in info and
-                "description: "+self.m["target_marker"] in info,"worker_generation")
+                "description: "+self.m[variant+"_marker"] in info,"worker_generation")
         h.check(re.fullmatch(r"0x[0-9a-fA-F]+ release "+gate,
                  self.master(f"@!{worker} show map "+rt.MAP).strip()),"worker_gate")
         return worker,child(self.pids["haproxy"][0],worker)
@@ -179,14 +180,15 @@ class RuntimeProof:
     def backend(self,worker):
         return self._backend_counts(worker)["be_nasp_"+self.sid]
 
-    def _files(self,*,private_only=False):
+    def _files(self,*,private_only=False,variant="target"):
+        h.check(variant in ("hold","target"),"selector_changed")
         p=self.pids
-        h.check(self.a.current("edge")== (self.m["key"],"target") and
+        h.check(self.a.current("edge")== (self.m["key"],variant) and
                 self.a.current("idp")== (self.m["key"],"idp"),"selector_changed")
         h.check(h.decode(self.a.read(self.a.root/("manifest-"+self.m["key"]+".json")))==self.m,"manifest_changed")
         for role,cid,var,filename,hash_name in [
-          ("edge","haproxy","target","haproxy.cfg","target.cfg"),
-          ("edge","haproxy","target","closed.map","closed.map"),
+          ("edge","haproxy",variant,"haproxy.cfg",variant+".cfg"),
+          ("edge","haproxy",variant,"closed.map","closed.map"),
           ("idp","authelia","idp","configuration.json","configuration.json")]:
             if private_only and role=="idp":continue
             root=Path(f"/proc/{p[cid][0]}/root")
@@ -295,6 +297,9 @@ class RuntimeProof:
             f=self.dk(["inspect","--type","container","--format",fmt,r["cid"]]).split("|")
             h.check(len(f)==3 and f[0]=="false" and json.loads(f[2]) not in ("host","none") and
                     (name=="haproxy" or not json.loads(f[1])),"unisolated_role")
+        self._panel_shape()
+
+    def _panel_shape(self):
         rows=[s.split("|") for s in self.dk(["inspect","--type","container","--format",MOUNTS,self.roles["panel"]["cid"]]).splitlines() if s]
         h.check(all(len(r)==4 for r in rows) and [r for r in rows if r[2]==HEAD]==[["bind",HEAD,HEAD,"false"]],"panel_active_mount")
         for _,src,dst,rw in rows:

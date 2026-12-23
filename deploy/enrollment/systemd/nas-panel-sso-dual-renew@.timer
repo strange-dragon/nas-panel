@@ -1,0 +1,11 @@
+[Unit]
+Conflicts=nas-panel-sso-renew@%i.timer nas-panel-sso-auto@%i.timer
+Description=Refresh verified dual grants while the root activation session exists
+
+[Timer]
+Unit=nas-panel-sso-dual-renew@%i.service
+OnActiveSec=1s
+OnUnitInactiveSec=15s
+AccuracySec=1s
+Persistent=false
+WakeSystem=false

@@ -118,21 +118,8 @@ backend {RELAY_BACKEND}
     return text
 
 
-def render(plan,p,idp_base,*,runtime_inputs=None):
-    """Return two coherent closed runtime generations and complete IdP JSON.
-
-    Neither caller strings nor externally supplied generated fragments become
-    proxy configuration text. The native app route is the official Panel rule
-    generator; every other operand is typed host policy.
-    """
-    h.validate(p);h.check(len(p["candidates"])==1,"single_instance_profile")
-    c=p["candidates"][0];h.check(c["adapter_id"]=="webmusic","single_webmusic_profile")
-    name=h.tls_name(c.get("upstream_tls_name"))
-    h.check(plan["stage"]=="candidate_not_applied" and plan["authority_sha256"]==h.digest(p))
-    sid=c["service_id"];b=plan["bindings"].get(sid)
-    h.check(set(plan["bindings"])<={sid})
-    h.check(all(":" not in r["ip"] for r in list(p["roles"].values())+[c["role"]]),"ipv4_only")
-    ph=h.origin(p["panel_origin"]);ih=h.origin(p["issuer_origin"]);ah=h.origin(c["public_url"])
+def _idp_base(p,idp_base):
+    ph=h.origin(p["panel_origin"]);ih=h.origin(p["issuer_origin"])
     # This isn't a general YAML merger: an operator-owned dedicated IdP JSON
     # base with exactly our default-deny rule, and a single reviewed cookie.
     base=copy.deepcopy(idp_base)
@@ -143,32 +130,11 @@ def render(plan,p,idp_base,*,runtime_inputs=None):
             cookies[0].get("name")=="nas_panel_identity" and cookies[0].get("domain")==ph.split(".",1)[1] and
             cookies[0].get("authelia_url")==p["issuer_origin"],"unmanaged_cookie")
     h.check(base.get("server",{}).get("address")=="tcp://:9091/","idp_endpoint_mismatch")
-    rules=base["access_control"]["rules"]
-    if b:
-        gs=h.groups(b["edge_groups"],1)
-        h.check(set(p["admin_groups"])<=set(gs)<=set(c["allowed_groups"]))
-        rules.extend([{"domain":ph,"resources":[r"^/api/browser-bridge/(bind|start|unbind|status/[a-f0-9]{32})$"],"policy":"two_factor"},
-                      {"domain":ah,"policy":"two_factor","subject":["group:"+g for g in gs]},
-                      {"domain":ah,"policy":"deny"}])
-    else:
-        rules.append({"domain":ah,"policy":"deny"})
-    idp_bytes=h.data(base)+b"\n"
-    transport=h.native_transport(c)
-    inputs={"plan":plan,"policy":p,"idp_sha":h.hashlib.sha256(idp_bytes).hexdigest(),"runtime_inputs":runtime_inputs}
-    if transport is not None:
-        # No content-addressed alias to an old static relay generation.
-        # Preserve exact direct HTTPS generation and marker bytes.
-        inputs["native_admission_contract"]="worker-local-dual-deadline-v1"
-    source=h.digest(inputs)
-    allhosts=" ".join(hn for host in (ph,ih,ah) for hn in (host,host+":443"))
-    app="be_nasp_"+sid
-    formal=proxy_preview(c|{"id":sid},p["panel_origin"],authelia_backend="be_authelia",broker_backend="be_nasp_broker",app_backend=app)
-    ip=c["role"]["ip"];port=urlsplit(c["base_url"]).port or 443
-    panel_ip=p["roles"]["panel"]["ip"];idp_ip=p["roles"]["authelia"]["ip"]
+    return base
 
-    def cfg(phase):
-        marker="nasp-"+h.digest([source,phase])
-        text=f"""global
+
+def _edge_header(marker,allhosts,ph,ih,managed_hosts):
+    return f"""global
     description {marker}
     master-worker no-exit-on-failure
     hard-stop-after 10s
@@ -191,7 +157,7 @@ frontend nasp_edge
     http-request deny unless nasp_matching_sni nasp_known
     acl nasp_panel hdr(host) -i {ph} {ph}:443
     acl nasp_idp hdr(host) -i {ih} {ih}:443
-    acl nasp_managed hdr(host) -i {ah} {ah}:443
+    acl nasp_managed hdr(host) -i {managed_hosts}
     acl nasp_bridge path_beg -i /api/browser-bridge /internal/browser-bridge /bridge-launch /.nas-panel-bridge
     acl nasp_canonical path_reg ^/[A-Za-z0-9._~/-]*$
     acl nasp_ambiguous path_reg (//|/[.]{{1,2}}(/|$))
@@ -200,11 +166,10 @@ frontend nasp_edge
     http-request return status 503 hdr X-Nasp-Generation {marker} if nasp_managed !nasp_release
     http-request return status 503 hdr X-Nasp-Generation {marker} if nasp_panel nasp_bridge !nasp_release
 """
-        # Hold is unconditionally closed even if somebody modifies its runtime map.
-        if phase=="hold" or not b:
-            text+=f"    http-request return status 503 hdr X-Nasp-Generation {marker} if nasp_managed\n"
-            text+=f"    http-request return status 503 hdr X-Nasp-Generation {marker} if nasp_panel nasp_bridge\n"
-        text+=f"""    acl nasp_control path -m str {CTRL}
+
+
+def _edge_rules():
+    text=f"""    acl nasp_control path -m str {CTRL}
     acl nasp_status path_reg {STATUS}
     acl nasp_launch path_reg ^/bridge-launch/[a-f0-9]{{32}}$
     http-request deny if nasp_panel nasp_bridge !nasp_control !nasp_status !nasp_launch
@@ -218,9 +183,12 @@ frontend nasp_edge
     http-request set-header X-Forwarded-Method %[method]
     http-request set-header X-Forwarded-URI %[pathq]
 """
-        text+="".join("    http-request del-header "+key+"\n" for key in _FIELDS)
-        text+="".join("    "+line+"\n" for line in formal["frontend_rules"])
-        text+=f"""    use_backend nasp_normal_panel if nasp_panel
+    text+="".join("    http-request del-header "+key+"\n" for key in _FIELDS)
+    return text
+
+
+def _edge_backends(ph,ih,panel_ip,idp_ip):
+    return f"""    use_backend nasp_normal_panel if nasp_panel
     use_backend nasp_portal if nasp_idp
     default_backend nasp_refuse
 backend nasp_refuse
@@ -251,8 +219,58 @@ frontend nasp_broker_relay
     http-request deny if red !{{ method POST }}
     http-request set-header Host {ph} if a
     default_backend nasp_normal_panel
-backend {app}
 """
+
+
+def render(plan,p,idp_base,*,runtime_inputs=None):
+    """Return two coherent closed runtime generations and complete IdP JSON.
+
+    Neither caller strings nor externally supplied generated fragments become
+    proxy configuration text. The native app route is the official Panel rule
+    generator; every other operand is typed host policy.
+    """
+    h.validate(p);h.check(len(p["candidates"])==1,"single_instance_profile")
+    c=p["candidates"][0];h.check(c["adapter_id"]=="webmusic","single_webmusic_profile")
+    name=h.tls_name(c.get("upstream_tls_name"))
+    h.check(plan["stage"]=="candidate_not_applied" and plan["authority_sha256"]==h.digest(p))
+    sid=c["service_id"];b=plan["bindings"].get(sid)
+    h.check(set(plan["bindings"])<={sid})
+    h.check(all(":" not in r["ip"] for r in list(p["roles"].values())+[c["role"]]),"ipv4_only")
+    ph=h.origin(p["panel_origin"]);ih=h.origin(p["issuer_origin"]);ah=h.origin(c["public_url"])
+    base=_idp_base(p,idp_base)
+    rules=base["access_control"]["rules"]
+    if b:
+        gs=h.groups(b["edge_groups"],1)
+        h.check(set(p["admin_groups"])<=set(gs)<=set(c["allowed_groups"]))
+        rules.extend([{"domain":ph,"resources":[r"^/api/browser-bridge/(bind|start|unbind|status/[a-f0-9]{32})$"],"policy":"two_factor"},
+                      {"domain":ah,"policy":"two_factor","subject":["group:"+g for g in gs]},
+                      {"domain":ah,"policy":"deny"}])
+    else:
+        rules.append({"domain":ah,"policy":"deny"})
+    idp_bytes=h.data(base)+b"\n"
+    transport=h.native_transport(c)
+    inputs={"plan":plan,"policy":p,"idp_sha":h.hashlib.sha256(idp_bytes).hexdigest(),"runtime_inputs":runtime_inputs}
+    if transport is not None:
+        # No content-addressed alias to an old static relay generation.
+        # Preserve exact direct HTTPS generation and marker bytes.
+        inputs["native_admission_contract"]="worker-local-dual-deadline-v1"
+    source=h.digest(inputs)
+    allhosts=" ".join(hn for host in (ph,ih,ah) for hn in (host,host+":443"))
+    app="be_nasp_"+sid
+    formal=proxy_preview(c|{"id":sid},p["panel_origin"],authelia_backend="be_authelia",broker_backend="be_nasp_broker",app_backend=app)
+    ip=c["role"]["ip"];port=urlsplit(c["base_url"]).port or 443
+    panel_ip=p["roles"]["panel"]["ip"];idp_ip=p["roles"]["authelia"]["ip"]
+
+    def cfg(phase):
+        marker="nasp-"+h.digest([source,phase])
+        text=_edge_header(marker,allhosts,ph,ih,ah+" "+ah+":443")
+        # Hold is unconditionally closed even if somebody modifies its runtime map.
+        if phase=="hold" or not b:
+            text+=f"    http-request return status 503 hdr X-Nasp-Generation {marker} if nasp_managed\n"
+            text+=f"    http-request return status 503 hdr X-Nasp-Generation {marker} if nasp_panel nasp_bridge\n"
+        text+=_edge_rules()
+        text+="".join("    "+line+"\n" for line in formal["frontend_rules"])
+        text+=_edge_backends(ph,ih,panel_ip,idp_ip)+f"backend {app}\n"
         if transport is not None:
             # Public browser SSO can inject a genuine native cookie too.
             # Keep both existing auth stages intact, but do not deliver any

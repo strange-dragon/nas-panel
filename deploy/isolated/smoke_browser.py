@@ -82,7 +82,9 @@ def totp_code(key, seconds):
     return f"{(int.from_bytes(mac[offset:offset + 4], 'big') & 0x7fffffff) % 1000000:06}"
 
 
-def webdriver_args(root, proxy, *, business=False):
+def webdriver_args(root, proxy, *, business=False, dual=False):
+    if dual and not business:
+        raise SmokeError("invalid disposable loopback endpoint")
     local = bool(re.fullmatch(r"127\.0\.0\.1:[1-9][0-9]{3,4}", proxy)) and (
         1024 <= int(proxy.rsplit(":", 1)[1]) <= 65535)
     internal = False
@@ -99,6 +101,8 @@ def webdriver_args(root, proxy, *, business=False):
     rules = f"MAP auth.r09.test {proxy},MAP panel.r09.test {proxy}"
     if business:
         rules += f",MAP music.r09.test {proxy}"
+    if dual:
+        rules += f",MAP qb.r09.test {proxy}"
     return {
         "acceptInsecureCerts": False,
         "browserName": "chrome",
@@ -273,8 +277,8 @@ def driver_port(process):
 
 
 @contextmanager
-def browser(root, proxy, ca, *, business=False, process_as=None):
-    options = webdriver_args(root, proxy, business=business)
+def browser(root, proxy, ca, *, business=False, process_as=None, dual=False):
+    options = webdriver_args(root, proxy, business=business, dual=dual)
     if process_as is not None and not business:
         raise SmokeError("invalid disposable browser identity")
     env = setup_trust(root, ca, process_as=process_as)

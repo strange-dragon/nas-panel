@@ -148,6 +148,11 @@ def relay_http_backend(c,*,health):
 
 
 def validate(policy):
+    if isinstance(policy,dict) and "managed_profile" in policy:
+        # Explicit structural dual candidate only; the old multi-candidate
+        # staging format is not silently promoted to a managed runtime.
+        from .enrollment_dual import validate as validate_dual
+        return validate_dual(policy)
     p = obj(policy, "version deployment daemon_id network_id panel_origin issuer_origin admin_groups tls_cert_sha256 roles candidates")
     integer(p["version"], 1, 1); match(p["deployment"], HEX)
     match(p["daemon_id"], r"[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}")
@@ -283,6 +288,13 @@ def render(con,p):
             check(len(server)==1 and server[0]==lines[-1],"renderer_relay_contract_changed")
             plan["haproxy_backend"]="\n".join(lines[:-1]+
                 ["    "+line for line in relay_http_backend(c,health=True)])+"\n"
+        elif "managed_profile" in p:
+            from .enrollment_dual import direct_backend
+            lines=plan["haproxy_backend"].splitlines()
+            server=[line for line in lines if line.startswith("    server application ")]
+            check(len(server)==1 and server[0]==lines[-1],"dual_renderer_contract_changed")
+            plan["haproxy_backend"]="\n".join(lines[:-1]+
+                ["    "+line for line in direct_backend(c,health=True)])+"\n"
         elif name is not None:
             ip=c["role"]["ip"]
             old=" verifyhost "+ip+("" if ":" in ip else f" sni str({ip}) check-sni {ip}")
@@ -297,6 +309,7 @@ def render(con,p):
         if name is not None:bindings[sid]["upstream_tls_name"]=name
     review = combine_bridge_previews(plans)
     if review:
+        if "managed_profile" in p:review["requires_dedicated_managed_dual"]=True
         if any(native_transport(c) is not None for c in p["candidates"]):
             review["requires_dedicated_managed_relay"]=True
         # Never leave mutable Docker DNS aliases in the checked host plan.
@@ -311,8 +324,11 @@ def render(con,p):
               "    timeout client 10s\n    timeout server 10s\nfrontend enrollment_closed\n"
               "    bind :443 ssl crt /etc/nas-enrollment/tls.pem\n"
               f"    http-request return status 503 content-type text/plain string closed hdr X-Nasp-Closed {p['deployment']}-{gen}\n")
-    return {"version":1,"generation":gen,"stage":"candidate_not_applied","authority_sha256":digest(p),
+    result={"version":1,"generation":gen,"stage":"candidate_not_applied","authority_sha256":digest(p),
             "bindings":bindings,"review_fragments":review,"closed_haproxy":closed}
+    if "managed_profile" in p:
+        result.update(managed_profile=p["managed_profile"],production_enable=False)
+    return result
 
 
 def process(con,p,request):

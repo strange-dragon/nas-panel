@@ -144,12 +144,12 @@ def kernel_pin(p,pids):
     return pin
 
 
-def ns_probe(pid,args,remaining):
+def ns_probe(pid,args,remaining,*,dual=False):
     """A bounded fixed command inside the actual enrolled role net namespace."""
     before=process(pid) if pid is not None else None
     path=Path(f"/proc/{pid}/ns/net") if pid is not None else Path("/proc/self/ns/net")
     ns=path.stat().st_ino
-    script=Path(__file__).with_name("enrollment_relay_probe.py")
+    script=Path(__file__).with_name("enrollment_dual_probe.py" if dual else "enrollment_relay_probe.py")
     secure_parents(script);st=script.lstat()
     h.check(stat.S_ISREG(st.st_mode) and st.st_uid==0 and not st.st_mode&0o022 and st.st_nlink==1,
             "relay_probe_source")
