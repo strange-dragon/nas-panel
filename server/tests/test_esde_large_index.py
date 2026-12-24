@@ -1,5 +1,8 @@
 """Offline regression: no ROMs, audio or third-party metadata."""
 import unittest
+import os
+import weakref
+import gc
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
@@ -48,6 +51,128 @@ class LargeIndex(unittest.TestCase):
             self.expire()
             self.assertEqual(esde.catalogue_page({},"svc",1,"Updated","")["matched"],0)
             self.assertEqual(parse.call_count,1)
+
+    def test_live_metadata_reindexes_only_changed_system_even_for_large_index(self):
+        rows="".join(f"<game><name>合成 {i:04}</name><path>./{i}.zip</path>"
+                     f"<desc>{'模拟资料'*100}</desc></game>" for i in range(8000))
+        listing=self.write("large",rows)
+        first=self.write("a","<game><name>First</name><path>./first.zip</path>"
+                         "<playcount>1</playcount><lastplayed>20261220T160000</lastplayed></game>")
+        self.assertGreater(listing.stat().st_size,8*1024*1024)
+        before=esde.read_library()
+        self.assertEqual(before["counts"]["games"],8001)
+        index=esde._INDEX[self.root]
+        self.assertTrue(index.watch.available, "Linux CI fixture should support inotify")
+        with (patch.object(esde,"_lists",side_effect=AssertionError("not a topology change")),
+              patch.object(esde,"_metadata_signature",wraps=esde._metadata_signature) as checked,
+              patch.object(esde,"_gamelist",wraps=esde._gamelist) as parse):
+            # Warm requests cannot enumerate directories or stat per-platform XML.
+            for _ in range(3):
+                self.assertEqual(esde.read_library()["last_played"]["playcount"],1)
+                esde.catalogue_page({},"svc",1,"7999","large")
+            checked.assert_not_called()
+            parse.assert_not_called()
+            # Atomic replacement with same size and mtime still changes identity.
+            old_stat=first.stat()
+            alternate=first.with_suffix(".new")
+            alternate.write_text(first.read_text().replace(">1</playcount>",">2</playcount>").replace("20261220","20261221"))
+            os.utime(alternate,ns=(old_stat.st_atime_ns,old_stat.st_mtime_ns))
+            os.replace(alternate,first)
+            self.assertEqual(first.stat().st_mtime_ns,old_stat.st_mtime_ns)
+            after=esde.read_library()
+            self.assertEqual(after["last_played"]["playcount"],2)
+            self.assertEqual(after["last_played"]["lastplayed"],"20261221T160000")
+            self.assertEqual(after["counts"],{"games":8001,"played":2})
+            self.assertEqual([c.args[1] for c in checked.call_args_list],[first])
+            self.assertEqual([c.args[1] for c in parse.call_args_list],[first])
+            self.assertEqual(esde.catalogue_page({},"svc",1,"","",view="recent")["games"][0]["play_count"],2)
+            self.assertEqual(esde._INDEX[self.root].checked,index.checked)
+            self.assertIs(esde._INDEX[self.root].systems[listing],index.systems[listing])
+            parse.assert_called_once()
+
+    def test_missing_notifications_use_bounded_rotation_and_explicit_detail_sync(self):
+        paths=[self.write(f"sys-{i}",f"<game><name>Game {i}</name><path>./{i}.zip</path>"
+                          "<playcount>1</playcount><lastplayed>20261221T010000</lastplayed></game>") for i in range(5)]
+        esde.read_library()
+        esde._INDEX[self.root].watch.close()
+        paths[-1].write_text(paths[-1].read_text().replace(">1</playcount>",">8</playcount>").replace("T010000","T020000"))
+        with (patch.object(esde,"_FALLBACK_BATCH",2),
+              patch.object(esde,"_lists",side_effect=AssertionError("fallback must not enumerate")),
+              patch.object(esde,"_metadata_signature",wraps=esde._metadata_signature) as checked,
+              patch.object(esde,"_gamelist",wraps=esde._gamelist) as parse):
+            self.assertEqual(esde.read_library()["counts"]["played"],5)
+            checked.assert_not_called()
+            for i in range(3):
+                esde._INDEX[self.root].fallback_checked -= esde._FALLBACK_INTERVAL+1
+                self.assertEqual(esde.read_library()["counts"]["played"],5 if i<2 else 12)
+                self.assertLessEqual(checked.call_count,2*(i+1))
+            self.assertEqual([c.args[1] for c in parse.call_args_list],[paths[-1]])
+            # A chosen detail must reconcile even before its next fallback slot.
+            game_id=esde.read_library()["last_played"]["id"]
+            paths[-1].write_text(paths[-1].read_text().replace(">8</playcount>",">9</playcount>"))
+            self.assertEqual(esde.game_detail({},"svc",game_id)["play_count"],9)
+            self.assertEqual(esde.read_library()["last_played"]["playcount"],9)
+
+    def test_watch_link_write_escape_topology_and_restart(self):
+        path=self.write("linked","<game><name>Linked game</name><playcount>1</playcount></game>")
+        data=self.root/"metadata"/"linked.xml"
+        data.parent.mkdir()
+        path.rename(data)
+        path.symlink_to(data)
+        self.assertEqual(esde.read_library()["counts"]["played"],1)
+        data.write_text(data.read_text().replace(">1<",">2<"))
+        self.assertEqual(esde.read_library()["counts"]["played"],2)
+        # Changing just the symlink cannot grant access to the new target.
+        outside=Path(self.enterContext(TemporaryDirectory()))/"private.xml"
+        outside.write_text("<gameList><game><name>Private</name></game></gameList>")
+        path.unlink()
+        path.symlink_to(outside)
+        self.assertEqual(esde.read_library()["state"],"unavailable")
+        path.unlink()
+        path.symlink_to(data)
+        self.assertEqual(esde.read_library()["counts"]["played"],2)
+        new=self.write("new-system","<game><name>New game</name></game>")
+        self.assertEqual(esde.read_library()["counts"]["games"],2)
+        new.unlink()
+        self.assertEqual(esde.read_library()["counts"]["games"],1)
+        ref=weakref.ref(esde._INDEX[self.root].watch)
+        esde._INDEX.pop(self.root)
+        gc.collect()
+        self.assertIsNone(ref(), "evicted index must release watch")
+        self.assertEqual(esde.read_library()["counts"]["played"],2)
+        self.assertNotIn(str(outside),str(esde.read_library()))
+
+    def test_timezone_day_change_does_not_require_xml_or_metadata_rescan(self):
+        import hashlib
+        from datetime import datetime, timezone
+        self.write("one","".join(f"<game><name>Game {i}</name><path>./{i}.zip</path>"
+                               "<lastplayed>20261220T160000</lastplayed></game>" for i in range(12)))
+        current=datetime(2026,12,20,18,30,tzinfo=timezone.utc)
+        class Clock(datetime):
+            @classmethod
+            def now(cls,tz=None):
+                return current.astimezone(tz)
+        with patch.object(esde,"datetime",Clock):
+            utc=esde.read_library({"timezone":"UTC"})
+            with (patch.object(esde,"_gamelist",side_effect=AssertionError("timezone reparse")),
+                  patch.object(esde,"_lists",side_effect=AssertionError("timezone enumerate")),
+                  patch.object(esde,"_metadata_signature",side_effect=AssertionError("timezone stat"))):
+                china=esde.read_library({"timezone":"Asia/Shanghai"})
+            for result, day in ((utc,"2026-12-20"),(china,"2026-12-21")):
+                expected=min(result["games"], key=lambda g:hashlib.sha256((day+g["id"]).encode()).digest())
+                self.assertEqual(result["daily_pick"]["id"],expected["id"])
+                self.assertEqual(result["last_played"]["lastplayed"],"20261220T160000")
+
+    def test_notification_overflow_reconciles_without_reparsing_unchanged_files(self):
+        self.write("sys","<game><name>Game</name></game>")
+        self.assertEqual(esde.read_library()["counts"]["games"],1)
+        watch=esde._INDEX[self.root].watch
+        with (patch.object(watch,"changed",return_value=(True,set())),
+              patch.object(esde,"_lists",wraps=esde._lists) as lists,
+              patch.object(esde,"_gamelist",side_effect=AssertionError("unchanged file reparsed"))):
+            self.assertEqual(esde.read_library()["counts"]["games"],1)
+            lists.assert_called_once()
+        self.assertIsNot(esde._INDEX[self.root].watch,watch)
 
     def test_partial_metadata_and_escape_do_not_create_false_counts(self):
         self.write("valid","<game><name>Visible</name></game>")

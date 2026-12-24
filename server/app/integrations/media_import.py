@@ -11,7 +11,7 @@ import hmac
 import json
 import secrets
 import time
-from . import import_hints
+from . import import_hints, media_index
 from collections import OrderedDict, Counter
 import httpx
 
@@ -190,7 +190,10 @@ class ImportScan:
 
     async def correlate(self, items, media, credentials):
         offsets = {lib for _,_,lib,_,paths,_,_,_ in self.batches.values() if paths}
+        ticket=media_index.foreground_ticket(self.scope)
         pages = await visible_pages(media, credentials, sorted(offsets), self.check) if offsets else {}
+        self.check()
+        media_index.foreground_pages(self.scope,ticket,pages,lambda path:media_fingerprint(self.scope,path))
         upserts=[]
         for i, row in enumerate(items):
             ref = self.refs.get(i)
@@ -240,7 +243,90 @@ class ImportScan:
         import_hints.save(upserts,self.drops)
 
 
-async def visible_pages(service, credentials, offsets, check):
+def media_fingerprint(scope,path):
+    return bytes.fromhex(digest("media-index",scope,path))
+
+
+class BackgroundImportScan(ImportScan):
+    """Use one scoped catalogue index for all currently selected tasks.
+
+    File position advances independently of catalog position. At most two
+    32-file windows per selected task; no repeated library scan for each task
+    or each file window. Existing durable hints are just candidate locations.
+    """
+    def __init__(self, scope,page,check,hint_scope):
+        # Distinct page rotation; background uses newest-completed ordering.
+        super().__init__(scope,("background",page),None,check,hint_scope)
+        self.files={}
+
+    def fingerprint(self,path):
+        return media_fingerprint(self.scope,path)
+
+    def batch(self,ref,files,project):
+        if not isinstance(files,list) or not files:
+            return
+        key=self.hint_refs.get(ref)
+        if not key:return
+        hint=self.hints.get(key)
+        if hint:
+            file_key,old_f,old_lib,_=hint
+            if any(import_hints.key(key,p)==file_key for p in project(files[old_f:old_f+MAX_FILES])):
+                # Don't overwrite a still-plausible older hint merely because
+                # this bounded index currently has no matching page.
+                preserve=True
+            else:
+                self.drops.append((key,*hint))
+                preserve=False
+        else:
+            preserve=False
+        cursor_key=digest("background-files",ref)
+        before=cursor(cursor_key,0)
+        f=before if before<len(files) else 0
+        groups=[]
+        for _ in range(2):
+            subset=files[f:f+MAX_FILES]
+            fingerprints={self.fingerprint(p): import_hints.key(key,p) for p in project(subset)}
+            groups.append((f,len(subset),fingerprints))
+            f=(f+len(subset)) if f+len(subset)<len(files) else 0
+            if not f:break
+        self.files[ref]=(key,groups,preserve,hint,len(files))
+        advance(cursor_key,before,f)
+
+    async def correlate(self,items,media,credentials):
+        self.check()
+        if not self.files:
+            return
+        index=media_index.enter(self.scope)
+        if index is None:return
+        try:
+            async def pages(offsets):
+                return await visible_pages(media,credentials,offsets,self.check,stop_at_end=True)
+            await media_index.refresh(self.scope,index,pages,self.fingerprint,self.check,page_size=MAX_ITEMS)
+            upserts=[]
+            for ref,(key,groups,preserve,hint,total) in self.files.items():
+                for f,size,paths in groups:
+                    match=media_index.candidate(index,paths)
+                    if not match:continue
+                    lib,fingerprint,count=match
+                    # Only a lookup location; never render from this index.
+                    witness=paths[fingerprint]
+                    if not preserve or hint[:3]!=(witness,f,lib) or hint[3]<int(time.time())-3600:
+                        upserts.append((key,witness,f,lib))
+                    _progress[ref]={"file_start":f,"file_count":size,"files_total":total,
+                                    "library_start":lib,"library_count":count}
+                    _progress.move_to_end(ref)
+                    while len(_progress)>_CAPACITY:_progress.popitem(last=False)
+                    break
+            self.check()
+            import_hints.save(upserts,self.drops)
+        except AccessChanged:
+            media_index.invalidate(self.scope,index)
+            raise
+        finally:
+            index.busy=False
+
+
+async def visible_pages(service, credentials, offsets, check, *, stop_at_end=False):
     """Use authenticated user context and fixed /Items pagination. No folders
     or search terms provided by the caller; never infer failure from absence."""
     base = service["base_url"].rstrip("/")
@@ -255,10 +341,12 @@ async def visible_pages(service, credentials, offsets, check):
             check()
             response = await client.get(base + "/Users/Me", headers=headers)
             if response.status_code != 200:
+                if stop_at_end:raise media_index.ScopeUnavailable()
                 return pages
             me = response.json()
             uid = _jellyfin_id(me.get("Id")) if isinstance(me, dict) else ""
             if not uid:
+                if stop_at_end:raise media_index.ScopeUnavailable()
                 return pages
             for offset in offsets[:MAX_TASKS]:
                 check()
@@ -267,6 +355,9 @@ async def visible_pages(service, credentials, offsets, check):
                     "SortBy":"DateCreated,SortName","SortOrder":"Descending","Limit":MAX_ITEMS,
                     "EnableImages":"false","EnableTotalRecordCount":"false"})
                 if response.status_code != 200:
+                    if stop_at_end and response.status_code in (401,403):
+                        raise media_index.ScopeUnavailable()
+                    if stop_at_end:break
                     continue
                 body = response.json()
                 items = body.get("Items") if isinstance(body, dict) else None
@@ -275,6 +366,8 @@ async def visible_pages(service, credentials, offsets, check):
                 pages[offset] = ({"/" + "/".join(parts) for it in items if isinstance(it, dict)
                         and it.get("Type") in {"Movie", "Episode", "Video"}
                         and (parts := path_parts(it.get("Path")))}, len(items)==MAX_ITEMS, len(items))
+                if stop_at_end and len(items)<MAX_ITEMS:
+                    break
     except (httpx.HTTPError, ValueError, TypeError, TimeoutError):
         pass
     return pages
@@ -318,8 +411,14 @@ async def background_step(session_digest,user,service,live):
         scope,hkey = scopes(session_digest,user,service,creds,media,mcreds,mapping)
         key = digest("background-page",scope)
         before = cursor(key,"")
-        position = transfer_browser.start(service["adapter_id"],"complete",before)
-        scan = ImportScan(scope,position,None,check,hkey)
+        # First page gets one extra slot every four turns, while the ordinary
+        # continuation still advances through every older page. Aria2's
+        # stopped-bank and qBit completion-time ordering put new jobs first.
+        priority_key=digest("background-priority",scope)
+        turn=cursor(priority_key,0)
+        priority=bool(before) and turn%4==3
+        position = transfer_browser.start(service["adapter_id"],"complete","" if priority else before)
+        scan = BackgroundImportScan(scope,position,check,hkey)
         async with asyncio.timeout(8), coordinator().adapters:
             check()
             data = await transfer_browser.page(service,creds,"complete",position,mapping,scan)
@@ -329,6 +428,8 @@ async def background_step(session_digest,user,service,live):
             await scan.correlate(data["items"],media,mcreds)
             # Rotate catalogue pages; per-page and per-task cursors survive each turn.
             # Empty tail pages wrap when the upstream list shrinks.
-            advance(key,before,data.get("next") or "")
+            if not priority:
+                advance(key,before,data.get("next") or "")
+            advance(priority_key,turn,(turn+1)%4)
     except (AccessChanged,store.ServiceChanged,store.CredentialUnreadable,ValueError,TimeoutError):
         return

@@ -42,6 +42,7 @@ _READ_OPS=frozenset({"account","search","playlists","playlist","isLiked"})
 _CONTRACTS={"0.5.8":_READ_OPS,VERSION:_READ_OPS|{"stream"}}
 PROVIDER_ID=re.compile(r"[1-9][0-9]{0,19}")
 REF=re.compile(r"[a-f0-9]{32}\.[a-f0-9]{64}")
+DISPLAY_KEY=re.compile(r"[a-f0-9]{64}")
 CLOUD_SEARCH_LIMIT=30
 # 云音桥 0.5.9 starts the first remote 30-row request concurrently with
 # a possible partial (<30) local page, so offset=0 can contain up to 59 rows.
@@ -248,6 +249,10 @@ def _validate_request(op,body):
                 ((body["snapshot"] is None and offset==0) or
                  (isinstance(body["snapshot"],str) and REF.fullmatch(body["snapshot"])))):
             return
+    if op=="playlist" and set(body)=={"playlistKey","offset"}:
+        _offset(body["offset"])
+        if isinstance(body["playlistKey"],str) and DISPLAY_KEY.fullmatch(body["playlistKey"]):
+            return
     if (op=="play" and set(body)=={"ref","intentId"} and isinstance(body["ref"],str)
             and REF.fullmatch(body["ref"]) and isinstance(body["intentId"],str) and n.ID.fullmatch(body["intentId"])):
         return
@@ -313,8 +318,9 @@ class Context:
     async def read_provider(self):
         data=await self.invoke("account",{})
         if data is None:raise n.State("plugin_sign_in")
-        if not isinstance(data,dict):raise n.State("unavailable")
-        return _id(data.get("id")),_label(data.get("name"),64)
+        if not isinstance(data,dict):raise n.State("invalid_provider")
+        try:return _id(data.get("id")),_label(data.get("name"),64)
+        except n.State:raise n.State("invalid_provider")
 
     async def check_provider(self):
         provider,name=await self.read_provider()
@@ -361,19 +367,42 @@ class Context:
     def resolve(self,key,kind):
         return _resolve(key,self.scope,self.uid,self.provider,kind)
 
+    def playlist_key(self,playlist):
+        # A non-authorizing screen selector. Unlike a short-lived action or
+        # cached browse reference it identifies ONLY the same playlist in the
+        # currently verified account's list, even after cache eviction/restart.
+        # Scope includes Panel user, service, credential revision and contract.
+        # Never use this comparison key to bypass current account/list checks.
+        return _sig(self.scope,"plugin-playlist-display-v1",[self.uid,self.provider,playlist["id"]])
+
+    def playlist_version(self,playlist,snap):
+        return _sig(self.scope,"plugin-playlist-version-v1",[self.uid,self.provider,playlist,snap["digest"],snap["count"]])
+
+    @staticmethod
+    def queue_digest(raw):
+        # Also bind the selection to the actual complete order, not only the
+        # visible queue page; the same authority revision with changed IDs is
+        # not silently considered a retry on the same target.
+        queue=raw["session"]["snapshot"]["tracks"]
+        return hashlib.sha256(json.dumps(_queue_ids(queue),ensure_ascii=True,separators=(",",":")).encode()).hexdigest()
+
     def view(self):
-        return {"state":"ready","account":self.account,"accountId":self.uid,"provider":self.provider_name}
+        return {"state":"ready","account":self.account,"accountId":self.uid,"provider":self.provider_name,
+                "accountKey":_sig(self.scope,"plugin-account-display-v1",[self.uid,self.provider])}
 
     async def track_page(self,tracks,context):
         # Page projection does not require an active playback client. When
         # absent/unready, return browse-only data and never a point-to-play ref.
-        state=None
+        state=None;queue_digest=None
         player="browse_only" if "stream" not in _CONTRACTS[self.contract[0]] else "unsupported"
         if "stream" in self.exports:
-            try:state,_=await self.session();player="ready"
+            try:
+                state,raw=await self.session()
+                queue_digest=self.queue_digest(raw)
+                player="ready"
             except n.State as exc:
                 if str(exc) not in {"no_player","unsupported","too_large","unavailable"}:raise
-                player=str(exc)
+                state=None;player=str(exc)
         likes=await self.likes([(i,t) for i,t in tracks if t is not None])
         await self.check_provider()
         rows=[]
@@ -386,7 +415,7 @@ class Context:
             if likes is not None:row["liked"]=likes[t["id"]]
             if state is not None and not t["unavailable"]:
                 target={"context":context,"slot":slot,"track":t,"device":state.device,
-                        "revision":state.revision,"current":state.current_id}
+                        "revision":state.revision,"current":state.current_id,"queueDigest":queue_digest}
                 row["ref"]=self.issue("track",target,PLAY_TTL)
                 # Read-only screen identity (NOT an accepted command reference).
                 row["targetKey"]=_sig(self.scope,"plugin-display-v1",[self.uid,self.provider,target])
@@ -408,23 +437,41 @@ class Context:
         await self.check_provider()
         total=len(rows)
         if offset>total:raise n.State("target_changed")
-        out=[{**{k:p[k] for k in ("name","count","mine","saved")},"ref":self.issue("playlist",p)} for p in rows[offset:offset+PAGE]]
+        out=[{**{k:p[k] for k in ("name","count","mine","saved")},"ref":self.issue("playlist",p),"playlistKey":self.playlist_key(p)} for p in rows[offset:offset+PAGE]]
         return {**self.view(),"rows":out,"offset":offset,"count":total,"nextOffset":offset+len(out) if offset+len(out)<total else None}
 
     async def detail(self,body):
-        if set(body)!={"ref","offset","snapshot"}:raise n.State("invalid_request")
-        offset=_offset(body["offset"]);seed=body["ref"];snapref=body["snapshot"]
+        offset=_offset(body["offset"])
+        recovering=set(body)=={"playlistKey","offset"}
+        if not recovering and set(body)!={"ref","offset","snapshot"}:raise n.State("invalid_request")
+        seed,snapref=body.get("ref"),body.get("snapshot")
         now=_browse_clock()
-        if snapref is None:
-            if offset!=0:raise n.State("invalid_request")
-            playlist=self.resolve(seed,"playlist").payload
-            current=await self.find_playlist(playlist)
-            if current!=playlist:raise n.State("target_changed")
+        opening=snapref is None
+        if opening:
+            if recovering:
+                key=body["playlistKey"]
+                if not isinstance(key,str) or not DISPLAY_KEY.fullmatch(key):raise n.State("invalid_request")
+                # Recovery is always a new, currently authorized read. Search
+                # only the verified provider's own current playlist collection;
+                # do NOT resurrect old browse state or trust a caller's raw ID.
+                candidates=_playlist_rows(await self.invoke("playlists",{}))
+                await self.check_provider()
+                matches=[p for p in candidates if hmac.compare_digest(self.playlist_key(p),key)]
+                if len(matches)!=1:raise n.State("target_changed")
+                current=playlist=matches[0]
+                seed=self.issue("playlist",playlist)
+            else:
+                if offset!=0:raise n.State("invalid_request")
+                playlist=self.resolve(seed,"playlist").payload
+                current=await self.find_playlist(playlist)
+                if current!=playlist:raise n.State("target_changed")
+                await self.check_provider()
             snap=await self.get_playlist(current)
             await self.check_provider()
-            # The original short-lived playlist selection is used once to OPEN a
-            # snapshot. Continuations prove possession of a separate random handle
-            # bound to that exact selection, checked even after its bootstrap expires.
+            if recovering and offset>=snap["length"]:
+                # A shortened playlist may no longer have the old page. Return
+                # its last existing page; the UI must not play a replaced slot.
+                offset=max(0,(snap["length"]-1)//PAGE*PAGE)
             nonce=secrets.token_hex(16)
             snapref=nonce+"."+_sig(self.scope,"plugin-browse-v1",[self.uid,self.provider,seed,snap["digest"],nonce])
             view=Browse(self.scope,self.uid,self.provider,seed,playlist,snap,now+BROWSE_IDLE,
@@ -455,7 +502,7 @@ class Context:
         # another tab can evict/invalidate it, or it can expire while upstream runs.
         end=_browse_clock()
         if end>=min(view.idle,view.hard):raise n.State("target_changed")
-        if body["snapshot"] is None:
+        if opening:
             # Failed opens never displace another user's valid snapshot.
             self.resolve(seed,"playlist")
             if len(_snapshots)>=4:_snapshots.popitem(last=False)
@@ -466,6 +513,7 @@ class Context:
         view.idle=min(view.hard,end+BROWSE_IDLE)
         _snapshots.move_to_end(snapref)
         return {**self.view(),**page,"playlist":snap["name"],"offset":offset,"snapshot":snapref,"count":total,
+                "playlistKey":self.playlist_key(playlist),"playlistVersion":self.playlist_version(playlist,snap),"playlistRef":seed,
                 "reportedTotal":snap["count"],"partial":snap["count"] is None or snap["count"]>total,
                 "nextOffset":offset+len(page["rows"]) if offset+len(page["rows"])<total else None}
 
@@ -476,7 +524,9 @@ class Context:
         record=self.resolve(body["ref"],"track")
         payload=record.payload;context=payload["context"];slot=payload["slot"]
         state,raw=await self.session()
-        if (state.device,state.revision,state.current_id)!=(payload["device"],payload["revision"],payload["current"]):raise n.State("target_changed")
+        if ((state.device,state.revision,state.current_id)!=(payload["device"],payload["revision"],payload["current"])
+                or self.queue_digest(raw)!=payload.get("queueDigest")):
+            raise n.State("target_changed")
         if context["kind"]=="search":
             tracks,_,_=_search(await self.invoke("search",{"query":context["q"],"kind":"tracks","offset":context["offset"]}))
             matches=[t for i,t in tracks if i==slot]
@@ -518,7 +568,7 @@ class Context:
             if await self.read_contract()!=self.contract:raise n.State("unknown")
             await self.check_provider()
         except n.State:raise n.State("unknown") from None
-        return {"state":"applied","account":self.account,"accountId":self.uid,"provider":self.provider_name,
+        return {**self.view(),"state":"applied",
                 "title":track["name"],"inserted":not bool(existing)}
 
 

@@ -62,6 +62,16 @@ test('service center: independent desired and running states; uncertain/mismatch
   assert.match(notice,/两项受管入口都可能失去授权/);
   const detail=(over,props={})=>render(React.createElement(EnrollmentRow,{row:{...r,...over},userId:'123',
     delivery:true,done:()=>{},globalMaintenance:true,...props})).match(/<details[^>]*>[\s\S]*?<\/details>/)?.[0]??'';
+  const observation={state:'healthy',freshness:'recent'};
+  assert.ok(validEnrollment(props({...r,application_observation:observation})));
+  for(const invalid of [{...observation,raw_error:'private'}, {state:'healthy',freshness:'unknown'}, {state:'unknown',freshness:'recent'}])
+    assert.equal(validEnrollment(props({...r,application_observation:invalid})),false);
+  assert.equal(validEnrollment(props({...r,service_available:false,application_observation:observation})),false);
+  const healthyBlocked=markup({auto_apply:'blocked',application_observation:observation});
+  assert.match(healthyBlocked,/探测通过/);
+  assert.match(healthyBlocked,/仅为最近一次服务检测，不代表入口已授权/);
+  assert.doesNotMatch(healthyBlocked,/<fieldset/);
+  assert.match(markup({application_observation:{...observation,freshness:'historical'}}),/历史记录（超过 2 分钟）/);
   assert.equal(detail({auto_apply:'applied',active:'active'}),'');
   const blocked=detail({label:'secret-label',groups:['secret-group'],auto_apply:'blocked',last_proposal:last});
   assert.match(blocked,/dual_role_changed/);

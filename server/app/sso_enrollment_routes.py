@@ -80,6 +80,23 @@ def selected_service(db, c):
     return out
 
 
+def application_observation(db, c):
+    # Display-only data already produced by a normal Panel service check.
+    # No native requests/authority inference in the enrollment poll; read
+    # only an exact matched registration, never a replacement's metadata.
+    row = db.execute("""SELECT health_state,health_checked_at FROM services
+        WHERE id=? AND adapter_id=? AND sso_revision=?""",
+        (c["service_id"], c["adapter_id"], c["config_revision"])).fetchone()
+    if row is None:
+        return None
+    state, checked_at = row
+    now = int(time.time())
+    if (state not in ("healthy","unhealthy","auth_required","redirect") or
+            type(checked_at) is not int or not 0 < checked_at <= now):
+        return {"state": "unknown", "freshness": "unknown"}
+    return {"state": state, "freshness": "recent" if now-checked_at<=120 else "historical"}
+
+
 def active_observation(service):
     a=bridge_activation.ACTIVE
     if service is None or a is None or a.lease is None:
@@ -173,6 +190,9 @@ async def view(request: Request):
                     row["service_match"] = "matched" if s is not None else (
                         "review_required" if db.execute("SELECT 1 FROM services WHERE id=?", (c["service_id"],)).fetchone()
                         else "missing")
+                    if s is not None:
+                        observation=application_observation(db,c)
+                        if observation is not None:row["application_observation"]=observation
                     if can_reenroll:row["allow_reenroll"]=True
                     if ap is not None:row["auto_apply"]=ap
                     rows.append(row)

@@ -89,6 +89,16 @@ test('history-only, real empty, upstream failure, partial and pinned views have 
   assert.doesNotMatch(single, /<details|查看全部/);
 });
 
+test('partial Aria2 still renders checked tasks and never reports synthetic zero totals',()=>{
+  const checked={...client('a',[['complete',100]]),statistics_state:'partial',active_count:null,download_speed:null};
+  const html=render([checked],[{...sources[1],data_state:'partial'}]);
+  assert.match(html,/Fixture a0/);assert.match(html,/已完成/);
+  assert.match(html,/活动任务数暂缺/);assert.match(html,/统计暂缺/);
+  assert.doesNotMatch(html,/0 进行中/);
+  const mixed=render([checked,{...qbit,active_count:9,download_speed:1024}],sources);
+  assert.match(mixed,/已采集 9 进行中/);assert.match(mixed,/Fixture a0/);
+});
+
 // Run against the React-rendered card and its actual Tailwind CSS. A Chromium
 // binary is optional locally; the hosted Ubuntu runner provides Google Chrome.
 const chrome = [process.env.NAS_TEST_CHROME, '/usr/bin/google-chrome', '/usr/bin/chromium', '/usr/bin/chromium-browser'].find(p => p && existsSync(p));

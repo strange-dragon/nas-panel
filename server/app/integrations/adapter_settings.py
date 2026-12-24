@@ -47,7 +47,31 @@ def settings_schema(adapter_id: str) -> dict | None:
     }
 
 
+def canonical_group_settings(settings: dict[str, Any]) -> dict[str, Any]:
+    """Canonical form of the one *set-valued* common connector setting.
+
+    Provisioning has always treated a missing/empty Authelia group list as
+    unmapped, and sorts/deduplicates actual group names. Preserve their exact
+    spelling (no trimming or case folding here). Leave unknown settings,
+    ordered arrays, and malformed legacy group values untouched. This does
+    not grant access or bypass the existing access-policy validation.
+    """
+    result = dict(settings)
+    groups = result.get("authelia_groups")
+    if groups is None or (isinstance(groups, list) and not groups):
+        result.pop("authelia_groups", None)
+    elif isinstance(groups, list) and all(isinstance(group, str) for group in groups):
+        result["authelia_groups"] = sorted(set(groups))
+    return result
+
+
 def validate_settings(adapter_id: str, settings: dict[str, Any]) -> dict[str, Any]:
+    # Validate first: canonicalizing a duplicate-heavy or malformed input must
+    # not evade the original adapter-specific limits/shape checks.
+    return canonical_group_settings(_validate_settings(adapter_id, settings))
+
+
+def _validate_settings(adapter_id: str, settings: dict[str, Any]) -> dict[str, Any]:
     if adapter_id == "rest-http":
         return _validate_rest_settings(settings)
     if adapter_id in {"qbittorrent", "aria2"} and "import_mapping" in settings:

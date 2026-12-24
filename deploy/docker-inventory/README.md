@@ -10,6 +10,7 @@
 getent group nas-panel-inventory >/dev/null || sudo groupadd --system nas-panel-inventory
 id nas-panel-inventory >/dev/null 2>&1 || sudo useradd --system --no-create-home --home-dir /nonexistent --shell /usr/bin/nologin --gid nas-panel-inventory nas-panel-inventory
 sudo install -D -m 0644 deploy/docker-inventory/collect.py /usr/local/lib/nas-panel-inventory/collect.py
+sudo install -m 0644 deploy/docker-inventory/host_metrics.py /usr/local/lib/nas-panel-inventory/host_metrics.py
 sudo install -m 0644 server/app/collectors/docker_hints.py /usr/local/lib/nas-panel-inventory/docker_hints.py
 sudo install -m 0644 deploy/docker-inventory/nas-panel-inventory.service deploy/docker-inventory/nas-panel-inventory.timer /etc/systemd/system/
 sudo install -D -m 0644 deploy/docker-inventory/nas-panel-inventory.conf /etc/tmpfiles.d/nas-panel-inventory.conf
@@ -79,4 +80,4 @@ services:
 
 `nas-panel.url` 及组合标签只接受 `http://` 或 `https://`，拒绝用户名/密码、片段（`#...`）、控制字符和非法端口。快照采集器不会落盘或转发 Docker 标签，v2 仅为无显式 Panel 标签、命中已知镜像和已发布应用 TCP 端口的运行容器生成建议；如果使用反向代理，建议使用显式 URL。标签属于管理员控制的 Compose 文件，启用前请先确认其浏览器可达性。
 
-可选：复用本 timer 的[宿主 CPU、内存、指定 SSD 与网络快照](../../docs/host-metrics.md)，独立于 Docker 清单。
+可选：模板已包含默认不采集的宿主指标钩子。设置 NAS_PANEL_HOST_METRICS=1 才启用[宿主 CPU、内存、独立卷与网络快照](../../docs/host-metrics.md)，独立于 Docker 清单。

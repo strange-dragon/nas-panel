@@ -16,6 +16,7 @@ type TransferClient = {
   active_count?: number | null;
   total_count?: number | null;
   download_speed?: number | null;
+  statistics_state?: 'partial';
   items: TransferRow[];
 };
 
@@ -31,6 +32,7 @@ const isActiveTransfer = (row: TransferRow) =>
   row.active === true || (row.active !== false && ACTIVE_TRANSFER_STATUSES.has(row.status || ''));
 
 export const activeTransferCount = (client: TransferClient) => {
+  if(client.statistics_state === 'partial')return null;
   const count = client.active_count;
   if (typeof count === 'number' && Number.isFinite(count) && count >= 0) return Math.floor(count);
   const rows = Array.isArray(client.items) ? client.items : [];
@@ -68,19 +70,22 @@ export function summarizeTransfers(
   if (!mock && !selected.length) return { ...missing, state: 'not_configured' };
   const authorized = new Set(selected.map(source => source.id));
   const clients = mock ? sample.clients : sample.clients.filter(client => authorized.has(client.id));
-  const measured = new Set(clients.map(client => client.id));
+  // Partial means authenticated task samples exist but their aggregates
+  // cannot be reconciled. Do not fall back to counting the truncated rows.
+  const complete = clients.filter(client=>client.statistics_state!=='partial');
+  const measured = new Set(complete.map(client => client.id));
   const credentialsMissing = selected.some(source => !measured.has(source.id) && source.data_state === 'credentials_required');
   if (!mock && !clients.length) return { ...missing, state: 'unavailable', credentialsMissing };
 
-  const active = clients.reduce((total, client) => total + activeTransferCount(client), 0);
-  const download = clients.reduce((total, client) => total + (client.download_speed != null
+  const active = complete.length ? complete.reduce((total, client) => total + (activeTransferCount(client) ?? 0), 0) : null;
+  const download = complete.length ? complete.reduce((total, client) => total + (client.download_speed != null
     ? client.download_speed / (1024 * 1024)
     : (() => {
       const rows = Array.isArray(client.items) ? client.items : [];
       const hasState = rows.some(row => row.active !== undefined || typeof row.status === 'string');
       return rows.filter(row => !hasState || isActiveTransfer(row))
         .reduce((sum, row) => sum + (Number.isFinite(row.speed) ? row.speed : 0), 0);
-    })()), 0);
+    })()), 0) : null;
   const partial = !mock && selected.some(source => !measured.has(source.id));
   return { state: partial ? 'partial' : active ? 'ready' : 'empty', clients, active, download, credentialsMissing };
 }

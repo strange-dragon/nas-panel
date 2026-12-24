@@ -148,6 +148,49 @@ async def _aria_activity(call, active, waiting, stopped, counts, offsets, *, ord
     return observations
 
 
+def _global_sample(stat, version):
+    if not isinstance(stat,dict):
+        raise RpcError("unhealthy")
+    return ({"version":version,"download_speed":_int(stat.get("downloadSpeed")),
+             "upload_speed":_int(stat.get("uploadSpeed"))},
+            {"downloading":_int(stat.get("numActive")),"waiting":_int(stat.get("numWaiting")),
+             "stopped":_int(stat.get("numStopped"))})
+
+
+def _coherent_counts(counts,server,active,waiting,stopped,observation):
+    # tellActive is an unpaginated, byte-capped response, unlike the eight
+    # displayed rows or either truncated bank. Never equate preview length
+    # with a global count. Reconcile only IDs actually observed crossing.
+    def ids(rows,allowed):
+        result=set()
+        for row in rows:
+            if (not isinstance(row,dict) or not isinstance(row.get("status"),str)
+                    or row["status"] not in allowed or not isinstance(row.get("gid"),str)
+                    or not re.fullmatch(r"[a-fA-F0-9]{16}",row["gid"])):
+                raise RpcError("unhealthy")
+            gid=row["gid"].lower()
+            if gid in result:
+                raise RpcError("unhealthy")
+            result.add(gid)
+        return result
+    a=ids(active,{"active"})
+    w=ids(waiting,{"waiting","paused"})
+    s=ids(stopped,{"complete","error","removed"})
+    # A compact supplemental observation can corroborate a terminal entry
+    # outside the small displayed stopped page. Ambiguous/forgotten IDs cannot
+    # authorize guessing the exact aggregate.
+    terminal=s|{gid for gid,done in (observation or {}).items() if done is True}
+    if observation is not None and set(observation.forgotten) & ((a|w)-terminal):
+        return False
+    if (a & w) - terminal:
+        # Concurrent waiting and active reads have no trustworthy order.
+        return False
+    a-=terminal;w-=terminal
+    if len(a)!=counts["downloading"] or len(w)>counts["waiting"] or len(s)>counts["stopped"]:
+        return False
+    return bool(counts["downloading"] or not (server["download_speed"] or server["upload_speed"]))
+
+
 async def aria2_data(service: dict, credentials: dict, *, verify_only: bool = False,
                      observation_user: str | tuple | None = None, read_guard=None, observation_only=False) -> dict:
     result = {"adapter": "aria2", "state": "credentials_required"}
@@ -170,13 +213,7 @@ async def aria2_data(service: dict, credentials: dict, *, verify_only: bool = Fa
             version = await call("getVersion")
             if not isinstance(version, dict) or not re.fullmatch(r"\d+\.\d+(?:\.\d+)?", _text(version.get("version"), 80)) or not isinstance(version.get("enabledFeatures"), list):
                 raise RpcError("unhealthy")
-            stat = await call("getGlobalStat")
-            if not isinstance(stat, dict):
-                raise RpcError("unhealthy")
-            server = {"version": version["version"], "download_speed": _int(stat.get("downloadSpeed")),
-                      "upload_speed": _int(stat.get("uploadSpeed"))}
-            counts = {"downloading": _int(stat.get("numActive")), "waiting": _int(stat.get("numWaiting")),
-                      "stopped": _int(stat.get("numStopped"))}
+            server, counts = _global_sample(await call("getGlobalStat"), version["version"])
             if verify_only:
                 return {**result, "state": "healthy", "account_state": "ready"}
             keys = ["gid", "status"] if observation_only else ["gid", "status", "totalLength", "completedLength", "downloadSpeed", "files", "bittorrent"]
@@ -199,6 +236,7 @@ async def aria2_data(service: dict, credentials: dict, *, verify_only: bool = Fa
                         raise RpcError("unhealthy")
                     row = _task(item)
                     preview[row["id"].lower()] = row
+            obs = None
             if observation_user:
                 offsets = _aria_page_offsets(service, observation_user, counts)
                 obs = await _aria_activity(call, active, waiting, stopped, counts, offsets, ordered=True)
@@ -208,8 +246,26 @@ async def aria2_data(service: dict, credentials: dict, *, verify_only: bool = Fa
                 preview = {gid:row for gid,row in preview.items() if row["status"] in {"complete","error","removed"}
                            or not (obs.get(gid) is True or gid in obs.forgotten)}
             rows = list(preview.values())
-            return {**result, "state": "healthy", "server": server, "counts": counts,
+            # The first counters were only traversal bounds. They cannot be
+            # published with a terminal task observed *after* that read.
+            try:
+                async with asyncio.timeout(1.5):
+                    latest_server, latest_counts = _global_sample(await call("getGlobalStat"),version["version"])
+                coherent = _coherent_counts(latest_counts,latest_server,active,waiting,stopped,obs)
+            except RpcError as exc:
+                if exc.state == "invalid_credentials":
+                    return {"adapter":"aria2","state":exc.state}
+                coherent = False
+            except (httpx.HTTPError,ValueError,TypeError,TimeoutError):
+                coherent = False
+            if not coherent:
+                # Keep separately proven completion evidence; leave summary
+                # absent so neither cards nor totals guess zero or stale speed.
+                return {**result,"state":"partial","recent":rows,"scope":"shared_instance",
+                        "statistics_state":"partial"}
+            return {**result, "state": "healthy", "server": latest_server, "counts": latest_counts,
                     "recent": rows, "scope": "shared_instance"}
+
     except RpcError as exc:
         return {**result, "state": exc.state}
     except (httpx.HTTPError, TimeoutError):

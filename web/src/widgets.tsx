@@ -25,7 +25,7 @@ import { LocalClock } from './local-clock';
 import { selectGroupServices, validGroupMembers } from './service-groups';
 import { ServiceGroupPicker } from './service-group-picker';
 import { RestMetrics, RestMetricSummary } from './rest-metrics';
-import { capacityText,storagePercentOf } from './storage-data';
+import { capacityText,storagePercentOf,volumeStatus,volumeEvidenceTime } from './storage-data';
 import { StorageListButton,DockerListButton, AlertDetailsCard } from './home-detail-dialogs';
 import { usePanel } from './sort';
 import { dockcgEntry } from './service-view';
@@ -62,12 +62,12 @@ const StatusBar = () => {
     { icon: 'cpu', label: 'CPU', value: sys.cpu ?? '--', unit: '%', sub: '当前使用率', pct: sys.cpu || 0 },
     { icon: 'cpu', label: 'RAM', value: ramPercent ?? '--', unit: '%', sub: '当前使用率', pct: ramPercent || 0 },
     { icon: 'server', label: '状态', value: sys.online === false ? '离线' : '在线', unit: '', sub: `运行 ${sys.uptime || '--'}`, pct: sys.online === false ? 0 : 100 },
-    { icon: 'harddrive', label: '存储', value: storagePercent ?? '--', unit: storagePercent === null ? '' : '%', sub: summaryHint(storageSummary, '已用容量'), pct: storagePercent ?? 0, tone: 'warn' },
+    { icon: 'harddrive', label: ['partial','cached'].includes(storageSummary?.state) ? '已知容量' : '存储', value: storagePercent ?? '--', unit: storagePercent === null ? '' : '%', sub: summaryHint(storageSummary, '已用容量'), pct: storagePercent ?? 0, tone: 'warn' },
     { icon: 'globe', label: '网络', value: downRate ?? '--', unit: downRate === null ? '' : 'MB/s', sub: downRate === null ? summaryHint(networkSummary, '网络吞吐') : `↑ ${upRate ?? '--'} MB/s`, pct: 0 },
   ] : [
     { icon: 'cpu',       label: 'CPU',  value: sys.cpu ?? '--', unit: '%', sub: `${sys.cores || '--'} 核 ${sys.temp ?? '--'}°C`, pct: sys.cpu || 0 },
     { icon: 'cpu',       label: 'RAM',  value: ramPercent ?? '--', unit: '%', sub: `${ram.used ?? '--'} / ${ram.total ?? '--'} GB`, pct: ramPercent || 0 },
-    { icon: 'harddrive', label: '存储', value: storagePercentOf(st) ?? '--', unit: '%', sub: capacityText(st), pct: storagePercentOf(st) ?? 0, tone: 'warn' },
+    { icon: 'harddrive', label: st.aggregate_state === 'partial' ? '已知卷' : st.aggregate_state === 'cached' ? '存储（含缓存）' : '存储', value: storagePercentOf(st) ?? '--', unit: '%', sub: capacityText(st), pct: storagePercentOf(st) ?? 0, tone: 'warn' },
     { icon: 'globe',     label: '网络', value: net.down ?? '--', unit: 'MB/s', sub: `↑ ${net.up ?? '--'} MB/s`,
       pct: Math.min(100, ((net.down || 0) / (sys.netCap || CONFIG.live.netCap || 125)) * 100) },
     { icon: 'activity',  label: '任务', value: taskValue, unit: '', sub: taskHint,
@@ -161,11 +161,11 @@ const ResourcePanel = ({ group }) => {
   const cpu = mock ? (m.cpu || []) : (current?.bins.cpu || []); const net = mock ? (m.net || []) : (current?.bins.net || []);
   const avg = (a: number[]) => a.length ? Math.round(a.reduce((x, y) => x + y, 0) / a.length) : 0;
   const peak = (a: number[]) => a.length ? Math.round(Math.max(...a)) : 0;
-  const ramPct = ram.total ? Math.round((ram.used / ram.total) * 100) : 0; const stPct = storagePercentOf(st) ?? 0;
+  const ramPct = typeof ram.percent === 'number' ? ram.percent : ram.total ? Math.round((ram.used / ram.total) * 100) : 0; const stPct = storagePercentOf(st) ?? 0;
   const historyMessage = historyState === 'loading' ? '正在读取资源历史…' : historyState === 'forbidden' ? '资源历史仅管理员可查看。' : historyState === 'error' ? '资源历史暂时不可用，请稍后重试。' : current?.enabled === false ? '后台资源历史已关闭，只展示已保留的采样。' : historyState === 'empty' ? '该范围还没有采样。启用后约一分钟可见首个有效样本。' : null;
   return <div className="flex min-h-0 flex-1 flex-col px-5 pb-5">
     <div className="mb-1 flex shrink-0 items-center justify-between gap-3"><ResourceRangeButtons range={range} setRange={setRange} />{!mock && <span aria-live="polite" className="text-[10px] text-slate-600">{current?.sampleCount ? current.sampleCount + ' 个分钟样本 · 空白为缺测' : ''}</span>}</div>
-    {!mock && <div className="text-[10px] text-slate-500">历史曲线：面板运行环境 · 当前内存与存储：{sys.measurement_scope === 'host_snapshot' ? '宿主机快照' : '面板可见资源'}</div>}
+    {!mock && <div className="text-[10px] text-slate-500">历史曲线：{current?.scope === 'host_snapshot' ? '宿主机快照' : current ? '面板运行环境' : '等待来源'} · 当前内存与存储：{sys.measurement_scope === 'host_snapshot' ? '宿主机快照' : '面板可见资源'}</div>}
     {current?.capturedAt != null && <div className="text-right text-[10px] text-slate-500">最近采样 {new Date(current.capturedAt * 1000).toLocaleString()}</div>}
     {current?.storageState === 'memory_only' && <div role="status" className="text-xs text-amber-400">历史存储暂不可用；新样本仅保留在内存中。</div>}
     {historyMessage && <div role={historyState === 'error' ? 'alert' : 'status'} className="mb-3 rounded-lg border border-slate-800 bg-slate-950/30 px-3 py-2 text-[11px] text-slate-500">{historyMessage}</div>}
@@ -547,25 +547,26 @@ const StoragePanel = ({ group }) => {
     <div className="flex min-h-0 flex-1 flex-col px-5 pb-5">
       <div className="space-y-4">
       {pools.slice(0, STORAGE_POOLS).map((p) => {
-        const pct = storagePercentOf(p) ?? 0;
+        const pct = storagePercentOf(p);
         return (
           <div key={p.id}>
             <div className="flex items-baseline justify-between gap-3">
               <span className="flex min-w-0 items-center gap-2 text-[13px] text-slate-200">
-                <span className="truncate">{p.name}</span>
+                <span className="truncate" title={volumeEvidenceTime(p)}>{p.name}</span>
                 {p.warn && <Chip tone="warn">接近阈值</Chip>}
               </span>
               <span className="shrink-0 font-mono text-[11px] text-slate-400">
                 {capacityText(p)}
               </span>
             </div>
-            <Bar value={pct} tone={p.warn ? 'warn' : 'accent'} className="mt-2 h-[5px]" />
+            {volumeStatus(p) && <div className="truncate text-[10px] text-slate-500" title={volumeEvidenceTime(p)}>{volumeStatus(p)}</div>}
+            {pct!==null && <Bar value={pct} tone={p.warn ? 'warn' : 'accent'} className="mt-2 h-[5px]" />}
           </div>
         );
       })}
       </div>
       <div className="mt-auto flex items-center justify-between border-t border-slate-800/70 pt-3 text-[11px] text-slate-500">
-        <span>{[d.raid,system?.measurement_scope === 'host_snapshot' ? '宿主指定挂载' : system?.measurement_scope === 'panel_runtime' ? '面板可见挂载' : ''].filter(Boolean).join(' · ') || '—'}</span>
+        <span>{[d.raid,d.aggregate_state === 'partial' ? '总量不完整' : d.aggregate_state === 'cached' ? '含上次容量' : '',system?.measurement_scope === 'host_snapshot' ? '宿主指定挂载' : system?.measurement_scope === 'panel_runtime' ? '面板可见挂载' : ''].filter(Boolean).join(' · ') || '—'}</span>
         <StorageListButton rows={pools} limit={STORAGE_POOLS}/>
       </div>
     </div>
@@ -727,7 +728,7 @@ export function TransferCard({ sample, services, mock = false, pin = '' }) {
       : state === 'not_configured' ? '没有已授权的下载实例'
       : state === 'pending' ? '等待下载数据' : '下载数据暂不可用';
     const desc = credentialsMissing ? '请在服务中心检查缺少的服务凭据。'
-      : state === 'partial' ? '已收到数据的实例没有活动任务。'
+      : state === 'partial' ? (active===null?'本轮无法确认完整统计。':'已确认统计的实例没有活动任务。')
       : state === 'not_configured' ? '关联已有支持的下载服务后显示任务进度。' : null;
     return <div className="px-5 pb-5"><Empty title={title} desc={desc} hint={null} />{browse}</div>;
   }
@@ -737,7 +738,7 @@ export function TransferCard({ sample, services, mock = false, pin = '' }) {
       {/* 标题归 GroupHead，这里只放派生出来的汇总，避免同屏出现两次「下载入库」 */}
       <div className="mb-4 flex flex-wrap items-center justify-end gap-x-3 gap-y-1 font-mono text-[11px] text-slate-500">
         {state === 'partial' && <span className="text-amber-300">部分下载数据暂不可用</span>}
-        <span>{state === 'partial' ? '已采集 ' : ''}{active ?? 0} 进行中{hasRows ? ` · ${clients.reduce((n, c) => n + Math.max(c.items.length, c.total_count ?? 0), 0)} 条记录` : ''}</span>
+        <span>{active===null?'活动任务数暂缺':(state === 'partial' ? '已采集 ' : '')+active+' 进行中'}{hasRows ? ` · ${clients.reduce((n, c) => n + Math.max(c.items.length, c.total_count ?? 0), 0)} 条记录` : ''}</span>
         {download !== null && <span>↓ {fmtSpeed(download)}</span>}
       </div>
       <div className={`nas-split grid min-h-0 flex-1 auto-rows-max grid-cols-1 gap-5 overflow-y-auto overscroll-contain scroll-thin ${clients.length > 1 ? "sm:grid-cols-2 sm:gap-0 sm:divide-x sm:divide-slate-800/70" : ""}`}>
@@ -748,7 +749,7 @@ export function TransferCard({ sample, services, mock = false, pin = '' }) {
                 <span className={`h-1.5 w-1.5 rounded-full ${c.tone === 'ok' ? 'bg-emerald-400' : 'bg-sky-400'}`} />
                 {c.name}{c.scope === 'shared_instance' && <span className="text-[10px] text-slate-500">共享</span>}
               </span>
-              <span className="font-mono text-[10px] text-slate-500">{activeTransferCount(c)}</span>
+              <span className="font-mono text-[10px] text-slate-500">{activeTransferCount(c)??'统计暂缺'}</span>
             </div>
             <TransferHistory client={c} />
           </div>
@@ -975,7 +976,7 @@ const GamePartialNotice = ({ state, grid = false }: { state?: string; grid?: boo
 const GameHero = ({ group }) => {
   const { data: d, pinned } = useBoundWidgetData(group?.dataKey || 'games', group);
   const h = d && d.hero;
-  if (!h) return <div className="p-5"><Empty title={pinned && !d ? WIDGET_SOURCE_UNAVAILABLE : businessEmpty(d, "没有最近游玩记录")} desc="ES-DE gamelist 的最近游玩记录。" /></div>;
+  if (!h) return <div className="p-5"><Empty title={pinned && !d ? WIDGET_SOURCE_UNAVAILABLE : businessEmpty(d, "没有最近游玩记录")} desc="等待 ES-DE 将最近游玩记录保存到 gamelist；远程挂载可能延迟同步。" /></div>;
   return (
     <div className="relative h-full min-h-[300px] overflow-hidden lg:min-h-0">
       {h.img && <img src={h.img} alt={h.title} className="absolute inset-0 h-full w-full object-cover opacity-70" />}
@@ -983,6 +984,7 @@ const GameHero = ({ group }) => {
       <div className="relative flex h-full flex-col justify-end p-6">
         <span className="text-[10px] font-bold uppercase tracking-wider text-accent">最近游玩</span>
         <h3 className="mt-2 text-[26px] font-bold leading-tight text-white">{h.title}</h3>
+        <p className="mt-1 text-[10px] text-slate-400" title="ES-DE 保存 gamelist 后更新；无法收到文件通知时按批次核对，目录完整核对约每 15 分钟。">以 ES-DE 已保存的游玩记录为准</p>
         <GamePartialNotice state={d?.state} />
         <div className="mt-2 flex flex-wrap items-center gap-3 text-[12px] text-slate-300">
           <span className="flex items-center gap-1"><Icon name="clock" className="h-3.5 w-3.5" />{h.played} 次 · 本地共享游戏库</span>

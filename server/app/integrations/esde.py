@@ -24,6 +24,7 @@ from pathlib import Path
 from typing import Any
 
 from .. import config, runtime_settings
+from .esde_watch import MetadataWatch
 
 _ALLOWED_IMAGE_TYPES = {".jpg", ".jpeg", ".png", ".webp", ".gif"}
 _COVER_SUFFIXES = (".png", ".jpg", ".webp", ".jpeg", ".gif")
@@ -54,12 +55,18 @@ class _Index:
     games: list[dict]
     by_id: dict[str, dict]
     incomplete: bool
+    paths: list[Path]
+    watch: MetadataWatch
+    fallback_checked: float
+    fallback_cursor: int
 
 
 _INDEX: dict[Path, _Index] = {}
 _INDEX_LOCK = Lock()
 _SCAN_LOCKS = tuple(Lock() for _ in range(16))
 _INDEX_TTL = 900.0
+_FALLBACK_INTERVAL = 20.0
+_FALLBACK_BATCH = 16
 _ART_TTL = 1800.0
 
 
@@ -286,7 +293,7 @@ def _visible_artwork(game):
     return image
 
 
-def _lists(library, scan):
+def _lists(library, scan, watch):
     # Bound directory enumeration too. A configured gamelists directory may be
     # absent (valid empty library), but never follow it to a different library.
     path = library / "gamelists"
@@ -296,6 +303,7 @@ def _lists(library, scan):
         return []
     if not directory.is_relative_to(library):
         raise ValueError("invalid gamelists directory")
+    watch.add(directory, None, None)
     fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
     try:
         if not Path(f"/proc/self/fd/{fd}").resolve(strict=True).is_relative_to(library):
@@ -313,37 +321,100 @@ def _lists(library, scan):
     return [path / system / "gamelist.xml" for system in sorted(names)]
 
 
-def _game_index(library: Path) -> tuple[list[dict], dict[str, dict], bool]:
+_METADATA_ERROR = object()
+
+
+def _metadata_signature(library: Path, path: Path, watch: MetadataWatch):
+    system_root = path.parent.resolve(strict=True)
+    if not system_root.is_relative_to(library):
+        raise ValueError("invalid system directory")
+    watch.add(system_root, "gamelist.xml", path)
+    try:
+        target = path.resolve(strict=True)
+    except FileNotFoundError:
+        return None
+    if not target.is_relative_to(library):
+        raise ValueError("invalid gamelist")
+    # Also monitor the actual destination of a contained gamelist link.
+    if target.parent != system_root or target.name != "gamelist.xml":
+        watch.add(target.parent, target.name, path)
+    return _signature(target.stat())
+
+
+def _game_index(library: Path, *, verify: str | None = None) -> tuple[list[dict], dict[str, dict], bool]:
     with _SCAN_LOCKS[hash(library) % len(_SCAN_LOCKS)]:
         with _INDEX_LOCK:
             previous = _INDEX.get(library)
-        if previous and time.monotonic() - previous.checked < _INDEX_TTL:
-            return previous.games, previous.by_id, previous.incomplete
+        now = time.monotonic()
+        full = not previous or now - previous.checked >= _INDEX_TTL
+        dirty: set[Path] = set()
+        checked = {}
+        fallback_checked, fallback_cursor = now, 0
+        if previous and not full:
+            full, dirty = previous.watch.changed()
+            fallback_checked, fallback_cursor = previous.fallback_checked, previous.fallback_cursor
+            if not full and not previous.watch.available and now - fallback_checked >= _FALLBACK_INTERVAL:
+                # Unsupported notification sources: touch only a small rotating
+                # batch, not the whole tree on each request.
+                paths = previous.paths
+                for j in range(min(len(paths), _FALLBACK_BATCH)):
+                    dirty.add(paths[(fallback_cursor + j) % len(paths)])
+                fallback_cursor = (fallback_cursor + _FALLBACK_BATCH) % max(len(paths), 1)
+                fallback_checked = now
+            if verify and verify in previous.by_id:
+                # A detail/favorite request already touches this chosen gamelist.
+                # Reconcile its index even if the filesystem missed a notification.
+                dirty.add(previous.by_id[verify]["_list"])
+            if not full:
+                for path in sorted(dirty):
+                    try:
+                        sig = _metadata_signature(library, path, previous.watch)
+                    except (OSError, RuntimeError, ValueError, LookupError):
+                        sig = _METADATA_ERROR
+                    old = previous.systems.get(path)
+                    if not ((old and sig == old.signature) or (not old and sig is None)):
+                        checked[path] = sig
+                if not checked:
+                    previous.fallback_checked, previous.fallback_cursor = fallback_checked, fallback_cursor
+                    return previous.games, previous.by_id, previous.incomplete
+
         scan = _Scan()
         systems = {}
         games = []
         seen = byte_count = 0
-        try:
-            paths = _lists(library, scan)
-        except (OSError, ValueError, RuntimeError):
-            paths, scan.incomplete = [], True
+        if full or previous.incomplete:
+            # Topology changes, expired safety reconciliation, or an incomplete
+            # old scan need a new sorted path list; unchanged XML still reused.
+            full = True
+            watch = MetadataWatch(library)
+            watch.add(library, "gamelists", None)
+            try:
+                paths = _lists(library, scan, watch)
+            except (OSError, ValueError, RuntimeError):
+                paths, scan.incomplete = [], True
+            fallback_checked, fallback_cursor = now, 0
+        else:
+            paths, watch = previous.paths, previous.watch
+
         for path in paths:
             try:
-                system_root = path.parent.resolve(strict=True)
-                if not system_root.is_relative_to(library):
-                    raise ValueError("invalid system directory")
-                try:
-                    target = path.resolve(strict=True)
-                except FileNotFoundError:
-                    continue  # A system folder need not have a list.
-                if not target.is_relative_to(library):
+                old = previous.systems.get(path) if previous else None
+                if full:
+                    sig = _metadata_signature(library, path, watch)
+                elif path in checked:
+                    sig = checked[path]
+                elif old:
+                    sig = old.signature  # unchanged platform: no disk access
+                else:
+                    continue
+                if sig is None:
+                    continue
+                if sig is _METADATA_ERROR:
                     raise ValueError("invalid gamelist")
-                sig = _signature(target.stat())
                 byte_count += sig[2]
                 if byte_count > _MAX_LIBRARY_XML_BYTES:
                     scan.incomplete = True
                     break
-                old = previous.systems.get(path) if previous else None
                 if old and old.signature == sig and seen + old.seen <= _MAX_GAMES:
                     systems[path] = old
                     games.extend(old.rows)
@@ -366,7 +437,9 @@ def _game_index(library: Path) -> tuple[list[dict], dict[str, dict], bool]:
         with _INDEX_LOCK:
             if library not in _INDEX and len(_INDEX) >= 4:
                 _INDEX.pop(next(iter(_INDEX)))
-            _INDEX[library] = _Index(time.monotonic(), systems, games, by_id, scan.incomplete)
+            _INDEX[library] = _Index(time.monotonic() if full else previous.checked,
+                                    systems, games, by_id, scan.incomplete, paths, watch,
+                                    fallback_checked, fallback_cursor)
         return games, by_id, scan.incomplete
 
 
@@ -425,7 +498,7 @@ def catalogue_page(settings: dict[str, Any], service_id: str, page: int, query: 
 def game_detail(settings, service_id, game_id, *, metadata=True):
     """Keep large descriptions out of the index/dashboard. Parse only one capped gamelist on detail."""
     _, library = _roots(settings)
-    _, indexed, _ = _game_index(library)
+    _, indexed, _ = _game_index(library, verify=game_id)
     row = indexed.get(game_id)
     if row is None:
         return None

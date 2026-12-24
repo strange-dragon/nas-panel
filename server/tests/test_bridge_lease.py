@@ -268,6 +268,80 @@ class MountedReadRace(unittest.TestCase):
         self.assertEqual(self.files.old_links,[0])
 
 
+class ReviewedPairSubsetConsumer(unittest.TestCase):
+    """A candidate's already-verified subset publication, NOT a root issuer.
+    Real atomic filesystem replace and actual production schema2 reader.
+    Synthetic mount identity, registrations, ACLs and clock; no edge or app.
+    """
+    def setUp(self):
+        self.enterContext(patch.object(config,"OIDC_ADMIN_GROUPS",["admins"]))
+        self.music={**SERVICE}
+        self.qbit={**SERVICE,"id":"b"*32,"adapter_id":"qbittorrent","base_url":"https://qbit.internal.test",
+                   "public_url":"https://qbit.example.test","visibility":"admin","credential_mode":"shared"}
+        self.svcs={"music":self.music,"qbit":self.qbit}
+        self.records={}
+        for name,svc in self.svcs.items():
+            ver=None if name=="music" else "5.2.4"
+            self.records[svc["id"]]={"config_revision":lease.login_revision(svc),"binding_sha256":lease.binding_digest(svc,ver),
+                "qbit_version":ver,"grant_epoch":10,"edge_groups":["admins","family"] if name=="music" else ["admins"]}
+        self.wall,self.mono=1000.,200.
+        self.enterContext(patch.object(lease.time,"time",side_effect=lambda:self.wall))
+        self.enterContext(patch.object(lease.time,"monotonic",side_effect=lambda:self.mono))
+        self.gen=9
+        self.files=MountedFiles(self.enterContext(ExitStack()),self.body())
+        self.enterContext(patch.object(lease,"_read_head",lease._read_mounted_head))
+        self.reader=lease.ActiveLease(DEPLOYMENT)
+        self.lagged=lease.ActiveLease(DEPLOYMENT)
+
+    def body(self,*,names=("music","qbit"),new=()):
+        self.gen+=1
+        for name in new:self.records[self.svcs[name]["id"]]["grant_epoch"]=self.gen
+        return json.dumps({"schema":2,"deployment":DEPLOYMENT,"generation":self.gen,"issued_at":int(self.wall),
+                           "expires_at":int(self.wall)+40,
+                           "services":{self.svcs[n]["id"]:self.records[self.svcs[n]["id"]] for n in names}}).encode()
+
+    def before(self):
+        return {n:self.reader.inspect(s)[1] for n,s in self.svcs.items()}
+
+    def tick(self,n=5):
+        self.wall+=n;self.mono+=n
+
+    def exercise(self,failed,healthy):
+        old=self.before()
+        self.assertTrue(all(g is not None for g in old.values()))
+        self.assertEqual(self.lagged.inspect(self.svcs[failed])[1],old[failed])
+        self.tick();self.files.publish(self.body(names=(healthy,)))
+        self.assertEqual(self.reader.inspect(self.svcs[failed]),("inactive",None))
+        self.assertEqual(self.reader.inspect(self.svcs[healthy]),("active",old[healthy]))
+        self.tick();self.files.publish(self.body(new=(failed,)))
+        self.assertEqual(self.reader.inspect(self.svcs[healthy]),("active",old[healthy]))
+        self.assertNotEqual(self.reader.inspect(self.svcs[failed])[1],old[failed])
+        self.assertNotEqual(self.lagged.inspect(self.svcs[failed])[1],old[failed]) # skipped withdrawal still burns old epoch
+        self.assertEqual(self.lagged.inspect(self.svcs[healthy]),("active",old[healthy]))
+        family={"role":"member","groups":["family"]}
+        self.assertIsNotNone(self.reader.require(self.music,family))
+        with self.assertRaises(browser_session.BrowserSessionError):self.reader.require(self.qbit,family)
+
+    def test_webmusic_subset_removed_recovered(self):
+        self.exercise("music","qbit")
+    def test_qbit_subset_removed_recovered(self):
+        self.exercise("qbit","music")
+    def test_old_epoch_after_subset_withdrawal_refuses_entire_head(self):
+        self.before();self.tick();self.files.publish(self.body(names=("qbit",)))
+        self.assertEqual(self.reader.inspect(self.music),("inactive",None))
+        self.tick();self.files.publish(self.body()) # stale old epoch must not resurrect
+        for svc in self.svcs.values():self.assertEqual(self.reader.inspect(svc),("unknown",None))
+
+    def test_common_expiry_and_missing_authority_still_break_continuity(self):
+        old=self.before();self.tick(41)
+        for svc in self.svcs.values():self.assertEqual(self.reader.inspect(svc),("unknown",None))
+        # Even overlapping epochs may not resurrect pre-gap continuity.
+        self.files.publish(self.body(new=("music","qbit")))
+        for name,svc in self.svcs.items():self.assertNotEqual(self.reader.inspect(svc)[1],old[name])
+        self.files.file.unlink()
+        for svc in self.svcs.values():self.assertEqual(self.reader.inspect(svc),("unknown",None))
+
+
 class DynamicRoutes(unittest.IsolatedAsyncioTestCase):
     headers=native.SlowNativeLogin.headers
     bind=native.SlowNativeLogin.bind

@@ -16,6 +16,7 @@ spec=importlib.util.spec_from_file_location("host_metrics_fixture",EXPORT)
 export=importlib.util.module_from_spec(spec)
 spec.loader.exec_module(export)
 GB=10**9
+VOLUME_FN=export.volume
 
 class Meter(unittest.TestCase):
     def doc(self):
@@ -57,16 +58,6 @@ class Meter(unittest.TestCase):
         b=export.counters("cpu 15 0 30 65 0 0 0 0 7 1","eth0: 20 0 0 0 0 0 0 0 9",{"eth0"})
         self.assertEqual(export.rates(a,b,{"eth0"},.5),(50,[16,8]))
         self.assertEqual(export.rates(b,a,{"eth0"},.5),(None,None))
-        raw="35 0 8:1 / / rw - ext4 /dev/mock rw\n36 35 8:2 / /data rw - ext4 /dev/mock2 rw"
-        selection='{"private":"/data"}'
-        with patch.object(export,"safely_nonrotating",side_effect=lambda dev:dev=="8:1"),patch.object(export,"volume") as volume:
-            self.assertIsNone(export.disks(selection,raw))
-            self.assertIsNone(export.disks('{"x":"/other"}',raw))
-            volume.assert_not_called()
-        with patch.object(export,"safely_nonrotating",return_value=True),patch.object(export,"volume",return_value=[64,128]) as vol:
-            self.assertEqual(export.disks(selection,raw),[["private",64,128]])
-            vol.assert_called_once_with("/data","36")
-
     def test_snapshot_member_never_gets_alias_size_interface_or_admin_properties(self):
         doc=self.doc()
         class Coordinator:
@@ -106,19 +97,154 @@ class Meter(unittest.TestCase):
             self.assertNotIn("私人盘",str(r))
 
 
-    def test_btrfs_single_ssd_only_no_device_probe_or_subvolume_double_count(self):
-        with TemporaryDirectory() as tmp,patch.object(export,"safely_nonrotating",side_effect=lambda n:n=="259:3"):
+    def test_btrfs_single_ssd_identity_declines_multiple_disks(self):
+        with TemporaryDirectory() as tmp:
             root=Path(tmp)
             ident="11111111-2222-3333-4444-555555555555"
             devices=root/ident/"devices"
             ssd=devices/"nvme0n1p3"
             ssd.mkdir(parents=True)
             (ssd/"dev").write_text("259:3")
-            self.assertEqual(export.btrfs_identity("/dev/nvme0n1p3",root),"btrfs:"+ident)
+            self.assertEqual(export.btrfs_member("/dev/nvme0n1p3",root),("259:3",root/ident))
             (devices/"sda1").mkdir()
-            self.assertIsNone(export.btrfs_identity("/dev/nvme0n1p3",root))
-            self.assertIsNone(export.btrfs_identity("/dev/disk/by-id/opaque",root))
-        mounts="30 0 0:39 /@ / rw - btrfs /dev/nvme0n1p3 rw\n31 30 0:40 /@home /home rw - btrfs /dev/nvme0n1p3 rw"
-        with patch.object(export,"disk_identity",return_value="btrfs:fixture"),patch.object(export,"volume",return_value=[1,2]) as v:
-            self.assertIsNone(export.disks('{"root":"/","home":"/home"}',mounts))
-            v.assert_called_once_with("/","30")
+            self.assertIsNone(export.btrfs_member("/dev/nvme0n1p3",root))
+            self.assertIsNone(export.btrfs_member("/dev/disk/by-id/opaque",root))
+
+
+class Volumes(unittest.TestCase):
+    now=int(time.time())
+    raw="30 0 259:3 /@ / rw - btrfs /dev/nvme0n1p3 rw\n31 30 8:1 / /media/one rw - ext4 /dev/sda1 rw\n32 30 8:17 / /media/two rw - ext4 /dev/sdb1 rw"
+    config='{"SSD":"/","HDD one":"/media/one","HDD two":"/media/two"}'
+    def setUp(self):
+        self.identities={
+            "/":export.Device("259:3","btrfs:abc","ssd","a"*64),
+            "/media/one":export.Device("8:1","8:1","hdd","b"*64),
+            "/media/two":export.Device("8:17","8:17","hdd","c"*64),
+        }
+        self.enterContext(patch.object(export,"identify",side_effect=lambda row,path,boot:self.identities.get(path)))
+        self.enterContext(patch.object(export,"read_text",side_effect=lambda path,*_:self.raw if str(path).endswith("mountinfo") else "fixture-boot"))
+        self.probe=self.enterContext(patch.object(export,"volume",side_effect=lambda path,id,mounts: {
+             "/":[64*GB,128*GB],"/media/one":[900*GB,1000*GB],"/media/two":[1000*GB,4000*GB]}[path]))
+    def collect(self,**kwargs):
+        return export.disks(self.config,self.raw,now=self.now,**kwargs)
+    def payload(self,rows,at=None):
+        return dict(version=2,sampled_at=self.now if at is None else at,cpu=22,memory=None,network=None,pools=rows)
+    def test_initial_n150_mixed_and_two_hdd_all_missing(self):
+        rows,cache=self.collect()
+        self.assertEqual([r["state"] for r in rows],["fresh","missing","missing"])
+        self.assertEqual([r["power"] for r in rows],["unknown"]*3)
+        self.probe.assert_called_once_with("/","30",export.mount_rows(self.raw))
+        self.assertEqual(len(cache),1)
+        doc=self.payload(rows)
+        self.assertEqual(host_file.validate(doc,self.now),doc)
+        admin,storage=host_file.project(doc,admin=True)
+        self.assertEqual(admin["storage"]["aggregate_state"],"partial")
+        self.assertEqual(admin["storage"]["used_percent"],50)
+        self.assertEqual(storage["aggregate_state"],"partial")
+        member,redacted=host_file.project(doc)
+        self.assertEqual(redacted,{"pools":[]})
+        self.assertEqual(member["storage_summary"],{"state":"partial","used_percent":50})
+        self.assertNotIn("HDD one",str(member))
+        self.config='{"HDD one":"/media/one","HDD two":"/media/two"}'
+        self.probe.reset_mock()
+        rows,_=self.collect()
+        self.assertEqual([r["state"] for r in rows],["missing","missing"])
+        self.probe.assert_not_called()
+        self.assertIsNone(host_file.project(self.payload(rows),admin=True)[0]["storage"])
+
+    def test_manual_capacity_standby_awake_unknown_and_independent_expiry(self):
+        rows,cache=self.collect(manual=("HDD one","HDD two"))
+        self.assertEqual([r["state"] for r in rows],["fresh"]*3)
+        self.assertEqual([r["power"] for r in rows],["unknown"]*3)
+        self.probe.reset_mock()
+        self.now+=200
+        feed={"b"*64:{"identity":"b"*64,"power":"standby","power_at":self.now},
+              "c"*64:{"identity":"c"*64,"power":"active","power_at":self.now}}
+        rows,cache=self.collect(cache=cache,feed=feed)
+        self.assertEqual([r["state"] for r in rows],["fresh","cached","cached"])
+        self.assertEqual([r["power"] for r in rows],["unknown","standby","active"])
+        self.probe.assert_called_once_with("/","30",export.mount_rows(self.raw))
+        sys,storage=host_file.project(self.payload(rows),admin=True)
+        self.assertEqual(sys["storage"]["aggregate_state"],"cached")
+        self.assertFalse(snapshot._build_alerts(storage["pools"],[]))
+        self.assertEqual(rows[1]["sampled_at"],self.now-200)
+        self.now+=export.CACHE_AGE+1
+        rows,_=self.collect(cache=cache,feed=feed)
+        self.assertEqual([r["state"] for r in rows],["fresh","missing","missing"])
+        self.assertEqual([r["power"] for r in rows],["unknown"]*3)
+
+    def test_replacement_unmount_denial_and_external_fresh_evidence(self):
+        _,cache=self.collect(manual=("HDD one","HDD two"))
+        self.identities["/media/one"]=export.Device("8:1","8:1","hdd","d"*64)
+        self.identities.pop("/media/two")
+        rows,updated=self.collect(cache=cache)
+        self.assertEqual([r["state"] for r in rows],["fresh","missing","missing"])
+        self.assertEqual(len(updated),1)
+        feed={"d"*64:{"identity":"d"*64,"at":self.now,"counts":[90,100],"power":"active","power_at":self.now}}
+        rows,updated=self.collect(cache=cache,feed=feed)
+        self.assertEqual([r["state"] for r in rows],["fresh","fresh","missing"])
+        self.assertEqual(rows[1]["counts"],[90,100])
+        self.probe.side_effect=PermissionError
+        rows,_=self.collect(cache=cache,feed=feed)
+        self.assertEqual(rows[0]["state"],"cached")
+        self.assertEqual(rows[1]["state"],"fresh")
+        # No fresh systemwide total or alert for missing/replaced disk.
+        self.assertEqual(rows[2]["state"],"missing")
+
+    def test_missing_identity_prevents_caching_and_expired_projection(self):
+        self.identities["/media/one"]=export.Device("8:1","8:1","hdd",None)
+        rows,cache=self.collect(manual=("HDD one",))
+        self.assertEqual(rows[1]["state"],"fresh")
+        self.assertEqual(len(cache),1)
+        rows,_=self.collect(cache=cache)
+        self.assertEqual(rows[1]["state"],"missing")
+        row=rows[0]
+        doc=self.payload([row])
+        with patch.object(host_file.time,"time",return_value=self.now+181):
+            _,pools=host_file.project(doc,admin=True)
+            self.assertEqual(pools["pools"][0]["measurement_state"],"cached")
+
+    def test_private_cache_permissions(self):
+        with TemporaryDirectory() as tmp:
+            p=Path(tmp)/"cache"
+            export.publish({"x":1},p,mode=0o600)
+            self.assertEqual(export.trusted_json(p,own=True),{"x":1})
+            p.chmod(0o640)
+            self.assertFalse(export.trusted_json(p,own=True))
+            p.chmod(0o666)
+            self.assertFalse(export.trusted_json(p))
+            link=Path(tmp)/"link";link.symlink_to(p)
+            self.assertFalse(export.trusted_json(link))
+
+
+    def test_timer_opt_in_and_no_manual_wakeup_from_timer(self):
+        with patch.object(export.os,"environ",{}),patch.object(export,"collect") as collect, \
+             patch("sys.argv",["host_metrics.py","--timer"]):
+            export.main()
+            collect.assert_not_called()
+        with patch("sys.argv",["host_metrics.py","--timer","--sample-volume","HDD one","--allow-spinup"]), \
+             patch.object(export,"collect") as collect:
+            with self.assertRaises(SystemExit):
+                export.main()
+            collect.assert_not_called()
+
+    def test_duplicate_filesystem_does_not_block_other_disk(self):
+        self.identities["/media/two"]=export.Device("8:1","8:1","hdd","c"*64)
+        rows,_=self.collect()
+        self.assertEqual([r["state"] for r in rows],["fresh","missing","duplicate"])
+        self.probe.assert_called_once_with("/","30",export.mount_rows(self.raw))
+        admin,storage=host_file.project(self.payload(rows),admin=True)
+        self.assertEqual(admin["storage"]["aggregate_state"],"partial")
+        self.assertEqual(len(storage["pools"]),3)
+
+
+    def test_mount_replacement_stops_before_resolving_child(self):
+        mounts=export.mount_rows(self.raw)
+        with patch.object(export.os,"open",side_effect=[10,11,12]) as opens, \
+             patch.object(export.os,"close"), \
+             patch.object(export.os,"fstatvfs") as stats, \
+             patch.object(export,"read_text",side_effect=["mnt_id: 30","mnt_id: 900"]):
+            self.assertIsNone(VOLUME_FN("/media/one","31",mounts))
+            # An unexpected mount on /media is detected before trying one.
+            self.assertEqual(opens.call_count,2)
+            stats.assert_not_called()

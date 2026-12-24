@@ -11,6 +11,7 @@ from time import monotonic
 
 from . import config, runtime_settings
 from .collectors.system import RateCounters
+from .collectors import host_file
 
 PERIOD = 60
 RETENTION = 7 * 86400
@@ -18,13 +19,16 @@ FLUSH_INTERVAL = 15 * 60
 WINDOWS = {"1H": (3600, 60), "24H": (86400, 144), "7D": (RETENTION, 168)}
 _SCHEMA = """CREATE TABLE IF NOT EXISTS host_metric_minutes (
     minute INTEGER PRIMARY KEY, at INTEGER NOT NULL, cpu INTEGER, down REAL)"""
-Row = tuple[int, int | None, float | None]
+Row = tuple[int, int | float | None, float | None]
 log = logging.getLogger(__name__)
 
 
 class MetricHistory:
     def __init__(self, path: Path, *, maintenance=None, observation=None):
         self.path = path
+        self.host_path = config.HOST_METRICS_FILE
+        self.scope = "host_snapshot" if self.host_path else "panel_runtime"
+        self.table = "nas_host_snapshot_minutes" if self.host_path else "host_metric_minutes"
         self.maintenance = maintenance
         self.observation = observation
         self.rows: dict[int, Row] = {}
@@ -44,13 +48,13 @@ class MetricHistory:
         # Startup reading never initializes a table, changes schema, or touches other rows.
         uri = f"{self.path.absolute().as_uri()}?mode=ro"
         with closing(sqlite3.connect(uri, uri=True, timeout=.25)) as db:
-            if not db.execute("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='host_metric_minutes'").fetchone():
+            if not db.execute("SELECT 1 FROM sqlite_schema WHERE type='table' AND name=?", (self.table,)).fetchone():
                 return [], False
             bounds = ((now - RETENTION) // PERIOD, now // PERIOD)
-            rows = db.execute("SELECT at,cpu,down FROM host_metric_minutes WHERE minute BETWEEN ? AND ? "
+            rows = db.execute(f"SELECT at,cpu,down FROM {self.table} WHERE minute BETWEEN ? AND ? "
                               "AND at BETWEEN ? AND ? ORDER BY minute LIMIT ?", (*bounds, now - RETENTION, now,
                                                                                   RETENTION // PERIOD + 1)).fetchall()
-            stale = db.execute("SELECT 1 FROM host_metric_minutes WHERE minute < ? OR minute > ? LIMIT 1",
+            stale = db.execute(f"SELECT 1 FROM {self.table} WHERE minute < ? OR minute > ? LIMIT 1",
                                bounds).fetchone() is not None
             return rows, stale
 
@@ -69,7 +73,7 @@ class MetricHistory:
             self.durable = True
         self.prune_at = now if stale else (min((r[0] for r in rows), default=now) + RETENTION + 1 if rows else None)
 
-    def record(self, now: int, cpu: int | None, down: float | None):
+    def record(self, now: int, cpu: int | float | None, down: float | None):
         if cpu is None and down is None:
             return
         row = (now, cpu, down)
@@ -90,12 +94,12 @@ class MetricHistory:
 
     def _write(self, now: int, rows: list[Row]):
         with closing(sqlite3.connect(str(self.path), timeout=.25)) as db, db:
-            db.execute(_SCHEMA)
-            db.execute("DELETE FROM host_metric_minutes WHERE minute < ? OR minute > ?",
+            db.execute(_SCHEMA.replace("host_metric_minutes",self.table))
+            db.execute(f"DELETE FROM {self.table} WHERE minute < ? OR minute > ?",
                        ((now - RETENTION) // PERIOD, now // PERIOD))
-            db.executemany("INSERT OR REPLACE INTO host_metric_minutes VALUES (?,?,?,?)",
+            db.executemany(f"INSERT OR REPLACE INTO {self.table} VALUES (?,?,?,?)",
                            ((at // PERIOD, at, cpu, down) for at, cpu, down in rows))
-            first = db.execute("SELECT at FROM host_metric_minutes ORDER BY minute LIMIT 1").fetchone()
+            first = db.execute(f"SELECT at FROM {self.table} ORDER BY minute LIMIT 1").fetchone()
         return first[0] + RETENTION + PERIOD if first else None
 
     async def flush(self, now: int):
@@ -125,14 +129,25 @@ class MetricHistory:
         wall_gap = now - self.last_wall if self.last_wall is not None else 0
         self._trim(now)
         if runtime_settings.get_bool("METRICS_HISTORY_ENABLE", config.METRICS_HISTORY_ENABLE):
-            # First read and recovery after long suspension seed fresh baselines. Never assign
-            # a multi-hour average to the instant when the machine woke.
-            if (self.counters is None or self.last_tick is None or tick - self.last_tick > 1.6 * PERIOD
-                    or not 0 <= wall_gap <= 1.6 * PERIOD):
-                self.counters = RateCounters()
-            self.last_tick = tick
-            cpu, net = await asyncio.to_thread(self._sample, self.counters)
-            self.record(now, cpu, net)
+            if self.host_path:
+                doc=await asyncio.to_thread(host_file.read,self.host_path)
+                # Export timestamps, not read timestamps. Do not duplicate a
+                # sample or fill blocked collector minutes with local data.
+                if doc is not None and 0<=now-doc["sampled_at"]<=180:
+                    at=doc["sampled_at"]
+                    prev=self.rows.get(at//PERIOD)
+                    if not prev or prev[0]<at:
+                        net=doc["network"]
+                        self.record(at,doc["cpu"],net[0]/1048576 if net is not None else None)
+            else:
+                # First read and recovery after long suspension seed fresh baselines. Never assign
+                # a multi-hour average to the instant when the machine woke.
+                if (self.counters is None or self.last_tick is None or tick - self.last_tick > 1.6 * PERIOD
+                        or not 0 <= wall_gap <= 1.6 * PERIOD):
+                    self.counters = RateCounters()
+                self.last_tick = tick
+                cpu, net = await asyncio.to_thread(self._sample, self.counters)
+                self.record(now, cpu, net)
         else:
             self.counters = self.last_tick = None
         if self.observation is not None:
@@ -164,7 +179,7 @@ class MetricHistory:
             return self.cache[key]
         rows = [row for row in self.rows.values() if now - seconds < row[0] <= now]
         width = seconds // count
-        result = {"window": window, "capturedAt": max((r[0] for r in rows), default=None),
+        result = {"scope":self.scope,"window": window, "capturedAt": max((r[0] for r in rows), default=None),
                   "sampleCount": len(rows), "state": "fresh" if rows else "unavailable",
                   "bucketSeconds": width, "storageState": "ok" if self.durable else "memory_only",
                   "bins": {}, "stats": {}}

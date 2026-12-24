@@ -85,6 +85,29 @@ class SsoEnrollment(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await self.view())["service_match"],"missing")
         self.assertEqual((await self.client.get(BASE,headers=self.headers(True))).status_code,403)
 
+    async def test_matched_application_observation_is_display_only_and_bounded(self):
+        self.assertEqual((await self.view())["application_observation"],{"state":"unknown","freshness":"unknown"})
+        with store._connect() as db:
+            db.execute("""UPDATE services SET health_state=?, health_checked_at=?,health_error=?
+                WHERE id=?""",("healthy",590,"private-text",self.s["id"]))
+        with store._connect() as db:
+            import time
+            db.execute("UPDATE services SET health_checked_at=? WHERE id=?",(int(time.time()),self.s["id"]))
+        row=await self.view()
+        self.assertEqual(row["application_observation"],{"state":"healthy","freshness":"recent"})
+        self.assertEqual(row["active"],"unknown")
+        self.assertNotIn("private-text",json.dumps(row))
+        with store._connect() as db:
+            db.execute("UPDATE services SET health_checked_at=health_checked_at-121 WHERE id=?",(self.s["id"],))
+        self.assertEqual((await self.view())["application_observation"],{"state":"healthy","freshness":"historical"})
+        with store._connect() as db:
+            db.execute("UPDATE services SET health_checked_at=? WHERE id=?",(int(time.time())+300,self.s["id"]))
+        self.assertEqual((await self.view())["application_observation"],{"state":"unknown","freshness":"unknown"})
+        self.c["config_revision"]+=1
+        self.catalog()
+        self.assertNotIn("application_observation",await self.view())
+        self.assertEqual((await self.post()).status_code,409)
+
     async def test_automatic_status_needs_exact_desired_revision_and_live_epoch(self):
         from types import SimpleNamespace
         def projection(revision,state,epoch=None):
@@ -134,7 +157,15 @@ class SsoEnrollment(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(r.status_code,200,r.text)
             self.assertEqual(r.json()["maintenance_scope"],"all_managed_routes")
             return r.json()["items"]
+        import time
+        with store._connect() as db:
+            for svc,state in ((self.s,"healthy"),(q,"unhealthy")):
+                db.execute("UPDATE services SET health_state=?,health_checked_at=? WHERE id=?",(state,int(time.time()),svc["id"]))
         with patch.object(routes,"active_observation",return_value=("active",99)):
+            project("blocked")
+            rows=await all_rows()
+            self.assertEqual([row["application_observation"]["state"] for row in rows],["healthy","unhealthy"])
+            self.assertEqual([row["active"] for row in rows],["unknown","unknown"])
             for phase in ("applying","blocked","disabled"):
                 project(phase)
                 rows=await all_rows()

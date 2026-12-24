@@ -33,7 +33,7 @@ class CloudPluginContract(unittest.IsolatedAsyncioTestCase):
         self.calls=[];self.writes=[];self.version=p.VERSION;self.exports=["account","search","stream","playlist","playlists","isLiked","like","signIn"]
         self.native_admin=False;self.ambiguous=False;self.after=None;self.page_changed=False
         self.current=0;self.revision=9;self.active="device01";self.queue=[self.track(100)];self.playing=False
-        self.listed=True;self.playlist_size=257;self.playlist_declared=260;self.detail_changed=False
+        self.listed=True;self.playlist_size=257;self.playlist_declared=260;self.detail_changed=False;self.playlist_transform=None
         self.panel=httpx.AsyncClient(base_url="https://panel.test",transport=httpx.ASGITransport(app=main.app))
         self.addAsyncCleanup(self.panel.aclose)
         async def client(base,**kw):
@@ -96,6 +96,7 @@ class CloudPluginContract(unittest.IsolatedAsyncioTestCase):
                 data={"id":"77777777777","name":"My playlist","trackCount":self.playlist_declared,
                       "tracks":[self.track(1000+i) for i in range(self.playlist_size)]}
                 if self.detail_changed:data["tracks"][201]=self.track(9999)
+                if self.playlist_transform:self.playlist_transform(data)
             else:
                 self.assertEqual(set(params),{"ids"});data={k:k=="101" for k in params["ids"]}
             if self.after:self.after(op)
@@ -350,6 +351,132 @@ class CloudPluginContract(unittest.IsolatedAsyncioTestCase):
         with patch.dict(main._RATE_LIMITS,music_control_write=2):
             self.assertEqual((await self.play(data["rows"][-1]["ref"])).status_code,429)
             self.assertEqual((await self.search()).status_code,200)
+
+    async def test_recover_page_30_after_41s_idle_181s_and_long_song(self):
+        from types import SimpleNamespace
+        tick=[0];clock=lambda:tick[0]
+        self.enterContext(patch.object(p,"_browse_clock",new=clock))
+        self.enterContext(patch.object(p,"time",new=SimpleNamespace(time=clock)))
+        self.playlist_size=self.playlist_declared=1200
+        listing=(await self.req("playlists",{"offset":0})).json()["rows"][0]
+        selector=listing["playlistKey"]
+        self.assertRegex(selector,r"^[a-f0-9]{64}$")
+        self.assertNotIn("77777777777",selector)
+        opened=(await self.req("playlist",{"ref":listing["ref"],"offset":0,"snapshot":None})).json()
+        req={"ref":opened["playlistRef"],"offset":1160,"snapshot":opened["snapshot"]}
+        first=(await self.req("playlist",req)).json()
+        target=first["rows"][1]
+        self.assertEqual(target["title"],"Cloud song 2161")
+        tick[0]=41
+        self.assertEqual((await self.play(target["ref"])).json()["state"],"target_changed")
+        renewed=(await self.req("playlist",req)).json()
+        self.assertEqual(renewed["rows"][1]["targetKey"],target["targetKey"])
+        self.assertNotEqual(renewed["rows"][1]["ref"],target["ref"])
+        for delay in (181,241):
+            tick[0]+=delay
+            self.assertEqual((await self.req("playlist",req)).json()["state"],"target_changed")
+            self.assertEqual((await self.play(renewed["rows"][1]["ref"])).json()["state"],"target_changed")
+            recovered=(await self.req("playlist",{"playlistKey":selector,"offset":1160})).json()
+            self.assertEqual((recovered["state"],recovered["offset"],recovered["count"],recovered["nextOffset"]),("ready",1160,1200,None))
+            self.assertEqual((recovered["playlistKey"],recovered["playlistVersion"]),(selector,first["playlistVersion"]))
+            self.assertEqual(recovered["rows"][1]["targetKey"],target["targetKey"])
+            self.assertNotEqual(recovered["snapshot"],req["snapshot"])
+            self.assertNotEqual(recovered["playlistRef"],req["ref"])
+            req={"ref":recovered["playlistRef"],"offset":1160,"snapshot":recovered["snapshot"]}
+            renewed=recovered
+        self.assertEqual(len(self.writes),0)
+        self.assertEqual((await self.play(selector)).json()["state"],"invalid_request")
+        self.assertEqual((await self.play(renewed["rows"][1]["ref"])).json()["state"],"applied")
+        self.assertEqual(self.queue[self.current]["id"],"2161")
+        self.assertEqual(len(self.writes),1)
+
+    async def test_recovery_not_resurrection_after_hard_expiry_and_cache_loss(self):
+        tick=[0];self.enterContext(patch.object(p,"_browse_clock",new=lambda:tick[0]))
+        req=await self.open_detail();old=(await self.req("playlist",req)).json()
+        for t in range(100,p.BROWSE_MAX,100):
+            tick[0]=t;self.assertEqual((await self.req("playlist",req)).json()["state"],"ready")
+        tick[0]=p.BROWSE_MAX
+        self.assertEqual((await self.req("playlist",req)).json()["state"],"target_changed")
+        p._refs.clear();p._snapshots.clear() # no worker-local pre-existing proof
+        recovered=(await self.req("playlist",{"playlistKey":old["playlistKey"],"offset":40})).json()
+        self.assertEqual(recovered["rows"][0]["targetKey"],old["rows"][0]["targetKey"])
+        self.assertEqual(recovered["playlistVersion"],old["playlistVersion"])
+        self.assertNotEqual(recovered["snapshot"],old["snapshot"])
+        self.assertEqual((await self.req("playlist",req)).json()["state"],"target_changed")
+        self.assertFalse(self.writes)
+
+    async def test_same_title_reorder_and_shrinking_require_new_selection(self):
+        def duplicate_names(data):
+            data["tracks"][40]["name"]=data["tracks"][41]["name"]="合成同名曲目"
+        self.playlist_transform=duplicate_names
+        old=(await self.req("playlist",await self.open_detail())).json()
+        def reordered(data):
+            duplicate_names(data);data["tracks"][40],data["tracks"][41]=data["tracks"][41],data["tracks"][40]
+        self.playlist_transform=reordered
+        self.assertEqual((await self.play(old["rows"][0]["ref"])).json()["state"],"target_changed")
+        fresh=(await self.req("playlist",{"playlistKey":old["playlistKey"],"offset":40})).json()
+        self.assertEqual(fresh["rows"][0]["title"],old["rows"][0]["title"])
+        self.assertEqual(fresh["playlistKey"],old["playlistKey"])
+        self.assertNotEqual(fresh["playlistVersion"],old["playlistVersion"])
+        self.assertNotEqual(fresh["rows"][0]["targetKey"],old["rows"][0]["targetKey"])
+        self.assertFalse(self.writes)
+        self.playlist_transform=None;self.playlist_size=self.playlist_declared=23
+        shrunk=(await self.req("playlist",{"playlistKey":old["playlistKey"],"offset":200})).json()
+        self.assertEqual((shrunk["state"],shrunk["offset"],shrunk["count"]),("ready",0,23))
+        self.assertNotEqual(shrunk["playlistVersion"],old["playlistVersion"])
+        self.assertFalse(self.writes)
+
+    async def test_recovery_current_identity_membership_and_read_only_scope(self):
+        first=(await self.req("playlist",await self.open_detail())).json()
+        body={"playlistKey":first["playlistKey"],"offset":40}
+        self.assertEqual((await self.req("playlist",body,1)).json()["state"],"target_changed")
+        real=self.provider[0];self.provider[0]="333333333333333" # same visible name
+        before=sum(bool(c[2] and c[2].get("op")=="playlist") for c in self.calls)
+        self.assertEqual((await self.req("playlist",body)).json(),{"state":"target_changed"})
+        self.assertEqual(sum(bool(c[2] and c[2].get("op")=="playlist") for c in self.calls),before)
+        self.provider[0]="bad-provider"
+        self.assertEqual((await self.req("playlist",body)).json(),{"state":"invalid_provider"})
+        self.provider[0]=real;self.listed=False
+        self.assertEqual((await self.req("playlist",body)).json(),{"state":"target_changed"})
+        self.listed=True
+        for malformed in ({**body,"playlistKey":"77777777777"}, {**body,"rawId":"77777777777"}):
+            before=len(self.calls)
+            self.assertEqual((await self.req("playlist",malformed)).json()["state"],"invalid_request")
+            self.assertEqual(len(self.calls),before)
+        self.after=lambda op:auth.revoke_session(self.cookies[0]) if op=="isLiked" else None
+        denied=await self.req("playlist",body)
+        self.assertEqual((denied.status_code,denied.json()),(401,{"error":"unauthorized"}))
+        self.assertNotIn("Cloud song",denied.text)
+        self.assertFalse(self.writes)
+
+    async def test_provider_changes_during_read_recovery_no_detail_and_no_mutation(self):
+        old=(await self.req("playlist",await self.open_detail())).json()
+        body={"playlistKey":old["playlistKey"],"offset":40}
+        prior=sum(bool(c[2] and c[2].get("op")=="playlist") for c in self.calls)
+        self.after=lambda op:self.provider.__setitem__(0,"333333333333") if op=="playlists" else None
+        reply=await self.req("playlist",body)
+        self.assertEqual(reply.json(),{"state":"target_changed"})
+        self.assertEqual(prior,sum(bool(c[2] and c[2].get("op")=="playlist") for c in self.calls))
+        self.after=None
+        current=(await self.search()).json()
+        self.assertEqual(current["provider"],old["provider"]) # identical nickname
+        self.assertNotEqual(current["accountKey"],old["accountKey"])
+        self.assertFalse(self.writes)
+
+    async def test_recovery_key_and_target_bound_to_queue_and_service_revision(self):
+        self.queue=[self.track(100+i) for i in range(55)]
+        old=(await self.req("playlist",await self.open_detail())).json()
+        body={"playlistKey":old["playlistKey"],"offset":40}
+        # Even an inconsistent upstream that changes IDs outside the current
+        # queue page without advancing its revision cannot rebase a clicked row.
+        self.queue[-1]=self.track(9876)
+        changed=(await self.req("playlist",body)).json()
+        self.assertEqual(changed["playlistVersion"],old["playlistVersion"])
+        self.assertNotEqual(changed["rows"][0]["targetKey"],old["rows"][0]["targetKey"])
+        self.assertEqual((await self.play(old["rows"][0]["ref"])).json()["state"],"target_changed")
+        self.assertFalse(self.writes)
+        self.save(0,"native_plugin_token")
+        self.assertEqual((await self.req("playlist",body)).json()["state"],"target_changed")
 
     async def test_lease_idle_hard_expiry_inflight_prevents_renewal(self):
         tick=[0];self.enterContext(patch.object(p,"_browse_clock",new=lambda:tick[0]))

@@ -5,14 +5,14 @@ export type ResourceRange = typeof RESOURCE_RANGES[number];
 type Series = 'cpu' | 'net';
 type Measure = number | null;
 export type MetricHistory = {
-  window: ResourceRange; capturedAt: Measure; enabled: boolean; sampleCount: number;
+  scope?: 'host_snapshot' | 'panel_runtime'; window: ResourceRange; capturedAt: Measure; enabled: boolean; sampleCount: number;
   storageState: 'ok' | 'memory_only'; state: 'fresh' | 'unavailable'; bucketSeconds: number;
   bins: Record<Series, Measure[]>; stats: Record<Series, { avg: Measure; peak: Measure }>;
 };
 const measure = (v: unknown): v is Measure => v === null || (typeof v === 'number' && Number.isFinite(v) && v >= 0);
 const object = (v: unknown): v is Record<string, unknown> => v !== null && typeof v === 'object' && !Array.isArray(v);
 export function isMetricHistory(v: unknown, range: ResourceRange): v is MetricHistory {
-  if (!object(v) || v.window !== range || typeof v.enabled !== 'boolean' || !measure(v.capturedAt)
+  if (!object(v) || (v.scope != null && !['host_snapshot','panel_runtime'].includes(String(v.scope))) || v.window !== range || typeof v.enabled !== 'boolean' || !measure(v.capturedAt)
       || (v.storageState !== 'ok' && v.storageState !== 'memory_only') || (v.state !== 'fresh' && v.state !== 'unavailable')
       || typeof v.sampleCount !== 'number' || !Number.isInteger(v.sampleCount) || v.sampleCount < 0
       || !object(v.bins) || !object(v.stats)) return false;

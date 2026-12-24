@@ -246,6 +246,56 @@ class DashboardACLTests(unittest.TestCase):
             self.assertEqual(other["transfers"]["clients"], [])
             self.assertEqual(mocked.await_count, 4)
 
+    def test_actual_aria_crossing_latest_stat_or_explicit_partial_in_dashboard(self):
+        import httpx
+        from app.integrations import owned_services
+        service=store.create_service({"adapter_id":"aria2","name":"Family Aria2","base_url":"https://aria.test",
+            "public_url":"https://aria-ui.test","visibility":"groups","allowed_groups":["family"]},self.admin["id"])
+        sid=service["id"]
+        store.save_credentials(sid,self.admin["id"],{"token":"synthetic"},self.admin["id"])
+        gid="7"*16
+        calls=[]; mode="completed"
+        def upstream(req):
+            q=json.loads(req.content);method=q["id"];calls.append(method)
+            def row(status):
+                return {"gid":gid,"status":status,"downloadSpeed": "5242880" if status=="active" else "0",
+                        "totalLength":"100","completedLength":"94" if status=="active" else "100",
+                        "files":[{"path":"/secret/movie.mp4"}]}
+            if method=="getGlobalStat":
+                latest=calls.count(method)%2==0
+                if latest and mode=="failed":return httpx.Response(503)
+                active=(not latest) or mode=="inconsistent"
+                result={"downloadSpeed":"5242880" if active else "0","uploadSpeed":"0",
+                        "numActive":"1" if active else "0","numWaiting":"0","numStopped":"1" if latest else "0"}
+            else:
+                result={"getVersion":{"version":"1.37.0","enabledFeatures":[]},"tellActive":[row("active")],
+                        "tellWaiting":[],"tellStopped":[row("complete")]}[method]
+            return httpx.Response(200,json={"jsonrpc":"2.0","id":method,"result":result})
+        async def factory(*a,**k):return httpx.AsyncClient(transport=httpx.MockTransport(upstream))
+        self.login(self.member)
+        with patch.object(owned_services,"upstream_client",side_effect=factory):
+            for mode in ("completed","inconsistent","failed"):
+                # A new authorized collection generation avoids the ordinary short snapshot cache.
+                store.update_service(sid,{"name":"Family "+mode},self.admin["id"])
+                runtime._CACHE.clear()
+                r=self.client.get("/api/panel");self.assertEqual(r.status_code,200)
+                data=r.json()
+                aria=next(c for c in data["transfers"]["clients"] if c["id"]==sid)
+                self.assertEqual([(t["status"],t["progress"]) for t in aria["items"]],[("complete",100)])
+                self.assertNotIn("/secret",r.text)
+                if mode=="completed":
+                    self.assertEqual((aria["active_count"],aria["download_speed"]),(0,0))
+                    self.assertNotIn("statistics_state",aria)
+                else:
+                    self.assertIsNone(aria["active_count"]);self.assertIsNone(aria["download_speed"])
+                    self.assertEqual(aria["statistics_state"],"partial")
+                self.assertTrue(any("下载完成" in e["title"] for e in data["activity"]))
+                self.assertLess(calls.index("tellStopped"),len(calls)-1)
+                self.assertEqual(calls[-1],"getGlobalStat")
+                calls.clear()
+            self.login(self.other)
+            self.assertFalse(self.client.get("/api/panel").json()["transfers"]["clients"])
+
     def test_business_instances_use_acl_and_never_fallback_to_another_account(self):
         media = store.create_service({"name": "Family films", "base_url": "https://jellyfin.internal",
                                      "public_url": "https://films.example.com", "adapter_id": "jellyfin",

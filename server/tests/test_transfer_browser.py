@@ -264,10 +264,10 @@ class TransferBrowser(unittest.IsolatedAsyncioTestCase):
         await obs.tick();self.assertFalse(self.calls) # existing mapping not opted in
         cfg=store.get_service(sid)["settings"];cfg["import_mapping"]["background"]=True
         store.update_service(sid,{"settings":cfg},self.users[0]["id"])
-        for _ in range(21):await obs.tick()
-        self.assertEqual(offsets,list(range(0,1001,100))+list(range(0,901,100)))
+        for _ in range(3):await obs.tick()
+        self.assertEqual(offsets,list(range(0,1001,100)))
         # First actual UI request re-reads BOTH authorized sources using the
-        # validated positive location, rather than needing 21 manual refreshes.
+        # validated positive location, rather than needing 21 rounds of per-file catalogue scans.
         r=(await self.read(filter="complete")).json()["items"][0]
         self.assertEqual(r["import_state"],"matched");self.assertEqual(r["import_progress"],{
             "file_start":32,"file_count":1,"files_total":33,"library_start":900,"library_count":100})
@@ -296,7 +296,144 @@ class TransferBrowser(unittest.IsolatedAsyncioTestCase):
             count=len(jobs)
             await media_import.background_step(digest,user,store.get_service(sid,user["id"]),lambda:True)
             self.assertLessEqual(len(jobs)-count,4)
-        self.assertEqual(reads,[0,20]*5);self.assertEqual(set(jobs),set(range(26)))
+        self.assertEqual(reads[:4],[0,20,0,0])  # fourth slot prioritizes newest completions
+        self.assertEqual(set(jobs),set(range(26)))
+        self.assertGreaterEqual(reads.count(20),3)
+
+    async def test_shared_background_index_1_20_100_large_completed_jobs(self):
+        from app.integrations import media_import,media_index,import_hints
+        from contextlib import closing
+        from unittest.mock import patch
+        self.make();m=self.link_media();sid=self.s["id"];user=self.users[1]
+        settings=store.get_service(sid)["settings"];settings["import_mapping"]["background"]=True
+        store.update_service(sid,{"settings":settings},self.users[0]["id"])
+        session=auth._hash(self.h[1]["cookie"].split("=",1)[1])
+        jobs=1;seen_offsets=[];file_reads=[];sorts=[];visible=True
+        def handler(req):
+            if req.url.path.endswith("/auth/login"):return httpx.Response(204)
+            if req.url.path.endswith("/info"):
+                start=int(req.url.params["offset"]);sorts.append(req.url.params["sort"])
+                return httpx.Response(200,json=[{"state":"uploading","progress":1,"size":1,"dlspeed":0,
+                    "hash":f"{i:040x}","save_path":"/download","name":f"Task {i}"}
+                    for i in range(start,min(jobs,start+21))])
+            j=int(req.url.params["hash"],16);file_reads.append(j)
+            return httpx.Response(200,json=[{"progress":1,"name":f"folder{j}/clip-{i}.mkv"} for i in range(33)])
+        self.handle=handler
+        async def upstream(*a,**kw):
+            def reply(req):
+                if req.url.path=="/Users/Me":return httpx.Response(200,json={"Id":"1"*32})
+                start=int(req.url.params["StartIndex"]);seen_offsets.append(start)
+                return httpx.Response(200,json={"Items":[{"Type":"Movie","Path":
+                    f"/media/folder{i-(1000-jobs)}/clip-32.mkv" if visible and i>=1000-jobs
+                    else f"/media/unrelated/{i}.mp4"} for i in range(start,min(start+100,1000))]})
+            return httpx.AsyncClient(transport=httpx.MockTransport(reply))
+        self.enterContext(patch.object(media_import,"upstream_client",side_effect=upstream))
+        summary=[]
+        clock=10_000
+        self.enterContext(patch.object(media_index,"monotonic",side_effect=lambda:clock))
+        for jobs,max_turns in ((1,3),(20,8),(100,40)):
+            # Each case starts with a new independent service generation and no
+            # hints, including from the previous case's smaller population.
+            store.update_service(sid,{"name":"Run "+str(jobs)},self.users[0]["id"])
+            with closing(store._connect()) as db,db:db.execute(f"DELETE FROM {import_hints.TABLE}")
+            seen_offsets.clear();file_reads.clear();sorts.clear()
+            for turn in range(1,max_turns+1):
+                previous=len(file_reads)
+                clock+=60  # simulate the scheduled minute rather than a frozen clock
+                await media_import.background_step(session,user,store.get_service(sid,user["id"]),lambda:True)
+                self.assertLessEqual(len(file_reads)-previous,4)
+                with closing(store._connect()) as db:
+                    count=db.execute(f"SELECT count(*) FROM {import_hints.TABLE}").fetchone()[0]
+                if count==jobs:break
+            self.assertEqual(count,jobs)
+            self.assertEqual(seen_offsets[:11],list(range(0,1001,100)))
+            self.assertEqual(seen_offsets,[i%1100 for i in range(0,100*len(seen_offsets),100)])
+            self.assertLessEqual(len(seen_offsets),{1:11,20:11,100:66}[jobs])
+            self.assertEqual(set(sorts),{"completion_on"})
+            summary.append((jobs,turn,len(file_reads),len(seen_offsets)))
+            # Last page actual ASGI read: an index alone can never yield matched.
+            response=await self.read(filter="complete",cursor="" if jobs<=20 else "q:80")
+            rows=response.json()["items"]
+            self.assertIn("matched",{r["import_state"] for r in rows})
+            self.assertTrue(all(r.get("import_state")!="matched" or r["import_progress"]["file_start"]==32 for r in rows))
+            self.assertNotIn("/media",response.text);self.assertNotIn("/download",response.text)
+        print("background import benchmark (jobs, turns, file reads, media reads):",summary)
+        # Even if a cached candidate remains, the current upstream path may
+        # disappear; require live evidence, not cache success.
+        visible=False
+        r=await self.read(filter="complete",cursor="q:80",check=next(x["import_ref"] for x in rows if x["import_state"]=="matched"))
+        self.assertIn("rechecking",{x["import_state"] for x in r.json()["items"]})
+        seen_offsets.clear();file_reads.clear()
+        # A second login session for exactly the same owner starts its own index.
+        other=auth.create_session(user,"")
+        await media_import.background_step(auth._hash(other),user,store.get_service(sid,user["id"]),lambda:True)
+        self.assertEqual(seen_offsets,[0,100,200,300])
+        self.assertNotIn("/media",repr(media_index._indices))
+        self.assertNotIn("/download",repr(media_index._indices))
+        for index in media_index._indices.values():
+            self.assertTrue(all(isinstance(h,bytes) and len(h)==32 for _,paths,_ in index.pages.values() for h in paths))
+
+    async def test_same_media_service_cross_user_and_same_scope_concurrent_index_reads(self):
+        import asyncio
+        from app.integrations import media_import,media_index,import_hints
+        from contextlib import closing
+        self.make();m=self.link_media();sid=self.s["id"]
+        admin,member=self.users[:2]
+        store.save_credentials(m["id"],admin["id"],{"token":"admin-media"},admin["id"])
+        settings=store.get_service(sid)["settings"];settings["import_mapping"]["background"]=True
+        store.update_service(sid,{"settings":settings},admin["id"])
+        self.handle=lambda req: (httpx.Response(204) if req.url.path.endswith("/auth/login") else
+            httpx.Response(200,json=[{"state":"uploading","progress":1,"size":1,"dlspeed":0,
+                "hash":"a"*40,"save_path":"/download","name":"same shared task name"}]) if req.url.path.endswith("/info") else
+            httpx.Response(200,json=[{"progress":1,"name":"same.mkv"}]))
+        entered=asyncio.Event();release=asyncio.Event();seen=[];blocking=True
+        async def factory(*a,**kw):
+            async def reply(req):
+                token=req.headers["authorization"].split('Token="')[1].split('"')[0]
+                if req.url.path=="/Users/Me":
+                    return httpx.Response(200,json={"Id":("a" if token=="admin-media" else "b")*32})
+                seen.append(token)
+                if blocking and token=="admin-media":
+                    entered.set();await release.wait()
+                return httpx.Response(200,json={"Items":[{"Type":"Movie","Path":"/media/same.mkv"}] if token in {"admin-media","new-member-media"} else []})
+            return httpx.AsyncClient(transport=httpx.MockTransport(reply))
+        self.enterContext(patch.object(media_import,"upstream_client",side_effect=factory))
+        def digest_for(n):
+            return auth._hash(self.h[n]["cookie"].split("=",1)[1])
+        async def observe(n):
+            u=self.users[n]
+            await media_import.background_step(digest_for(n),u,store.get_service(sid,u["id"]),lambda:True)
+        first=asyncio.create_task(observe(0))
+        try:
+            await asyncio.wait_for(entered.wait(),2)
+            await asyncio.gather(observe(0),observe(1))
+            self.assertEqual(seen,["admin-media","personal-media"])
+        finally:
+            release.set();await first
+        blocking=False
+        a=await self.panel.get(self.url,params={"filter":"complete"},headers=self.h[0])
+        b=await self.read(filter="complete")
+        self.assertEqual(a.json()["items"][0]["import_state"],"matched")
+        self.assertEqual(b.json()["items"][0]["import_state"],"no_match_batch")
+        self.assertNotEqual(a.json()["items"][0]["import_ref"],b.json()["items"][0]["import_ref"])
+        store.save_credentials(m["id"],member["id"],{"token":"new-member-media"},member["id"])
+        await observe(1)
+        self.assertIn("new-member-media",seen)  # independently collected, never reused A's page
+        self.assertEqual((await self.read(filter="complete")).json()["items"][0]["import_state"],"matched")
+
+    async def test_background_index_discards_revoked_credentials_mid_media_read(self):
+        from app.integrations import media_import,import_hints
+        from contextlib import closing
+        self.make();m=self.link_media();sid=self.s["id"];user=self.users[1]
+        settings=store.get_service(sid)["settings"];settings["import_mapping"]["background"]=True
+        store.update_service(sid,{"settings":settings},self.users[0]["id"])
+        self.handle=self.complete_qb
+        medcalls=self.media_client(revoke=lambda:store.save_credentials(m["id"],user["id"],{},user["id"]))
+        token=self.h[1]["cookie"].split("=",1)[1]
+        await media_import.background_step(auth._hash(token),user,store.get_service(sid,user["id"]),lambda:True)
+        self.assertEqual(len(medcalls),2)
+        with closing(store._connect()) as db:
+            self.assertFalse(db.execute(f"SELECT 1 FROM {import_hints.TABLE}").fetchone())
 
     async def test_background_revocation_before_next_read_no_late_evidence(self):
         from app.integrations import media_import

@@ -80,6 +80,23 @@ class EsdeDashboardTests(IsolatedAsyncioTestCase):
         self.assertNotIn(str(self.root), json.dumps(result))
         self.assertNotIn("Fixture.v1", json.dumps(result))
 
+    async def test_saved_play_record_changes_dashboard_and_detail_without_expiring_index(self):
+        self.write_library()
+        before=(await self.dashboard_games())["instances"][0]
+        self.assertEqual((before["hero"]["title"],before["hero"]["played"]),("Played Game",7))
+        # Save a previously unplayed game after initial dashboard collection.
+        # Keep XML in its existing gamelist and don't expire the index.
+        path=self.root/"gamelists"/"snes"/"gamelist.xml"
+        path.write_text(path.read_text().replace("<name>No Cover</name>",
+            "<name>No Cover</name><playcount>1</playcount><lastplayed>20261221T120000</lastplayed>"))
+        expected=next(g for g in before["library"] if g["title"]=="No Cover")["id"].removeprefix("esde:")
+        after=(await self.dashboard_games())["instances"][0]
+        detail=esde.game_detail({},"esde",expected)
+        self.assertEqual((after["hero"]["title"],after["hero"]["played"],after["hero"]["lastplayed"]),
+                         (detail["title"],detail["play_count"],detail["lastplayed"]))
+        self.assertEqual(after["hero"]["id"],"esde:"+expected)
+        self.assertEqual(detail["lastplayed"],"20261221T120000")
+
     async def test_partially_corrupt_library_retains_readable_rows_and_cover(self):
         self.write_library()
         self.write_gamelist("gba", "<gameList><")

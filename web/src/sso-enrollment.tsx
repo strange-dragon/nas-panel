@@ -10,15 +10,22 @@ const active = {unknown:'无法确认运行授权', inactive:'当前无匹配的
 const automatic = {ready:'宿主已允许自动应用', applying:'宿主正在安装闭合配置并核验', applied:'本次运行授权已验证',
   retired_closed:'受管入口已关闭（503）', blocked:'自动应用已停止，需要宿主核对', disabled:'宿主已停止自动应用',
   unknown:'运行结果尚不能确认', admission_unconfirmed:'目前不能确认本次运行授权'} as const;
+const appObservation = {healthy:'探测通过',unhealthy:'探测未通过',auth_required:'要求认证',redirect:'返回跳转',unknown:'暂无可靠记录'} as const;
+const freshness = {recent:'最近 2 分钟内',historical:'历史记录（超过 2 分钟）',unknown:'时间不明'} as const;
+type ApplicationObservation={state:keyof typeof appObservation;freshness:keyof typeof freshness};
 const desired = {available:'未接入', staged:'已暂存', retired:'已退役（暂存）'} as const;
 type Last = {request_id:string; state:keyof typeof phases; verb:Verb; expected_revision:number; groups:string[]; code?:string; revision?:number};
 type Row = {candidate_id:string; label:string; adapter_id:'webmusic'|'qbittorrent'; revision:number; groups:string[]; allowed_groups:string[];
-  required_groups:string[]; state:keyof typeof desired; active:keyof typeof active; service_available:boolean; service_match?:'matched'|'review_required'|'missing'; last_proposal:Last|null; allow_reenroll?:boolean; auto_apply?:keyof typeof automatic};
+  required_groups:string[]; state:keyof typeof desired; active:keyof typeof active; service_available:boolean; service_match?:'matched'|'review_required'|'missing'; last_proposal:Last|null; application_observation?:ApplicationObservation; allow_reenroll?:boolean; auto_apply?:keyof typeof automatic};
 type View = {mode:'disabled'|'stage_only';items:Row[];delivery_available?:boolean;maintenance_scope?:'all_managed_routes'};
 const obj = (v:unknown):v is Record<string,unknown> => !!v && typeof v === 'object' && !Array.isArray(v);
 const key = (o:object,k:unknown) => typeof k === 'string' && Object.prototype.hasOwnProperty.call(o,k);
 const rev = (n:unknown) => Number.isInteger(n)&&Number(n)>=0&&Number(n)<=2147483647;
 const groups = (v:unknown):v is string[] => Array.isArray(v)&&v.length<=16&&v.every((s,i)=>typeof s==='string'&&/^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,31}$/.test(s)&&(!i||s>v[i-1]));
+function validAppObservation(v:unknown) {
+  return obj(v)&&Object.keys(v).length===2&&key(appObservation,v.state)&&key(freshness,v.freshness)&&
+    (v.state==='unknown')===(v.freshness==='unknown');
+}
 function validLast(v:unknown) {
   return v===null||(obj(v)&&typeof v.request_id==='string'&&/^[a-f0-9]{32}$/.test(v.request_id)&&key(phases,v.state)&&key(verbs,v.verb)&&groups(v.groups)&&rev(v.expected_revision)&&
     (v.state==='rejected'?key(reasons,v.code)&&rev(v.revision):v.state==='candidate_not_applied'?v.code==='ok'&&v.revision===Number(v.expected_revision)+1:true));
@@ -29,7 +36,8 @@ export function validEnrollment(v:unknown):v is View {
     v.items.every((r:unknown)=>obj(r)&&typeof r.candidate_id==='string'&&/^[a-f0-9]{32}$/.test(r.candidate_id)&&
       typeof r.label==='string'&&[...r.label].length>0&&[...r.label].length<=64&&(r.adapter_id==='webmusic'||r.adapter_id==='qbittorrent')&&
       rev(r.revision)&&groups(r.groups)&&groups(r.required_groups)&&!!r.required_groups.length&&groups(r.allowed_groups)&&
-      key(active,r.active)&&key(desired,r.state)&&typeof r.service_available==='boolean'&&(!Object.prototype.hasOwnProperty.call(r,'service_match')||
+      key(active,r.active)&&key(desired,r.state)&&typeof r.service_available==='boolean'&&(!Object.prototype.hasOwnProperty.call(r,'application_observation')||
+      (r.service_available===true&&validAppObservation(r.application_observation)))&&(!Object.prototype.hasOwnProperty.call(r,'service_match')||
         ((r.service_match==='matched'||r.service_match==='missing'||r.service_match==='review_required')&&(r.service_match==='matched')===r.service_available))&&(!Object.prototype.hasOwnProperty.call(r,'allow_reenroll')||typeof r.allow_reenroll==='boolean')&&validLast(r.last_proposal)&&(!Object.prototype.hasOwnProperty.call(r,'auto_apply')||key(automatic,r.auto_apply)))&&
     new Set(v.items.map(r=>r.candidate_id)).size===v.items.length&&
     (!Object.prototype.hasOwnProperty.call(v,'maintenance_scope')||v.items.every(r=>key(automatic,r.auto_apply)));
@@ -85,6 +93,7 @@ function HostReview({row:r,delivery,shared,recheck}:{row:Row;delivery:boolean;sh
     '候选编号：'+r.candidate_id+' · '+r.adapter_id+' · 目录版本：'+r.revision,
     '期望配置：'+desired[r.state]+'；运行授权：'+active[r.active],
     ...(r.auto_apply?['自动应用：'+automatic[r.auto_apply]]:[]),
+    ...(r.application_observation?['应用探测（与授权无关）：'+appObservation[r.application_observation.state]+'；'+freshness[r.application_observation.freshness]]:[]),
     ...(shared?['影响范围：两项受管入口共用授权']:[]),
     ...(r.last_proposal?.state==='uncertain'?['待核对申请编号：'+r.last_proposal.request_id]:[]),
     ...steps
@@ -176,6 +185,7 @@ export function EnrollmentRow({row,userId,done,delivery,globalMaintenance=false,
     <h3 className="font-semibold"><bdi>{row.label}</bdi> · {row.adapter_id==='webmusic'?'webMusic':'qBittorrent'}</h3>
     <p>期望配置：{desired[row.state]} · 版本 {row.revision} · 组：{row.groups.join('、')||'无'}</p>
     <p>实际运行：{active[row.active]}。此状态不代表本次申请已生效。</p>
+    {row.application_observation&&<p>应用探测：{appObservation[row.application_observation.state]} · {freshness[row.application_observation.freshness]}。仅为最近一次服务检测，不代表入口已授权或容器仍在运行。</p>}
     {row.auto_apply&&<p role="status">自动应用：{automatic[row.auto_apply]}。</p>}
     {last&&<p>最近申请：{verbs[last.verb]} · {last.state==='candidate_not_applied'&&!stageOnly?'已受理，运行结果见上方':phases[last.state]}{last.state==='rejected'?'（'+reasons[last.code!]+'）':''} · 基于版本 {last.expected_revision} · 组：{last.groups.join('、')||'无'}</p>}
     {last?.state==='uncertain'&&<p className="break-all">宿主核对编号：<code>{last.request_id}</code>。核对之前不会重复投递。</p>}

@@ -7,7 +7,7 @@ from unittest.mock import patch
 
 import httpx
 from app import auth, config, main
-from app.integrations import esde, store
+from app.integrations import esde, store, runtime
 
 XML = """<gameList>
 <game><name>Alpha</name><path>./PRIVATE-ROM.zip</path><desc>A concise description</desc>
@@ -45,6 +45,28 @@ class Games(unittest.IsolatedAsyncioTestCase):
     async def page(self,i=1,params=None,url=None):
         r = await self.client.get(url or self.url,headers=self.h[i],params=params or {})
         self.assertEqual(r.status_code,200,r.text);return r.json()
+
+    async def test_actual_runtime_cache_then_detail_and_recent_history_agree(self):
+        user=self.users[1]
+        service=store.get_service(self.s["id"],user["id"])
+        before=await runtime.collect_service_data(service,user)
+        self.assertEqual(before["last_played"]["title"],"Beta")
+        rows=(await self.page())["games"]
+        alpha=next(g for g in rows if g["title"]=="Alpha")
+        self.xml.write_text(XML.replace("20261220T160000","20261222T170000").replace("<playcount>7<","<playcount>8<"))
+        detail=await self.page(url=self.url+"/"+alpha["id"])
+        self.assertEqual(detail["lastplayed"],"20261222T170000")
+        self.assertEqual(detail["play_count"],8)
+        recent=await self.page(params={"view":"recent"})
+        self.assertEqual((recent["games"][0]["title"],recent["games"][0]["play_count"]),("Alpha",8))
+        # Only the normal per-account service-sample cache needs to age out,
+        # not ES-DE's 15-minute full-reconciliation deadline.
+        key=(service["id"],user["id"])
+        stamp,rev,data=runtime._CACHE[key]
+        runtime._CACHE[key]=(stamp-runtime._CACHE_TTL-1,rev,data)
+        fresh=await runtime.collect_service_data(service,user)
+        self.assertEqual((fresh["last_played"]["id"],fresh["last_played"]["playcount"],fresh["last_played"]["lastplayed"]),
+                         (alpha["id"],8,detail["lastplayed"]))
 
     async def test_metadata_detail_allowlist_and_genuine_history(self):
         page=await self.page(); rows=page["games"]

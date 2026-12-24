@@ -64,6 +64,8 @@ test('ES-DE dashboard cards distinguish healthy, no artwork, partial, empty and 
   assert.equal((library.match(/<img\b/g) || []).length, 1);
   assert.ok(library.includes(img));
   assert.match(renderCard('gameHero', healthy), /最近游玩.*Played Game.*7 次/s);
+  assert.match(renderCard('gameHero', healthy), /以 ES-DE 已保存的游玩记录为准/);
+  assert.match(renderCard('gameHero', healthy), /约每 15 分钟/);
   const uncoveredPick = renderCard('gamePick', healthy);
   assert.match(uncoveredPick, /No Cover.*snes · 已游玩 0 次/s);
   assert.doesNotMatch(uncoveredPick, /<img\b/);

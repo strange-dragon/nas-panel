@@ -147,6 +147,24 @@ class OwnedServiceTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("secret", str(result))
         self.assertEqual(set(seen), {"aria2.getVersion", "aria2.getGlobalStat", "aria2.tellActive", "aria2.tellWaiting", "aria2.tellStopped"})
 
+    async def test_aria2_latest_count_covers_unpaginated_active_bank_not_eight_row_preview(self):
+        def handler(req):
+            q=json.loads(req.content)
+            vals={"getVersion":{"version":"1.37.0","enabledFeatures":[]},
+                  "getGlobalStat":{"downloadSpeed":"5242880","uploadSpeed":"0","numActive":"12",
+                                   "numStopped":"100","numWaiting":"0"},
+                  "tellActive":[{"gid":f"{i:016x}","status":"active","totalLength":"200","completedLength":"100",
+                                 "downloadSpeed":"0"} for i in range(12)],
+                  "tellWaiting":[],"tellStopped":[{"gid":f"{i+100:016x}","status":"complete","totalLength":"100",
+                                  "completedLength":"100","downloadSpeed":"0"} for i in range(8)]}
+            return rpc(q,vals[q["id"]])
+        with patch.object(owned,"upstream_client",new=AsyncMock(return_value=client(handler))):
+            r=await owned.aria2_data(ARIA,{"token":"synthetic"})
+        self.assertEqual(r["state"],"healthy")
+        self.assertEqual(sum(x["active"] for x in r["recent"]),8)
+        self.assertEqual(r["counts"]["downloading"],12)
+        self.assertEqual(r["server"]["download_speed"],5242880)
+
     async def test_aria2_missing_and_wrong_token(self):
         with patch.object(owned, "upstream_client", new=AsyncMock()) as call:
             self.assertEqual((await owned.aria2_data(ARIA, {}))["state"], "credentials_required")

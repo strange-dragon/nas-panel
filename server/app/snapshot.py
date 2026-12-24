@@ -24,6 +24,8 @@ def _build_alerts(pools: list[dict], docker: list[dict], updates: dict | None = 
     """告警只写「要人做什么」，由数据派生，不手写。"""
     out: list[dict] = []
     for p in pools:
+        if p.get("measurement_state") not in (None,"fresh"):
+            continue
         # Old/custom snapshots may only carry the display-unit pair. A live
         # sample always supplies both byte counts; never mix the two scales.
         used, total = ((p.get("used_bytes"), p.get("total_bytes")) if "total_bytes" in p
@@ -176,7 +178,7 @@ async def _host_snapshot(user: dict[str, Any], *, ziwei_available:bool=False) ->
         weather, (ziwei_state, ziwei), public_host, member_storage, member_network = await asyncio.gather(
             *calls,
             state.observe("member-host", _public_host, 15, stale_for=60),
-            state.observe("member-storage-summary", sysc.read_storage_summary, 60, stale_for=300),
+            state.observe("member-storage-summary", sysc.read_storage_summary, 60, stale_for=300, enabled=not bool(config.HOST_METRICS_FILE)),
             state.observe("member-network-summary", sysc.read_net, 15, stale_for=60))
         restricted = Observation("restricted").metadata()
         public_data = public_host.data or {"system": {"restricted": True}, "monitor": {"cpu": [], "net": []}}
@@ -194,7 +196,7 @@ async def _host_snapshot(user: dict[str, Any], *, ziwei_available:bool=False) ->
 
     weather, (ziwei_state, ziwei), fast, storage, updates = await asyncio.gather(
         *calls, state.observe("admin-fast", _fast_host, 3, stale_for=30),
-        state.observe("admin-storage", sysc.read_storage, 60, stale_for=300),
+        state.observe("admin-storage", sysc.read_storage, 60, stale_for=300, enabled=not bool(config.HOST_METRICS_FILE)),
         state.observe("admin-updates", updc.read_updates, 1800, stale_for=1800, enabled=runtime_settings.get_bool("UPDATES_ENABLE", config.UPDATES_ENABLE)))
     # Copy top-level values before enriching them; expired measurements never appear as live values.
     fast_data = fast.data or {}
@@ -377,12 +379,14 @@ async def snapshot(force: bool = False, *, user: dict[str, Any]) -> dict[str, An
             continue
         # ES-DE can still provide a usable partial library when one gamelist is malformed.
         # Keep those bounded rows visible and let the UI show its partial-data notice.
-        if data.get("state") != "healthy" and not (adapter == "es-de" and data.get("state") == "partial"):
+        if data.get("state") != "healthy" and not (adapter in {"es-de","aria2"} and data.get("state") == "partial"):
             continue
         if adapter in {"qbittorrent", "aria2"}:
             if adapter == "aria2":
-                transfer = {"active_count": (data.get("counts") or {}).get("downloading"),
-                            "download_speed": (data.get("server") or {}).get("download_speed")}
+                transfer = ({"active_count":None,"download_speed":None,"statistics_state":"partial"}
+                            if data.get("state") == "partial" else
+                            {"active_count": (data.get("counts") or {}).get("downloading"),
+                             "download_speed": (data.get("server") or {}).get("download_speed")})
             else:
                 visible = data.get("visible_transfer") or {}
                 transfer = {"total_count": (data.get("counts") or {}).get("visible_torrents"),

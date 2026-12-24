@@ -10,7 +10,7 @@ from cryptography.fernet import Fernet, InvalidToken
 from .. import config
 from ..credential_epoch_schema import validate_credential_epochs
 from . import music_grants
-from .adapter_settings import validate_settings
+from .adapter_settings import canonical_group_settings, validate_settings
 from .detector import normalize_service_url
 from .download_sample import Baseline
 from .registry import get_manifest
@@ -930,8 +930,14 @@ def update_service(service_id: str, data: dict[str, Any], actor_id: str) -> dict
             raise ServiceChanged("服务已变更，请刷新后重试")
         # An identical normalized form is still subject to the same CAS, but
         # must not purge collector grants, tickets, audit history or health.
-        old_settings=current["settings"]
-        same_settings=(json.dumps(old_settings,sort_keys=True)==json.dumps(settings,sort_keys=True))
+        old_settings = current["settings"]
+        # The consent, SSO and no-op comparisons must agree about the same
+        # set-valued setting, including records written by older bundles.
+        # No schema rewrite/migration is needed, and no other array is
+        # silently reinterpreted as a set.
+        old_policy = canonical_group_settings(old_settings)
+        new_policy = canonical_group_settings(settings)
+        same_settings = json.dumps(old_policy, sort_keys=True) == json.dumps(new_policy, sort_keys=True)
         if (not reset and public_url == (current["public_url"] or "") and name == current["name"]
                 and icon == current["icon"] and visibility == current["visibility"]
                 and groups == sorted(set(current["allowed_groups"])) and same_settings):
@@ -940,18 +946,16 @@ def update_service(service_id: str, data: dict[str, Any], actor_id: str) -> dict
         target_changed = reset or public_url != (current["public_url"] or "")
         # Match all inputs to the proxy's reviewed identity and access policy;
         # names, icons and ordinary collector parameters are not part of it.
-        def edge_policy(value):
-            raw=value.get("authelia_groups") or []
-            return sorted(set(raw)) if isinstance(raw,list) and all(isinstance(g,str) for g in raw) else raw
         authorization_changed = (target_changed or visibility != current["visibility"]
                                  or groups != sorted(set(current["allowed_groups"]))
-                                 or edge_policy(settings) != edge_policy(old_settings))
+                                 or json.dumps(new_policy.get("authelia_groups"), sort_keys=True)
+                                    != json.dumps(old_policy.get("authelia_groups"), sort_keys=True))
         # Media import is a separate, account-scoped read contract. Changing
         # its mapping must not revoke consent to read the download status bank.
         # Unknown future adapter settings conservatively invalidate the grant.
         def monitoring_policy(value):
             return json.dumps({k:v for k,v in value.items() if k != "import_mapping"},sort_keys=True)
-        monitoring_changed = authorization_changed or monitoring_policy(settings) != monitoring_policy(old_settings)
+        monitoring_changed = authorization_changed or monitoring_policy(new_policy) != monitoring_policy(old_policy)
         if monitoring_changed:
             _purge_shared_observation(db,service_id)
         if target_changed:

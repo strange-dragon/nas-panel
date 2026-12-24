@@ -83,6 +83,44 @@ class ResourceHistory(unittest.IsolatedAsyncioTestCase):
             await h.tick()
             self.assertEqual(counters.call_count, 3)  # restart and suspension reseeded, not interpolated
 
+    async def test_host_snapshot_history_uses_capture_time_and_separate_persistent_source(self):
+        now=int(time.time())
+        await self.h.restore(now)
+        self.h.record(now-300,99,8.)
+        await self.h.flush(now)
+        with patch.object(config,"HOST_METRICS_FILE","/configured"):
+            host=MetricHistory(self.path)
+            await host.restore(now)
+            self.assertEqual(host.query("1H",now)["sampleCount"],0)
+            doc={"sampled_at":now-30,"cpu":12.5,"network":[2**20,0]}
+            with patch("app.metric_history.host_file.read",return_value=doc) as read, \
+                 patch("app.metric_history.RateCounters") as local, \
+                 patch("app.metric_history.runtime_settings.get_bool",return_value=True), \
+                 patch("app.metric_history.time.time",return_value=now):
+                await host.tick()
+                await host.tick()
+                self.assertEqual(len(host.pending),1)
+                self.assertEqual(host.query("1H",now)["capturedAt"],now-30)
+                self.assertEqual(host.query("1H",now)["stats"]["cpu"]["avg"],12.5)
+                read.return_value=None
+                await host.tick()
+                read.return_value=doc|{"sampled_at":now-300}
+                await host.tick()
+                self.assertEqual(len(host.pending),1)
+                local.assert_not_called()
+            await host.flush(now)
+            restored=MetricHistory(self.path)
+            await restored.restore(now)
+            result=restored.query("1H",now)
+            self.assertEqual(result["scope"],"host_snapshot")
+            self.assertEqual(result["cpu"],[12.5])
+            self.assertEqual(result["net"],[1.])
+        runtime=MetricHistory(self.path)
+        await runtime.restore(now)
+        result=runtime.query("1H",now)
+        self.assertEqual(result["scope"],"panel_runtime")
+        self.assertEqual(result["cpu"],[99.])
+
     async def test_admin_endpoint_survives_restart_members_blocked_collection_toggle(self):
         self.enterContext(patch.multiple(config, AUTH_DB_PATH=self.path, SESSION_SECRET="s"*48,
                                          SERVICE_ENCRYPTION_KEY="k"*48, PANEL_PUBLIC_ORIGIN="https://panel.test"))

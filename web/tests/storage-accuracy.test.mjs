@@ -6,7 +6,7 @@ import {createServer} from 'vite';
 test('exact bytes/percent precede rounded legacy TB; complete accessible volume list', async t=>{
  const server=await createServer({server:{middlewareMode:true,hmr:false},optimizeDeps:{noDiscovery:true,include:[]},appType:'custom'});
  t.after(()=>server.close());
- const {storagePercentOf,capacityText}=await server.ssrLoadModule('/src/storage-data.ts');
+ const {storagePercentOf,capacityText,volumeStatus,volumeEvidenceTime}=await server.ssrLoadModule('/src/storage-data.ts');
  const {StorageListButton,StorageRows}=await server.ssrLoadModule('/src/home-detail-dialogs.tsx');
  const small={used:.1,total:.1,used_bytes:64e9,total_bytes:128e9};
  assert.equal(storagePercentOf(small),50);
@@ -19,4 +19,19 @@ test('exact bytes/percent precede rounded legacy TB; complete accessible volume 
  assert.doesNotMatch(render(StorageListButton,{rows:rows.slice(0,2),limit:3}),/查看全部/);
  const details=render(StorageRows,{rows}); assert.match(details,/Volume8/);
  assert.equal((details.match(/50%/g)||[]).length,9);
+ const {summaryPercent,summaryHint}=await server.ssrLoadModule('/src/public-summary.ts');
+ const known={...small,aggregate_state:'partial'};
+ assert.match(capacityText(known),/已知卷/);
+ assert.equal(summaryPercent({state:'partial',used_percent:50}),50);
+ assert.match(summaryHint({state:'partial'},'已用容量'),/总量不完整/);
+ const cached={...small,id:'hdd1',name:'HDD1',media:'hdd',power:'standby',measurement_state:'cached',sampled_at:1_700_000_000};
+ const unknown={id:'hdd2',name:'HDD2',media:'hdd',power:'unknown',measurement_state:'missing',reason:'power_safe_skip'};
+ assert.match(volumeStatus(cached),/已报告待机.*上次容量/);
+ assert.match(volumeEvidenceTime(cached),/容量/);
+ assert.match(volumeStatus(unknown),/盘片状态未知/);
+ const mixed=[{id:'ssd',name:'SSD',...small},cached,unknown];
+ const list=render(StorageRows,{rows:mixed});
+ assert.match(list,/HDD2/);
+ assert.match(list,/容量未采集/);
+ assert.match(render(StorageListButton,{rows:mixed,limit:3}),/查看全部 3 个卷/);
 });

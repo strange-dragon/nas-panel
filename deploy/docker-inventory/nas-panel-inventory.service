@@ -8,6 +8,8 @@ User=nas-panel-inventory
 Group=nas-panel-inventory
 SupplementaryGroups=docker
 ExecStart=/usr/bin/python3 -I /usr/local/lib/nas-panel-inventory/collect.py
+# Opt-in only; the independent exporter failing/missing must not break container inventory.
+ExecStartPost=-/usr/bin/python3 -I /usr/local/lib/nas-panel-inventory/host_metrics.py --timer
 RuntimeDirectory=nas-panel-inventory
 RuntimeDirectoryMode=0750
 RuntimeDirectoryPreserve=yes

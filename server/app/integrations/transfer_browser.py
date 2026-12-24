@@ -63,7 +63,7 @@ async def _qpage(client, base, credentials, kind, offset, mapping=None, scan=Non
         selected = _Q_FILTER[kind]
     if scan is not None: scan.check()
     response = await client.get(base + "/api/v2/torrents/info", headers=headers, params={
-        "offset": offset, "limit": PAGE + 1, "sort": "added_on", "reverse": "true", "filter": selected})
+        "offset": offset, "limit": PAGE + 1, "sort": "completion_on" if isinstance(scan,media_import.BackgroundImportScan) else "added_on", "reverse": "true", "filter": selected})
     if response.status_code != 200:
         raise RpcError("invalid_credentials" if response.status_code in {401, 403} else "unavailable")
     rows = response.json()

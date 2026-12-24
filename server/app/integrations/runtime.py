@@ -674,7 +674,7 @@ async def collect_service_data(service: dict[str, Any], user: dict[str, Any], re
                 # also report the same completion. Clear pre-grant personal baselines.
                 if service.get("credential_mode") == "shared" and active(service_id, service.get("download_revision",service.get("config_revision",revision))):
                     sample = None
-                store.record_download_observation(service_id, activity_revision, user_id, sample if result.get("state") == "healthy" else None)
+                store.record_download_observation(service_id, activity_revision, user_id, sample if result.get("state") == "healthy" or (service["adapter_id"]=="aria2" and result.get("state")=="partial") else None)
             if service["adapter_id"] in {"jellyfin", "webmusic", "es-de"}:
                 sample = result.pop("_media_observation", None)
                 if service["adapter_id"] == "es-de" and result.get("state") == "healthy":

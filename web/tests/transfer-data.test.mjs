@@ -135,3 +135,20 @@ test('pending, unavailable, partial and pinned-source states stay distinct', asy
   assert.equal(partial.active, 1);
   assert.equal(summarizeTransfers({ clients: [] }, source, false, 'missing').state, 'source_unavailable');
 });
+
+test('unreconciled Aria2 rows never become aggregate zero or an invented estimate',async t=>{
+  const server=await createServer({server:{middlewareMode:true,hmr:false},optimizeDeps:{noDiscovery:true,include:[]},appType:'custom'});
+  t.after(()=>server.close());
+  const {summarizeTransfers,activeTransferCount}=await server.ssrLoadModule('/src/transfer-data.ts');
+  const sources=[{id:'a',adapter_id:'aria2',data_state:'partial'},{id:'q',adapter_id:'qbittorrent'}];
+  const a={id:'a',name:'Aria',tone:'info',statistics_state:'partial',active_count:null,download_speed:null,items:[
+    {id:'x',name:'completed',status:'complete',progress:100,speed:0,size:'1 GB'},
+    {id:'y',name:'active',status:'active',progress:22,speed:5,size:'1 GB'}]};
+  assert.equal(activeTransferCount(a),null);
+  const alone=summarizeTransfers({clients:[a]},sources.slice(0,1));
+  assert.equal(alone.state,'partial');assert.equal(alone.active,null);assert.equal(alone.download,null);
+  assert.equal(alone.clients[0].items.length,2);
+  const q={id:'q',name:'qBit',tone:'info',active_count:9,download_speed:2*1024*1024,items:[]};
+  const mixed=summarizeTransfers({clients:[a,q]},sources);
+  assert.equal(mixed.state,'partial');assert.equal(mixed.active,9);assert.equal(mixed.download,2);
+});
