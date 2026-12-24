@@ -1,0 +1,22 @@
+import assert from 'node:assert/strict';
+import {test} from 'node:test';
+import React from 'react';
+import {renderToStaticMarkup} from 'react-dom/server';
+import {createServer} from 'vite';
+test('exact bytes/percent precede rounded legacy TB; complete accessible volume list', async t=>{
+ const server=await createServer({server:{middlewareMode:true,hmr:false},optimizeDeps:{noDiscovery:true,include:[]},appType:'custom'});
+ t.after(()=>server.close());
+ const {storagePercentOf,capacityText}=await server.ssrLoadModule('/src/storage-data.ts');
+ const {StorageListButton,StorageRows}=await server.ssrLoadModule('/src/home-detail-dialogs.tsx');
+ const small={used:.1,total:.1,used_bytes:64e9,total_bytes:128e9};
+ assert.equal(storagePercentOf(small),50);
+ assert.equal(capacityText(small),'64 / 128 GB');
+ assert.equal(storagePercentOf({used:1,total:4}),25);
+ assert.equal(storagePercentOf({used:5,total:1}),null);
+ const rows=Array.from({length:9},(_,i)=>({id:String(i),name:'Volume'+i,...small}));
+ const render=(c,p)=>renderToStaticMarkup(React.createElement(c,p));
+ assert.match(render(StorageListButton,{rows,limit:3}),/查看全部 9 个卷/);
+ assert.doesNotMatch(render(StorageListButton,{rows:rows.slice(0,2),limit:3}),/查看全部/);
+ const details=render(StorageRows,{rows}); assert.match(details,/Volume8/);
+ assert.equal((details.match(/50%/g)||[]).length,9);
+});

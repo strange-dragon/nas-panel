@@ -54,13 +54,26 @@ def infer_hint(row):
         return None
     # Read-only inventory may carry a validated enum and mapped ports only.
     # Do not copy arbitrary label data (in particular URLs) into the snapshot.
-    if explicit and (labels.get("nas-panel.adapter") != product[0]
-                     or str(labels.get("nas-panel.port")) != str(product[1])):
-        return None
+    extra = {}
+    app_port = product[1]
+    if explicit:
+        declared = str(labels.get("nas-panel.port", ""))
+        if (labels.get("nas-panel.adapter") != product[0] or not re.fullmatch(r"[1-9][0-9]{0,4}", declared)
+                or not 1 <= int(declared) <= 65535):
+            return None
+        app_port = int(declared)
+        if app_port != product[1]:
+            extra["declared_port"] = app_port
+        if "nas-panel.service-id" in labels:
+            label = labels["nas-panel.service-id"]
+            if isinstance(label, str) and re.fullmatch(r"[0-9a-fA-F]{32}", label.strip()):
+                extra["service_id_digest"] = hashlib.sha256(label.strip().lower().encode()).hexdigest()
+            else:
+                extra["service_id_invalid"] = True
     family = {4: set(), 6: set()}
     found = False
     for p in row["Ports"]:
-        if not isinstance(p, dict) or p.get("Type") != "tcp" or p.get("PrivatePort") != product[1]:
+        if not isinstance(p, dict) or p.get("Type") != "tcp" or p.get("PrivatePort") != app_port:
             continue
         host = p.get("PublicPort")
         if type(host) is not int or not 1 <= host <= 65535:
@@ -70,24 +83,47 @@ def infer_hint(row):
         if bind in ("::", "0.0.0.0"):
             family[6 if bind == "::" else 4].add(host)
     if not found:
+        # qBittorrent's WebUI port is configurable. Image identity identifies
+        # the product, not which of its TCP ports serves HTTP (e.g. 6881 is BT).
+        if (not explicit and product[0] == "qbittorrent" and any(
+                isinstance(p, dict) and p.get("Type") == "tcp" and
+                all(type(p.get(k)) is int and 1 <= p[k] <= 65535 for k in ("PrivatePort", "PublicPort"))
+                for p in row["Ports"])):
+            return {"adapter": product[0], "ipv4": None, "ipv6": None, "hostname": None, "needs_address": True}
         return None
     def unique(ports):
         if explicit and labels.get("nas-panel.base_url"):
             return None  # The address is private. Ask the admin to enter it at review.
         return next(iter(ports)) if len(ports) == 1 else None
-    return {"adapter": product[0], "ipv4": unique(family[4]), "ipv6": unique(family[6]),
+    return {**extra, "adapter": product[0], "ipv4": unique(family[4]), "ipv6": unique(family[6]),
             "hostname": unique(family[4] | family[6])}
 
 
-def valid_hint(hint, ports):
+def valid_hint(hint, ports, *, extended=False):
     if hint is None:
         return True
-    if not isinstance(hint, dict) or set(hint) != {"adapter", "ipv4", "ipv6", "hostname"}:
+    base_keys = {"adapter", "ipv4", "ipv6", "hostname"}
+    if not isinstance(hint, dict) or not base_keys <= hint.keys():
+        return False
+    extra = hint.keys() - base_keys
+    if extra and (not extended or not extra <= {"needs_address", "service_id_digest", "service_id_invalid", "declared_port"}):
         return False
     adapter = hint["adapter"]
     if not isinstance(adapter, str) or adapter not in PORTS:
         return False
-    matching = [p for p in ports if p["container_port"] == PORTS[adapter]]
+    if "needs_address" in extra:
+        return (extra == {"needs_address"} and hint["needs_address"] is True and adapter == "qbittorrent"
+                and bool(ports) and all(p["container_port"] != PORTS[adapter] for p in ports)
+                and all(hint[k] is None for k in ("ipv4", "ipv6", "hostname")))
+    if "service_id_invalid" in extra and (hint["service_id_invalid"] is not True or "service_id_digest" in extra):
+        return False
+    if "service_id_digest" in extra and (not isinstance(hint["service_id_digest"], str) or
+                                           not re.fullmatch(r"[0-9a-f]{64}", hint["service_id_digest"])):
+        return False
+    app_port = hint.get("declared_port", PORTS[adapter])
+    if type(app_port) is not int or not 1 <= app_port <= 65535:
+        return False
+    matching = [p for p in ports if p["container_port"] == app_port]
     wildcard_ports = {p["host_port"] for p in matching if p["binding"] == "any"}
     return bool(matching) and all(port is None or type(port) is int and port in wildcard_ports
                                   for port in (hint["ipv4"], hint["ipv6"], hint["hostname"]))

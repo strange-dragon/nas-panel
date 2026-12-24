@@ -56,7 +56,7 @@ def guard(request, sid, user, revision):
 
 def _text(value, fallback, maximum=120):
     if (not isinstance(value, str) or not value.strip() or not value.isprintable()
-            or "\\" in value or re.search(r"(?:^|\s|[（(])(?:/|~/|\.\.?/|[A-Za-z]:/)",value)
+            or "\\" in value or re.search(r"(?:^/|(?:^|\s|[（(])(?:/[^\s]|~/|\.\.?/|[A-Za-z]:/))",value)
             or any(marker in value.lower() for marker in ("://", "data:", "blob:", "file:", "ypm_api_", "bearer "))):
         return fallback
     return value.strip()[:maximum]
@@ -155,6 +155,7 @@ def _view(scope, uid, name, state, rows, raw, library, plugin=False, control=Fal
             **({"pluginGranted":True} if plugin else {}),
             **({"transport":transport.projection(raw, state)} if control else {}),
             "index":state.current,"shuffle":state.shuffle,"page":state.page,"rows":rows,
+            "targetKey":_sig(scope,"native-queue-display-v1",[uid,state]),
             "ticket":_ticket(scope,uid,state,int(time.time())+TTL)}
 
 

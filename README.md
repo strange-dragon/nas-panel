@@ -124,10 +124,12 @@ Compose 会自动读取同目录的 `.env` 作为变量覆盖；不需要修改 
 | `OIDC_CLIENT_SECRET` | 空 | 首次登录必须设置 OIDC 客户端密钥 |
 | `OIDC_REDIRECT_URI` | 空 | 首次登录必须设置回调地址 |
 | `PANEL_PUBLIC_ORIGIN` | 空 | 首次登录必须与 `OIDC_REDIRECT_URI` 使用相同 HTTPS 主机 |
+| `OIDC_ADMIN_GROUPS` | 空（初始化工具生成 `nas-admins`） | 必须配置身份提供商中真实存在的管理员组，多个组用逗号分隔 |
 | `SESSION_SECRET` | 空 | 登录前必须设置随机长密钥 |
 | `SERVICE_ENCRYPTION_KEY` | 空 | 保存服务凭据前必须设置随机长密钥 |
 | `DOCKER_SNAPSHOT_FILE` | 空 | 可选部署默认值；也可在管理员设置页填写只读快照路径 |
 | `DOCKER_SNAPSHOT_ENABLE` | 跟随快照路径 | 可选部署默认开关；设置页可随时关闭 |
+| `HOST_METRICS_FILE` | 空 | 可选，现有宿主清单 timer 的[只读宿主指标快照](docs/host-metrics.md) |
 | `ESDE_ROOT` | 空 | 可选部署默认值；也可在管理员设置页填写 ES-DE 根目录 |
 | `DOCKER_SOCK` | 空 | 高级扩展：需额外挂载 Socket，不建议开启 |
 | `DOCKER_WEBUI_HOST` | 空 | 关联表单的部署默认值，可在面板中覆盖 |
@@ -146,6 +148,7 @@ OIDC_CLIENT_ID=nas-panel
 OIDC_CLIENT_SECRET=修改为你的客户端密钥
 OIDC_REDIRECT_URI=https://panel.example.com/api/auth/callback
 PANEL_PUBLIC_ORIGIN=https://panel.example.com
+OIDC_ADMIN_GROUPS=nas-admins
 SESSION_SECRET=随机生成的长密钥
 SERVICE_ENCRYPTION_KEY=随机生成的长密钥
 ```
@@ -175,7 +178,7 @@ cd deploy/authelia
 ./init.sh auth.example.com panel.example.com
 ```
 
-将生成的客户端配置作为 Compose 可选变量传入。管理员组默认使用 `nas-admins`，可通过 `OIDC_ADMIN_GROUPS` 覆盖。
+将生成的客户端配置作为 Compose 可选变量传入。Authelia 初始化工具生成 `OIDC_ADMIN_GROUPS=nas-admins`；手动配置时必须填写身份提供商中实际存在的管理员组，不能省略。
 
 生产环境必须使用 HTTPS。浏览器回调地址必须精确为：
 

@@ -192,11 +192,17 @@ def make_snapshot(rows, sampled_at, metrics=None):
                       for h, c, s in sorted(ports)],
         }
         hint = infer_hint(row)
-        records[cname]["hint"] = hint if valid_hint(hint, records[cname]["ports"]) else None
+        records[cname]["hint"] = hint if valid_hint(hint, records[cname]["ports"], extended=True) else None
         if metrics is not None:
             cpu, mem = metrics.get(cname, (None, None)) if row["State"] == "running" else (None, None)
             records[cname].update(cpu=cpu,mem=mem)
-    return {"schema_version": 3 if metrics is not None else 2, "sampled_at": sampled_at, "truncated": truncated,
+    version = 3 if metrics is not None else 2
+    if any(r["hint"] and r["hint"].keys() - {"adapter", "ipv4", "ipv6", "hostname"} for r in records.values()):
+        version = 4  # Extra discovery fields only; metrics remain optional at collection time.
+        for record in records.values():
+            record.setdefault("cpu", None)
+            record.setdefault("mem", None)
+    return {"schema_version": version, "sampled_at": sampled_at, "truncated": truncated,
             "containers": [records[n] for n in sorted(records)]}
 
 

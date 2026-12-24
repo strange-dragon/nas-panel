@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { dockcgEntry } from './service-view';
+import { capacityText, storagePercentOf } from './storage-data';
 import { Empty } from './primitives';
 import { fetchJson, object } from './service-api';
 
@@ -23,6 +24,19 @@ function Dialog({ title, close, children }: {title: string; close: () => void; c
       <button type="button" autoFocus onClick={close} className="focus-ring rounded px-2 py-1 text-accent">关闭</button>
     </header>{children}
   </dialog>;
+}
+type StorageRow = Parameters<typeof storagePercentOf>[0] & {id:string;name:string};
+export function StorageRows({rows}:{rows:StorageRow[]}) {
+  return <ul className="divide-y divide-slate-800">{rows.map(row=><li key={row.id} className="flex flex-wrap justify-between gap-2 py-2">
+    <span className="break-all">{row.name}</span><span className="font-mono">{capacityText(row)} · {storagePercentOf(row) ?? '—'}%</span></li>)}</ul>;
+}
+export function StorageListButton({rows,limit}:{rows:StorageRow[];limit:number}) {
+  const [open,setOpen]=useState(false);
+  if(rows.length<=limit) return <span className="font-mono">{rows.length} 个卷</span>;
+  return <><button type="button" aria-haspopup="dialog" onClick={()=>setOpen(true)} className="focus-ring text-accent hover:underline">查看全部 {rows.length} 个卷</button>
+    {open && <Dialog title="全部已采集存储卷" close={()=>setOpen(false)}>
+      <StorageRows rows={rows}/>
+    </Dialog>}</>;
 }
 export function DockerListButton({rows, partial, editing = false, owner, sourceIds = []}: {rows: DockerRow[]; partial?: boolean; editing?: boolean; owner?: string | null; sourceIds?: string[]}) {
   const [open, setOpen] = useState(false);

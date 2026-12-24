@@ -46,6 +46,7 @@ def _name(text):
 
 async def _qpage(client, base, credentials, kind, offset, mapping=None, scan=None):
     headers = {"Referer": base + "/"}
+    if scan is not None: scan.check()
     login = await client.post(base + "/api/v2/auth/login", headers=headers,
                               data={key: credentials[key] for key in ("username", "password")})
     if not _qbit_login_succeeded(login.status_code, login.text):
@@ -60,6 +61,7 @@ async def _qpage(client, base, credentials, kind, offset, mapping=None, scan=Non
         selected = "stopped" if major[1] == "5" else "paused"
     else:
         selected = _Q_FILTER[kind]
+    if scan is not None: scan.check()
     response = await client.get(base + "/api/v2/torrents/info", headers=headers, params={
         "offset": offset, "limit": PAGE + 1, "sort": "added_on", "reverse": "true", "filter": selected})
     if response.status_code != 200:
@@ -102,11 +104,13 @@ async def _qpage(client, base, credentials, kind, offset, mapping=None, scan=Non
 async def _apage(client, base, token, kind, banks, bank, offset, mapping=None, scan=None):
     endpoint = base if base.endswith("/jsonrpc") else base + "/jsonrpc"
     items = []
+    positions = {}
     for i in range(bank, len(banks)):
         letter = banks[i]
         off = offset if i == bank else 0
         method = {"a": "tellActive", "w": "tellWaiting", "s": "tellStopped"}[letter]
         params = [] if letter == "a" else [off if letter == "w" else -off-1, SCAN+1]
+        if scan is not None: scan.check()
         response = await client.post(endpoint, json={"jsonrpc":"2.0", "id":method, "method":"aria2."+method,
                                                       "params":["token:"+token, *params, _KEYS]})
         rows = _result(response, method)
@@ -126,13 +130,21 @@ async def _apage(client, base, token, kind, banks, bank, offset, mapping=None, s
                 raise RpcError("unavailable")
             if kind != "all" and t.get("status") != kind:
                 continue
-            if len(items) == PAGE:
+            gid = t.get("gid")
+            gid = gid.lower() if isinstance(gid,str) else None
+            if len(items) == PAGE and gid not in positions:
                 return {"items": items, "next": f"{letter}:{off+j}"}
             if scan is not None and (ref := scan.refs.get(len(items))) in scan.chosen:
                 scan.batch(ref, t.get("files"), lambda group: media_import.aria_files(mapping, {"status":"complete","files":group}))
             row = _task(t)
-            items.append({k: (_name(row[k]) if k == "name" else row[k])
-                          for k in ("name", "status", "progress", "speed", "size")})
+            safe = {k: (_name(row[k]) if k == "name" else row[k]) for k in ("name", "status", "progress", "speed", "size")}
+            if kind == "all" and gid in positions:
+                # Later bank read wins for a task transitioning on this page.
+                items[positions[gid]] = safe
+            else:
+                if kind == "all":
+                    positions[gid] = len(items)
+                items.append(safe)
         if len(rows) > SCAN:
             return {"items": items, "next": f"{letter}:{off+SCAN}"}
     return {"items": items, "next": None}

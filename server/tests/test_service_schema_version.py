@@ -42,7 +42,7 @@ class ServiceSchemaVersionTests(unittest.TestCase):
         with self.connect() as db, db:
             self.assertEqual(db.execute("SELECT id, name, revision, health_last_success_at FROM services").fetchone(),
                              ("stable-id", "local fixture", 1, None))
-            self.assertEqual(db.execute("SELECT version FROM nas_service_schema").fetchone(), (4,))
+            self.assertEqual(db.execute("SELECT version FROM nas_service_schema").fetchone(), (5,))
             self.assertEqual(db.execute("SELECT name FROM sibling_component").fetchone(), ("unchanged",))
             db.execute("UPDATE services SET revision = 2, health_last_success_at = 42")
         store.initialize_store()

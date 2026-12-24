@@ -65,16 +65,16 @@ export type DiscoveryResult = {
 export type DockerCandidate = {
   container_id: string; name: string; adapter_id: string; base_url: string; public_url?: string | null;
   port?: number; published?: boolean; image?: string; networks?: string[];
-  source?: string; network_note?: string; service_id?: string | null; compose_project?: string | null; compose_service?: string | null;
+  source?: string; network_note?: string; service_id?: string | null; service_id_digest?: string; service_id_invalid?: boolean; adapter_id_invalid?: boolean; compose_project?: string | null; compose_service?: string | null;
 };
 export type DockerAssociationPlan = {
   container_id: string; container_name: string; compose_project?: string | null; compose_service?: string | null;
   image?: string | null; adapter_id: string; base_url: string; public_url?: string | null;
-  matched_service_id?: string | null; match_reason?: string | null; state: 'matched' | 'ready' | 'needs_address';
+  matched_service_id?: string | null; match_reason?: string | null; state: 'matched' | 'ready' | 'needs_address' | 'needs_review';
   can_register: boolean; draft: ServiceUpdate; layout: { category: string; view: string; recommendation: string };
 };
 export type DockerAssociationResult = DockerAssociationPlan & {
-  result: 'created' | 'already_registered' | 'needs_address' | 'error';
+  result: 'created' | 'already_registered' | 'needs_address' | 'needs_review' | 'error';
   message?: string;
 };
 
@@ -182,7 +182,7 @@ export async function saveRegisteredService(userId: string, serviceId: string | 
 function isDockerAssociationPlan(value: unknown): value is DockerAssociationPlan {
   return object(value) && typeof value.container_id === 'string' && typeof value.container_name === 'string'
     && typeof value.adapter_id === 'string' && typeof value.base_url === 'string'
-    && (value.state === 'matched' || value.state === 'ready' || value.state === 'needs_address')
+    && (value.state === 'matched' || value.state === 'ready' || value.state === 'needs_address' || value.state === 'needs_review')
     && typeof value.can_register === 'boolean' && (value.match_reason === undefined || stringOrNull(value.match_reason))
     && object(value.draft) && object(value.layout) && typeof value.layout.category === 'string'
     && typeof value.layout.view === 'string' && typeof value.layout.recommendation === 'string';
@@ -190,7 +190,7 @@ function isDockerAssociationPlan(value: unknown): value is DockerAssociationPlan
 function isDockerAssociationResult(value: unknown): value is DockerAssociationResult {
   return object(value)
     && (value.result === 'created' || value.result === 'already_registered'
-      || value.result === 'needs_address' || value.result === 'error')
+      || value.result === 'needs_address' || value.result === 'error' || value.result === 'needs_review')
     && (value.message === undefined || typeof value.message === 'string')
     && isDockerAssociationPlan(value);
 }

@@ -9,9 +9,9 @@ const render = services => root.render(<LiveOwnerContext.Provider value="scope-f
 </LiveOwnerContext.Provider>);
 const text = () => document.body.innerText;
 const button = t => [...document.querySelectorAll('button')].find(b => b.textContent.includes(t));
-async function wait(f) {
+async function wait(f, timeout=10000) {
   const start=Date.now();
-  while (Date.now()-start < 10000) {
+  while (Date.now()-start < timeout) {
     const r=f(); if(r) return r;
     await new Promise(r=>setTimeout(r,25));
   }
@@ -21,6 +21,8 @@ async function run() {
   render([service, {...service,id:'two',name:'Other downloader'}]);
   (await wait(()=>button('查看全部任务'))).click();
   await wait(()=>document.querySelector('dialog:modal') && text().includes('first-task'));
+  // Leave the current page open; the second upstream response must update the same dialog.
+  await wait(()=>text().includes('67%'),17000);
   if (text().includes('Other downloader')) throw Error('pin escaped');
   button('下一页').click();
   await wait(()=>text().includes('second-task') && !text().includes('first-task'));

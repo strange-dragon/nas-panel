@@ -159,6 +159,19 @@ class CloudPluginContract(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(n.State):
             p._search({"tracks":[self.track(i) for i in range(100,131)],"more":False})
 
+    async def test_bad_search_slot_does_not_block_adjacent_valid_songs(self):
+        original=self.track
+        def named(i):
+            row=original(i);row['name']="/hidden/song" if i==100 else "春 / 夏"
+            return row
+        self.track=named
+        r=(await self.search()).json();self.assertEqual(r['state'],'ready')
+        self.assertEqual((r['skippedLocal'],r['nextOffset']),(1,3))
+        self.assertNotIn('ref',r['rows'][0])
+        self.assertEqual(r['rows'][1]['title'],"春 / 夏")
+        self.assertEqual((await self.play(r['rows'][1]['ref'])).json()['state'],'applied')
+        self.assertEqual(self.queue[1]['id'],'101')
+
     async def test_257_song_playlist_stable_page_and_partial_count(self):
         r=await self.req("playlists",{"offset":0});data=r.json();self.assertEqual(data["count"],1)
         self.assertNotIn("77777777777",r.text);ref=data["rows"][0]["ref"]
@@ -173,6 +186,53 @@ class CloudPluginContract(unittest.IsolatedAsyncioTestCase):
         self.detail_changed=True
         self.assertEqual((await self.play(q["rows"][1]["ref"])).json()["state"],"target_changed")
         self.assertFalse(self.writes)
+
+    async def test_packed_large_playlist_unicode_titles_and_isolated_bad_slots(self):
+        self.playlist_size=self.playlist_declared=2500
+        original=self.track
+        def metadata(i):
+            item=original(i)
+            item["name"]={1000:"春 / 夏",1001:"Medley: One / Two",1002:"/private/not-public",
+                          1003:"令牌 Bearer private"}.get(i,"测试曲目"*9+str(i))
+            item["album"]["name"]="合成测试专辑"*7
+            item["artists"]=[{"name":"虚构测试歌手"*4}]
+            return item
+        self.track=metadata
+        seed=(await self.req("playlists",{"offset":0})).json()["rows"][0]["ref"]
+        d=(await self.req("playlist",{"ref":seed,"offset":0,"snapshot":None})).json()
+        self.assertEqual(d["state"],"ready")
+        self.assertEqual(d["count"],2500)
+        self.assertEqual([x["title"] for x in d["rows"][:2]],["春 / 夏","Medley: One / Two"])
+        for row in d["rows"][2:4]:
+            self.assertEqual(row,{"title":"无法读取的曲目","unavailable":True,"artists":[],"album":""})
+        snap=p._snapshots[d["snapshot"]].snapshot
+        self.assertGreater(sum(map(len,snap["pages"])),512*1024)
+        self.assertLessEqual(sum(map(len,snap["pages"])),p.SNAPSHOT_BYTES)
+        self.assertEqual((len(snap["pages"]),snap["length"]),(63,2500))
+        self.assertNotIn("private",str(snap["pages"]))
+        self.assertFalse(self.writes)
+        page=(await self.req("playlist",{"ref":seed,"offset":2479,"snapshot":d["snapshot"]})).json()
+        self.assertEqual((page["nextOffset"],len(page["rows"]),page["rows"][-1]["title"]),(None,21,metadata(3499)["name"]))
+        self.assertEqual((await self.play(page["rows"][-1]["ref"])).json()["state"],"applied")
+        self.assertEqual(len(self.writes),1)
+        with patch.object(p,"SNAPSHOT_BYTES",100):
+            with self.assertRaisesRegex(n.State,"too_large"):
+                p._detail({"id":"1","name":"A","tracks":[metadata(1000)]},{"id":"1","name":"A"})
+
+    async def test_expired_selection_re_read_only_same_target_same_native_and_provider(self):
+        old=(await self.search()).json()["rows"][0]
+        now=time.time()+41
+        with patch("time.time",return_value=now):
+            self.assertEqual((await self.play(old["ref"])).json()["state"],"target_changed")
+            fresh=(await self.search()).json()["rows"][0]
+            self.assertNotEqual(fresh["ref"],old["ref"]);self.assertEqual(fresh["targetKey"],old["targetKey"])
+            self.assertEqual((await self.play(fresh["targetKey"])).json()["state"],"invalid_request")
+            self.assertNotEqual((await self.search(1)).json()["rows"][0]["targetKey"],fresh["targetKey"])
+            self.assertFalse(self.writes)
+            self.revision+=1
+            self.assertNotEqual((await self.search()).json()["rows"][0]["targetKey"],old["targetKey"])
+            self.assertEqual((await self.play(fresh["ref"])).json()["state"],"target_changed")
+            self.assertFalse(self.writes)
 
     async def test_switch_provider_revoke_and_invalid_input_before_native_calls(self):
         before=len(self.calls)

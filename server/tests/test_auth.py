@@ -144,6 +144,48 @@ class AuthStoreTests(unittest.IsolatedAsyncioTestCase):
         ):
             self.assertIn("groups", auth.configuration_error())
 
+    def test_missing_admin_groups_is_explicit_configuration_error_without_granting_admin(self):
+        with patch.multiple(
+            auth.config,
+            OIDC_ISSUER_URL="https://auth.example.com",
+            OIDC_CLIENT_ID="nas-panel",
+            OIDC_CLIENT_SECRET="test-client-secret",
+            OIDC_REDIRECT_URI="https://panel.example.com/api/auth/callback",
+            PANEL_PUBLIC_ORIGIN="https://panel.example.com",
+            SESSION_SECRET=self.secret,
+            SESSION_COOKIE_SECURE=True,
+            OIDC_POST_LOGOUT_REDIRECT_URI="",
+            OIDC_SCOPES=["openid", "profile", "email", "groups"],
+            OIDC_GROUPS_CLAIM="groups",
+            OIDC_ADMIN_GROUPS=[],
+        ):
+            self.assertIn("OIDC_ADMIN_GROUPS", auth.configuration_error())
+            self.assertFalse(auth.is_configured())
+            self.assertEqual(auth.build_user({
+                "iss": "https://auth.example.com", "sub": "test-user", "groups": ["nas-admins"],
+            })["role"], "member")
+        with patch.multiple(
+            auth.config,
+            OIDC_ISSUER_URL="https://auth.example.com",
+            OIDC_CLIENT_ID="nas-panel",
+            OIDC_CLIENT_SECRET="test-client-secret",
+            OIDC_REDIRECT_URI="https://panel.example.com/api/auth/callback",
+            PANEL_PUBLIC_ORIGIN="https://panel.example.com",
+            SESSION_SECRET=self.secret,
+            SESSION_COOKIE_SECURE=True,
+            OIDC_POST_LOGOUT_REDIRECT_URI="",
+            OIDC_SCOPES=["openid", "profile", "email", "groups"],
+            OIDC_GROUPS_CLAIM="groups",
+            OIDC_ADMIN_GROUPS=["operators"],
+        ):
+            self.assertIsNone(auth.configuration_error())
+            self.assertEqual(auth.build_user({
+                "iss": "https://auth.example.com", "sub": "member", "groups": ["nas-admins"],
+            })["role"], "member")
+            self.assertEqual(auth.build_user({
+                "iss": "https://auth.example.com", "sub": "operator", "groups": ["operators"],
+            })["role"], "admin")
+
     def test_untrusted_email_is_not_returned_as_verified(self):
         user = auth.build_user({
             "iss": "https://auth.example.com/application/o/nas-panel/",

@@ -50,7 +50,10 @@ PAGE=40
 MAX_OFFSET=10000
 MAX_PLAYLISTS=1000
 MAX_TRACKS=5000
-SNAPSHOT_BYTES=512*1024
+# Reviewed playlist() exports return one full list, not remote pages. Store only
+# packed, sanitized pages (at most four resident snapshots); decode a single
+# page for continuation instead of retaining thousands of Python dictionaries.
+SNAPSHOT_BYTES=4*1024*1024
 READ_TTL=90
 PLAY_TTL=40
 BROWSE_IDLE=3*60
@@ -154,15 +157,17 @@ def _search(data):
     tracks=[]
     seen=set()
     for index,row in enumerate(rows):
-        if not isinstance(row,dict) or row.get("source")!=SOURCE:raise n.State("unavailable")
-        # This reviewed plugin deliberately merges local and cloud search.
-        # This new grant is cloud-only; count local slots but never expose,
-        # forward or play the local filesystem-backed IDs.
-        key=row.get("id")
-        if isinstance(key,str) and key.startswith("local:"):continue
-        t=_track(row)
-        if t["id"] in seen:raise n.State("ambiguous_track")
-        seen.add(t["id"]);tracks.append((index,t))
+        # This release mixes local and cloud results. Local rows are counted,
+        # never projected; malformed cloud rows retain only their original slot.
+        if isinstance(row,dict) and row.get("source")==SOURCE:
+            key=row.get("id")
+            if isinstance(key,str) and key.startswith("local:"):continue
+        try:t=_track(row)
+        except n.State:t=None
+        if t is not None:
+            if t["id"] in seen:raise n.State("ambiguous_track")
+            seen.add(t["id"])
+        tracks.append((index,t))
     if len(tracks)>CLOUD_SEARCH_LIMIT:raise n.State("unavailable")
     return tracks,len(rows),data["more"]
 
@@ -190,14 +195,34 @@ def _detail(data,playlist):
     tracks=data.get("tracks")
     if not isinstance(tracks,list):raise n.State("unavailable")
     if len(tracks)>MAX_TRACKS:raise n.State("too_large")
-    rows=[_track(t) for t in tracks]
+    total=len(tracks)
     count=data.get("trackCount")
-    if count is not None and (type(count) is not int or not len(rows)<=count<2**31):
+    if count is not None and (type(count) is not int or not total<=count<2**31):
         raise n.State("unavailable")
-    body=json.dumps(rows,ensure_ascii=False,separators=(",",":")).encode()
-    if len(body)>SNAPSHOT_BYTES:raise n.State("too_large")
-    digest=hashlib.sha256(body).hexdigest()
-    return {"rows":rows,"count":count,"name":playlist["name"],"digest":digest}
+    pages=[]; digest=hashlib.sha256(); size=0
+    for start in range(0,total,PAGE):
+        rows=[]
+        for row in tracks[start:start+PAGE]:
+            try: rows.append(_track(row))
+            except n.State:
+                # Keep original slot numbers, never forward malformed metadata, and
+                # don't issue an action handle or a provider lookup for this slot.
+                rows.append(None)
+        packed=json.dumps(rows,ensure_ascii=False,separators=(",",":")).encode()
+        size+=len(packed)
+        if size>SNAPSHOT_BYTES:raise n.State("too_large")
+        digest.update(packed);pages.append(packed)
+    return {"pages":pages,"length":total,"count":count,"name":playlist["name"],"digest":digest.hexdigest()}
+
+
+def _slice(snap,offset,limit):
+    # Clients can request a non-page-aligned offset; need at most two pages.
+    if offset>=snap["length"]:return []
+    first,index=divmod(offset,PAGE)
+    rows=json.loads(snap["pages"][first])[index:index+limit]
+    if len(rows)<limit and first+1<len(snap["pages"]):
+        rows.extend(json.loads(snap["pages"][first+1])[:limit-len(rows)])
+    return rows
 
 
 def _offset(v):
@@ -349,15 +374,22 @@ class Context:
             except n.State as exc:
                 if str(exc) not in {"no_player","unsupported","too_large","unavailable"}:raise
                 player=str(exc)
-        likes=await self.likes(tracks)
+        likes=await self.likes([(i,t) for i,t in tracks if t is not None])
         await self.check_provider()
         rows=[]
         for slot,t in tracks:
+            if t is None:
+                rows.append({"title":"无法读取的曲目","artists":[],"album":"","unavailable":True})
+                continue
             row={"title":t["name"],"artists":[a["name"] for a in t["artists"]],
                  "album":t.get("album",{}).get("name",""),"unavailable":t["unavailable"]}
             if likes is not None:row["liked"]=likes[t["id"]]
             if state is not None and not t["unavailable"]:
-                row["ref"]=self.issue("track",{"context":context,"slot":slot,"track":t,"device":state.device,"revision":state.revision},PLAY_TTL)
+                target={"context":context,"slot":slot,"track":t,"device":state.device,
+                        "revision":state.revision,"current":state.current_id}
+                row["ref"]=self.issue("track",target,PLAY_TTL)
+                # Read-only screen identity (NOT an accepted command reference).
+                row["targetKey"]=_sig(self.scope,"plugin-display-v1",[self.uid,self.provider,target])
             rows.append(row)
         return {"rows":rows,"playerState":player,"favoritesUnavailable":likes is None and bool(tracks)}
 
@@ -403,7 +435,7 @@ class Context:
                     or now>=min(view.idle,view.hard)):
                 raise n.State("target_changed")
             playlist,snap=view.playlist,view.snapshot
-            if offset>len(snap["rows"]):raise n.State("target_changed")
+            if offset>snap["length"]:raise n.State("target_changed")
             await self.check_membership(playlist,snapref)
             # The upstream only offers full detail, no ETag or conditional page
             # API. Browse one immutable projection; periodically recheck its digest,
@@ -412,8 +444,8 @@ class Context:
                 fresh=await self.get_playlist(playlist)
                 if (fresh["digest"],fresh["count"])!=(snap["digest"],snap["count"]):
                     _snapshots.pop(snapref,None);raise n.State("target_changed")
-        total=len(snap["rows"])
-        page=await self.track_page(list(enumerate(snap["rows"][offset:offset+PAGE],offset)),
+        total=snap["length"]
+        page=await self.track_page(list(enumerate(_slice(snap,offset,PAGE),offset)),
                     {"kind":"playlist","playlist":playlist,"digest":snap["digest"]})
         await self.check_membership(playlist,snapref)
         if await self.read_contract()!=self.contract:
@@ -444,15 +476,15 @@ class Context:
         record=self.resolve(body["ref"],"track")
         payload=record.payload;context=payload["context"];slot=payload["slot"]
         state,raw=await self.session()
-        if (state.device,state.revision)!=(payload["device"],payload["revision"]):raise n.State("target_changed")
+        if (state.device,state.revision,state.current_id)!=(payload["device"],payload["revision"],payload["current"]):raise n.State("target_changed")
         if context["kind"]=="search":
             tracks,_,_=_search(await self.invoke("search",{"query":context["q"],"kind":"tracks","offset":context["offset"]}))
             matches=[t for i,t in tracks if i==slot]
         else:
             playlist=await self.find_playlist(context["playlist"]);fresh=await self.get_playlist(playlist)
             if fresh["digest"]!=context["digest"]:raise n.State("target_changed")
-            matches=fresh["rows"][slot:slot+1]
-        if len(matches)!=1 or matches[0]!=payload["track"] or matches[0]["unavailable"]:raise n.State("target_changed")
+            matches=_slice(fresh,slot,1)
+        if len(matches)!=1 or matches[0] is None or matches[0]!=payload["track"] or matches[0]["unavailable"]:raise n.State("target_changed")
         await self.check_provider()
         track=matches[0];identity=[SOURCE,track["id"]]
         queue=raw["session"]["snapshot"]["tracks"]
@@ -527,6 +559,11 @@ async def _run(sid,request,op):
                 result=await method(body)
     except n.State as exc:
         result={"state":"unknown" if ctx and ctx.sent else str(exc)}
+    except httpx.RequestError as exc:
+        # The pinned transport enforces this ceiling before reading/parsing an
+        # oversized body. Surface an actionable read boundary, not a false 0.
+        result={"state":"unknown" if ctx and ctx.sent else
+                "too_large" if str(exc)=="upstream response too large" else "unavailable"}
     except (ValueError,httpx.HTTPError,TimeoutError,store.CredentialUnreadable,store.ServiceChanged,RecursionError):
         result={"state":"unknown" if ctx and ctx.sent else "unavailable"}
     if denied:=check():return denied

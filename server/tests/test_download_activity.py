@@ -197,6 +197,8 @@ class DownloadActivityTests(unittest.IsolatedAsyncioTestCase):
                 runtime._CACHE.clear()
                 result=await runtime.collect_service_data(service,self.a)
                 self.assertNotIn('_download_observation',result)
+                self.assertEqual([(r['status'],r['progress']) for r in result['recent']],
+                                 [('active',95)] if phase==0 else [('complete',100)])
                 self.assertEqual(sum('下载完成' in e['title'] for e in store.collection_activity(self.a)),min(phase,1))
         await store.flush_collection_events(int(time.time()))
         await store.restore_collection_events(int(time.time()))

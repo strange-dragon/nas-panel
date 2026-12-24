@@ -94,7 +94,7 @@ def run():
           AUTH_DB_PATH=Path(tmp)/"auth.db",SESSION_SECRET="s"*40,SERVICE_ENCRYPTION_KEY="b"*40,
           OIDC_ISSUER_URL=ISSUER,PANEL_PUBLIC_ORIGIN=PANEL, OIDC_CLIENT_ID="nas-panel-fixture",
           OIDC_CLIENT_SECRET="fixture-client-secret-only-1234567890", OIDC_REDIRECT_URI=PANEL+"/api/auth/callback",
-          OIDC_DISCOVERY_URL="",OIDC_SCOPES=["openid","profile","email","groups"],OIDC_POST_LOGOUT_REDIRECT_URI=PANEL,
+          OIDC_DISCOVERY_URL="",OIDC_SCOPES=["openid","profile","email","groups"],OIDC_ADMIN_GROUPS=["fixture-admins"],OIDC_POST_LOGOUT_REDIRECT_URI=PANEL,
           SESSION_COOKIE_SECURE=True), patch.object(browser_session,"upstream_client",side_effect=synthetic_client):
         auth.initialize_store();store.initialize_store()
         global WM_PORT

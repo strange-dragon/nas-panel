@@ -362,7 +362,7 @@ class SsoEnrollment(unittest.IsolatedAsyncioTestCase):
         # GET does not create a journal or mutate even an older schema 3 deployment.
         self.assertIsNone((await self.view())["last_proposal"])
         with closing(store._connect()) as db:
-            self.assertEqual(db.execute("SELECT version FROM nas_service_schema").fetchone()[0],4)
+            self.assertEqual(db.execute("SELECT version FROM nas_service_schema").fetchone()[0],5)
             self.assertIsNone(db.execute("SELECT name FROM sqlite_schema WHERE name='sso_enrollment_requests'").fetchone())
         def backup_stage(name):
             b=root/(name+"-bundle");s=root/(name+"-stage")

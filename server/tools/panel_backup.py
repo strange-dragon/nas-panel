@@ -107,7 +107,7 @@ def _sqlite_snapshot(source: Path, destination: Path) -> None:
 
 
 # Match the service store's startup marker without importing app config.
-SUPPORTED_SERVICE_SCHEMA_VERSIONS = (1, 2, 3, 4)
+SUPPORTED_SERVICE_SCHEMA_VERSIONS = (1, 2, 3, 4, 5)
 
 
 def _verify_sqlite(path: Path, *, check_restore_compatibility: bool = False) -> None:
@@ -128,27 +128,30 @@ def _verify_sqlite(path: Path, *, check_restore_compatibility: bool = False) -> 
             if len(rows)!=1 or rows[0][0]!=1 or type(rows[0][1]) is not int or rows[0][1] not in SUPPORTED_SERVICE_SCHEMA_VERSIONS:
                 raise ValueError("SQLite service schema is incompatible with this Panel release")
             version = rows[0][1]
-        if version in (2,3,4) or "service_credential_epochs" in tables:
+        if version in (2,3,4,5) or "service_credential_epochs" in tables:
             # Support both `python tools/panel_backup.py` and `python -m tools.panel_backup`.
             if __package__ in (None, "") and str(Path(__file__).resolve().parents[1]) not in sys.path:
                 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
             from app.credential_epoch_schema import validate_credential_epochs
             try:
-                validate_credential_epochs(db, required=version in (2,3,4))
+                validate_credential_epochs(db, required=version in (2,3,4,5))
             except ValueError as exc:
                 raise ValueError(f"SQLite service schema is incompatible: {exc}") from exc
 
-        if version in (3,4) or {"panel_shared_download_grants","panel_shared_download_events"} & tables:
+        if version in (3,4,5) or {"panel_shared_download_grants","panel_shared_download_events"} & tables:
             if __package__ in (None, "") and str(Path(__file__).resolve().parents[1]) not in sys.path:
                 sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
             from app.shared_download_schema import schema
-            schema(db,required=version in (3,4))
+            schema(db,required=version in (3,4,5))
 
-        if version == 4 or any(r[1]=="sso_revision" for r in db.execute("PRAGMA table_info(services)")):
+        if version in (4,5) or any(r[1]=="sso_revision" for r in db.execute("PRAGMA table_info(services)")):
             if __package__ in (None, "") and str(Path(__file__).resolve().parents[1]) not in sys.path:
                 sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
             from app.sso_revision_schema import validate_sso_revision
             validate_sso_revision(db)
+        if version == 5 or any(r[1]=="download_revision" for r in db.execute("PRAGMA table_info(services)")):
+            from app.shared_download_schema import validate_download_revision
+            validate_download_revision(db)
 
         # Optional v1 local journal: old schema 1–3 backups without it remain valid.
         # Check objects (including an invalid view), not only table names.

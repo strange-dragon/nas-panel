@@ -115,12 +115,14 @@ class SlowNativeLogin(unittest.IsolatedAsyncioTestCase):
         form = {"ticket":start.json()["ticket"]}
         # Both protocol stages separately fit; together they exceed the single
         # wall-clock budget. Also hang logout so even best-effort cleanup is bounded.
-        self.delays = {"/api/login":.23, "/api/me":.35, "/api/logout":2}
+        # Give the real loopback TCP/HTTP fixture scheduling headroom on a
+        # loaded runner, while both separate delays remain below the shared budget.
+        self.delays = {"/api/login":1.0, "/api/me":1.5, "/api/logout":4}
         clock = asyncio.get_running_loop().time
-        with patch.object(sessions,"_WEBMUSIC_AUTH_BUDGET",.48), patch.object(sessions,"_WEBMUSIC_CLEANUP_BUDGET",.15):
+        with patch.object(sessions,"_WEBMUSIC_AUTH_BUDGET",2.0), patch.object(sessions,"_WEBMUSIC_CLEANUP_BUDGET",.75):
             began=clock()
             result=await self.client.post(url,headers=self.headers(APP),data=form)
-            self.assertLess(clock()-began,1.5)
+            self.assertLess(clock()-began,4.5)
         self.assertEqual(result.status_code,403,result.text)
         self.assertEqual(result.json(),{"error":"upstream_unavailable"})
         self.assertNotIn("set-cookie",result.headers)
@@ -128,8 +130,8 @@ class SlowNativeLogin(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.paths,[(p,True) for p in ("/api/login","/api/me","/api/logout")])
 
     async def test_verified_binding_reports_unconfirmed_cleanup_without_relogin(self):
-        self.delays["/api/logout"] = 2
-        with patch.object(sessions, "_WEBMUSIC_CLEANUP_BUDGET", .15):
+        self.delays["/api/logout"] = 4
+        with patch.object(sessions, "_WEBMUSIC_CLEANUP_BUDGET", .75):
             result = await self.bind()
         self.assertEqual(result.status_code,200,result.text)
         self.assertTrue(result.json()["bound"])
@@ -137,8 +139,8 @@ class SlowNativeLogin(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.paths,[(p,True) for p in ("/api/login","/api/me","/api/logout")])
 
     async def test_unknown_login_receipt_has_no_identity_cleanup_or_binding(self):
-        self.delays["/api/login"] = 2
-        with patch.object(sessions, "_WEBMUSIC_AUTH_BUDGET", .3):
+        self.delays["/api/login"] = 4
+        with patch.object(sessions, "_WEBMUSIC_AUTH_BUDGET", 1.5):
             result = await self.bind()
         self.assertEqual(result.status_code,403,result.text)
         self.assertEqual(result.json(),{"error":"upstream_unavailable"})

@@ -12,7 +12,7 @@ test('authorized download card opens read-only filtered pages, handles sparse/de
   const profile=await mkdtemp(join(tmpdir(),'nas-transfer-'));
   let finish, browser, exit, vite;
   const done=new Promise(r=>{finish=r});
-  let requests=0, bad=false, stderr='';
+  let requests=0, allFirstReads=0, bad=false, stderr='';
   t.after(async()=>{browser?.kill(); if(exit) await exit; await vite?.close(); await rm(profile,{force:true,recursive:true,maxRetries:8,retryDelay:100});});
   const fixture={name:'transfer-fixture',configureServer(v) {
     v.middlewares.use(async(req,res,next)=>{
@@ -24,7 +24,8 @@ test('authorized download card opens read-only filtered pages, handles sparse/de
       if(u.pathname!='/api/services/one/transfer-jobs'||req.method!=='GET'||req.headers['x-nas-user-id']!=='scope-fixture') {bad=true;res.writeHead(404).end();return;}
       const f=u.searchParams.get('filter'),c=u.searchParams.get('cursor'),check=u.searchParams.get('check');
       if(check && (check!=='a'.repeat(64) || f!=='complete')) bad=true;
-      const row=name=>({name,status:f==='paused'?'paused':'active',progress:10,speed:0,size:'1 GB'});
+      if(f==='all' && !c) allFirstReads++;
+      const row=name=>({name,status:f==='paused'?'paused':'active',progress:allFirstReads>1?67:10,speed:0,size:'1 GB'});
       res.setHeader('Content-Type','application/json');
       res.end(JSON.stringify(f==='error'?{state:'invalid_credentials'}:
         f==='complete'?{state:'ready',items:[

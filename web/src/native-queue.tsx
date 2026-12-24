@@ -25,17 +25,17 @@ function account(x:unknown):Account|null{
   return object(x)&&typeof x.account==='string'&&!!x.account&&x.account.length<=64&&typeof x.accountId==='number'&&Number.isSafeInteger(x.accountId)&&x.accountId>0&&typeof x.libraryGranted==='boolean'?
     {account:x.account,accountId:x.accountId,libraryGranted:x.libraryGranted,pluginGranted:x.pluginGranted===true}:null;
 }
-type Queue={transport:ReturnType<typeof parseTransport>;currentTitle:string;playing:boolean|null;count:number;page:number;index:number;shuffle:boolean;account:string;accountId:number;rows:Row[];ticket:string};
+type Queue={transport:ReturnType<typeof parseTransport>;currentTitle:string;playing:boolean|null;count:number;page:number;index:number;shuffle:boolean;account:string;accountId:number;rows:Row[];targetKey:string;ticket:string};
 function parse(x:unknown):Queue|null{
   if(!object(x)||x.state!=='ready'||!account(x)||typeof x.currentTitle!=='string'||!x.currentTitle||x.currentTitle.length>240||(x.playing!==null&&typeof x.playing!=='boolean')||typeof x.account!=='string'||!x.account||x.account.length>64||
     typeof x.accountId!=='number'||!Number.isSafeInteger(x.accountId)||x.accountId<1||typeof x.ticket!=='string'||
-    x.ticket.length>96||!x.ticket||typeof x.shuffle!=='boolean')return null;
+    typeof x.targetKey!=='string'||!/^[a-f0-9]{64}$/.test(x.targetKey)||x.ticket.length>96||!x.ticket||typeof x.shuffle!=='boolean')return null;
   const {count,page,index,rows}=x;
   if(typeof count!=='number'||!Number.isSafeInteger(count)||count<1||count>10000||typeof page!=='number'||
     !Number.isSafeInteger(page)||page<0||page*40>=count||typeof index!=='number'||!Number.isSafeInteger(index)||
     index<0||index>=count||!Array.isArray(rows)||rows.length!==Math.min(40,count-page*40)||
     !rows.every((r,i)=>object(r)&&r.index===page*40+i&&typeof r.title==='string'&&r.title.length<=240))return null;
-  return {transport:parseTransport(x.transport),currentTitle:x.currentTitle,playing:x.playing===true?true:x.playing===false?false:null,count,page,index,rows:rows as Row[],account:x.account,accountId:x.accountId,ticket:x.ticket,shuffle:x.shuffle};
+  return {transport:parseTransport(x.transport),currentTitle:x.currentTitle,playing:x.playing===true?true:x.playing===false?false:null,count,page,index,rows:rows as Row[],account:x.account,accountId:x.accountId,targetKey:x.targetKey,ticket:x.ticket,shuffle:x.shuffle};
 }
 const status=(x:unknown,fallback:string)=>object(x)&&typeof x.state==='string'&&Object.prototype.hasOwnProperty.call(states,x.state)?x.state:fallback;
 
@@ -45,35 +45,61 @@ export function NativeQueue({id,rev,owner}:{id:string;rev:number;owner:string}){
   const [pageInput,setPageInput]=useState('');
   const ref=useRef<AbortController|null>(null), alive=useRef(false);
   useEffect(()=>{alive.current=true;return()=>{alive.current=false;ref.current?.abort();ref.current=null;};},[]);
-  async function call(page?:number,intent?:{action:'playQueueAt'|'setShuffle';index?:number;enabled?:boolean}|TransportIntent,afterPlay=false){
-    if(ref.current||(!q&&intent))return;
-    const control=new AbortController();ref.current=control;setBusy(true);setQ(null);if(!afterPlay){setPrincipal(null);setLibrary(false);setPlugin(false);}setMessage('');
+  const [locked,setLocked]=useState(false);
+  const polling=useRef<AbortController|null>(null);
+  type Command={action:'playQueueAt'|'setShuffle';index?:number;enabled?:boolean}|TransportIntent;
+  async function call(page?:number,intent?:Command,background=false){
+    // An opportunistic clock read must never swallow a user's click.
+    if((!background||page===undefined)&&ref.current&&ref.current===polling.current){ref.current.abort();ref.current=null;polling.current=null;}
+    if(ref.current||(!q&&intent)||(locked&&(intent||background)))return;
+    const control=new AbortController();ref.current=control;if(background)polling.current=control;
+    if(!background){setBusy(true);setMessage('');}
+    let sent=false;
+    const clear=()=>{setQ(null);setPrincipal(null);setLibrary(false);setPlugin(false);};
     try{
       const headers={'X-NAS-User-ID':owner,'X-NAS-Service-Revision':String(rev)};
       const base='/api/services/'+encodeURIComponent(id)+'/music-control/native/';
-      let x:unknown;
-      if(intent){
-        const bytes=crypto.getRandomValues(new Uint8Array(16));
-        const intentId=Array.from(bytes,b=>b.toString(16).padStart(2,'0')).join('');
-        x=await fetchJson(base+'intent',{signal:control.signal,headers,method:'POST',body:JSON.stringify({...intent,intentId,ticket:q!.ticket})});
-      }else x=await fetchJson(base+'queue'+(page===undefined?'':'?page='+page),{signal:control.signal,headers});
+      const chosen=page??q?.page;
+      const raw=await fetchJson(base+'queue'+(chosen===undefined?'':'?page='+chosen),{signal:control.signal,headers});
       if(!alive.current||control.signal.aborted)return;
-      const applied=intent&&object(x)&&x.state==='applied';
-      const value=applied&&object(x)?parse(x.queue):intent?null:parse(x);
-      if(intent&&object(x)&&x.state==='applied'&&(!value||value.accountId!==q?.accountId||value.account!==q?.account)){setMessage('unknown');return;}
-      const received=account(applied&&object(x)?x.queue:x);
-      if(afterPlay&&(!received||received.accountId!==principal?.accountId||received.account!==principal?.account)){
-        setPrincipal(null);setLibrary(false);setPlugin(false);setMessage('target_changed');return;
+      const value=parse(raw),received=account(raw);
+      if(principal&&received&&(principal.accountId!==received.accountId||principal.account!==received.account)){
+        clear();setMessage('target_changed');return;
       }
-      if(value){setQ(value);setPageInput('');setPrincipal(account(applied&&object(x)?x.queue:x));}
-      else if(!intent&&object(x)&&['empty','no_player','unsupported','too_large'].includes(String(x.state)))setPrincipal(account(x));
-      else if(!value)setPrincipal(null);
-      if(intent||!value)setMessage(status(x,intent?'unknown':'unavailable'));
-    }catch{if(alive.current&&!control.signal.aborted){setPrincipal(null);setMessage(intent?'unknown':'unavailable');}}
-    finally{if(ref.current===control)ref.current=null;if(alive.current&&!control.signal.aborted)setBusy(false);}
+      if(!value){
+        if(received&&object(raw)&&['empty','no_player','unsupported','too_large'].includes(String(raw.state))){
+          setQ(null);setPrincipal(received);
+        }else clear();
+        setMessage(status(raw,'unavailable'));return;
+      }
+      setQ(value);setPrincipal(received);
+      if(!intent){if(!background){setLocked(false);setPageInput('');}return;}
+      // This read renews only the *same* displayed target. A changed target
+      // must be selected again, never silently rebase a mutation onto it.
+      if(!q||q.targetKey!==value.targetKey||q.accountId!==value.accountId||q.account!==value.account||
+          (['pause','play'].includes(intent.action)&&q.transport?.desiredPlaying!==value.transport?.desiredPlaying)){
+        setMessage('target_changed');return;
+      }
+      const intentId=Array.from(crypto.getRandomValues(new Uint8Array(16)),b=>b.toString(16).padStart(2,'0')).join('');
+      sent=true;
+      const reply=await fetchJson(base+'intent',{signal:control.signal,headers,method:'POST',body:JSON.stringify({...intent,intentId,ticket:value.ticket})});
+      if(!alive.current||control.signal.aborted)return;
+      const result=object(reply)&&reply.state==='applied'?parse(reply.queue):null;
+      if(result&&result.accountId===value.accountId&&result.account===value.account){
+        setQ(result);setMessage('applied');
+      }else{
+        setLocked(true);setMessage(status(reply,'unknown')==='applied'?'unknown':status(reply,'unknown'));
+        if(object(reply)&&['invalid_credentials','not_authorized','not_granted','not_configured'].includes(String(reply.state)))clear();
+      }
+    }catch(e){if(alive.current&&!control.signal.aborted){
+      if(e instanceof Error&&['service_changed','service_not_found','unauthorized','forbidden'].includes(e.message))clear();
+      if(sent)setLocked(true);
+      setMessage(sent?'unknown':'unavailable');
+    }}finally{if(polling.current===control)polling.current=null;if(ref.current===control)ref.current=null;if(alive.current&&!control.signal.aborted&&!background)setBusy(false);}
   }
-  // A source switch is an explicit read; never dispatch a playback command on mount.
-  useEffect(()=>{void call();},[]); // component keyed by Panel owner, instance and revision
+  useEffect(()=>{void call();},[]); // Component keyed by Panel owner, instance and revision.
+  const update=useRef(()=>{});update.current=()=>{if(document.visibilityState==='visible'&&q&&!locked)void call(q.page,undefined,true);};
+  useEffect(()=>{const timer=window.setInterval(()=>update.current(),15000);return()=>window.clearInterval(timer);},[]);
   return <section aria-label="原生账号队列" className="space-y-2 border-t border-slate-800 pt-3 text-xs">
     <button type="button" className="focus-ring text-accent" disabled={busy} onClick={()=>void call()}>刷新原生账号队列</button>
     {busy&&<p role="status">正在联系 webMusic。</p>}
@@ -81,14 +107,14 @@ export function NativeQueue({id,rev,owner}:{id:string;rev:number;owner:string}){
     {principal&&<p>原生账号：{principal.account}（#{principal.accountId}）。仅显示和控制此账号。</p>}
     {principal&&<NativeDeviceStatus key={JSON.stringify([owner,id,rev,principal.accountId])} id={id} rev={rev} owner={owner} accountId={principal.accountId}/>}
     {principal?.libraryGranted&&<button type="button" className="focus-ring text-accent" aria-pressed={library}
-      onClick={()=>{if(library)void call();else {setLibrary(true);setPlugin(false);setMessage('');}}}>{library?'返回原生播放队列':'打开本地曲库'}</button>}
+      onClick={()=>{if(library){setLibrary(false);void call();}else {setLibrary(true);setPlugin(false);setMessage('');}}}>{library?'返回原生播放队列':'打开本地曲库'}</button>}
 
     {principal?.pluginGranted&&<button type="button" className="focus-ring text-accent" aria-pressed={plugin}
-      onClick={()=>{if(plugin)void call();else {setPlugin(true);setLibrary(false);setMessage('');}}}>{plugin?'返回原生播放队列':'打开云音桥在线曲库'}</button>}
+      onClick={()=>{if(plugin){setPlugin(false);void call();}else {setPlugin(true);setLibrary(false);setMessage('');}}}>{plugin?'返回原生播放队列':'打开云音桥在线曲库'}</button>}
 
-    {q&&<>
+    {q&&<fieldset disabled={busy||locked} className="space-y-2">
       <p><strong>{q.playing===true?'正在播放':q.playing===false?'已暂停':'当前曲目'}：{q.currentTitle}</strong></p>
-      {q.transport&&<NativeTransport key={q.ticket} value={q.transport} submit={i=>void call(undefined,i)}/>}
+      {q.transport&&<NativeTransport key={q.targetKey} value={q.transport} submit={i=>void call(undefined,i)}/>}
       {!q.transport&&<p className="text-slate-400">播放控制需要服务中心的个人播放授权及兼容播放器。</p>}
       {!library&&!plugin&&<>
       <p>共 {q.count} 首，当前第 {q.index+1} 首。随机播放：{q.shuffle?'开':'关'}。</p>
@@ -105,7 +131,7 @@ export function NativeQueue({id,rev,owner}:{id:string;rev:number;owner:string}){
           <button type="button" disabled={!/^\d{1,3}$/.test(pageInput)||Number(pageInput)<1||Number(pageInput)>Math.ceil(q.count/40)}
             onClick={()=>void call(Number(pageInput)-1)}>跳转</button></>}
       </nav></>}
-    </>}
+    </fieldset>}
     {library&&principal?.libraryGranted&&<NativeLibrary id={id} rev={rev} owner={owner} accountId={principal.accountId} onPlayed={()=>void call(undefined,undefined,true)}/>}
     {plugin&&principal?.pluginGranted&&<NativePlugin id={id} rev={rev} owner={owner} accountId={principal.accountId} onPlayed={()=>void call(undefined,undefined,true)}/>}
   </section>;

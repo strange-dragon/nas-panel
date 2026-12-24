@@ -19,7 +19,7 @@ MEDIA = "https://media.example.test"
 SESSION_KEY = "fixture-session-key-only-for-this-test"
 SERVICE_KEY = "fixture-service-key-only-for-this-test"
 WRONG_KEY = "wrong-fixture-key-not-used-to-create-data"
-ADMIN = {"id": "a" * 64, "role": "admin", "groups": []}
+ADMIN = {"id": "a" * 64, "role": "admin", "groups": ["fixture-admins"]}
 ALICE = {"id": "b" * 64, "role": "member", "groups": ["family"]}
 BEA = {"id": "c" * 64, "role": "member", "groups": ["family"]}
 OUTSIDER = {"id": "d" * 64, "role": "member", "groups": ["guests"]}
@@ -38,7 +38,7 @@ class RecoveredPanelTests(unittest.TestCase):
             OIDC_CLIENT_ID="backup-test-panel", OIDC_CLIENT_SECRET="fixture-only-client-secret",
             OIDC_REDIRECT_URI=ORIGIN + "/api/auth/callback",
             OIDC_POST_LOGOUT_REDIRECT_URI=ORIGIN, OIDC_SCOPES=["openid", "groups"],
-            OIDC_GROUPS_CLAIM="groups", OIDC_TOKEN_AUTH_METHOD="client_secret_basic",
+            OIDC_GROUPS_CLAIM="groups", OIDC_ADMIN_GROUPS=["fixture-admins"], OIDC_TOKEN_AUTH_METHOD="client_secret_basic",
             SESSION_COOKIE_SECURE=True, SESSION_SECRET=SESSION_KEY, SERVICE_ENCRYPTION_KEY=SERVICE_KEY,
         ), patch.object(profile, "BASE", data / "profiles"), TestClient(main.app, base_url=ORIGIN) as client:
             self.assertEqual(client.get("/api/ready").json(), {"ok": True})

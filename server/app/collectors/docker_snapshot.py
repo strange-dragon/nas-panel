@@ -30,7 +30,7 @@ def _object(pairs):
 
 def _validate(doc: Any, now: datetime) -> str:
     _fields(doc, {"schema_version", "sampled_at", "truncated", "containers"})
-    if type(doc["schema_version"]) is not int or doc["schema_version"] not in (1, 2, 3) or type(doc["truncated"]) is not bool:
+    if type(doc["schema_version"]) is not int or doc["schema_version"] not in (1, 2, 3, 4) or type(doc["truncated"]) is not bool:
         raise ValueError("unsupported snapshot")
     stamp = doc["sampled_at"]
     if not isinstance(stamp, str) or not STAMP.fullmatch(stamp):
@@ -43,7 +43,7 @@ def _validate(doc: Any, now: datetime) -> str:
         raise ValueError("invalid containers")
     seen = set()
     for row in rows:
-        _fields(row, {"name", "project", "service", "state", "ports"} | ({"hint"} if doc["schema_version"] >= 2 else set()) | ({"cpu", "mem"} if doc["schema_version"] == 3 else set()))
+        _fields(row, {"name", "project", "service", "state", "ports"} | ({"hint"} if doc["schema_version"] >= 2 else set()) | ({"cpu", "mem"} if doc["schema_version"] >= 3 else set()))
         for k in ("name", "project", "service"):
             value = row[k]
             if k != "name" and value is None:
@@ -65,7 +65,7 @@ def _validate(doc: Any, now: datetime) -> str:
             if key in ports:
                 raise ValueError("duplicate mapping")
             ports.add(key)
-        if doc["schema_version"] == 3:
+        if doc["schema_version"] >= 3:
             cpu, mem = row["cpu"], row["mem"]
             if cpu is not None and (type(cpu) not in (int,float) or not math.isfinite(cpu) or not 0 <= cpu <= 102400):
                 raise ValueError("invalid CPU metric")
@@ -73,7 +73,7 @@ def _validate(doc: Any, now: datetime) -> str:
                 raise ValueError("invalid memory metric")
             if row["state"] == "stopped" and (cpu is not None or mem is not None):
                 raise ValueError("stopped metrics inconsistent")
-        if not valid_hint(row.get("hint"), row["ports"]):
+        if not valid_hint(row.get("hint"), row["ports"], extended=doc["schema_version"] >= 4):
             raise ValueError("invalid service hint")
     return "stale" if age > 180 else "ready"
 

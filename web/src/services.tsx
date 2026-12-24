@@ -55,6 +55,21 @@ const emptyForm: ServiceForm = {
   visibility: 'admin', allowed_groups: '', authelia_groups: '', library_subdir: '.', credential_mode: 'per-user', settings: {},
 };
 
+// Keep a missing default missing on untouched legacy registrations. Changing a
+// specific timezone back to system must still be an explicit persisted edit.
+export function esdeDraftSettings(subdir: string, settings: Record<string, unknown>) {
+  return {library_subdir: subdir.trim() || '.', ...(typeof settings.timezone === 'string'
+    ? { timezone: settings.timezone.trim() || 'system' } : {})};
+}
+export function EsdeTimezoneInput({value,onChange}: {value: unknown; onChange:(value:string)=>void}) {
+  return <label className="block">
+    <span className="mb-1.5 block text-[11px] text-slate-400">ES-DE 游玩记录时区</span>
+    <input value={typeof value === 'string' ? value : 'system'} maxLength={64} onChange={e => onChange(e.target.value)}
+      placeholder="system 或 Asia/Shanghai" className="h-10 w-full rounded-xl border border-slate-700 bg-slate-950/60 px-3 font-mono text-[12px] text-slate-100 outline-none focus:border-accent/60" />
+    <span className="mt-1 block text-[10px] leading-5 text-slate-500">填写写入游戏记录的设备所用时区。system 使用服务端时区。</span>
+  </label>;
+}
+
 async function api<T>(path: string, options: RequestInit = {}): Promise<T> {
   const headers = new Headers(options.headers || {});
   headers.set('Accept', 'application/json');
@@ -869,7 +884,7 @@ const ServiceCenterAccount = ({ user, registrationRequested, onRegistrationOpene
               ...(form.visibility === 'members' ? { authelia_groups: form.authelia_groups.split(',').map((item) => item.trim()).filter(Boolean) } : {}) }
           : { ...form.settings,
               ...(form.visibility === 'members' ? { authelia_groups: form.authelia_groups.split(',').map((item) => item.trim()).filter(Boolean) } : {}),
-              ...(form.adapter_id === 'es-de' ? { library_subdir: form.library_subdir.trim() || '.' } : {}),
+              ...(form.adapter_id === 'es-de' ? esdeDraftSettings(form.library_subdir, form.settings) : {}),
               ...(!['qbittorrent','aria2'].includes(form.adapter_id) && form.settings.import_mapping ? {import_mapping:null} : {}),
             },
         icon: form.icon, credential_mode: form.credential_mode,
@@ -1076,6 +1091,9 @@ const ServiceCenterAccount = ({ user, registrationRequested, onRegistrationOpene
                     {integration && <p className="mt-2 text-[10px] leading-5 text-slate-500">
                       {integration.implementation === 'manifest-only' ? '集成模板' : '已提供集成'} · {integration.default_widgets.length ? '数据组件 ' + integration.default_widgets.length + ' 种' : '链接及状态'}
                     </p>}
+                    {isAdmin && <details className="mt-1 text-[10px] text-slate-500"><summary>Docker 关联标识</summary>
+                      <code className="select-all break-all">nas-panel.service-id={service.id}</code>
+                    </details>}
                     <p className="mt-1 text-[10px] leading-5 text-slate-500">
                       {service.browser_bridge===true?'已启用自动登录入口；绑定按面板账号管理':cardAuth.browser}
                       {cardAuth.supported.length ? ' · 适配器支持 ' + cardAuth.supported.join(' / ') : ''}
@@ -1315,6 +1333,7 @@ const ServiceCenterAccount = ({ user, registrationRequested, onRegistrationOpene
                 )}
                 {dockerCandidates.map((candidate) => (
                   <button key={candidate.container_id} type="button"
+                    disabled={!!(candidate.service_id || candidate.service_id_digest || candidate.service_id_invalid || candidate.adapter_id_invalid || !integrationMap.has(candidate.adapter_id))}
                     onClick={() => {
                       const adapter = integrationMap.has(candidate.adapter_id) ? candidate.adapter_id : 'generic-http';
                       setForm((current) => dockerCandidateDraft(
@@ -1328,7 +1347,7 @@ const ServiceCenterAccount = ({ user, registrationRequested, onRegistrationOpene
                       <span className="block truncate font-mono text-[9px] text-slate-500">{candidate.base_url || '需填写 Panel 可达的服务端地址'}</span>
                       {candidate.network_note && <span className="block text-[10px] leading-4 text-amber-200/80">{candidate.network_note}</span>}
                     </span>
-                    <span className="shrink-0 text-[10px] text-accent">填入表单</span>
+                    <span className="shrink-0 text-[10px] text-accent">{candidate.service_id || candidate.service_id_digest || candidate.service_id_invalid || candidate.adapter_id_invalid || !integrationMap.has(candidate.adapter_id) ? '请在 Docker 服务关联中核对身份' : '填入表单'}</span>
                   </button>
                 ))}
               </div>
@@ -1353,19 +1372,21 @@ const ServiceCenterAccount = ({ user, registrationRequested, onRegistrationOpene
               )}
               {discovery?.requestedUrl === form.base_url && discovery.requires_confirmation && <p className="text-[11px] text-amber-300">未取得明确产品签名，请手动选择 Adapter；当前选择不变。</p>}
               </>}
-              {form.adapter_id === 'es-de' && (
+              {form.adapter_id === 'es-de' && (<>
                 <label className="block">
                   <span className="mb-1.5 block text-[11px] text-slate-400">ES-DE 库子目录（相对 ESDE_ROOT）</span>
                   <input value={form.library_subdir} onChange={(e) => updateForm('library_subdir', e.target.value)}
                     placeholder="." className="h-10 w-full rounded-xl border border-slate-700 bg-slate-950/60 px-3 font-mono text-[12px] text-slate-100 outline-none focus:border-accent/60" />
                   <span className="mt-1 block text-[10px] leading-5 text-slate-600">只能使用 ESDE_ROOT 内的相对目录，不能填写绝对路径或 ..。</span>
                 </label>
-              )}
+                <EsdeTimezoneInput value={form.settings.timezone} onChange={timezone =>
+                  setForm(current => ({...current, settings: {...current.settings, timezone}}))}/>
+              </>)}
               {['qbittorrent','aria2'].includes(form.adapter_id) && (() => {
                 const mapping = form.settings.import_mapping;
                 const enabled = !!mapping && typeof mapping === 'object' && !Array.isArray(mapping);
                 const fields = enabled ? mapping as Record<string, unknown> : {};
-                const edit = (key: string, value: string) =>
+                const edit = (key: string, value: string | boolean) =>
                   setForm(current => ({...current, settings: {...current.settings,
                     import_mapping: {...fields, [key]: value}}}));
                 const inputClass = 'h-10 w-full rounded-xl border border-slate-700 bg-slate-950/60 px-3 text-xs';
@@ -1377,6 +1398,8 @@ const ServiceCenterAccount = ({ user, registrationRequested, onRegistrationOpene
                     关联 Jellyfin 入库状态（可选）
                   </label>
                   {enabled && <>
+                    <label className="flex items-center gap-2 text-xs"><input type="checkbox" checked={fields.background === true}
+                      onChange={e=>edit('background',e.target.checked)}/>后台分批核对（需开启后台下载活动，仅使用有效登录账号的个人 Jellyfin 凭据）</label>
                     <label className="block text-xs">Jellyfin 实例
                       <select className={inputClass} value={String(fields.jellyfin_id ?? '')}
                         onChange={e=>edit('jellyfin_id',e.target.value)}>

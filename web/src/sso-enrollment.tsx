@@ -54,7 +54,50 @@ export function SsoEnrollment({userId,open,onToggle,onRegistryChanged}:Enrollmen
   </section>;
 }
 export function GlobalMaintenanceNotice({scope}:{scope?:View['maintenance_scope']}){
-  return scope==='all_managed_routes'?<p role="note">这两项服务共用网关。接入、更改授权组或退役会短暂关闭全部受管入口，并换发运行授权；不会清除已有的个人账号绑定，退役也不会停止或删除应用。</p>:null;
+  return scope==='all_managed_routes'?<p role="note">这两项服务共用网关。接入、更改授权组或退役会短暂关闭全部受管入口，并换发运行授权；不会清除已有的个人账号绑定，退役也不会停止或删除应用。任一应用停止或共享网关未通过续期核验时，两项受管入口都可能失去授权；这不等于两个应用都已停止。</p>:null;
+}
+// The projection describes authorization, not Docker health. Keep this handoff
+// local: no new host request, URL, group, username, credentials or raw error.
+function reviewSteps(r:Row,delivery:boolean,shared:boolean):string[] {
+  const steps:string[]=[];
+  if(r.service_match==='review_required')
+    steps.push('请宿主管理员比对原实例的目标地址、账号模式和访问范围，重新审核后发布该实例的候选记录。恢复同名卡片不能代替审核。');
+  else if(r.service_match==='missing'||!r.service_available)
+    steps.push('先确认原实例是否仍在服务中心。新发现的实例必须由宿主单独审核，不能继承旧实例的绑定。');
+  if(r.last_proposal?.state==='uncertain')
+    steps.push('用申请编号查宿主收件记录和回执。结果不明时不要重复投递。');
+  if(r.auto_apply==='blocked')
+    steps.push(shared?'请宿主管理员先查看双应用续期或自动应用服务首次失败的日志。若出现 dual_role_changed，表示某个受管角色的运行状态、身份或网络与审核记录不符，不代表两个应用都停止。核对两个应用及 HAProxy、Authelia、面板的实际状态，再按宿主流程核验。':'请宿主管理员查看自动应用或续期服务首次失败的日志，核对已审核的运行环境。');
+  if(r.auto_apply==='admission_unconfirmed'||r.auto_apply==='unknown')
+    steps.push('当前状态不足以确认入口可用。请宿主管理员核对最近一次运行授权与回执，不要把暂存记录当作已生效。');
+  if(r.auto_apply==='disabled')
+    steps.push('自动应用已由宿主停用；重建卡片或在此页反复保存不会启用它。');
+  if(r.state==='retired'&&r.allow_reenroll!==true)
+    steps.push('请宿主管理员核对该实例是否获准重新接入、入口是否已确认关闭。条件满足后，刷新页面才会出现重新接入操作。');
+  if(!delivery)steps.push('投递目录不可用；请宿主管理员检查面板的投递目录挂载和权限。');
+  return steps;
+}
+function HostReview({row:r,delivery,shared,recheck}:{row:Row;delivery:boolean;shared:boolean;recheck?:()=>void}) {
+  const steps=reviewSteps(r,delivery,shared);
+  if(!steps.length)return null;
+  const summary=[
+    'NAS Panel 自动登录 · 宿主核对信息（不是授权申请）',
+    '候选编号：'+r.candidate_id+' · '+r.adapter_id+' · 目录版本：'+r.revision,
+    '期望配置：'+desired[r.state]+'；运行授权：'+active[r.active],
+    ...(r.auto_apply?['自动应用：'+automatic[r.auto_apply]]:[]),
+    ...(shared?['影响范围：两项受管入口共用授权']:[]),
+    ...(r.last_proposal?.state==='uncertain'?['待核对申请编号：'+r.last_proposal.request_id]:[]),
+    ...steps
+  ].join('\n');
+  return <details className="rounded-lg border border-slate-700 p-2">
+    <summary className="focus-ring cursor-pointer">宿主核对步骤与交接信息</summary>
+    <ol className="my-2 list-decimal space-y-1 pl-5">{steps.map(step=><li key={step}>{step}</li>)}</ol>
+    <label className="block">可复制给宿主管理员（只读，不会自动发送）
+      <textarea readOnly value={summary} rows={4} className="mt-1 w-full"/>
+    </label>
+    <p>宿主处理后刷新状态。只有重新出现可用操作时才能送审；复制这段信息不会变更授权。</p>
+    {recheck&&<button type="button" className={button} onClick={recheck}>重新核对宿主状态（只读）</button>}
+  </details>;
 }
 function EnrollmentList({userId,open,onRegistryChanged}:Pick<EnrollmentProps,'userId'|'open'|'onRegistryChanged'>){
   const [v,setV]=useState<View|null>(null),[count,setCount]=useState(0),[msg,setMsg]=useState(''),[failed,setFailed]=useState(false);
@@ -96,11 +139,11 @@ function EnrollmentList({userId,open,onRegistryChanged}:Pick<EnrollmentProps,'us
     {failed?<p role="alert">未能读取宿主目录或当前账号无权访问。不能判断是否生效。</p>:
       !v?<p role="status">正在读取接入状态…</p>:v.mode==='disabled'?<p>此部署尚未启用页面送审。请先由宿主管理员配置只读候选目录和独立的投递目录。</p>:
       !v.items.length?<p>宿主尚未预授权任何候选服务。</p>:v.items.map(row=><EnrollmentRow key={row.candidate_id+':'+row.revision}
-        row={row} delivery={v.delivery_available===true} userId={userId} globalMaintenance={v.maintenance_scope==='all_managed_routes'} done={message=>{watching.current=true;setMsg(message);refresh();}}/>)}
+        row={row} delivery={v.delivery_available===true} userId={userId} recheck={()=>setCount(n=>n+1)} globalMaintenance={v.maintenance_scope==='all_managed_routes'} done={message=>{watching.current=true;setMsg(message);refresh();}}/>)}
     <button className={button} onClick={()=>{setMsg('');refresh();}}>刷新接入状态</button>
   </div>;
 }
-export function EnrollmentRow({row,userId,done,delivery,globalMaintenance=false}:{row:Row;delivery:boolean;userId:string;done:(m:string)=>void;globalMaintenance?:boolean}){
+export function EnrollmentRow({row,userId,done,delivery,globalMaintenance=false,recheck}:{row:Row;delivery:boolean;recheck?:()=>void;userId:string;done:(m:string)=>void;globalMaintenance?:boolean}){
   const [chosen,setChosen]=useState<string[]>(row.state==='staged'?row.groups:row.required_groups),[busy,setBusy]=useState(false);
   const pending=useRef(false),live=useRef(true);
   useEffect(()=>{live.current=true;return()=>{live.current=false;};},[]);
@@ -141,6 +184,7 @@ export function EnrollmentRow({row,userId,done,delivery,globalMaintenance=false}
       row.service_match==='missing'?'原有服务实例已不存在。同名或重新发现的服务不会继承它的登录授权。':
       '找不到与宿主审核记录匹配的服务；请核对服务实例和登录配置。'}</p>}
     {row.state==='retired'&& !canChange&&<p>重新接入需要同一实例的宿主预授权和已确认关闭的入口，不能通过重建面板卡片恢复。</p>}
+    <HostReview row={row} delivery={delivery} shared={globalMaintenance} recheck={recheck}/>
     {(canChange||canRetire)&&<fieldset disabled={busy} className="space-y-2"><legend>接入操作</legend>
       {canChange&&<>
       <div className="flex flex-wrap gap-3">{(row.adapter_id==='qbittorrent'?row.required_groups:row.allowed_groups).map(g=>

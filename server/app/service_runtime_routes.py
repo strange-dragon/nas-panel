@@ -405,8 +405,8 @@ async def transfer_jobs(service_id: str, request: Request):
             if media:
                 mcreds = media_credentials()
                 if media_current(mcreds):
-                    scope = media_import.digest(user["id"], request.cookies.get(auth.SESSION_COOKIE), service_id,
-                                                service["revision"], creds, media["id"], media["revision"], mcreds)
+                    scope, hint_scope = media_import.scopes(auth._hash(request.cookies.get(auth.SESSION_COOKIE)),
+                        user,service,creds,media,mcreds,mapping)
                     def check_live():
                         denied = guard(creds)
                         if denied is not None:
@@ -417,8 +417,6 @@ async def transfer_jobs(service_id: str, request: Request):
                         # Unlike short-lived selectors, the durable lookup key must
                         # survive worker restarts. Still bound to this exact login
                         # session, both accounts/services, revisions and mapping.
-                        hint_scope=media_import.import_hints.key(user["id"],request.cookies.get(auth.SESSION_COOKIE),
-                            service_id,service["revision"],creds,media["id"],media["revision"],mcreds,mapping)
                         scan = media_import.ImportScan(scope, position, wanted, check_live,hint_scope)
                     elif wanted:
                         return JSONResponse({"error":"check_changed"},status_code=409)

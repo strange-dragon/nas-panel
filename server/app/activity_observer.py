@@ -49,12 +49,19 @@ class DownloadObserver:
                 for entry in store.list_services(user):
                     if entry.get("adapter_id") not in {"qbittorrent", "aria2"} or not entry.get("credentials_configured"):
                         continue
-                    if entry.get("credential_mode") == "shared" and shared_downloads.active(entry["id"],entry.get("config_revision",entry.get("revision"))):
-                        continue
-                    key = str(user["id"]), str(entry["id"])
-                    if key[0] == after and service_after is not None and key[1] <= service_after:
-                        continue
-                    candidates.append((key, digest, user))
+                    sid = str(entry["id"])
+                    work = []
+                    if not (entry.get("credential_mode") == "shared" and shared_downloads.active(sid,entry.get("download_revision",entry.get("config_revision",entry.get("revision"))))):
+                        work.append((sid,False))
+                    if entry.get("background_import_enabled") is True:
+                        # Separate work item under the SAME eight-job/two-slot
+                        # round-robin budget, including when shared sampling owns completion.
+                        work.append((sid+":import",True))
+                    for ordering, media in work:
+                        key = str(user["id"]), ordering
+                        if key[0] == after and service_after is not None and key[1] <= service_after:
+                            continue
+                        candidates.append((key, digest, user, sid, media))
             candidates.sort(key=lambda row: row[0])
             deadline = monotonic() + _START_BUDGET
             private_done = shared_done = total = 0
@@ -80,12 +87,16 @@ class DownloadObserver:
             log.warning("Background download observation unavailable")
 
     async def _observe(self, row):
-        key, digest, user = row
+        key, digest, user, sid, media = row
 
         def guard():
             return self.enabled() and auth.activity_observer_session_valid(digest, user)
         if not guard():
             return
-        service = store.get_service(key[1], user["id"])
+        service = store.get_service(sid, user["id"])
         if service and store.can_access(service, user):
-            await runtime.collect_service_data(service, user, session_guard=guard)
+            if media:
+                from .integrations.media_import import background_step
+                await background_step(digest,user,service,guard)
+            else:
+                await runtime.collect_service_data(service, user, session_guard=guard)

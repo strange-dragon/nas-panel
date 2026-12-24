@@ -27,7 +27,7 @@ test('local library: separate grant, named account, paged search, click to play,
     const ready=rev==='1';const count=56;
     return send({state:'ready',account:'Native Account',accountId:rev==='3'?99:8,page:b.page,total:count,more:b.page===0,limited:false,playerState:ready?'ready':'no_player',
       rows:Array.from({length:Math.min(50,count-b.page*50)},(_,i)=>({title:'Local song '+(b.page*50+i),album:'Album',artists:['Artist'],
-        ...(rev==='4'?{liked:i===0&&favorite,favoriteRef:'2000000000:'+i+':'+'b'.repeat(64)}:{}),...(ready?{ref:'2000000000:'+i+':'+'a'.repeat(64)}:{})}))});
+        ...(rev==='4'?{favoriteKey:(favorite?'e':'d').repeat(64),liked:i===0&&favorite,favoriteRef:'2000000000:'+i+':'+'b'.repeat(64)}:{}),...(ready?{targetKey:String(i+b.page*50).padStart(64,'0'),ref:'2000000000:'+i+':'+'a'.repeat(64)}:{})}))});
   }
   if(route==='native/library/favorite'){
     ++heartWrites;if(user!=='a'||rev!=='4'||Object.keys(b).sort().join(',')!=='on,page,q,ref'||b.q!=='local'||b.page!==0||b.ref!=='2000000000:0:'+'b'.repeat(64)||b.on===favorite)bad=true;
@@ -42,5 +42,5 @@ test('local library: separate grant, named account, paged search, click to play,
  });}};
  vite=await createServer({configFile:false,cacheDir:join(profile,'vite-fixture'),plugins:[fixture],esbuild:{jsx:'automatic'},optimizeDeps:{include:['react','react-dom','react-dom/client','react/jsx-runtime']},server:{host:'127.0.0.1',port:0,hmr:false}});await vite.listen();
  const url='http://127.0.0.1:'+vite.httpServer.address().port+'/';browser=spawn(chrome,['--headless','--disable-gpu','--disable-background-networking','--disable-sync','--no-first-run','--disable-dev-shm-usage','--no-proxy-server','--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1','--user-data-dir='+profile,url],{stdio:['ignore','ignore','pipe']});browser.stderr.on('data',c=>{stderr=(stderr+c).slice(-1200);});exit=once(browser,'exit').catch(()=>[]);
- const timer=setTimeout(()=>finish('browser did not report a result'),85000);const result=await Promise.race([done,exit]).finally(()=>clearTimeout(timer));assert.equal(result,'pass',String(result)+' '+stderr);assert.equal(bad,false);assert.equal(posts,2);assert.equal(reads,9);assert.equal(heartWrites,3);
+ const timer=setTimeout(()=>finish('browser did not report a result'),85000);const result=await Promise.race([done,exit]).finally(()=>clearTimeout(timer));assert.equal(result,'pass',String(result)+' '+stderr);assert.equal(bad,false);assert.equal(posts,2);assert.equal(reads,17);assert.equal(heartWrites,3);
 });

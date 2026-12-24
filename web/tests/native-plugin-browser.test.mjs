@@ -12,7 +12,7 @@ const chrome=[process.env.NAS_TEST_CHROME,'/usr/bin/google-chrome','/usr/bin/chr
 const key=(n)=>n.toString(16).padStart(32,'0')+'.'+'a'.repeat(64);
 test('cloud plugin: explicit grant, opaque refs, >200 playlist paging, no cloud mutation or replay', {skip:!chrome,timeout:100000},async t=>{
  const profile=await mkdtemp(join(tmpdir(),'nas-native-plugin-'));let finish,browser,exit,vite;const done=new Promise(r=>{finish=r});
- let writes=0,reads=0,bad=false,stderr='',seen=new Set();
+ let searches=0,writes=0,reads=0,bad=false,stderr='',seen=new Set();
  t.after(async()=>{browser?.kill();if(exit)await exit;await vite?.close();await rm(profile,{force:true,recursive:true,maxRetries:8,retryDelay:100});});
  const fixture={name:'native-plugin-fixture',configureServer(v){v.middlewares.use(async(req,res,next)=>{
    const u=new URL(req.url,'http://127.0.0.1');
@@ -26,10 +26,10 @@ test('cloud plugin: explicit grant, opaque refs, >200 playlist paging, no cloud 
    if(req.method!=='POST'||owner!=='a'){bad=true;return send({},400);}
    let content='';for await(const chunk of req)content+=chunk;
    const body=JSON.parse(content),principal={state:'ready',account:'Native A',accountId:rev==='2'?99:8,provider:'Cloud provider'};
-   const track=(i,title='Cloud song '+(i+1))=>({title,artists:['Singer'],album:'Album',unavailable:false,liked:true,ref:key(i+1)});
+   const track=(i,title='Cloud song '+(i+1))=>({title,artists:['Singer'],album:'Album',unavailable:false,liked:true,targetKey:(i+1+(title==='Cloud hit'&&searches>=3?10000:0)).toString(16).padStart(64,'0'),ref:key(i+1+reads*10000)});
    if(route==='native/plugin/search'){
       if(Object.keys(body).sort().join(',')!=='offset,q'||body.q!=='cloud'||body.offset!==0)bad=true;
-      ++reads;return send({...principal,rows:[track(0,'Cloud hit')],playerState:'ready',favoritesUnavailable:false,offset:0,nextOffset:null,skippedLocal:1,limited:false});
+      ++reads;++searches;return send({...principal,rows:[track(0,'Cloud hit')],playerState:'ready',favoritesUnavailable:false,offset:0,nextOffset:null,skippedLocal:1,limited:false});
    }
    if(route==='native/plugin/playlists'){
       if(Object.keys(body).join(',')!=='offset'||body.offset!==0)bad=true;
@@ -44,7 +44,7 @@ test('cloud plugin: explicit grant, opaque refs, >200 playlist paging, no cloud 
         rows:Array.from({length:n},(_,i)=>track(body.offset+i))});
    }
    if(route==='native/plugin/play'){
-      ++writes;if(Object.keys(body).sort().join(',')!=='intentId,ref'||body.ref!==(writes===1?key(201):key(1))||
+      ++writes;if(Object.keys(body).sort().join(',')!=='intentId,ref'||body.ref!==key((writes===1?201:1)+reads*10000)||
           !/^[a-f0-9]{32}$/.test(body.intentId)||seen.has(body.intentId))bad=true;
       seen.add(body.intentId);
       return writes===1?send({...principal,state:'applied',title:'Cloud song 201',inserted:true}):send({state:'unknown'});
@@ -60,5 +60,5 @@ test('cloud plugin: explicit grant, opaque refs, >200 playlist paging, no cloud 
  {stdio:['ignore','ignore','pipe']});browser.stderr.on('data',c=>{stderr=(stderr+c).slice(-1200);});exit=once(browser,'exit').catch(()=>[]);
  const timer=setTimeout(()=>finish('browser did not report a result'),85000);
  const result=await Promise.race([done,exit]).finally(()=>clearTimeout(timer));
- assert.equal(result,'pass',String(result)+' '+stderr);assert.equal(bad,false);assert.equal(writes,2);assert.equal(reads,10);
+ assert.equal(result,'pass',String(result)+' '+stderr);assert.equal(bad,false);assert.equal(writes,2);assert.equal(reads,14);
 });

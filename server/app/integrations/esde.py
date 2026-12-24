@@ -12,6 +12,8 @@ import math
 import re
 import time
 from dataclasses import dataclass
+from itertools import islice
+from typing import Iterator
 from datetime import datetime
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from threading import Lock
@@ -25,7 +27,10 @@ from .. import config, runtime_settings
 
 _ALLOWED_IMAGE_TYPES = {".jpg", ".jpeg", ".png", ".webp", ".gif"}
 _COVER_SUFFIXES = (".png", ".jpg", ".webp", ".jpeg", ".gif")
-_MAX_XML_BYTES = 8 * 1024 * 1024
+# Per-system and whole-library limits also bound work on a corrupt mount.
+_MAX_XML_BYTES = 64 * 1024 * 1024
+_MAX_LIBRARY_XML_BYTES = 128 * 1024 * 1024
+_MAX_SYSTEMS = 512
 _MAX_IMAGE_BYTES = 12 * 1024 * 1024
 _MAX_GAMES = 50000
 
@@ -35,9 +40,27 @@ class _Scan:
     incomplete: bool = False
 
 
-_INDEX: dict[Path, tuple[float, list[dict], dict[str, dict], bool]] = {}
+@dataclass
+class _SystemRows:
+    signature: tuple[int, ...]
+    rows: list[dict]
+    seen: int
+
+
+@dataclass
+class _Index:
+    checked: float
+    systems: dict[Path, _SystemRows]
+    games: list[dict]
+    by_id: dict[str, dict]
+    incomplete: bool
+
+
+_INDEX: dict[Path, _Index] = {}
 _INDEX_LOCK = Lock()
-_INDEX_TTL = 10.0
+_SCAN_LOCKS = tuple(Lock() for _ in range(16))
+_INDEX_TTL = 900.0
+_ART_TTL = 1800.0
 
 
 def _roots(settings: dict[str, Any] | None = None) -> tuple[Path, Path]:
@@ -64,7 +87,9 @@ def _image_path(root: Path, gamelist_dir: Path, raw: str) -> Path | None:
     raw = str(raw or "").strip()
     if not raw:
         return None
-    candidate = Path(raw).expanduser()
+    if len(raw) > 4096 or "\x00" in raw or raw.startswith("~"):
+        return None
+    candidate = Path(raw)
     candidates = [candidate] if candidate.is_absolute() else [gamelist_dir / candidate, root / candidate]
     for item in candidates:
         try:
@@ -104,26 +129,84 @@ def _default_cover(covers: Path | None, rom: str) -> Path | None:
     return None
 
 
-def _gamelist(library: Path, path: Path):
+# Keep only the direct text fields used by this application. In particular a
+# long per-game description is never accumulated while indexing the catalogue.
+_INDEX_FIELDS = {"name": 300, "path": 4096, "image": 4096, "playcount": 16,
+                 "rating": 20, "lastplayed": 16}
+_DETAIL_FIELDS = {**_INDEX_FIELDS, "desc": 1700, "developer": 200, "publisher": 200,
+                  "genre": 200, "players": 200, "releasedate": 16, "playtime": 16}
+
+
+class _GameParser:
+    """Incremental XMLParser target: no DOM or retention of finished games."""
+    def __init__(self, detail: bool):
+        self.fields = _DETAIL_FIELDS if detail else _INDEX_FIELDS
+        self.depth = 0
+        self.row: dict[str, str] | None = None
+        self.field: str | None = None
+        self.batch: list[dict[str, str]] = []
+
+    def doctype(self, *args):
+        raise ValueError("unsupported gamelist declaration")
+
+    def start(self, tag, _attributes):
+        self.depth += 1
+        if self.depth > 32 or (self.depth == 1 and tag != "gameList"):
+            raise ValueError("invalid gamelist")
+        if self.depth == 2 and tag == "game":
+            self.row = {}
+        elif self.depth == 3 and self.row is not None and tag in self.fields and tag not in self.row:
+            self.field = tag
+            self.row[tag] = ""
+
+    def data(self, value):
+        key = self.field
+        if self.depth == 3 and key is not None:
+            remaining = self.fields[key] + 1 - len(self.row[key])
+            if remaining > 0:
+                self.row[key] += value[:remaining]
+
+    def end(self, tag):
+        if self.depth == 3:
+            self.field = None
+        elif self.depth == 2 and tag == "game":
+            self.batch.append(self.row)
+            self.row = None
+        self.depth -= 1
+
+    def close(self):
+        return None
+
+
+def _signature(info):
+    if not stat.S_ISREG(info.st_mode) or info.st_size > _MAX_XML_BYTES:
+        raise ValueError("invalid gamelist")
+    return (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns)
+
+
+def _gamelist(library: Path, path: Path, *, detail=False, signature=None) -> Iterator[dict]:
     resolved = path.resolve(strict=True)
     if not resolved.is_relative_to(library):
         raise ValueError("invalid gamelist")
     fd = os.open(resolved, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
     with os.fdopen(fd, "rb") as stream:
         opened = Path(f"/proc/self/fd/{fd}").resolve(strict=True)
-        info = os.fstat(fd)
-        if not opened.is_relative_to(library) or not stat.S_ISREG(info.st_mode) or info.st_size > _MAX_XML_BYTES:
-            raise ValueError("invalid gamelist")
-        raw = stream.read(_MAX_XML_BYTES + 1)
-    if len(raw) > _MAX_XML_BYTES:
-        raise ValueError("invalid gamelist")
-    try:
-        root = ET.fromstring(raw)
-    except (ET.ParseError, LookupError) as error:
-        raise ValueError("invalid gamelist") from error
-    if root.tag != "gameList":
-        raise ValueError("invalid gamelist")
-    return root
+        initial = _signature(os.fstat(fd))
+        if not opened.is_relative_to(library) or (signature is not None and signature != initial):
+            raise ValueError("gamelist changed")
+        target = _GameParser(detail)
+        parser = ET.XMLParser(target=target)
+        count = 0
+        while chunk := stream.read(64 * 1024):
+            count += len(chunk)
+            if count > initial[2] or count > _MAX_XML_BYTES:
+                raise ValueError("gamelist changed")
+            parser.feed(chunk)
+            yield from target.batch
+            target.batch.clear()
+        parser.close()
+        if count != initial[2] or _signature(os.fstat(fd)) != initial:
+            raise ValueError("gamelist changed")
 
 
 def _id(system, rom, title):
@@ -149,7 +232,7 @@ def _number(raw):
 
 
 def _text(game, field, limit):
-    text = " ".join((game.findtext(field) or "")[:limit+100].split())
+    text = " ".join((game.get(field) or "")[:limit+100].split())
     # Metadata is text, never a URL, command, ROM, or reference to host files.
     if re.search(r"(?:^|[\s=\x22\x27(])(?:[A-Za-z]:[\\/]|[.~]{0,2}/[^/\s]|file:|\\\\)|://", text, re.I):
         return None
@@ -167,52 +250,123 @@ def source_stamp(service, scope):
     return hmac.digest(config.SESSION_SECRET.encode(), message.encode(), "sha256").hex()
 
 
-def _iter_games(library: Path, scan: _Scan):
-    count = 0
-    for xml_path in sorted(library.glob("gamelists/*/gamelist.xml")):
-        try:
-            root = _gamelist(library, xml_path)
-        except (OSError, RuntimeError, ET.ParseError, ValueError, LookupError):
+def _iter_games(library: Path, xml_path: Path, signature, scan: _Scan, remaining: int):
+    rows = []
+    seen = 0
+    platform = xml_path.parent.name[:80]
+    for game in _gamelist(library, xml_path, signature=signature):
+        if seen >= remaining:
             scan.incomplete = True
+            return rows, seen, False
+        seen += 1
+        title = _text(game, "name", 200)
+        rom = (game.get("path") or "").strip()
+        if not title or len(rom) > 4096:
             continue
-        system_directory = xml_path.parent.name
-        system = system_directory[:80]
-        covers = _default_cover_root(library, system_directory)
-        for game in root.findall("game"):
-            count += 1
-            if count > _MAX_GAMES:
+        playcount = _number(game.get("playcount"))
+        rows.append({"id": _id(platform, rom, title), "title": title, "system": platform,
+                     "playcount": playcount or 0, "_play_count": playcount, "_list": xml_path,
+                     "rating": (game.get("rating") or "")[:20], "lastplayed": _stamp(game.get("lastplayed")),
+                     "_library": library, "_rom": rom, "_image_raw": game.get("image") or ""})
+    return rows, seen, True
+
+
+def _visible_artwork(game):
+    # Resolve artwork for the visible rows, not every game in the library.
+    # The media-serving path still checks the opened file inside this instance.
+    now = time.monotonic()
+    old = game.get("_art_cache")
+    if old and now - old[0] < _ART_TTL:
+        return old[1]
+    library, system_dir = game["_library"], game["_list"].parent
+    image = _image_path(library, system_dir, game["_image_raw"])
+    if image is None:
+        image = _default_cover(_default_cover_root(library, system_dir.name), game["_rom"])
+    game["_art_cache"] = (now, image)
+    return image
+
+
+def _lists(library, scan):
+    # Bound directory enumeration too. A configured gamelists directory may be
+    # absent (valid empty library), but never follow it to a different library.
+    path = library / "gamelists"
+    try:
+        directory = path.resolve(strict=True)
+    except FileNotFoundError:
+        return []
+    if not directory.is_relative_to(library):
+        raise ValueError("invalid gamelists directory")
+    fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        if not Path(f"/proc/self/fd/{fd}").resolve(strict=True).is_relative_to(library):
+            raise ValueError("invalid gamelists directory")
+        with os.scandir(fd) as entries:
+            children = list(islice(entries, _MAX_SYSTEMS + 1))
+            if len(children) > _MAX_SYSTEMS:
                 scan.incomplete = True
-                return
-            title = _text(game, "name", 200)
-            if not title:
-                continue
-            rom = (game.findtext("path") or "").strip()
-            game_id = _id(system, rom, title)
-            image = _image_path(library, xml_path.parent, game.findtext("image") or "") or _default_cover(covers, rom)
-            playcount = _number(game.findtext("playcount"))
-            yield {
-                "id": game_id, "title": title, "system": system,
-                "playcount": playcount or 0, "_play_count": playcount, "_list": xml_path,
-                "rating": (game.findtext("rating") or "")[:20],
-                "lastplayed": _stamp(game.findtext("lastplayed")),
-                "has_image": image is not None, "_image": image,
-            }
+            names = []
+            for entry in children[:_MAX_SYSTEMS]:
+                if entry.is_dir(follow_symlinks=False) or entry.is_symlink():
+                    names.append(entry.name)
+    finally:
+        os.close(fd)
+    return [path / system / "gamelist.xml" for system in sorted(names)]
 
 
 def _game_index(library: Path) -> tuple[list[dict], dict[str, dict], bool]:
-    # One bounded index per configured library; artwork lookups do not reparse XML.
-    with _INDEX_LOCK:
-        cached = _INDEX.get(library)
-        if cached and time.monotonic() - cached[0] < _INDEX_TTL:
-            return cached[1], cached[2], cached[3]
+    with _SCAN_LOCKS[hash(library) % len(_SCAN_LOCKS)]:
+        with _INDEX_LOCK:
+            previous = _INDEX.get(library)
+        if previous and time.monotonic() - previous.checked < _INDEX_TTL:
+            return previous.games, previous.by_id, previous.incomplete
         scan = _Scan()
-        games = list(_iter_games(library, scan))
-        # A stable catalogue order shared by all pages and requests for this index.
-        games.sort(key=lambda item: (item["title"].casefold(), item["system"].casefold(), item["id"]))
-        by_id = {item["id"]: item for item in games}
-        if len(_INDEX) >= 4:
-            _INDEX.pop(next(iter(_INDEX)))
-        _INDEX[library] = (time.monotonic(), games, by_id, scan.incomplete)
+        systems = {}
+        games = []
+        seen = byte_count = 0
+        try:
+            paths = _lists(library, scan)
+        except (OSError, ValueError, RuntimeError):
+            paths, scan.incomplete = [], True
+        for path in paths:
+            try:
+                system_root = path.parent.resolve(strict=True)
+                if not system_root.is_relative_to(library):
+                    raise ValueError("invalid system directory")
+                try:
+                    target = path.resolve(strict=True)
+                except FileNotFoundError:
+                    continue  # A system folder need not have a list.
+                if not target.is_relative_to(library):
+                    raise ValueError("invalid gamelist")
+                sig = _signature(target.stat())
+                byte_count += sig[2]
+                if byte_count > _MAX_LIBRARY_XML_BYTES:
+                    scan.incomplete = True
+                    break
+                old = previous.systems.get(path) if previous else None
+                if old and old.signature == sig and seen + old.seen <= _MAX_GAMES:
+                    systems[path] = old
+                    games.extend(old.rows)
+                    seen += old.seen
+                    continue
+                rows, count, complete = _iter_games(library, path, sig, scan, _MAX_GAMES - seen)
+                games.extend(rows)
+                seen += count
+                if not complete:
+                    break
+                systems[path] = _SystemRows(sig, rows, count)
+            except (OSError, RuntimeError, ET.ParseError, ValueError, LookupError):
+                scan.incomplete = True
+        if (previous and not scan.incomplete and not previous.incomplete and len(systems) == len(previous.systems)
+                and all(row is previous.systems.get(path) for path, row in systems.items())):
+            by_id, games = previous.by_id, previous.games
+        else:
+            games.sort(key=lambda item: (item["title"].casefold(), item["system"].casefold(), item["id"]))
+            by_id = {item["id"]: item for item in games}
+        with _INDEX_LOCK:
+            if library not in _INDEX and len(_INDEX) >= 4:
+                _INDEX.pop(next(iter(_INDEX)))
+            _INDEX[library] = _Index(time.monotonic(), systems, games, by_id, scan.incomplete)
         return games, by_id, scan.incomplete
 
 
@@ -232,8 +386,9 @@ def _daily_date(settings: dict[str, Any] | None = None) -> str:
 
 
 def _public_game(game, service_id):
-    item = {key: game[key] for key in ("id", "title", "system", "playcount", "rating", "lastplayed", "has_image")}
+    item = {key: game[key] for key in ("id", "title", "system", "playcount", "rating", "lastplayed")}
     item["desc"] = f'{item["system"]} · 已游玩 {item["playcount"]} 次'
+    item["has_image"] = _visible_artwork(game) is not None
     if item["has_image"] and service_id:
         item["image_url"] = f"/api/services/{service_id}/media/{item['id']}"
     return item
@@ -276,12 +431,12 @@ def game_detail(settings, service_id, game_id, *, metadata=True):
         return None
     if not metadata:
         return {"id": game_id}
-    for game in _gamelist(library, row["_list"]).iterfind("game"):
+    for game in _gamelist(library, row["_list"], detail=True):
         title = _text(game, "name", 200)
-        if not title or _id(row["system"], (game.findtext("path") or "").strip(), title) != game_id:
+        if not title or _id(row["system"], (game.get("path") or "").strip(), title) != game_id:
             continue
         try:
-            rating = float(game.findtext("rating") or "")
+            rating = float(game.get("rating") or "")
         except ValueError:
             rating = None
         if rating is not None and (not math.isfinite(rating) or not 0 <= rating <= 1):
@@ -289,10 +444,10 @@ def game_detail(settings, service_id, game_id, *, metadata=True):
         return {"id": game_id, "title": title, "system": row["system"],
                 "description": _text(game, "desc", 1600),
                 **{field: _text(game, field, 100) for field in ("developer", "publisher", "genre", "players")},
-                "releasedate": _stamp(game.findtext("releasedate"), date_only=True)[:8] or None,
-                "rating": rating, "play_count": _number(game.findtext("playcount")),
-                "playtime_seconds": _number(game.findtext("playtime")),
-                "lastplayed": _stamp(game.findtext("lastplayed")) or None}
+                "releasedate": _stamp(game.get("releasedate"), date_only=True)[:8] or None,
+                "rating": rating, "play_count": _number(game.get("playcount")),
+                "playtime_seconds": _number(game.get("playtime")),
+                "lastplayed": _stamp(game.get("lastplayed")) or None}
     return None
 
 
@@ -325,7 +480,7 @@ def find_game_image(game_id: str, settings: dict[str, Any] | None = None) -> Pat
     _, library = _roots(settings)
     _, indexed, _ = _game_index(library)
     game = indexed.get(game_id)
-    return game["_image"] if game else None
+    return _visible_artwork(game) if game else None
 
 
 def read_game_image(path: Path, settings: dict[str, Any]) -> bytes:

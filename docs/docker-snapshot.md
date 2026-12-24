@@ -36,3 +36,11 @@ Panel 本身**只读取**，不创建清单、不安装采集器或宿主任务�
 | metaX | [官方 Compose](https://github.com/strange-dragon/metaX/blob/main/docker-compose.yml) 的本地 `metax-backend`，且 [Dockerfile](https://github.com/strange-dragon/metaX/blob/main/Dockerfile) 的 OCI source 标签精确匹配和 TCP 18080 已发布 | 仅管理员后端身份检测，不产生浏览器入口。 |
 
 仅发布 WebUI、非标准容器内端口、重命名或未知镜像不会按端口猜测；可用显式标签或手动关联。端口采用已发布的宿主端口，不猜容器 IP。来源标签只在采集时比较，绝不导出。
+
+### 候选关联与非标准端口
+
+候选不会创建服务、修改已有服务或授予访问权限。管理员预览时，依次核对显式 `nas-panel.service-id`、已记录的容器标识、Compose 项目与服务标识、同一适配器的完整地址。高优先级命中不受服务排列顺序影响；身份冲突、类型不符或过期的显式 ID 均停止关联。请更正标签后重新扫描，不要拿其他服务的地址或凭据代替。
+
+对于已识别的 qBittorrent 镜像，非默认内部端口只说明产品类型，不足以确定 WebUI。管理员应在预览中填写 Panel 可达的 WebUI 地址，或在 Compose 中显式声明应用端口；不要使用 BT 端口。没有配置可用的 NAS 主机名时同样由管理员填写地址，不会猜测容器 IP。
+
+只读采集器仅在需要上述扩展字段时输出 v4，其余仍使用 v2/v3。v4 仅增添受限的应用端口、需填写地址标记或服务 ID 的摘要/无效标记，不包含原始标签、Token 或完整 URL。先更新 Panel，再更新宿主采集器及随附的 `docker_hints.py`。旧采集器没有记录的显式身份不能由旧快照恢复。

@@ -38,3 +38,14 @@ def schema(db, *, initialize=False, required=False, check_rows=True):
             raise ValueError("Unexpected shared observation data in legacy database")
         if check_rows and db.execute(f"SELECT 1 FROM {name} WHERE {test} LIMIT 1").fetchone():
             raise ValueError("Malformed shared observation state")
+
+
+def validate_download_revision(db, *, check_rows=True):
+    fields = {r[1]: r for r in db.execute("PRAGMA table_xinfo(services)")}
+    col = fields.get("download_revision")
+    if (not col or tuple(col[2:7]) != ("INTEGER",1,"1",0,0) or "revision" not in fields):
+        raise ValueError("SQLite service schema is incompatible: invalid download revision column")
+    if check_rows and db.execute("""SELECT 1 FROM services WHERE typeof(revision)!='integer'
+            OR typeof(download_revision)!='integer' OR NOT (1<=download_revision AND download_revision<=revision
+            AND revision<9007199254740992) LIMIT 1""").fetchone():
+        raise ValueError("SQLite service schema is incompatible: invalid download revision")

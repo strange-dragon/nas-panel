@@ -10,6 +10,7 @@ import psutil
 
 from . import config, runtime_settings
 from .sampling import Observation, coordinator
+from .collectors import host_file
 from .collectors import system as sysc
 from .collectors import ziwei as zwc
 from .collectors import weather as wxc
@@ -23,10 +24,14 @@ def _build_alerts(pools: list[dict], docker: list[dict], updates: dict | None = 
     """告警只写「要人做什么」，由数据派生，不手写。"""
     out: list[dict] = []
     for p in pools:
-        if not p.get("total"):
+        # Old/custom snapshots may only carry the display-unit pair. A live
+        # sample always supplies both byte counts; never mix the two scales.
+        used, total = ((p.get("used_bytes"), p.get("total_bytes")) if "total_bytes" in p
+                       else (p.get("used"), p.get("total")))
+        if type(total) not in (int, float) or type(used) not in (int, float) or not 0 <= used <= total or not total:
             continue
-        pct = round((p.get("used", 0) / p["total"]) * 100)
-        if pct >= 80:
+        if 100 * used >= 80 * total:
+            pct = f"{100 * used / total:.1f}".removesuffix(".0")
             out.append({
                 "id": f"pool-{p['id']}", "tone": "warn", "key": "存储",
                 "title": f"{p['name']} 已用 {pct}%，请检查剩余空间", "act": "清理",
@@ -39,10 +44,10 @@ def _build_alerts(pools: list[dict], docker: list[dict], updates: dict | None = 
             })
     if updates and updates.get("index_status") == "stale":
         out.append({"id": "sys-updates", "tone": "warn", "key": "系统",
-                    "title": "本地软件包索引已过期或时间异常，无法判断更新", "act": "检查索引"})
+                    "title": "面板环境的本地软件包索引已过期或时间异常，无法判断更新", "act": "检查索引"})
     elif updates and updates.get("total"):
         sec = updates.get("security") or 0
-        title = f"本地索引：{updates['total']} 个包可升级"
+        title = f"面板环境的本地索引：{updates['total']} 个包可升级"
         if sec:
             title += f"（{sec} 个安全更新）"
         out.append({"id": "sys-updates", "tone": "warn" if sec else "info",
@@ -98,7 +103,7 @@ def _public_storage_summary(observation: Observation) -> dict[str, Any]:
     if isinstance(raw, dict) and isinstance(raw.get("used_percent"), (int, float)) \
             and not isinstance(raw.get("used_percent"), bool) and raw["used_percent"] == raw["used_percent"] \
             and 0 <= raw["used_percent"] <= 100:
-        return {"state": "ready", "used_percent": round(float(raw["used_percent"]))}
+        return {"state": "ready", "used_percent": round(float(raw["used_percent"]), 1)}
     pools = raw.get("pools") if isinstance(raw, dict) else None
     if not isinstance(pools, list):
         return {"state": "unavailable"}
@@ -107,7 +112,13 @@ def _public_storage_summary(observation: Observation) -> dict[str, Any]:
     for pool in pools:
         if not isinstance(pool, dict):
             continue
-        pool_total, pool_used = pool.get("total"), pool.get("used")
+        # Convert each pair to a shared scale before combining mixed legacy and current samples.
+        if "total_bytes" in pool:
+            pool_total, pool_used = pool.get("total_bytes"), pool.get("used_bytes")
+        else:
+            pool_total, pool_used = pool.get("total"), pool.get("used")
+            if type(pool_total) in (int,float) and type(pool_used) in (int,float):
+                pool_total, pool_used = pool_total*1e12, pool_used*1e12
         valid_number = lambda value: isinstance(value, (int, float)) and not isinstance(value, bool) and value == value
         if not valid_number(pool_total) or not valid_number(pool_used) or pool_total <= 0 or pool_used < 0 or pool_used > pool_total:
             return {"state": "unavailable"}
@@ -115,7 +126,7 @@ def _public_storage_summary(observation: Observation) -> dict[str, Any]:
         used += float(pool_used)
     if total <= 0 or used < 0 or used > total:
         return {"state": "unavailable"}
-    return {"state": "ready", "used_percent": max(0, min(100, round(used * 100 / total)))}
+    return {"state": "ready", "used_percent": max(0, min(100, round(used * 100 / total, 1)))}
 
 
 def _public_network_summary(observation: Observation) -> dict[str, Any]:
@@ -140,6 +151,27 @@ async def _host_snapshot(user: dict[str, Any], *, ziwei_available:bool=False) ->
 
     calls = [state.observe("weather", wxc.read_weather, 600, stale_for=1800, enabled=runtime_settings.get_bool("WEATHER_ENABLE", config.WEATHER_ENABLE)),
              own_ziwei()]
+    # Deployment-only optional data plane. Do not collect local disks just to
+    # discard them when a verified fresh host snapshot is available. Never mix
+    # local and host sources within a status block; missing readings stay absent.
+    if config.HOST_METRICS_FILE:
+        host = await state.observe("approved-host-metrics", lambda: host_file.read(config.HOST_METRICS_FILE),
+                                   5, stale_for=0)
+        if host.state == "fresh" and isinstance(host.data, dict) and host_file.validate(host.data,time.time()):
+            admin = user.get("role")=="admin"
+            system, storage = host_file.project(host.data, admin=admin)
+            if admin:
+                weather, (zstate,ziwei), updates = await asyncio.gather(*calls,state.observe("admin-updates",
+                    updc.read_updates,1800,stale_for=1800,enabled=runtime_settings.get_bool("UPDATES_ENABLE",config.UPDATES_ENABLE)))
+            else:
+                weather, (zstate,ziwei) = await asyncio.gather(*calls)
+                updates = Observation("restricted")
+            status = host.metadata() if admin else Observation("restricted").metadata()
+            return {"system":system,"storage":storage,"updates":updates.data,"monitor":{"cpu":[],"net":[]},
+                    "weather":weather.data,"ziwei":ziwei,"sourceStatus":{"system":status,
+                    "storage":(status if not admin or storage["pools"] else Observation("unavailable").metadata()),
+                    "network":(status if not admin or system.get("net") is not None else Observation("unavailable").metadata()),
+                    "updates":updates.metadata(),"weather":weather.metadata(),"ziwei":Observation(zstate).metadata()}}
     if user.get("role") != "admin":
         weather, (ziwei_state, ziwei), public_host, member_storage, member_network = await asyncio.gather(
             *calls,
@@ -149,6 +181,8 @@ async def _host_snapshot(user: dict[str, Any], *, ziwei_available:bool=False) ->
         restricted = Observation("restricted").metadata()
         public_data = public_host.data or {"system": {"restricted": True}, "monitor": {"cpu": [], "net": []}}
         public_system = dict(public_data.get("system") or {})
+        public_system["measurement_scope"] = "panel_runtime"
+        if config.HOST_METRICS_FILE: public_system["host_snapshot_unavailable"] = True
         public_system["storage_summary"] = _public_storage_summary(member_storage)
         public_system["network_summary"] = _public_network_summary(member_network)
         public_data = {**public_data, "system": public_system}
@@ -165,10 +199,17 @@ async def _host_snapshot(user: dict[str, Any], *, ziwei_available:bool=False) ->
     # Copy top-level values before enriching them; expired measurements never appear as live values.
     fast_data = fast.data or {}
     system = dict(fast_data.get("system") or {})
+    system["measurement_scope"] = "panel_runtime"
+    if config.HOST_METRICS_FILE: system["host_snapshot_unavailable"] = True
     if storage.data is not None:
         pools = storage.data.get("pools") or []
-        system["storage"] = {"used": sysc.rounded_tb(sum(p.get("used", 0) for p in pools)),
-                             "total": sysc.rounded_tb(sum(p.get("total", 0) for p in pools))}
+        total = sum(p["total_bytes"] for p in pools if p.get("total_bytes"))
+        if total and all("used_bytes" in p and "total_bytes" in p for p in pools):
+            system["storage"] = sysc.storage_fields(sum(p["used_bytes"] for p in pools), total)
+        elif pools and all("total_bytes" not in p and "used_bytes" not in p for p in pools):
+            # External legacy projections: preserve their existing display pair.
+            system["storage"] = {"used": sysc.rounded_tb(sum(p.get("used",0) for p in pools)),
+                                 "total": sysc.rounded_tb(sum(p.get("total",0) for p in pools))}
     return {"system": system, "monitor": fast_data.get("monitor") or {"cpu": [], "net": []},
             "storage": storage.data or {"pools": []}, "updates": updates.data,
             "weather": weather.data, "ziwei": ziwei,

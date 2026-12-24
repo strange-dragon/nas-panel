@@ -19,7 +19,7 @@ from .sampling import coordinator
 
 router=APIRouter()
 # Sole authorized join, never selects any user's personal credential slot.
-_JOIN=f"""FROM {G} g JOIN services s ON s.id=g.service_id AND s.revision=g.revision
+_JOIN=f"""FROM {G} g JOIN services s ON s.id=g.service_id AND s.download_revision=g.revision
  WHERE s.credential_mode='shared' AND s.adapter_id IN ('qbittorrent','aria2')
  AND s.shared_credentials_ciphertext IS NOT NULL"""
 _MAX_GRANTS = 256
@@ -82,7 +82,7 @@ def active(sid, rev):
 
 def grant_row(ticket, *, secret=False):
     if not enabled(): return None
-    cols="s.id,s.revision,s.adapter_id,s.base_url" + (",s.shared_credentials_ciphertext" if secret else "")
+    cols="s.id,s.download_revision AS revision,s.adapter_id,s.base_url" + (",s.shared_credentials_ciphertext" if secret else "")
     with auth._db(read_only=True) as db:
         return db.execute(f"SELECT {cols} {_JOIN} AND s.id=? AND g.revision=? AND g.grant_id=?",ticket).fetchone()
 
@@ -129,12 +129,12 @@ async def observe(ticket):
 
 def shared_events(user, visible, now, limit):
     if not enabled(): return []
-    allowed={v["id"]:v.get("config_revision",v.get("revision")) for v in visible if isinstance(v,dict) and v.get("id")}
+    allowed={v["id"]:v.get("download_revision",v.get("config_revision",v.get("revision"))) for v in visible if isinstance(v,dict) and v.get("id")}
     if not allowed: return []
     with auth._db(read_only=True) as db:
         rows=db.execute(f"""SELECT e.id,e.service_id,e.revision,e.at,s.name,s.visibility,s.allowed_groups_json,s.adapter_id
           FROM {E} e JOIN {G} g ON e.service_id=g.service_id AND e.grant_id=g.grant_id AND e.revision=g.revision
-          JOIN services s ON s.id=e.service_id AND s.revision=g.revision WHERE s.credential_mode='shared'
+          JOIN services s ON s.id=e.service_id AND s.download_revision=g.revision WHERE s.credential_mode='shared'
           AND s.adapter_id IN ('qbittorrent','aria2') AND s.shared_credentials_ciphertext IS NOT NULL
           AND e.at BETWEEN ? AND ? ORDER BY e.at DESC,e.rowid DESC LIMIT 512""",(now-store._COLLECTION_RETENTION,now)).fetchall()
     import json
@@ -177,13 +177,13 @@ async def grant_api(sid:str,request:Request):
         try: db.execute("BEGIN IMMEDIATE")
         except sqlite3.OperationalError:return response({"error":"temporarily_unavailable"},503)
         if not owner():return response({"error":"admin_required"},403)
-        service=db.execute("SELECT revision,adapter_id,credential_mode,shared_credentials_ciphertext IS NOT NULL AS configured FROM services WHERE id=?",(sid,)).fetchone()
+        service=db.execute("SELECT revision,download_revision,adapter_id,credential_mode,shared_credentials_ciphertext IS NOT NULL AS configured FROM services WHERE id=?",(sid,)).fetchone()
         if not service or service["adapter_id"] not in ("qbittorrent","aria2") or service["credential_mode"]!="shared":return response({"error":"shared_downloader_required"},409)
-        rev=service["revision"]
-        if request.headers.get("X-NAS-Service-Revision")!=str(rev):return response({"error":"changed"},409)
+        rev=service["download_revision"]
+        if request.headers.get("X-NAS-Service-Revision")!=str(service["revision"]):return response({"error":"changed"},409)
         row=db.execute(f"SELECT grant_id FROM {G} WHERE service_id=? AND revision=?",(sid,rev)).fetchone()
         old=row[0] if row else None
-        key=(sid,rev,user["id"],auth._hash(request.cookies.get(auth.SESSION_COOKIE)))
+        key=(sid,service["revision"],user["id"],auth._hash(request.cookies.get(auth.SESSION_COOKIE)))
         if body is not None:
             if not consume_view(body["view"],key) or old!=body["expected"]:return response({"error":"changed"},409)
             if body["enabled"] and (not service["configured"] or not switch_on(db)):return response({"error":"enable_background_and_add_shared_credentials_first"},409)
@@ -195,7 +195,7 @@ async def grant_api(sid:str,request:Request):
                 db.execute(f"DELETE FROM {G} WHERE service_id=?",(sid,))
                 for k in list(store._DOWNLOAD_OBSERVATIONS):
                     if k[0]==sid: store._DOWNLOAD_OBSERVATIONS.pop(k,None)
-                db.execute(f"DELETE FROM {G} WHERE NOT EXISTS (SELECT 1 FROM services s WHERE s.id={G}.service_id AND s.revision={G}.revision)")
+                db.execute(f"DELETE FROM {G} WHERE NOT EXISTS (SELECT 1 FROM services s WHERE s.id={G}.service_id AND s.download_revision={G}.revision)")
                 db.execute(f"DELETE FROM {E} WHERE NOT EXISTS (SELECT 1 FROM {G} g WHERE g.grant_id={E}.grant_id AND g.service_id={E}.service_id)")
                 old=uuid4().hex if body["enabled"] else None
                 if old:db.execute(f"INSERT INTO {G}(service_id,revision,grant_id) VALUES(?,?,?)",(sid,rev,old))

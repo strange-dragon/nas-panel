@@ -108,7 +108,7 @@ test('live music page switches states and sources without stale track, queue, ly
           res.setHeader('X-NAS-User-ID', 'music-ui'); res.setHeader('ETag', '"layout-unconfigured"');
           return json({ groups: null, services: null });
         }
-        if (path==='/api/services/'+id+'/music-control/native/queue' && req.method==='GET')return json({state:'ready',account:'Other account',accountId:7,libraryGranted:false,currentTitle:'Native B song',playing:true,count:1,page:0,index:0,shuffle:false,ticket:'test',rows:[{title:'Native B song',index:0}]});
+        if (path==='/api/services/'+id+'/music-control/native/queue' && req.method==='GET')return json({state:'ready',account:'Other account',accountId:7,libraryGranted:false,currentTitle:'Native B song',playing:true,count:1,page:0,index:0,shuffle:false,targetKey:'b'.repeat(64),ticket:'test',rows:[{title:'Native B song',index:0}]});
         if (path === '/api/panel') return json({ services: [], music: { instances: [
           { id, name: 'Music A', adapter_id:'webmusic',revision:1,state: stage === 1 ? 'partial' : 'ready', now_state: 'ready',
             now: { title: 'Fixture A' + stage, artist: 'Artist', playing: stage === 1, img: image(String(stage)) },

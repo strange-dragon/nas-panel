@@ -33,11 +33,13 @@ def _database_issue(path: Path) -> str | None:
                 "SELECT name FROM sqlite_schema WHERE type = 'table'"
             )}
             if not _REQUIRED_TABLES.union({"nas_service_schema"}).issubset(tables):return "database_uninitialized"
-            if connection.execute("SELECT id,version FROM nas_service_schema").fetchall()!=[(1,4)]:return "database_uninitialized"
+            if connection.execute("SELECT id,version FROM nas_service_schema").fetchall()!=[(1,5)]:return "database_uninitialized"
             from .shared_download_schema import schema
             try:
                 from .sso_revision_schema import validate_sso_revision
                 validate_sso_revision(connection,check_rows=False)
+                from .shared_download_schema import validate_download_revision
+                validate_download_revision(connection,check_rows=False)
                 schema(connection,required=True,check_rows=False)
             except ValueError:return "database_uninitialized"
     except (OSError, ValueError, sqlite3.Error):

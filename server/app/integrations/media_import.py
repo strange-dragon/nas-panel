@@ -39,7 +39,9 @@ def path_parts(value, *, absolute=True):
 def validate_mapping(value):
     if value is None:
         return None
-    if (not isinstance(value, dict) or set(value) != {"jellyfin_id", "download_root", "library_root"}
+    if (not isinstance(value, dict) or set(value) - {"jellyfin_id", "download_root", "library_root", "background"}
+            or not {"jellyfin_id", "download_root", "library_root"} <= set(value)
+            or type(value.get("background",False)) is not bool
             or not isinstance(value["jellyfin_id"], str)
             or not re.fullmatch(r"[a-zA-Z0-9_-]{1,128}", value["jellyfin_id"])
             or any(not path_parts(value[k]) or len(value[k]) > 512 for k in ("download_root", "library_root"))):
@@ -101,6 +103,7 @@ def aria_files(mapping, task):
 _secret = secrets.token_bytes(32)
 _cursors = OrderedDict()
 _CAPACITY = 8192
+_progress = OrderedDict()  # read positions only, scoped and bounded; never positive evidence
 
 
 def digest(*values):
@@ -182,23 +185,25 @@ class ImportScan:
             f,lib=0,0
         subset=files[f:f+MAX_FILES]
         next_file=f+len(subset) if f+len(subset)<len(files) else 0
-        self.batches[ref]=(previous,f,lib,next_file,project(subset),hint)
+        self.batches[ref]=(previous,f,lib,next_file,project(subset),hint,len(files),len(subset))
 
 
     async def correlate(self, items, media, credentials):
-        offsets = {lib for _,_,lib,_,paths,_ in self.batches.values() if paths}
+        offsets = {lib for _,_,lib,_,paths,_,_,_ in self.batches.values() if paths}
         pages = await visible_pages(media, credentials, sorted(offsets), self.check) if offsets else {}
         upserts=[]
         for i, row in enumerate(items):
             ref = self.refs.get(i)
             if ref:
                 row["import_ref"] = ref
+                if ref in _progress:
+                    row["import_progress"] = _progress[ref]
             if not ref or ref in self.chosen and ref not in self.batches:
                 row["import_state"] = "not_checked"
             elif ref not in self.chosen:
-                row["import_state"] = ("pending_recheck" if pages and self.hint_refs.get(ref) in self.hints else "queued")
+                row["import_state"] = ("pending_recheck" if self.hint_refs.get(ref) in self.hints else "queued")
             else:
-                previous, f, lib, next_file, paths, hint = self.batches[ref]
+                previous, f, lib, next_file, paths, hint, total, size = self.batches[ref]
                 key=self.hint_refs.get(ref)
                 if not paths:
                     row["import_state"] = "not_checked"
@@ -206,7 +211,13 @@ class ImportScan:
                 elif lib not in pages:
                     row["import_state"] = "unavailable"
                 else:
-                    visible, more = pages[lib]
+                    visible, more, read_count = pages[lib]
+                    row["import_progress"] = {"file_start":f,"file_count":size,"files_total":total,
+                                              "library_start":lib,"library_count":read_count}
+                    _progress[ref] = row["import_progress"]
+                    _progress.move_to_end(ref)
+                    while len(_progress)>_CAPACITY:
+                        _progress.popitem(last=False)
                     if matching := visible & paths:
                         row["import_state"] = "matched"
                         if key:
@@ -263,7 +274,61 @@ async def visible_pages(service, credentials, offsets, check):
                     continue
                 pages[offset] = ({"/" + "/".join(parts) for it in items if isinstance(it, dict)
                         and it.get("Type") in {"Movie", "Episode", "Video"}
-                        and (parts := path_parts(it.get("Path")))}, len(items)==MAX_ITEMS)
+                        and (parts := path_parts(it.get("Path")))}, len(items)==MAX_ITEMS, len(items))
     except (httpx.HTTPError, ValueError, TypeError, TimeoutError):
         pass
     return pages
+
+
+def scopes(session_digest,user,service,creds,media,mcreds,mapping):
+    # A session digest suffices; background jobs never need a raw cookie.
+    args = (user["id"],session_digest,service["id"],service["revision"],creds,
+            media["id"],media["revision"],mcreds,mapping)
+    return digest(*args), import_hints.key(*args)
+
+
+async def background_step(session_digest,user,service,live):
+    """One completed-list page per scheduling slot; no per-user timers. Only
+    an explicit mapping opt-in AND a valid session can start this read."""
+    from . import store, transfer_browser
+    from ..sampling import coordinator
+
+    try:
+        mapping = validate_mapping((service.get("settings") or {}).get("import_mapping"))
+        if not mapping or mapping.get("background") is not True or not live():
+            return
+        media = store.get_service(mapping["jellyfin_id"],user["id"])
+        if (not media or media["adapter_id"]!="jellyfin" or media["credential_mode"]!="per-user"
+                or not store.can_access(media,user)):
+            return
+
+        def check():
+            if not live():
+                raise AccessChanged(None)
+            for expected in (service,media):
+                current = store.get_service(expected["id"],user["id"])
+                if (not current or current["revision"]!=expected["revision"] or not store.can_access(current,user)):
+                    raise AccessChanged(None)
+
+        check()
+        creds = store.load_credentials(service["id"],user["id"],expected_revision=service["revision"])
+        mcreds = store.load_credentials(media["id"],user["id"],expected_revision=media["revision"])
+        if not creds or not (mcreds.get("token") or mcreds.get("api_key")):
+            return
+        scope,hkey = scopes(session_digest,user,service,creds,media,mcreds,mapping)
+        key = digest("background-page",scope)
+        before = cursor(key,"")
+        position = transfer_browser.start(service["adapter_id"],"complete",before)
+        scan = ImportScan(scope,position,None,check,hkey)
+        async with asyncio.timeout(8), coordinator().adapters:
+            check()
+            data = await transfer_browser.page(service,creds,"complete",position,mapping,scan)
+            check()
+            if data.get("state")!="ready":
+                return
+            await scan.correlate(data["items"],media,mcreds)
+            # Rotate catalogue pages; per-page and per-task cursors survive each turn.
+            # Empty tail pages wrap when the upstream list shrinks.
+            advance(key,before,data.get("next") or "")
+    except (AccessChanged,store.ServiceChanged,store.CredentialUnreadable,ValueError,TimeoutError):
+        return

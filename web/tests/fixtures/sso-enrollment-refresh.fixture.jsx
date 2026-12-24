@@ -9,7 +9,7 @@ const service={id:sid,revision:7,adapter_id:'webmusic',icon:'box',name:'客厅�
   visibility:'members',credential_mode:'per-user',credentials_configured:false,health:{state:'unknown',status_code:null,checked_at:null,error:null}};
 const row={candidate_id:cid,label:'客厅音乐',adapter_id:'webmusic',revision:4,state:'retired',groups:[],
   required_groups:['admin'],allowed_groups:['admin','family'],active:'inactive',service_available:true,service_match:'matched',
-  allow_reenroll:true,auto_apply:'retired_closed',last_proposal:null};
+  allow_reenroll:false,auto_apply:'retired_closed',last_proposal:null};
 const direct='https://example.test/',managed='/bridge-launch/'+sid;
 let gets=0,lists=0,writes=0,user='owner',confirmed=false,failList=false,later=null;
 const tick=ms=>new Promise(r=>setTimeout(r,ms));
@@ -38,6 +38,14 @@ const show=(name,role)=>{user=name;flushSync(()=>root.render(<ServiceCenter user
 async function run(){
   show('member','member');await wait(()=>href()===direct,'member card');if(gets||button('应用单点登录接入'))throw Error('member can read admin catalog');
   show('owner','admin');(await wait(()=>button('查看可接入的单点登录实例'),'service card access')).click();
+  const details=await wait(()=>[...document.querySelectorAll('article details')].find(e=>e.querySelector('summary')?.textContent==='宿主核对步骤与交接信息'),'ineligible candidate review');
+  details.querySelector('summary').click();
+  if(!details.open||!details.querySelector('textarea')?.value.includes(cid)||button('申请重新接入')||writes)
+    throw Error('review exposed a grant or lost candidate reference');
+  row.allow_reenroll=true; // The synthetic host, not the Panel, changed eligibility.
+  const n=gets;button('重新核对宿主状态（只读）').click();
+  await wait(()=>gets>n&&button('申请重新接入'),'read-only recheck of host decision');
+  if(writes)throw Error('host review recheck submitted a mutation');
   (await wait(()=>button('申请重新接入'),'closed candidate')).click();if(writes)throw Error('cancelled reentry submitted');
   document.querySelector('label input:not([disabled])').click();
   confirmed=true;(await wait(()=>button('申请重新接入'),'reenrollment')).click();

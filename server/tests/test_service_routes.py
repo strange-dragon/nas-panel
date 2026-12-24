@@ -173,7 +173,8 @@ class ServiceRouteContracts(unittest.IsolatedAsyncioTestCase):
                 {"name": f"ct{i:02d}", "project": None, "service": None, "ports": [], "hint": None,
                  "state": "running" if i < 24 else "stopped"} for i in range(25)]}))
         async def switch(path):
-            result = await self.client.put("/api/runtime-settings", headers=self.headers[0], json={"settings": {
+            revision = (await self.client.get("/api/runtime-settings", headers=self.headers[0])).json()["revision"]
+            result = await self.client.put("/api/runtime-settings", headers=self.headers[0], json={"expected_revision": revision, "settings": {
                 "DOCKER_SNAPSHOT_ENABLE": True, "DOCKER_SNAPSHOT_FILE": str(path)}})
             self.assertEqual(result.status_code, 200, result.text)
         await switch(inventory)
@@ -458,6 +459,22 @@ class ServiceRouteContracts(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(repeated.json()["plans"][0]["result"], "already_registered")
             source.assert_called()
         self.assertEqual(len((await self.client.get("/api/services", headers=self.headers[0])).json()["services"]), 1)
+
+    async def test_conflicting_identity_never_creates_on_register(self):
+        candidate = {"container_id":"abc123", "name":"qB", "adapter_id":"qbittorrent",
+                     "service_id":"d"*32, "base_url":"http://nas.test:8090"}
+        start = (await self.client.get("/api/services", headers=self.headers[0])).json()
+        with patch.object(service_routes, "dockc_discover_web_services",
+                          return_value={"available":True, "services":[candidate]}):
+            for action in ("plan","register"):
+                result = await self.client.post("/api/services/discover/docker/"+action,
+                    headers=self.headers[0], json={"container_ids":["abc123"],"confirm":True})
+                self.assertEqual(result.status_code, 200, result.text)
+                plan, = result.json()["plans"]
+                self.assertEqual((plan["state"],plan["can_register"]),("needs_review",False))
+                if action == "register":
+                    self.assertEqual(plan["result"], "needs_review")
+        self.assertEqual((await self.client.get("/api/services", headers=self.headers[0])).json(), start)
 
     async def test_docker_association_deduplicates_one_batch_and_skips_missing_addresses(self):
         first = {"container_id": "first", "name": "Music", "adapter_id": "webmusic",

@@ -632,6 +632,7 @@ async def collect_service_data(service: dict[str, Any], user: dict[str, Any], re
     service_id = str(service["id"])
     user_id = str(user.get("id") or "")
     revision = service["revision"]
+    activity_revision = service.get("activity_revision", revision)
     state = coordinator()
     source = "local-" + service["adapter_id"]
     generation = state.generations.get(source, 0)
@@ -671,9 +672,9 @@ async def collect_service_data(service: dict[str, Any], user: dict[str, Any], re
                 from ..shared_downloads import active
                 # With explicit service-level observation, personal page views must not
                 # also report the same completion. Clear pre-grant personal baselines.
-                if service.get("credential_mode") == "shared" and active(service_id, service.get("config_revision",revision)):
+                if service.get("credential_mode") == "shared" and active(service_id, service.get("download_revision",service.get("config_revision",revision))):
                     sample = None
-                store.record_download_observation(service_id, revision, user_id, sample if result.get("state") == "healthy" else None)
+                store.record_download_observation(service_id, activity_revision, user_id, sample if result.get("state") == "healthy" else None)
             if service["adapter_id"] in {"jellyfin", "webmusic", "es-de"}:
                 sample = result.pop("_media_observation", None)
                 if service["adapter_id"] == "es-de" and result.get("state") == "healthy":
@@ -693,11 +694,11 @@ async def collect_service_data(service: dict[str, Any], user: dict[str, Any], re
         result = {"adapter": service["adapter_id"], "state": "unavailable"}
         check_current()
         if service["adapter_id"] in {"qbittorrent", "aria2"}:
-            store.record_download_observation(service_id, revision, user_id, None)
+            store.record_download_observation(service_id, activity_revision, user_id, None)
         if service["adapter_id"] in {"jellyfin", "webmusic", "es-de"}:
             store.record_media_observation(service_id, revision, user_id, service["adapter_id"], None)
     check_current()
-    store.record_collection_status(service_id, revision, result, user_id=user_id)
+    store.record_collection_status(service_id, activity_revision, result, user_id=user_id)
     return dict(result)
 
 

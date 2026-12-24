@@ -28,15 +28,16 @@ async function run(){
  stage='search';render('a');button('原生账号播放器').click();await search();await wait(()=>text().includes('Native Account（#8）'));await wait(()=>button('Local song 49'));
  if(text().includes('MCP测试账号甲的曲目')||button('读取播放控制')||button('收藏'))throw Error('mixed accounts');
  stage='page';button('下一页').click();(await wait(()=>button('Local song 55'))).click();await wait(()=>text().includes('插入并选中《Local song 55》'));
+ if(!text().includes('第 2 页')||!text().includes('Local song 55'))throw Error('lost page after play');
  stage='unknown';await search();(await wait(()=>button('下一页'))).click();(await wait(()=>button('Local song 55'))).click();await wait(()=>text().includes('不会自动重发'));
- await new Promise(r=>setTimeout(r,500));if(button('Local song 55'))throw Error('ambiguous retry exposed');
+ await new Promise(r=>setTimeout(r,500));if(!text().includes('第 2 页')||!text().includes('Local song 55')||button('Local song 55'))throw Error('ambiguous retry exposed');
  stage='queue-only account';render('b');button('原生账号播放器').click();await wait(()=>text().includes('原生账号：乙'));if(button('打开本地曲库'))throw Error('queue-only token exposed library');if(text().includes('Native Account'))throw Error('account state retained');
  stage='read-only player';render('a',2);button('原生账号播放器').click();await search();await wait(()=>text().includes('仅可查看搜索结果'));if(button('Local song 0'))throw Error('read-only entry clickable');
  stage='search account changes';render('a',3);button('原生账号播放器').click();await search();await wait(()=>text().includes('账号或播放器已变化'));if(text().includes('Local song 0'))throw Error('cross-account search leak');
  stage='favorite without player';render('a',4);button('原生账号播放器').click();await search();
- (await wait(()=>document.querySelector('button[aria-label="收藏Local song 0"]'))).click();await wait(()=>text().includes('Native Account 已收藏《Local song 0》'));
- await search();(await wait(()=>document.querySelector('button[aria-label="取消收藏Local song 0"]'))).click();await wait(()=>text().includes('Native Account 已取消收藏《Local song 0》'));
- await search();(await wait(()=>document.querySelector('button[aria-label="收藏Local song 0"]'))).click();await wait(()=>text().includes('不会自动重发'));
+ (await wait(()=>document.querySelector('button[aria-label="收藏Local song 0"]:not(:disabled)'))).click();await wait(()=>text().includes('Native Account 已收藏《Local song 0》'));
+ await search();(await wait(()=>document.querySelector('button[aria-label="取消收藏Local song 0"]:not(:disabled)'))).click();await wait(()=>text().includes('Native Account 已取消收藏《Local song 0》'));
+ await search();(await wait(()=>document.querySelector('button[aria-label="收藏Local song 0"]:not(:disabled)'))).click();await wait(()=>text().includes('不会自动重发'));
  if(text().includes('Native Account 已收藏')||document.querySelector('button[aria-label="收藏Local song 0"]'))throw Error('wrong user or retry exposed');
 }
 run().then(()=>fetch('/__done',{method:'POST',body:'pass'})).catch(e=>fetch('/__done',{method:'POST',body:String(e)}));

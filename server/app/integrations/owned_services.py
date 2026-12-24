@@ -82,7 +82,7 @@ _ARIA_ACTIVITY_CURSORS: OrderedDict[tuple[str, str], tuple[int, int, int]] = Ord
 def _aria_page_offsets(service, user_id, counts):
     """Rotate two capped supplemental banks per authorized account/revision."""
     key = (service["id"], user_id)
-    revision = service["revision"]
+    revision = service.get("activity_revision",service["revision"])
     last = _ARIA_ACTIVITY_CURSORS.pop(key, None)
     offsets, following = [], []
     for i, bank in enumerate(("waiting", "stopped"), 1):
@@ -180,33 +180,34 @@ async def aria2_data(service: dict, credentials: dict, *, verify_only: bool = Fa
             if verify_only:
                 return {**result, "state": "healthy", "account_state": "ready"}
             keys = ["gid", "status"] if observation_only else ["gid", "status", "totalLength", "completedLength", "downloadSpeed", "files", "bittorrent"]
-            if observation_only or observation_user:
-                # Ordered active/waiting -> stopped makes a bank-to-bank change
-                # observable even if this task was not in the previous poll.
-                active, waiting = await asyncio.gather(call("tellActive",[keys]),call("tellWaiting",[0,8,keys]))
-                stopped = await call("tellStopped",[-1,8,keys])
-            else:
-                active, waiting, stopped = await asyncio.gather(
-                    call("tellActive", [keys]), call("tellWaiting", [0, 8, keys]), call("tellStopped", [-1, 8, keys]))
+            # Read the terminal bank last for both the preview and observation:
+            # a single task can move while the non-atomic RPC calls are in flight.
+            active, waiting = await asyncio.gather(call("tellActive",[keys]),call("tellWaiting",[0,8,keys]))
+            stopped = await call("tellStopped",[-1,8,keys])
             if not all(isinstance(rows, list) for rows in (active, waiting, stopped)):
                 raise RpcError("unhealthy")
             if observation_only:
                 offsets = _aria_page_offsets(service, observation_user, counts)
                 obs = await _aria_activity(call, active, waiting, stopped, counts, offsets, ordered=True)
                 return {"state": "healthy", "_download_observation": obs}
-            rows = []
-            seen = set()
-            for group in (active, waiting, stopped):
+            # Preserve its original position but project the authoritative terminal
+            # record in full (name, bytes and speed); do not combine partial rows.
+            preview = {}
+            for group, allowed in ((active,{"active"}),(waiting,{"waiting","paused"}),(stopped,{"complete","error","removed"})):
                 for item in group[:8]:
-                    if not isinstance(item, dict):
+                    if not isinstance(item, dict) or not isinstance(item.get("status"),str) or item["status"] not in allowed:
                         raise RpcError("unhealthy")
                     row = _task(item)
-                    if row["id"] not in seen:
-                        rows.append(row)
-                        seen.add(row["id"])
+                    preview[row["id"].lower()] = row
             if observation_user:
                 offsets = _aria_page_offsets(service, observation_user, counts)
-                result["_download_observation"] = await _aria_activity(call, active, waiting, stopped, counts, offsets, ordered=True)
+                obs = await _aria_activity(call, active, waiting, stopped, counts, offsets, ordered=True)
+                result["_download_observation"] = obs
+                # A compact terminal entry outside the preview has no verified byte
+                # counts. Drop the obsolete active row instead of fabricating them.
+                preview = {gid:row for gid,row in preview.items() if row["status"] in {"complete","error","removed"}
+                           or not (obs.get(gid) is True or gid in obs.forgotten)}
+            rows = list(preview.values())
             return {**result, "state": "healthy", "server": server, "counts": counts,
                     "recent": rows, "scope": "shared_instance"}
     except RpcError as exc:

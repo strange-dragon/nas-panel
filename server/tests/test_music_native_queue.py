@@ -102,6 +102,22 @@ class NativeQueueContract(unittest.IsolatedAsyncioTestCase):
         q=(await self.req()).json()
         self.assertEqual((await self.req("intent",{"ticket":q["ticket"],"action":"setShuffle","enabled":True,"intentId":"b"*32})).json()["state"],"applied")
         self.assertTrue(self.shuffle);self.assertEqual(len(self.post),2)
+    async def test_41s_idle_renews_same_target_not_same_display_name(self):
+        first=(await self.req()).json()
+        with patch("time.time",return_value=time.time()+41):
+            self.assertEqual((await self.req("intent",self.intent(first))).json()["state"],"target_changed")
+            again=(await self.req()).json()
+            self.assertEqual(again["targetKey"],first["targetKey"])
+            self.assertNotEqual(again["ticket"],first["ticket"])
+            self.rows[self.index]["id"]="same title but another internal ID"
+            changed=(await self.req()).json()
+            self.assertEqual(changed["currentTitle"],first["currentTitle"])
+            self.assertNotEqual(changed["targetKey"],first["targetKey"])
+            self.assertEqual((await self.req("intent",self.intent(again))).json()["state"],"target_changed")
+            self.assertFalse(self.post)
+            self.assertEqual((await self.req("intent",self.intent(changed))).json()["state"],"applied")
+            self.assertEqual(len(self.post),1)
+
     async def test_active_device_is_same_native_account_and_no_private_identifiers(self):
         self.rows=[]  # An active registered client does not require a queued song.
         r=await self.req("device");data=r.json()

@@ -25,7 +25,8 @@ import { LocalClock } from './local-clock';
 import { selectGroupServices, validGroupMembers } from './service-groups';
 import { ServiceGroupPicker } from './service-group-picker';
 import { RestMetrics, RestMetricSummary } from './rest-metrics';
-import { DockerListButton, AlertDetailsCard } from './home-detail-dialogs';
+import { capacityText,storagePercentOf } from './storage-data';
+import { StorageListButton,DockerListButton, AlertDetailsCard } from './home-detail-dialogs';
 import { usePanel } from './sort';
 import { dockcgEntry } from './service-view';
 import { fetchJson } from './service-api';
@@ -66,7 +67,7 @@ const StatusBar = () => {
   ] : [
     { icon: 'cpu',       label: 'CPU',  value: sys.cpu ?? '--', unit: '%', sub: `${sys.cores || '--'} 核 ${sys.temp ?? '--'}°C`, pct: sys.cpu || 0 },
     { icon: 'cpu',       label: 'RAM',  value: ramPercent ?? '--', unit: '%', sub: `${ram.used ?? '--'} / ${ram.total ?? '--'} GB`, pct: ramPercent || 0 },
-    { icon: 'harddrive', label: '存储', value: st.total ? Math.round((st.used / st.total) * 100) : '--', unit: '%', sub: `${st.used ?? '--'} / ${st.total ?? '--'} TB`, pct: st.total ? (st.used / st.total) * 100 : 0, tone: 'warn' },
+    { icon: 'harddrive', label: '存储', value: storagePercentOf(st) ?? '--', unit: '%', sub: capacityText(st), pct: storagePercentOf(st) ?? 0, tone: 'warn' },
     { icon: 'globe',     label: '网络', value: net.down ?? '--', unit: 'MB/s', sub: `↑ ${net.up ?? '--'} MB/s`,
       pct: Math.min(100, ((net.down || 0) / (sys.netCap || CONFIG.live.netCap || 125)) * 100) },
     { icon: 'activity',  label: '任务', value: taskValue, unit: '', sub: taskHint,
@@ -89,11 +90,11 @@ const StatusBar = () => {
           </div>
           <div className="min-w-0">
             <div className="flex items-center gap-2">
-              <span className="truncate text-sm font-semibold text-slate-100">NAS Status</span>
+              <span className="truncate text-sm font-semibold text-slate-100">{sys.measurement_scope === 'host_snapshot' ? '宿主机快照' : sys.measurement_scope === 'panel_runtime' ? '面板运行环境' : 'NAS Status'}</span>
               <Chip tone={tone}>{badge}</Chip>
             </div>
             <div className="mt-0.5 truncate font-mono text-[11px] text-slate-500">
-              {sys.host || '—'} · uptime {sys.uptime || '--'}
+              {sys.measurement_scope === 'host_snapshot' ? '采集于 ' + new Date(sys.sampled_at * 1000).toLocaleTimeString() : sys.host_snapshot_unavailable ? '宿主快照不可用，显示面板环境' : (sys.host || '—') + ' · uptime ' + (sys.uptime || '--')}
             </div>
           </div>
         </div>
@@ -160,16 +161,17 @@ const ResourcePanel = ({ group }) => {
   const cpu = mock ? (m.cpu || []) : (current?.bins.cpu || []); const net = mock ? (m.net || []) : (current?.bins.net || []);
   const avg = (a: number[]) => a.length ? Math.round(a.reduce((x, y) => x + y, 0) / a.length) : 0;
   const peak = (a: number[]) => a.length ? Math.round(Math.max(...a)) : 0;
-  const ramPct = ram.total ? Math.round((ram.used / ram.total) * 100) : 0; const stPct = st.total ? Math.round((st.used / st.total) * 100) : 0;
+  const ramPct = ram.total ? Math.round((ram.used / ram.total) * 100) : 0; const stPct = storagePercentOf(st) ?? 0;
   const historyMessage = historyState === 'loading' ? '正在读取资源历史…' : historyState === 'forbidden' ? '资源历史仅管理员可查看。' : historyState === 'error' ? '资源历史暂时不可用，请稍后重试。' : current?.enabled === false ? '后台资源历史已关闭，只展示已保留的采样。' : historyState === 'empty' ? '该范围还没有采样。启用后约一分钟可见首个有效样本。' : null;
   return <div className="flex min-h-0 flex-1 flex-col px-5 pb-5">
     <div className="mb-1 flex shrink-0 items-center justify-between gap-3"><ResourceRangeButtons range={range} setRange={setRange} />{!mock && <span aria-live="polite" className="text-[10px] text-slate-600">{current?.sampleCount ? current.sampleCount + ' 个分钟样本 · 空白为缺测' : ''}</span>}</div>
+    {!mock && <div className="text-[10px] text-slate-500">历史曲线：面板运行环境 · 当前内存与存储：{sys.measurement_scope === 'host_snapshot' ? '宿主机快照' : '面板可见资源'}</div>}
     {current?.capturedAt != null && <div className="text-right text-[10px] text-slate-500">最近采样 {new Date(current.capturedAt * 1000).toLocaleString()}</div>}
     {current?.storageState === 'memory_only' && <div role="status" className="text-xs text-amber-400">历史存储暂不可用；新样本仅保留在内存中。</div>}
     {historyMessage && <div role={historyState === 'error' ? 'alert' : 'status'} className="mb-3 rounded-lg border border-slate-800 bg-slate-950/30 px-3 py-2 text-[11px] text-slate-500">{historyMessage}</div>}
     <div className="nas-split nas-split-3 grid min-h-0 flex-1 grid-cols-1 gap-5 sm:grid-cols-2 sm:gap-0 sm:divide-x sm:divide-slate-800/70">
       {[{ key: 'cpu', label: 'CPU 使用率', color: 'var(--accent)', data: cpu, suffix: '%' }, { key: 'net', label: '网络下载速率', color: '#34d399', data: net, suffix: ' MB/s' }].map((s, i) => <div key={s.key} className={'flex min-h-0 flex-col ' + (i === 0 ? 'sm:pr-5' : 'sm:pl-5')}><div className="flex shrink-0 items-baseline justify-between gap-3"><span className="text-[13px] text-slate-300">{s.label}</span><span className="font-mono text-[10px] text-slate-500">{mock ? (s.data.length ? '均 ' + avg(s.data) + s.suffix + ' · 峰 ' + peak(s.data) + s.suffix : '暂无采样') : current?.stats[s.key]?.avg != null ? '均 ' + current.stats[s.key].avg + s.suffix + ' · 峰 ' + current.stats[s.key].peak + s.suffix : '暂无采样'}</span></div><div className="-mx-1 mt-2 min-h-0 flex-1">{mock ? <Spark values={s.data} color={s.color} label={s.key} height="100%" /> : <HistoryChart values={s.data} color={s.color} />}</div>{!mock && <div className="flex justify-between text-[10px] text-slate-500"><span>{{'1H':'1 小时前','24H':'24 小时前','7D':'7 天前'}[range]}</span><span>现在</span></div>}</div>)}
-      <div className="nas-only-xl flex min-h-0 flex-col justify-center sm:pl-5"><div className="flex items-baseline justify-between gap-3"><span className="text-[13px] text-slate-300">内存 / 存储</span><span className="font-mono text-[10px] text-slate-500">{sys.cores || '--'} 核 · {sys.temp ?? '--'}°C</span></div><div className="mt-3 space-y-3">{[{ k: 'RAM', p: ramPct, txt: `${ram.used ?? '--'} / ${ram.total ?? '--'} GB`, tone: 'accent' }, { k: '存储', p: stPct, txt: `${st.used ?? '--'} / ${st.total ?? '--'} TB`, tone: 'warn' }].map((x) => <div key={x.k}><div className="flex items-baseline justify-between font-mono text-[10px] text-slate-500"><span>{x.k}</span><span>{x.txt}</span></div><Bar value={x.p} tone={x.tone} className="mt-1.5 h-1" /></div>)}</div></div>
+      <div className="nas-only-xl flex min-h-0 flex-col justify-center sm:pl-5"><div className="flex items-baseline justify-between gap-3"><span className="text-[13px] text-slate-300">内存 / 存储</span><span className="font-mono text-[10px] text-slate-500">{sys.cores || '--'} 核 · {sys.temp ?? '--'}°C</span></div><div className="mt-3 space-y-3">{[{ k: 'RAM', p: ramPct, txt: `${ram.used ?? '--'} / ${ram.total ?? '--'} GB`, tone: 'accent' }, { k: '存储', p: stPct, txt: capacityText(st), tone: 'warn' }].map((x) => <div key={x.k}><div className="flex items-baseline justify-between font-mono text-[10px] text-slate-500"><span>{x.k}</span><span>{x.txt}</span></div><Bar value={x.p} tone={x.tone} className="mt-1.5 h-1" /></div>)}</div></div>
     </div>
   </div>;
 };
@@ -536,15 +538,16 @@ const StoragePanel = ({ group }) => {
   const dataKey = group?.dataKey || 'storage';
   const d = useLive(dataKey) || { pools: [] };
   const storageState = useLive('sourceStatus')?.storage;
+  const system = useLive('system');
   const notice = dataKey === 'storage' && sourceMessage(storageState, '存储');
   if (notice) return <div className="p-5"><Empty title={notice} desc={null} hint={null} /></div>;
+  if (system?.restricted) return <div className="p-5"><Empty title="存储卷详情仅管理员可见" desc={null} hint={null}/></div>;
   const pools = d.pools || [];
   return (
     <div className="flex min-h-0 flex-1 flex-col px-5 pb-5">
       <div className="space-y-4">
       {pools.slice(0, STORAGE_POOLS).map((p) => {
-        const pct = Math.round((p.used / p.total) * 100);
-        const unit = p.unit || 'TB';
+        const pct = storagePercentOf(p) ?? 0;
         return (
           <div key={p.id}>
             <div className="flex items-baseline justify-between gap-3">
@@ -553,7 +556,7 @@ const StoragePanel = ({ group }) => {
                 {p.warn && <Chip tone="warn">接近阈值</Chip>}
               </span>
               <span className="shrink-0 font-mono text-[11px] text-slate-400">
-                {p.used} / {p.total} {unit}
+                {capacityText(p)}
               </span>
             </div>
             <Bar value={pct} tone={p.warn ? 'warn' : 'accent'} className="mt-2 h-[5px]" />
@@ -562,8 +565,8 @@ const StoragePanel = ({ group }) => {
       })}
       </div>
       <div className="mt-auto flex items-center justify-between border-t border-slate-800/70 pt-3 text-[11px] text-slate-500">
-        <span>{d.raid || '—'}</span>
-        <span className="font-mono">{pools.length} 个卷</span>
+        <span>{[d.raid,system?.measurement_scope === 'host_snapshot' ? '宿主指定挂载' : system?.measurement_scope === 'panel_runtime' ? '面板可见挂载' : ''].filter(Boolean).join(' · ') || '—'}</span>
+        <StorageListButton rows={pools} limit={STORAGE_POOLS}/>
       </div>
     </div>
   );

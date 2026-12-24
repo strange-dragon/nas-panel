@@ -8,6 +8,7 @@ const outcomes = {
   created: { label: '已创建', tone: 'text-emerald-300' },
   already_registered: { label: '已关联，不重复创建', tone: 'text-emerald-300' },
   needs_address: { label: '需补地址', tone: 'text-amber-300' },
+  needs_review: { label: '关联冲突，未创建', tone: 'text-amber-300' },
   error: { label: '创建失败', tone: 'text-rose-300' },
 } as const;
 
@@ -18,7 +19,7 @@ export function DockerAssociationRows({ response }: { response:
   function renderRow(plan: DockerAssociationPlan, result?: DockerAssociationResult) {
     const status = result ? outcomes[result.result] : plan.state === 'matched'
       ? { label: '已匹配', tone: 'text-emerald-300' } : plan.state === 'ready'
-      ? { label: '可创建', tone: 'text-sky-300' } : outcomes.needs_address;
+      ? { label: '可创建', tone: 'text-sky-300' } : outcomes[plan.state];
     return <article key={plan.container_id} className="rounded-lg border border-slate-800 p-2 text-xs">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <strong>{plan.container_name}</strong>
@@ -34,7 +35,7 @@ export function DockerAssociationRows({ response }: { response:
       {plan.base_url.startsWith('http://') && plan.state !== 'matched' && <p className="text-amber-300">
         需要账号凭据时请优先填写 HTTPS 地址，默认禁止明文传输凭据。
       </p>}
-      {plan.match_reason && <p className="text-emerald-300">{plan.match_reason}</p>}
+      {plan.match_reason && <p className={status.tone}>{plan.match_reason}</p>}
       {result?.result === 'error' && <p className="text-rose-300">{result.message || '服务未创建，请核对配置后再试。'}</p>}
       {response.kind === 'preview' && <p className="text-slate-500">首页建议：{plan.layout.category} / {plan.layout.view}</p>}
     </article>;
@@ -121,8 +122,9 @@ export function DockerAssociationPanel({ userId, onChanged }: { userId: string; 
               setPlans(null);
             }} />
           <span className="min-w-0 flex-1 truncate">{candidate.name}</span></label>
-          {candidate.source === 'docker-image' && <span className="shrink-0 text-sky-300">镜像与端口匹配 · {candidate.adapter_id}</span>}
+          {candidate.source === 'docker-image' && <span className="shrink-0 text-sky-300">镜像识别 · {candidate.adapter_id}</span>}
           <span className="shrink-0 font-mono text-[10px] text-slate-500">{candidate.base_url || '需填写地址'}</span>
+          {candidate.network_note && <span className="basis-full text-slate-400">{candidate.network_note}</span>}
           <input
             aria-label={candidate.name + '：服务端地址'}
             value={addressOverrides[candidate.container_id] ?? candidate.base_url}

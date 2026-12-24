@@ -264,10 +264,15 @@ def _suggested_candidate(name, project, service, hint):
     host_port = docker_hints.address_port(hint, defaults["host"]) if defaults else None
     base = f"{defaults['scheme']}://{defaults['host']}:{host_port}" if host_port else ""
     return {"container_id": docker_hints.confirmation_id(project, service, name, base, hint),
-            "name": name, "adapter_id": adapter, "port": docker_hints.PORTS[adapter],
+            "name": name, "adapter_id": adapter,
+            **({} if hint.get("needs_address") else {"port": hint.get("declared_port", docker_hints.PORTS[adapter])}),
+            **{k: hint[k] for k in ("service_id_digest", "service_id_invalid") if k in hint},
             "base_url": base, "public_url": None, "published": True,
             "compose_project": project, "compose_service": service, "source": "docker-image",
-            "network_note": "根据已知镜像和已发布的应用 TCP 端口建议；尚未测试连通性。"}
+            "network_note": ("识别到 qBittorrent，但无法确定 WebUI 端口。请填写 Panel 可达的 WebUI 地址，不要填写 BT 端口。"
+                             if hint.get("needs_address") else
+                             "根据已知镜像和已发布的应用 TCP 端口建议；尚未测试连通性。" if base else
+                             "已识别应用，无法生成唯一可达地址。请填写 Panel 可达的服务端地址；不会使用容器 IP。")}
 
 
 def _docker_service_candidate(container: dict[str, Any]) -> dict[str, Any] | None:
@@ -296,8 +301,9 @@ def _docker_service_candidate(container: dict[str, Any]) -> dict[str, Any] | Non
         networks = {}
     names = container.get("Names") or []
     name = str(labels.get("nas-panel.name") or (names[0].lstrip("/") if names else container.get("Id", "")[:12]))[:100]
-    adapter_id = str(labels.get("nas-panel.adapter") or "generic-http")[:40]
-    if not re.fullmatch(r"[a-z0-9-]{1,40}", adapter_id):
+    adapter_id = str(labels.get("nas-panel.adapter", "generic-http"))
+    bad_adapter = not re.fullmatch(r"[a-z0-9-]{1,40}", adapter_id)
+    if bad_adapter:
         adapter_id = "generic-http"
     public_url = _docker_public_url(labels)
     mappings = _published_tcp_mappings(container, port)
@@ -318,6 +324,8 @@ def _docker_service_candidate(container: dict[str, Any]) -> dict[str, Any] | Non
     return {
         "container_id": container_id,
         "service_id": service_id or None,
+        **({"adapter_id_invalid": True} if bad_adapter else {}),
+        **({"service_id_invalid": True} if "nas-panel.service-id" in labels and not service_id else {}),
         "name": name,
         "adapter_id": adapter_id,
         "base_url": base_url or "",

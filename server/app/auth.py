@@ -67,6 +67,8 @@ def configuration_error() -> str | None:
         return "OIDC_SCOPES 必须包含 openid"
     if config.OIDC_GROUPS_CLAIM and config.OIDC_GROUPS_CLAIM not in config.OIDC_SCOPES:
         return f"OIDC_SCOPES 必须包含用户组 Scope：{config.OIDC_GROUPS_CLAIM}"
+    if not config.OIDC_ADMIN_GROUPS:
+        return "缺少 OIDC_ADMIN_GROUPS：请明确配置身份提供商中的 NAS Panel 管理员组"
     if config.OIDC_TOKEN_AUTH_METHOD not in ("client_secret_basic", "client_secret_post"):
         return "OIDC_TOKEN_AUTH_METHOD 仅支持 client_secret_basic 或 client_secret_post"
     local = {"localhost", "127.0.0.1", "::1"}

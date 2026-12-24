@@ -66,6 +66,7 @@ SESSION_COOKIE_SECURE = (
     else PANEL_PUBLIC_ORIGIN.startswith("https://")
 )
 
+HOST_METRICS_FILE = os.getenv("HOST_METRICS_FILE", "").strip()  # deployment-only, never a page-supplied path
 DOCKER_SNAPSHOT_FILE = os.getenv("DOCKER_SNAPSHOT_FILE", "").strip()
 _snapshot_enable_raw = os.getenv("DOCKER_SNAPSHOT_ENABLE", "").strip().lower()
 DOCKER_SNAPSHOT_ENABLE_EXPLICIT = bool(_snapshot_enable_raw)

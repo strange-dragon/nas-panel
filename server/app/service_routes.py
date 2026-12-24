@@ -173,12 +173,12 @@ async def register_docker_associations(request: Request):
     for plan in plans:
         if plan["can_register"] and created:
             # Earlier rows in this batch are now existing services too.
-            plan = build_docker_association_plan([by_id[plan["container_id"]]], created, overrides=overrides)[0]
+            plan = build_docker_association_plan([by_id[plan["container_id"]]], existing + created, overrides=overrides)[0]
         if plan["matched_service_id"]:
             applied.append({**plan, "result": "already_registered"})
             continue
         if not plan["can_register"]:
-            applied.append({**plan, "result": "needs_address"})
+            applied.append({**plan, "result": plan["state"]})
             continue
         try:
             service = service_store.create_service(plan["draft"], user["id"])

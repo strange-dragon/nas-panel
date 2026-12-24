@@ -104,8 +104,9 @@ class ResourceHistory(unittest.IsolatedAsyncioTestCase):
                 r = await client.get(url, headers=self.admin)
                 self.assertEqual((r.status_code,r.json()["stats"]["cpu"]["peak"]), (200,22))
                 self.assertEqual(r.headers["cache-control"], "no-store")
-                body = {"settings":{"METRICS_HISTORY_ENABLE":False}}
                 settings = "/api/runtime-settings"
+                revision = (await client.get(settings, headers=self.admin)).json()["revision"]
+                body = {"settings":{"METRICS_HISTORY_ENABLE":False}, "expected_revision":revision}
                 self.assertEqual((await client.put(settings, headers=self.member,json=body)).status_code, 403)
                 self.assertEqual((await client.put(settings, headers=self.admin,json=body)).status_code, 200)
                 await main.stop_metric_history()

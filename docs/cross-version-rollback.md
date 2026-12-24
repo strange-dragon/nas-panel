@@ -12,6 +12,8 @@
 - BACKUP：由 [恢复演练](backup-recovery-rehearsal.md) 生成并核对清单、SHA-256、大小、SQLite 完整性的私有副本。
 - COMPOSE：隔离 Compose 文件，必须使用独立项目名、临时数据目录和 loopback 端口；不得复用生产卷、网络或 secrets。
 
+服务登记库 v5 会把 v4 的现有配置版本精确迁移为下载观察版本。名称、图标变更不再重置下载授权；切回 v4 使用升级前备份，不能直接打开 v5 数据库。
+
 ### 步骤与证据
 
 1. 记录 OLD_REF、NEW_REF、Compose 文件 SHA-256、备份清单 SHA-256、开始/结束时间和操作者。先确认两个引用不是可变标签，并保存 docker compose config 输出。

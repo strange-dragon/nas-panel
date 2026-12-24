@@ -43,9 +43,11 @@ async function run(){
   (await wait(()=>button('下一页'))).click();await wait(()=>text().includes('位置 '+(1+(i+1)*40)));
  }
  await wait(()=>button('Cloud song 201'));
- stage='play success';button('Cloud song 201').click();await wait(()=>text().includes('已更新《Cloud song 201》的队列'));
- stage='ambiguous no replay';await search();(await wait(()=>button('Cloud hit'))).click();await wait(()=>text().includes('不会自动重发'));
- await new Promise(r=>setTimeout(r,400));if(button('Cloud hit'))throw Error(stage);
+ stage='play success';const list=document.querySelector('section[aria-label="云音桥在线曲库"] ol');list.scrollTop=84;const scroll=list.scrollTop;button('Cloud song 201').click();await wait(()=>text().includes('已更新《Cloud song 201》的队列'));
+ if(!text().includes('位置 201')||document.querySelector('section[aria-label="云音桥在线曲库"] ol')!==list||list.scrollTop!==scroll)throw Error('lost playlist page/scroll');
+ stage='different target same title';await search();(await wait(()=>button('Cloud hit'))).click();await wait(()=>text().includes('账号、曲目、歌单或播放器已变化'));
+ stage='ambiguous no replay';(await wait(()=>button('Cloud hit'))).click();await wait(()=>text().includes('不会自动重发'));
+ await new Promise(r=>setTimeout(r,400));if(button('Cloud hit')||!text().includes('Cloud hit')||document.querySelector('input[aria-label="在线搜索"]').value!=='cloud')throw Error(stage);
  stage='cross-account';await open('b');if(button('打开云音桥在线曲库')||text().includes('Cloud provider')||text().includes('Cloud hit'))throw Error(stage);
  stage='mismatched result';await open('a',2);await search();await wait(()=>text().includes('账号、曲目、歌单或播放器已变化'));
  if(text().includes('Cloud hit'))throw Error(stage);

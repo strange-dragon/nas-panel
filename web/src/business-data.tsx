@@ -10,7 +10,7 @@ export function resolveInstance(instances: Instance[], selected: string | null):
   if (selected) return instances.find(item => item.id === selected) || null;
   return instances.length === 1 ? instances[0] : null;
 }
-const Selection = createContext<{ view: string; id: string | null }>({view: '', id: null});
+const Selection = createContext<{ view: string; id: string | null; choices: Record<string,string> }>({view: '', id: null, choices: {}});
 const BUSINESS_VIEW_KEYS = new Set(['media', 'music', 'games']);
 export function serviceSelectionKey(owner: string | null, view: string): string | null {
   return owner && BUSINESS_VIEW_KEYS.has(view) ? 'nas-panel:selection:' + encodeURIComponent(owner) + ':' + view : null;
@@ -34,9 +34,10 @@ export function BusinessScope({ view, children }: { view: string; children: Reac
   const [choices, setChoices] = useState<Record<string, string>>({});
   const key = serviceSelectionKey(owner, view);
   const instances: Instance[] = root?.instances || [];
-  const selected = resolveInstance(instances, key ? choices[key] ?? savedSelection(key) : null);
+  const preferred = key ? choices[key] ?? savedSelection(key) : null;
+  const selected = resolveInstance(instances, preferred);
   const business = ['media', 'music', 'games'].includes(view) && CONFIG.live.mode !== 'mock';
-  return <Selection.Provider value={{view, id: selected?.id || null}}>
+  return <Selection.Provider value={{view, id: selected?.id || null, choices}}>
     {business && <div className="mb-5 flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-slate-800 bg-slate-900/50 px-4 py-3">
       {instances.length > 0 ? <>
         <label className="flex min-w-0 items-center gap-2 text-xs text-slate-400">
@@ -53,8 +54,8 @@ export function BusinessScope({ view, children }: { view: string; children: Reac
           </select>
         </label>
         {selected?.url && <a href={selected.url} target="_blank" rel="noopener noreferrer" className="focus-ring text-xs text-accent">打开服务</a>}
-        {!selected && <span className="text-xs text-amber-300">请选择当前有权访问的服务实例。</span>}
-      </> : <span className="text-xs text-slate-400">还没有当前账号可用的此类服务。<a href="#services" className="ml-2 text-accent">服务中心</a></span>}
+        {!selected && <span role="status" className="text-xs text-amber-300">{preferred ? '之前选择的服务已不可用。请选择其他实例，不会自动切换。' : '请选择当前有权访问的服务实例。'}</span>}
+      </> : <span className="text-xs text-slate-400">{preferred ? '之前选择的服务已不可用，当前账号没有其他可选实例。' : '还没有当前账号可用的此类服务。'}<a href="#services" className="ml-2 text-accent">服务中心</a></span>}
     </div>}
     {children}
   </Selection.Provider>;
@@ -63,9 +64,15 @@ export function BusinessScope({ view, children }: { view: string; children: Reac
 export function useBusinessData(key: string) {
   const root = useLive(key);
   const selection = useContext(Selection);
+  const owner = useContext(LiveOwnerContext);
   if (CONFIG.live.mode === 'mock') return root;
   if (!root?.instances) return null;
-  return resolveInstance(root.instances, selection.view === key ? selection.id : null);
+  // BusinessScope already resolved this selector; its null means no authorized
+  // selection, not “pick the only remaining instance”. Other views follow
+  // their own account-scoped preference (e.g. unpinned Home widgets).
+  if (selection.view === key) return selection.id ? root.instances.find((item: Instance) => item.id === selection.id) ?? null : null;
+  const preferenceKey = serviceSelectionKey(owner, key);
+  return resolveInstance(root.instances, preferenceKey ? selection.choices[preferenceKey] ?? savedSelection(preferenceKey) : null);
 }
 
 const SERVICE_CAPABILITY_VIEW = {

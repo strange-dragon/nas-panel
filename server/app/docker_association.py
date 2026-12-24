@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from typing import Any
 import re
+from hashlib import sha256
 from urllib.parse import urlsplit
 
 from .collectors.docker_hints import confirmation_id
@@ -51,9 +52,21 @@ def _origin(candidate: dict[str, Any]) -> str:
     name = _text(candidate.get("name"), 128)
     project = _text(candidate.get("compose_project"), 128)
     service = _text(candidate.get("compose_service"), 128)
-    if not name or (candidate["source"] == "docker-label" and not (project and service)):
+    if not (name and project and service):
+        return ""
+    if any(v and not re.fullmatch(r"[A-Za-z0-9_.-]+", v) for v in (project, service, name)):
         return ""
     return "/".join((project, service, name, _text(candidate.get("adapter_id"), 40)))
+
+
+def _compose(origin: str) -> tuple[str, str, str] | None:
+    # Project/service identifies a deployment, but not its individual replicas.
+    if not isinstance(origin, str) or len(origin) > 430:
+        return None
+    parts = origin.split("/")
+    if len(parts) == 4 and all(re.fullmatch(r"[A-Za-z0-9_.-]{1,128}", p) for p in parts):
+        return parts[0], parts[1], parts[3]
+    return None
 
 
 def _legacy_origin(candidate: dict, settings: dict, old_base: str) -> bool:
@@ -72,28 +85,49 @@ def _legacy_origin(candidate: dict, settings: dict, old_base: str) -> bool:
     return False
 
 
-def _match(candidate: dict[str, Any], service: dict[str, Any]) -> tuple[bool, str]:
-    candidate_id = str(candidate.get("container_id") or "")
-    labeled_service = str(candidate.get("service_id") or "")
-    if labeled_service and labeled_service == str(service.get("id") or ""):
-        return True, "Docker 标签明确指定了已有服务"
-    settings = service.get("settings")
-    if isinstance(settings, dict) and settings.get("docker_container_id") == candidate_id:
-        return True, "服务设置记录了同一 Docker 容器"
-    base = _url(candidate.get("base_url"))
-    service_base = _url(service.get("base_url"))
-    if base and service_base and base == service_base:
-        return True, "服务地址与 Docker 候选一致"
-    public = _url(candidate.get("public_url"))
-    service_public = _url(service.get("public_url"))
-    if public and service_public and public == service_public:
-        return True, "浏览器地址与 Docker 候选一致"
+def _match(candidate: dict, services: list[dict]) -> tuple[str | None, str, bool]:
+    """Choose the strongest evidence across all rows, never the first iteration hit."""
+    adapter = candidate["adapter_id"]
+    services = [s for s in services if isinstance(s.get("id"), str) and s["id"]]
+    def decide(rows, reason, *, legacy=False):
+        if len(rows) == 1 and (rows[0].get("adapter_id") == adapter or
+                              legacy and not rows[0].get("adapter_id")):
+            return rows[0]["id"], reason, False
+        return None, "候选身份与已有服务冲突。请核对适配器，并用 nas-panel.service-id 指定正确的已有服务后重新扫描。", True
+
+    label = candidate.get("service_id")
+    digest = candidate.get("service_id_digest")
+    if (candidate.get("service_id_invalid") or (label is not None and
+            (not isinstance(label, str) or not re.fullmatch(r"[0-9a-f]{32}", label)))):
+        return None, "nas-panel.service-id 标签无效。请填写已有服务 ID 或移除错误标签后重新扫描。", True
+    if label or digest:
+        rows = [s for s in services if (s["id"] == label if label else
+                sha256(s["id"].encode()).hexdigest() == digest)]
+        if not rows:
+            return None, "标签指定的服务不存在或不可见。请核对 nas-panel.service-id 后重新扫描。", True
+        return decide(rows, "Docker 标签明确指定了已有服务")
+
+    def settings(s):
+        return s["settings"] if isinstance(s.get("settings"), dict) else {}
+    rows = [s for s in services if settings(s).get("docker_container_id") == candidate["container_id"]]
+    if rows:
+        return decide(rows, "服务设置记录了同一 Docker 容器")
     origin = _origin(candidate)
-    if origin and isinstance(settings, dict) and (
-            settings.get("docker_origin") == origin or
-            ("docker_origin" not in settings and _legacy_origin(candidate, settings, service_base))):
-        return True, "同一 Docker 服务的地址已变化，请编辑原服务并重新验证凭据。未自动更改地址。"
-    return False, ""
+    if origin:
+        compose = _compose(origin)
+        rows = [s for s in services if settings(s).get("docker_origin") == origin or
+                ("docker_origin" not in settings(s) and _legacy_origin(candidate, settings(s), _url(s.get("base_url"))))]
+        if rows:
+            return decide(rows, "同一 Docker 服务，请核对原服务地址。未自动更改地址。", legacy=True)
+        # A renamed container and a second replica look the same at this level.
+        # Neither can inherit another replica's identity or credentials by guess.
+        if compose and any(_compose(settings(s).get("docker_origin")) == compose for s in services):
+            return None, "同一 Compose 服务下的容器标识不同。请核对副本，并用 nas-panel.service-id 明确选择。", True
+    rows = [s for s in services if s.get("adapter_id") == adapter and any(
+        candidate[k] and candidate[k] == _url(s.get(k)) for k in ("base_url", "public_url"))]
+    if rows:
+        return decide(rows, "适配器及完整服务地址与 Docker 候选一致")
+    return None, "", False
 
 
 def build_docker_association_plan(
@@ -113,24 +147,19 @@ def build_docker_association_plan(
             continue
         override = _override(candidate_id, overrides)
         adapter = _text(override.get("adapter_id") or candidate.get("adapter_id"), 40)
+        bad_adapter_label = candidate.get("adapter_id_invalid") or (candidate.get("source") == "docker-label" and not get_manifest(adapter))
         if not get_manifest(adapter):
             adapter = "generic-http"
         manifest = get_manifest(adapter) or get_manifest("generic-http") or {}
         base_url = _url(override.get("base_url") or candidate.get("base_url"))
         public_url = _url(override.get("public_url") or candidate.get("public_url"))
         name = _text(override.get("name") or candidate.get("name") or candidate_id, 100)
-        service_id = None
-        match_reason = ""
-        match_target = {**candidate, "base_url": base_url, "public_url": public_url}
-        for service in existing:
-            matched, reason = _match(match_target, service)
-            if matched:
-                service_id = str(service.get("id") or "") or None
-                match_reason = reason
-                break
+        match_target = {**candidate, "adapter_id": adapter, "base_url": base_url, "public_url": public_url}
+        service_id, match_reason, conflict = ((None, "Docker 适配器标签无效，请核对后重新扫描。", True)
+                                              if bad_adapter_label else _match(match_target, existing))
         category = _text(manifest.get("category"), 40) or "general"
         dashboard_view = _text(manifest.get("dashboard_view"), 40) or "home"
-        state = "matched" if service_id else ("ready" if base_url else "needs_address")
+        state = "needs_review" if conflict else "matched" if service_id else ("ready" if base_url else "needs_address")
         origin = _origin(candidate)
         draft = {
             "name": name,

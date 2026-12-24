@@ -68,3 +68,16 @@ test('Docker inventory can reuse only this draft’s explicitly entered address 
   }
   assert.deepEqual(calls, [address]);
 });
+
+test('ES-DE timezone field preserves existing controls, edits and system default', async (t) => {
+  const server = await createServer({server:{middlewareMode:true,hmr:false},
+    optimizeDeps:{noDiscovery:true,include:[]},appType:'custom'});
+  t.after(() => server.close());
+  const {EsdeTimezoneInput,esdeDraftSettings} = await server.ssrLoadModule('/src/services.tsx');
+  const render = value => renderToStaticMarkup(React.createElement(EsdeTimezoneInput,{value,onChange(){}}));
+  assert.match(render(undefined), /value="system"/);
+  assert.match(render('Asia/Shanghai'), /value="Asia\/Shanghai"/);
+  assert.deepEqual(esdeDraftSettings('.',{}), {library_subdir:'.'});
+  assert.deepEqual(esdeDraftSettings('SNES',{timezone:' Asia/Shanghai '}), {library_subdir:'SNES',timezone:'Asia/Shanghai'});
+  assert.deepEqual(esdeDraftSettings(' ',{timezone:''}), {library_subdir:'.',timezone:'system'});
+});

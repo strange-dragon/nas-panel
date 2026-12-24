@@ -218,6 +218,51 @@ class DualAutoTest(unittest.TestCase):
         self.assertEqual(self.events.count("activate"),1)
         self.assertNotIn("renew",self.events)
 
+    def assert_stopped_role_fences_both(self,name):
+        # Real desired catalog/SQLite, exact typed role parser and actual outer
+        # denial path; use synthetic Docker bytes/volatile stores, never a
+        # positive proof object or a request to any real service or socket.
+        self.step(req(1,gs=["admin","family"]));self.step(req(2,cand="b",gs=["admin"]))
+        previous=self.job()
+        self.assertEqual([r["state"] for r in self.view()["items"]],["applied","applied"])
+        self.assertTrue(self.cursor);self.assertIsNotNone(self.b)
+        f=fixture.Inspect(self.p)
+        proof=object.__new__(a.release.DualAdmissionProof);proof.p=self.p;proof.roles=f.roles
+        def inspect_rows(args):
+            order=sorted(f.roles)
+            self.assertEqual(args,["inspect","--type","container","--format",
+                a.release._ROLE_FMT+"|"+fixture.pf.RELAY_SHAPE_FMT,*[f.roles[k]["cid"] for k in order]])
+            lines=[]
+            for i,k in enumerate(order):
+                cid=f.roles[k]["cid"]
+                identity=f(["inspect","--type","container","--format",fixture.pf.FMT,cid]).split("|")
+                if k==name:identity[4]="false"
+                shape=f(["inspect","--type","container","--format",fixture.pf.RELAY_SHAPE_FMT,cid])
+                lines.append("|".join([*identity,str(i+40),shape]))
+            return "\n".join(lines)
+        proof.dk=inspect_rows
+        def renew(*args):
+            proof.role_snapshot()
+            self.fail("must not proceed past a stopped reviewed role")
+        self.events.clear()
+        with patch.object(a.release,"renew",side_effect=renew),patch.object(a.release,"process",side_effect=lambda pid:[pid,pid+100]):
+            with self.assertRaisesRegex(ValueError,"dual_role_changed"):self.run_renew()
+        self.assertIsNone(self.b);self.assertFalse(self.cursor)
+        self.assertEqual(self.job()["phase"],"blocked")
+        self.assertEqual(self.job()["desired"],previous["desired"])
+        self.assertEqual([(r["state"],r["epoch"]) for r in self.view()["items"]],[("blocked",None)]*2)
+        self.assertEqual(a.reconcile(self.host,self.uid)["state"],"blocked")
+        self.assertNotIn("install",self.events);self.assertNotIn("activate",self.events)
+
+    def test_qbit_down_fences_both_on_shared_profile(self):
+        self.assert_stopped_role_fences_both("qbittorrent")
+
+    def test_music_down_fences_both_on_shared_profile(self):
+        self.assert_stopped_role_fences_both("webmusic")
+
+    def test_shared_proxy_down_fences_both_on_shared_profile(self):
+        self.assert_stopped_role_fences_both("haproxy")
+
     def test_expired_independent_private_stops_before_consuming_new_proposal(self):
         self.step(req(1,gs=["admin","family"]))
         self.fail_private=True;path=self.post(req(2,cand="b",gs=["admin"]))

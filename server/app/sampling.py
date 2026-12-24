@@ -75,6 +75,8 @@ class Coordinator:
     def invalidate_sample(self, name: str) -> None:
         self.generations[name] = self.generations.get(name, 0) + 1
         self.samples.pop(name, None)
+        self.observed_samples.pop(name, None)
+        self.observed_retries.pop(name, None)
 
     async def sample(self, name: str, read: Callable, ttl: float, default: Any, *,
                      user_id: str = "", retain_slot: bool = False):
@@ -105,9 +107,10 @@ class Coordinator:
     async def observe(self, name: str, read: Callable, ttl: float, *, stale_for: float,
                       enabled: bool = True) -> Observation:
         """Serve data only in its freshness window; keep stale timestamp briefly."""
+        generation = self.generations.get(name, 0)
         if not enabled:
-            self.observed_samples.pop(name, None)
-            self.observed_retries.pop(name, None)
+            if name in self.observed_samples or name in self.observed_retries or ("observation", name, generation) in self.host_jobs:
+                self.invalidate_sample(name)
             return Observation("disabled")
         clock = asyncio.get_running_loop().time
 
@@ -131,6 +134,10 @@ class Coordinator:
                 value = await asyncio.to_thread(read)
             except Exception:
                 value = None
+            # A previous location (including its negative-cache retry) cannot
+            # publish over a newer config after a late or timed-out network read.
+            if self.generations.get(name, 0) != generation:
+                return
             if value is None:
                 self.observed_retries[name] = clock() + min(ttl, 30)
                 return
@@ -138,7 +145,7 @@ class Coordinator:
             self.observed_samples[name] = _ObservedSample(value, clock(), datetime.now(timezone.utc).isoformat())
 
         try:
-            task = self.flight(self.host_jobs, ("observation", name), read_once, 8)
+            task = self.flight(self.host_jobs, ("observation", name, generation), read_once, 8)
             await asyncio.wait_for(asyncio.shield(task), config.PANEL_COLLECTION_BUDGET)
         except (Busy, TimeoutError):
             pass

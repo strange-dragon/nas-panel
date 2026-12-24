@@ -32,8 +32,6 @@ REF = re.compile(r"(\d{1,12}):([0-9]{1,2}):([a-f0-9]{64})")
 
 def _label(value, fallback, limit):
     # Third-party file tags are text, not links or local path labels.
-    if not isinstance(value,str) or "\\" in value or re.search(r"(?:^|\s|[（(])(?:/|~/|\.\.?/|[A-Za-z]:/)",value):
-        return fallback
     return n._text(value,fallback,limit)
 
 
@@ -96,7 +94,7 @@ def _favorite_track(track, original):
 
 def _ref(scope, uid, state, q, page, total, slot, track, expires):
     return f"{expires}:{slot}:"+_sig(scope,"local-library-track-v1",[
-        uid,state.device,state.revision,q,page,total,slot,track,expires])
+        uid,state.device,state.revision,state.current_id,q,page,total,slot,track,expires])
 
 
 def _parameters(body, write):
@@ -258,6 +256,8 @@ async def _route(request, sid, write, *, favorite=False):
                     expires=int(time.time())+n.TTL
                     rows=[{"title":t["name"],"artists":[a["name"] for a in t.get("artists",[])],
                            "album":t.get("album",{}).get("name",""),
+                           **({"targetKey":_sig(scope,"library-display-v1",[uid,state.device,state.revision,state.current_id,q,page,total,i,t])} if state else {}),
+                           **({"favoriteKey":_sig(scope,"favorite-display-v1",[uid,q,page,total,i,favorite_tracks[i],likes[i]])} if likes is not None else {}),
                            **({"liked":likes[i],"favoriteRef":_issue_favorite_ref(scope,uid,q,page,total,i,favorite_tracks[i],likes[i],expires)} if likes is not None else {}),
                            **({"ref":_ref(scope,uid,state,q,page,total,i,t,expires)} if state is not None else {})}
                           for i,t in enumerate(tracks)]

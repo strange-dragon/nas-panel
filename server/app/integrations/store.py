@@ -15,7 +15,7 @@ from .detector import normalize_service_url
 from .download_sample import Baseline
 from .registry import get_manifest
 
-_STORE_SCHEMA_VERSION = 4
+_STORE_SCHEMA_VERSION = 5
 
 # Service form IDs are local, bundled icons; no supplied HTML, URL or asset loading.
 _SERVICE_ICONS = frozenset("box film music image folder shield activity download globe layers database terminal "
@@ -72,7 +72,7 @@ def initialize_store() -> None:
             )
         """)
         row = db.execute("SELECT version FROM nas_service_schema WHERE id = 1").fetchone()
-        if row is not None and row["version"] not in (1, 2, 3, _STORE_SCHEMA_VERSION):
+        if row is not None and row["version"] not in (1, 2, 3, 4, _STORE_SCHEMA_VERSION):
             raise RuntimeError(
                 "Unsupported NAS Panel service-store schema version; use a compatible application version"
             )
@@ -104,8 +104,15 @@ def initialize_store() -> None:
             if "sso_revision" not in columns:
                 db.execute("ALTER TABLE services ADD COLUMN sso_revision INTEGER NOT NULL DEFAULT 1")
             db.execute("UPDATE services SET sso_revision=revision")
+        # Seed existing grants and history from exactly their prior generation.
+        if row is None or row["version"] < 5:
+            if "download_revision" not in columns:
+                db.execute("ALTER TABLE services ADD COLUMN download_revision INTEGER NOT NULL DEFAULT 1")
+            db.execute("UPDATE services SET download_revision=revision")
+        from ..shared_download_schema import validate_download_revision
         try:
             validate_sso_revision(db)
+            validate_download_revision(db)
         except ValueError as exc:
             raise RuntimeError(str(exc)) from exc
         if "health_last_success_at" not in columns:
@@ -381,7 +388,7 @@ def _write_collection_events(now: int, batch: list[dict[str, Any]]) -> int | Non
         db.executemany("""INSERT OR IGNORE INTO panel_collection_events
             (id,service_id,user_id,revision,previous_state,state,status_code,at)
             SELECT :id,:service_id,:user_id,:revision,:previous_state,:state,:status_code,:at
-            WHERE EXISTS (SELECT 1 FROM services WHERE services.id=:service_id AND MAX(services.revision, COALESCE(
+            WHERE EXISTS (SELECT 1 FROM services WHERE services.id=:service_id AND MAX(CASE WHEN services.adapter_id IN ('qbittorrent','aria2') THEN services.download_revision ELSE services.revision END, COALESCE(
                 (SELECT epoch FROM service_credential_epochs WHERE service_id=:service_id AND user_id=:user_id),0))=:revision)""", batch)
         db.execute("DELETE FROM panel_collection_events WHERE at < ? OR at > ?", (now - _COLLECTION_RETENTION, now))
         db.execute("""DELETE FROM panel_collection_events WHERE rowid IN
@@ -514,7 +521,7 @@ def collection_activity(user: dict[str, Any], *, limit: int = 8,
     if type(limit) is not int or limit < 1:
         return []
     visible = visible_services if visible_services is not None else list_services(user)
-    names = {str(item.get("id")): (str(item.get("name") or "服务"), item.get("revision"))
+    names = {str(item.get("id")): (str(item.get("name") or "服务"), item.get("activity_revision", item.get("revision")))
              for item in visible if isinstance(item, dict) and item.get("id")}
     result = []
     now = int(time.time())
@@ -591,6 +598,8 @@ def _health_view(row: sqlite3.Row) -> dict[str, Any]:
 
 def _row(row: sqlite3.Row) -> dict[str, Any]:
     mode = row["credential_mode"] if "credential_mode" in row.keys() else "per-user"
+    personal = row["personal_epoch"] if "personal_epoch" in row.keys() else 0
+    observed = row["download_revision"] if row["adapter_id"] in {"qbittorrent","aria2"} else row["revision"]
     return {
         "id": row["id"], "slug": row["slug"], "name": row["name"], "icon": row["icon"],
         "adapter_id": row["adapter_id"], "base_url": row["base_url"],
@@ -602,7 +611,9 @@ def _row(row: sqlite3.Row) -> dict[str, Any]:
         "created_by": row["created_by"], "created_at": row["created_at"], "updated_at": row["updated_at"],
         "config_revision": row["revision"],
         "sso_revision": row["sso_revision"],
-        "revision": max(row["revision"], row["personal_epoch"] if "personal_epoch" in row.keys() else 0),
+        "download_revision": row["download_revision"],
+        "activity_revision": max(observed, personal),
+        "revision": max(row["revision"], personal),
     }
 
 def can_access(service: dict[str, Any], user: dict[str, Any]) -> bool:
@@ -627,7 +638,7 @@ def for_user(service: dict[str, Any], user: dict[str, Any], *,
              credentials_configured: bool | None = None) -> dict[str, Any]:
     result = dict(service)
     # Internal rows contain only shared probe health. Collection status is scoped to this account.
-    collection = _collection_view(service["id"], service["revision"], str(user.get("id") or ""))
+    collection = _collection_view(service["id"], service.get("activity_revision",service["revision"]), str(user.get("id") or ""))
     if collection:
         probe = dict(service.get("health") or {})
         result["health"] = {**probe, "last_probe": probe, "last_collection": collection}
@@ -637,6 +648,9 @@ def for_user(service: dict[str, Any], user: dict[str, Any], *,
         _has_credentials(service["id"], service, str(user.get("id") or ""))
         if credentials_configured is None else bool(credentials_configured)
     )
+    mapping = (service.get("settings") or {}).get("import_mapping")
+    if service.get("adapter_id") in {"qbittorrent","aria2"} and isinstance(mapping,dict) and mapping.get("background") is True:
+        result["background_import_enabled"] = True  # never expose roots/other service details
     if user.get("role") != "admin":
         result.pop("base_url", None)
         result.pop("settings", None)
@@ -922,7 +936,6 @@ def update_service(service_id: str, data: dict[str, Any], actor_id: str) -> dict
                 and icon == current["icon"] and visibility == current["visibility"]
                 and groups == sorted(set(current["allowed_groups"])) and same_settings):
             return _row(db.execute(_SCOPED_SERVICES + " WHERE services.id=?", (actor_id,service_id)).fetchone())
-        _purge_shared_observation(db,service_id)
         revision = _next_revision(db, row)
         target_changed = reset or public_url != (current["public_url"] or "")
         # Match all inputs to the proxy's reviewed identity and access policy;
@@ -933,6 +946,14 @@ def update_service(service_id: str, data: dict[str, Any], actor_id: str) -> dict
         authorization_changed = (target_changed or visibility != current["visibility"]
                                  or groups != sorted(set(current["allowed_groups"]))
                                  or edge_policy(settings) != edge_policy(old_settings))
+        # Media import is a separate, account-scoped read contract. Changing
+        # its mapping must not revoke consent to read the download status bank.
+        # Unknown future adapter settings conservatively invalidate the grant.
+        def monitoring_policy(value):
+            return json.dumps({k:v for k,v in value.items() if k != "import_mapping"},sort_keys=True)
+        monitoring_changed = authorization_changed or monitoring_policy(settings) != monitoring_policy(old_settings)
+        if monitoring_changed:
+            _purge_shared_observation(db,service_id)
         if target_changed:
             db.execute("DELETE FROM browser_service_bindings WHERE service_id=?", (service_id,))
         if reset:
@@ -941,11 +962,12 @@ def update_service(service_id: str, data: dict[str, Any], actor_id: str) -> dict
                           WHERE id=?""", (service_id,))
         db.execute(f"""
             UPDATE services SET name=?, icon=?, adapter_id=?, base_url=?, public_url=?, visibility=?,
-                allowed_groups_json=?, settings_json=?, credential_mode=?, updated_at=?, revision=?, sso_revision=?,
+                allowed_groups_json=?, settings_json=?, credential_mode=?, updated_at=?, revision=?, sso_revision=?, download_revision=?,
                 {_CLEAR_HEALTH} WHERE id=?
         """, (name, icon, merged["adapter_id"], base_url, public_url, visibility,
               json.dumps(groups), json.dumps(settings, ensure_ascii=False), credential_mode, now, revision,
-              revision if authorization_changed else row["sso_revision"], service_id))
+              revision if authorization_changed else row["sso_revision"],
+              revision if monitoring_changed else row["download_revision"], service_id))
         _audit(db, actor_id, "service.update", service_id, {"visibility": visibility,
                "credential_mode": credential_mode, "credentials_reset": reset})
         row = db.execute(_SCOPED_SERVICES + " WHERE services.id=?", (actor_id,service_id)).fetchone()
@@ -1008,7 +1030,7 @@ def save_credentials(service_id: str, user_id: str, credentials: Any, actor_id: 
         new_rev = _next_revision(db, service)
         if service["credential_mode"] == "shared":
             _purge_shared_observation(db,service_id)
-            db.execute(f"UPDATE services SET revision=?, updated_at=?, {_CLEAR_HEALTH} WHERE id=?", (new_rev, now, service_id))
+            db.execute(f"UPDATE services SET revision=?, download_revision=?, updated_at=?, {_CLEAR_HEALTH} WHERE id=?", (new_rev, new_rev, now, service_id))
         else:
             db.execute("""INSERT INTO service_credential_epochs(service_id,user_id,epoch) VALUES(?,?,?)
                           ON CONFLICT(service_id,user_id) DO UPDATE SET epoch=excluded.epoch""", (service_id,user_id,new_rev))

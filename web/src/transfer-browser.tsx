@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { fetchJson, object } from './service-api';
+import { watchVisible } from './visible-transfer-poll';
 import { transferStatusLabel } from './transfer-data';
 
 const filters = {all: '全部', active: '活动', paused: '暂停 / 停止', complete: '已完成', error: '错误'};
@@ -12,8 +13,12 @@ const importLabels = {
   no_match_batch:'本批媒体记录暂未匹配', queued:'此任务本轮未检查',
   unavailable:'入库检查暂不可用', not_checked:'未取得可验证的文件路径'
 } as const;
+type Progress = {file_start:number;file_count:number;files_total:number;library_start:number;library_count:number};
+function progress(value:unknown): value is Progress {
+  return object(value) && ['file_start','file_count','files_total','library_start','library_count'].every(k=>Number.isSafeInteger(value[k]) && Number(value[k])>=0);
+}
 type Row = {name: string; status: string; progress: number; speed: number; size: string;
-  import_ref?: string; import_state?: keyof typeof importLabels};
+  import_ref?: string; import_progress?: Progress; import_state?: keyof typeof importLabels};
 type Page = {state: string; items: Row[]; next: string | null};
 const notices: Record<string, string> = {credentials_required: '需要在服务中心配置下载账号或 RPC 凭据。',
   invalid_credentials: '上游拒绝了当前凭据。', http_credentials_blocked: '当前安全配置不允许通过明文 HTTP 发送凭据。',
@@ -26,6 +31,7 @@ function parsePage(value: unknown): Page {
     && (row.import_ref === undefined || typeof row.import_ref === 'string' && /^[0-9a-f]{64}$/.test(row.import_ref))
     && typeof row.progress === 'number' && Number.isFinite(row.progress) && row.progress >= 0 && row.progress <= 100
     && typeof row.speed === 'number' && Number.isFinite(row.speed) && row.speed >= 0
+    && (row.import_progress === undefined || progress(row.import_progress))
     && (row.import_state === undefined || typeof row.import_state === 'string'
       && Object.prototype.hasOwnProperty.call(importLabels,row.import_state)))
     || !(value.next === null || typeof value.next === 'string' && /^[qaws]:\d{1,10}$/.test(value.next))) throw Error();
@@ -37,14 +43,16 @@ function Result({owner, id, filter, cursor, go}: {owner: string; id: string; fil
   const [read, setRead] = useState({retry:0, check:''});
   function refresh(check='') {setPage(null); setRead(v=>({retry:v.retry+1,check}));}
   useEffect(() => {
-    const ctrl = new AbortController();
-    const query = new URLSearchParams({filter, cursor});
-    if(read.check) query.set('check',read.check);
-    void fetchJson('/api/services/' + encodeURIComponent(id) + '/transfer-jobs?' + query,
-      {headers: {'X-NAS-User-ID': owner}, signal: ctrl.signal}).then(parsePage).then(data => {
-        if (!ctrl.signal.aborted) setPage(data);
-      }).catch(() => { if (!ctrl.signal.aborted) setPage({state: read.check?'check_unavailable':'unavailable', items: [], next: null}); });
-    return () => ctrl.abort();
+    let target = read.check;
+    let targeted = false;
+    return watchVisible(document, async signal=>{
+      const query = new URLSearchParams({filter, cursor});
+      targeted = !!target;
+      if (target) query.set('check',target);
+      target=''; // one explicit check only; scheduled reads keep rotating fairly
+      return parsePage(await fetchJson('/api/services/' + encodeURIComponent(id) + '/transfer-jobs?' + query,
+        {headers:{'X-NAS-User-ID':owner},signal}));
+    },setPage,()=>setPage({state:targeted?'check_unavailable':'unavailable',items:[],next:null}),()=>setPage(null));
   }, [owner, id, filter, cursor, read]);
   if (!page) return <p role="status">正在读取任务…</p>;
   if (page.state !== 'ready') return <div role="status">{notices[page.state] ?? notices.unavailable}
@@ -55,10 +63,12 @@ function Result({owner, id, filter, cursor, go}: {owner: string; id: string; fil
         <span className="min-w-0 break-all text-slate-100">{t.name}</span>
         <span>{transferStatusLabel(t.status) || '未知状态'} · {t.progress}% · {t.speed} MB/s · {t.size}
           {t.import_state && <span className="ml-2 text-xs text-slate-400">{importLabels[t.import_state]}</span>}
+          {t.import_progress && <small className="ml-2">最近核对：文件 {t.import_progress.file_start+1}–{t.import_progress.file_start+t.import_progress.file_count}/{t.import_progress.files_total}；
+            媒体偏移 {t.import_progress.library_start}，读取 {t.import_progress.library_count} 条</small>}
           {t.import_ref && <button type="button" className="focus-ring ml-2 text-accent" aria-label={`检查入库：${t.name}`} onClick={()=>refresh(t.import_ref)}>检查入库</button>}</span>
       </li>)}</ul> : <p role="status">{page.next ? '本段没有匹配项，下一页继续筛选。'
         : cursor ? '后续没有匹配的任务。' : '没有匹配的任务。'}</p>}
-    {page.items.some(t=>t.import_ref) && <div className="text-xs text-slate-400"><p>每次轮查最多 4 个任务。可单独检查某项；多文件和媒体库分批核对。发现至少一个文件才提示匹配，未发现不代表入库失败。</p><button type="button" className="focus-ring py-1 text-accent" onClick={()=>refresh()}>检查下一批</button></div>}
+    {page.items.some(t=>t.import_ref) && <div className="text-xs text-slate-400"><p>本页可见时每 10 秒自动轮查最多 4 个任务。可单独检查某项；多文件和媒体库分批核对。发现至少一个文件才提示匹配，未发现不代表入库失败。</p><button type="button" className="focus-ring py-1 text-accent" onClick={()=>refresh()}>检查下一批</button></div>}
     {page.next && <button type="button" className="focus-ring mt-3 text-accent" onClick={() => go(page.next!)}>下一页</button>}
   </>;
 }
@@ -74,7 +84,7 @@ function TransferDialog({owner, source, close}: {owner: string; source: Source; 
     <header className="mb-3 flex items-center justify-between gap-2"><h2 className="font-semibold text-slate-100">{source.name} · 下载任务</h2>
       <button type="button" autoFocus onClick={close} className="focus-ring text-accent">关闭</button></header>
     <p className="mb-3 text-xs">{source.adapter_id === 'aria2' ? 'Aria2 共享实例，仅显示上游保留的记录。' : '仅显示当前授权账号在 qBittorrent 可见的任务。'}
-      下载完成不代表媒体已入库。列表会随上游变化。</p>
+      下载完成不代表媒体已入库。本页可见时自动更新，隐藏或关闭后停止列表刷新。</p>
     <label>状态 <select value={filter} onChange={e => {setFilter(e.target.value as Filter); setHistory(['']);}}
       className="mb-3 rounded bg-slate-800 p-1">{Object.entries(filters).map(([k, v]) => <option key={k} value={k}>{v}</option>)}</select></label>
     <Result key={JSON.stringify([owner, source.id, filter, cursor])} owner={owner} id={source.id}

@@ -8,10 +8,12 @@ import {CredentialDraftFields,useCredentialDraft} from '../../src/service-creden
 function Draft(){const m={credential_fields:[{key:'token',label:'MCP Token',secret:true},{key:'native_token',label:'普通账号原生 API Token',secret:true},{key:'native_scoped_token',label:'自选原生权限',secret:true},{key:'native_scopes',label:'额外权限',secret:false}],credential_combinations:[['token'],['token','native_token'],['token','native_scoped_token','native_scopes']]};
  const draft=useCredentialDraft('user','fixture','webmusic',m);return <CredentialDraftFields draft={draft} disabled={false} onEdit={()=>{}}/>;}
 const root=createRoot(document.querySelector('#root'));
-let stage="start";
+let stage="start",poll=null;
+const timer=window.setInterval.bind(window);
+window.setInterval=(fn,ms,...args)=>{if(ms===15000){poll=fn;return timer(fn,60000,...args);}return timer(fn,ms,...args);};
 const render=(owner,rev=1)=>flushSync(()=>root.render(<LiveOwnerContext.Provider value={owner}><MusicSourceProvider key={JSON.stringify([owner,rev])}><MusicControlPanel id="fixture" revision={rev}>MCP测试账号甲的曲目</MusicControlPanel></MusicSourceProvider></LiveOwnerContext.Provider>));
 const text=()=>document.body.innerText;
-const button=name=>[...document.querySelectorAll('button')].find(x=>x.textContent.trim()===name&&!x.disabled);
+const button=name=>[...document.querySelectorAll('button')].find(x=>x.textContent.trim()===name&&!x.matches(':disabled'));
 async function wait(fn){const start=Date.now();while(Date.now()-start<12000){const val=fn();if(val)return val;await new Promise(r=>setTimeout(r,30));}throw Error(stage+": "+text().slice(-600));}
 async function run(){
  stage='credential opt-in';flushSync(()=>root.render(<Draft/>));const select=document.querySelector('select');
@@ -38,6 +40,7 @@ async function run(){
  if(text().includes('客厅播放客户端'))throw Error('expired label');
  stage='page';(await wait(()=>button('下一页'))).click();await wait(()=>text().includes('81. 原生歌曲 80'));
  stage='select';button('81. 原生歌曲 80').click();await wait(()=>text().includes('已接受播放操作'));await wait(()=>text().includes('81. 原生歌曲 80（当前）'));
+ stage='renderer clock';poll();await wait(()=>text().includes('进度 0:24 / 1:00'));
  stage='native sources';button('打开本地曲库').click();await wait(()=>text().includes('只搜索 webMusic'));button('打开云音桥在线曲库').click();
  await wait(()=>text().includes('只展示当前原生账号')&&!text().includes('只搜索 webMusic'));if(!button('暂停'))throw Error('controls disappeared on source switch');
  stage='transport';for(const name of ['暂停','播放','上一首','下一首']){
@@ -49,7 +52,8 @@ async function run(){
    input.dispatchEvent(new Event('input',{bubbles:true}));const prev=await wait(()=>button(label));prev.click();
    await wait(()=>!document.body.contains(prev));await wait(()=>button('上一首'));
  }
- stage='shuffle';button('开启随机播放').click();await wait(()=>text().includes('不会自动重发'));if(button('开启随机播放'))throw Error('ambiguous retry exposed');
+ if(!text().includes('只展示当前原生账号'))throw Error('transport closed the open library');
+ button('返回原生播放队列').click();await wait(()=>button('开启随机播放'));stage='shuffle';button('开启随机播放').click();await wait(()=>text().includes('不会自动重发'));if(button('开启随机播放'))throw Error('ambiguous retry exposed');
  await new Promise(r=>setTimeout(r,600));stage='switch account';render('b');button('原生账号播放器').click();await wait(()=>text().includes('未启用。'));
  if(text().includes('原生乙')||text().includes('原生歌曲'))throw Error('cross-account queue');stage='old target';render('a',2);button('原生账号播放器').click();await wait(()=>text().includes('不支持原生队列'));
 }

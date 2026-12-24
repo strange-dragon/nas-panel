@@ -106,7 +106,7 @@ class TransferBrowser(unittest.IsolatedAsyncioTestCase):
             self.fail("only fixed read methods allowed")
         if method != "aria2.tellActive": self.assertLessEqual(count,65)
         return httpx.Response(200,json={"id":q["id"],"jsonrpc":"2.0","result":[{
-            "gid":f"{offset+n:016x}", "status":st,"totalLength":"100","completedLength":"40","downloadSpeed":"0",
+            "gid":f"{1000*int(method=='aria2.tellWaiting')+2000*int(method=='aria2.tellStopped')+offset+n:016x}", "status":st,"totalLength":"100","completedLength":"40","downloadSpeed":"0",
             "files":[{"path":f"/private/{st}-{offset+n}","uris":[{"uri":"private-test"}]}]}
             for n,st in enumerate(states[offset:offset+count])]})
 
@@ -130,6 +130,17 @@ class TransferBrowser(unittest.IsolatedAsyncioTestCase):
             if not cursor: break
         self.assertIsNone(cursor)
         self.assertEqual((len(collected),len(set(collected))),(103,103))
+
+    async def test_aria_all_one_latest_row_for_same_gid(self):
+        self.make("aria2")
+        def handle(req):
+            q=json.loads(req.content);method=q["id"]
+            status = {"tellActive":"active","tellWaiting":None,"tellStopped":"complete"}[method]
+            row={"status":status,"gid":"af"*8 if status=="active" else "AF"*8,"downloadSpeed":"0",
+                 "completedLength":"94" if status=="active" else "100","totalLength":"100","files":[]}
+            return httpx.Response(200,json={"jsonrpc":"2.0","id":method,"result":[row] if status else []})
+        self.handle=handle
+        self.assertEqual([(r["status"],r["progress"]) for r in (await self.read()).json()["items"]],[("complete",100)])
 
     async def test_no_upstream_on_acl_bad_query_missing_creds(self):
         self.make()
@@ -227,6 +238,79 @@ class TransferBrowser(unittest.IsolatedAsyncioTestCase):
             return httpx.AsyncClient(transport=httpx.MockTransport(handle))
         self.enterContext(patch.object(media_import,"upstream_client",side_effect=factory))
         return calls
+
+    async def test_unattended_scanning_large_library_and_33_files_no_page_visits(self):
+        from app.activity_observer import DownloadObserver
+        from app.integrations import media_import, runtime
+        from unittest.mock import AsyncMock
+        self.make();media=self.link_media();sid=self.s["id"];uid=self.users[1]["id"];obs=DownloadObserver()
+        def qb(req):
+            if req.url.path.endswith("/auth/login"):return httpx.Response(204)
+            if req.url.path.endswith("/info"):
+                return httpx.Response(200,json=[{"state":"uploading","progress":1,"size":100,"dlspeed":0,
+                    "hash":"a"*40,"save_path":"/download","name":"whole task"}])
+            return httpx.Response(200,json=[{"progress":1,"name":f"clip-{i}.mkv"} for i in range(33)])
+        self.handle=qb; offsets=[]
+        async def upstream(*a,**kw):
+            def handle(req):
+                if req.url.path=="/Users/Me":return httpx.Response(200,json={"Id":"b"*32})
+                offset=int(req.url.params["StartIndex"]);offsets.append(offset)
+                return httpx.Response(200,json={"Items":[{"Type":"Movie","Path":"/media/clip-32.mkv" if i==999 else f"/other/{i}.mkv"}
+                    for i in range(offset,min(offset+100,1000))]})
+            return httpx.AsyncClient(transport=httpx.MockTransport(handle))
+        self.enterContext(patch.object(media_import,"upstream_client",side_effect=upstream))
+        self.enterContext(patch.object(runtime,"collect_service_data",new_callable=AsyncMock))
+        self.enterContext(patch.object(obs,"enabled",return_value=True))
+        await obs.tick();self.assertFalse(self.calls) # existing mapping not opted in
+        cfg=store.get_service(sid)["settings"];cfg["import_mapping"]["background"]=True
+        store.update_service(sid,{"settings":cfg},self.users[0]["id"])
+        for _ in range(21):await obs.tick()
+        self.assertEqual(offsets,list(range(0,1001,100))+list(range(0,901,100)))
+        # First actual UI request re-reads BOTH authorized sources using the
+        # validated positive location, rather than needing 21 manual refreshes.
+        r=(await self.read(filter="complete")).json()["items"][0]
+        self.assertEqual(r["import_state"],"matched");self.assertEqual(r["import_progress"],{
+            "file_start":32,"file_count":1,"files_total":33,"library_start":900,"library_count":100})
+        self.assertEqual(offsets[-1],900)
+        token=self.h[1]["cookie"].split("=",1)[1];auth.revoke_session(token)
+        before=(len(self.calls),len(offsets));await obs.tick()
+        self.assertEqual((len(self.calls),len(offsets)),before)
+
+    async def test_background_rotates_catalogue_pages_and_task_indices_without_manual_input(self):
+        from app.integrations import media_import
+        self.make();self.link_media();sid=self.s["id"];user=self.users[1]
+        settings=store.get_service(sid)["settings"];settings["import_mapping"]["background"]=True
+        store.update_service(sid,{"settings":settings},self.users[0]["id"])
+        reads=[];jobs=[]
+        def handler(req):
+            if req.url.path.endswith("/auth/login"):return httpx.Response(204)
+            if req.url.path.endswith("/info"):
+                off=int(req.url.params["offset"]);reads.append(off)
+                return httpx.Response(200,json=[{"state":"uploading","progress":1,"size":1,"dlspeed":0,
+                    "hash":f"{i:040x}","save_path":"/download","name":"job"} for i in range(off,min(26,off+21))])
+            jobs.append(int(req.url.params["hash"],16))
+            return httpx.Response(200,json=[{"progress":1,"name":"file.mkv"}])
+        self.handle=handler;self.media_client()
+        digest=auth._hash(self.h[1]["cookie"].split("=",1)[1])
+        for _ in range(10):
+            count=len(jobs)
+            await media_import.background_step(digest,user,store.get_service(sid,user["id"]),lambda:True)
+            self.assertLessEqual(len(jobs)-count,4)
+        self.assertEqual(reads,[0,20]*5);self.assertEqual(set(jobs),set(range(26)))
+
+    async def test_background_revocation_before_next_read_no_late_evidence(self):
+        from app.integrations import media_import
+        self.make();media=self.link_media();sid=self.s["id"];user=self.users[1]
+        settings=store.get_service(sid)["settings"];settings["import_mapping"]["background"]=True
+        updated=store.update_service(sid,{"settings":settings},self.users[0]["id"])
+        def revoked(req):
+            if req.url.path.endswith("/auth/login"):
+                store.update_service(media["id"],{"visibility":"admin"},self.users[0]["id"])
+                return httpx.Response(204)
+            raise AssertionError("continued after ACL change")
+        self.handle=revoked
+        await media_import.background_step("digest",user,store.get_service(sid,user["id"]),lambda:True)
+        self.assertEqual(len(self.calls),1)
 
     async def test_import_evidence_exact_files_and_media_acl(self):
         self.make(); m=self.link_media(); self.handle=self.complete_qb

@@ -203,6 +203,12 @@ def _storage_measurements() -> list[tuple[str, Any, bool]] | None:
     return measurements or None
 
 
+def storage_fields(used: int, total: int) -> dict[str, Any]:
+    """Keep old display-unit fields, but aggregate, threshold and divide bytes only."""
+    return {"used_bytes": used, "total_bytes": total, "used_percent": round(100 * used / total, 1),
+            "used": rounded_tb(used / 1e12), "total": rounded_tb(total / 1e12), "unit": "TB"}
+
+
 def read_storage() -> dict[str, Any] | None:
     measurements = _storage_measurements()
     if not measurements:
@@ -212,8 +218,8 @@ def read_storage() -> dict[str, Any] | None:
         pools.append({
             "id": "root" if fallback else (path.replace("/", "_") or "root"),
             "name": "系统盘" if path == "/" else (os.path.basename(path) or path),
-            "used": rounded_tb(value.used / 1e12), "total": rounded_tb(value.total / 1e12), "unit": "TB",
-            "warn": round(value.used / value.total * 100) >= 80,
+            **storage_fields(int(value.used), int(value.total)),
+            "warn": 100 * value.used >= 80 * value.total,
         })
     return {"raid": config.RAID_LABEL, "pools": pools}
 

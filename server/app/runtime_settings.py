@@ -17,6 +17,14 @@ from typing import Any
 from . import auth, config
 
 
+class SettingsConflict(ValueError):
+    """A requested key changed after the administrator read it."""
+
+
+class RevokeConfirmationRequired(ValueError):
+    """Turning off background observation drops shared grants and their events."""
+
+
 class RuntimeSettingsError(ValueError):
     """A submitted setting is not part of the safe runtime contract."""
 
@@ -176,42 +184,41 @@ def _ensure_loaded() -> None:
             _CACHE = _defaults()
 
 
-def initialize_store() -> None:
-    """Create the tiny settings table and load only validated values."""
-    global _CACHE, _OVERRIDES
-    defaults = _defaults()
-    with auth._db() as db:
-        db.execute(
-            """CREATE TABLE IF NOT EXISTS panel_runtime_settings (
-                key TEXT PRIMARY KEY,
-                value_json TEXT NOT NULL,
-                updated_at INTEGER NOT NULL,
-                updated_by TEXT NOT NULL
-            )"""
-        )
-        # A deployment-side disabled default also retires previous grants on restart.
-        db.execute("BEGIN IMMEDIATE")
-        rows = db.execute(
-            "SELECT key, value_json FROM panel_runtime_settings"
-        ).fetchall()
-        raw_switch=next((r["value_json"] for r in rows if r["key"]=="DOWNLOAD_ACTIVITY_BACKGROUND"),None)
-        if not (raw_switch == "true" if raw_switch is not None else defaults["DOWNLOAD_ACTIVITY_BACKGROUND"]):
-            _revoke_shared(db)
+def _read_values(db, defaults, *, strict=False):
     loaded = dict(defaults)
-    overrides: set[str] = set()
-    for row in rows:
-        name = str(row["key"])
+    overrides = set()
+    for row in db.execute("SELECT key, value_json FROM panel_runtime_settings"):
+        name = row["key"]
         if name not in _SETTING_DEFS:
             continue
         try:
-            value = _normalise(name, json.loads(row["value_json"]))
-        except (RuntimeSettingsError, TypeError, ValueError, json.JSONDecodeError):
+            loaded[name] = _normalise(name, json.loads(row["value_json"]))
+        except (RuntimeSettingsError, TypeError, ValueError):
+            if strict:
+                raise sqlite3.DatabaseError("Invalid persisted runtime setting") from None
             continue
-        loaded[name] = value
         overrides.add(name)
+    return loaded, overrides
+
+
+def initialize_store() -> None:
+    """Additive migration: old override rows start at revision zero."""
+    global _CACHE, _OVERRIDES
     with _LOCK:
-        _CACHE = loaded
-        _OVERRIDES = overrides
+        with auth._db() as db:
+            db.execute("BEGIN IMMEDIATE")
+            db.execute("""CREATE TABLE IF NOT EXISTS panel_runtime_settings (
+                key TEXT PRIMARY KEY, value_json TEXT NOT NULL,
+                updated_at INTEGER NOT NULL, updated_by TEXT NOT NULL)""")
+            # One bounded clock per editable key. Keep tombstones when a key is
+            # reset, so a form cannot become current again after an off/on cycle.
+            db.execute("""CREATE TABLE IF NOT EXISTS panel_runtime_setting_versions (
+                key TEXT PRIMARY KEY, revision INTEGER NOT NULL CHECK(revision > 0))""")
+            loaded, overrides = _read_values(db, _defaults())
+            switch = db.execute("SELECT value_json FROM panel_runtime_settings WHERE key='DOWNLOAD_ACTIVITY_BACKGROUND'").fetchone()
+            if not (switch[0] == "true" if switch else loaded["DOWNLOAD_ACTIVITY_BACKGROUND"]):
+                _revoke_shared(db)
+        _CACHE, _OVERRIDES = loaded, overrides
 
 
 def get_value(name: str) -> Any:
@@ -258,16 +265,16 @@ def get_text(name: str, fallback: str) -> str:
 
 def public_settings() -> dict[str, Any]:
     """Return only safe fields intended for the administrator settings UI."""
-    _ensure_loaded()
+    # Unlike best-effort collectors, an administrator must not get an editable
+    # fallback snapshot if the authoritative database could not be read.
     defaults = _defaults()
-    with _LOCK:
-        assert _CACHE is not None
-        values = {
-            name: _CACHE[name] if name in _OVERRIDES else defaults[name]
-            for name in _SETTING_DEFS
-        }
+    with auth._db(read_only=True) as db:
+        db.execute("BEGIN")
+        values, _ = _read_values(db, defaults, strict=True)
+        revision = db.execute("SELECT coalesce(max(revision), 0) FROM panel_runtime_setting_versions").fetchone()[0]
     return {
         "settings": values,
+        "revision": revision,
         "defaults": defaults,
         "editable": [
             {
@@ -308,67 +315,64 @@ def _revoke_shared(db):
         db.execute("DELETE FROM panel_shared_download_events")
 
 
-def reset_settings(names: list[str] | tuple[str, ...] | set[str], updated_by: str) -> dict[str, Any]:
-    """Remove persisted overrides and restore deployment defaults atomically."""
-    if not isinstance(names, (list, tuple, set)) or not names:
-        raise RuntimeSettingsError("keys 必须是非空配置项列表")
-    ordered = list(dict.fromkeys(names))
-    if any(not isinstance(name, str) or name not in _SETTING_DEFS for name in ordered):
-        raise RuntimeSettingsError("keys 包含不可恢复的配置项")
-    _ensure_loaded()
-    global _CACHE
+def _write(*, values: dict[str, Any], keys: list[str], reset: bool, actor: str,
+           expected_revision: int | None, confirm_revoke: bool) -> dict[str, Any]:
+    global _CACHE, _OVERRIDES
+    defaults = _defaults()
     with _LOCK:
         with auth._db() as db:
-            if "DOWNLOAD_ACTIVITY_BACKGROUND" in ordered and not _defaults()["DOWNLOAD_ACTIVITY_BACKGROUND"]:
-                db.execute("BEGIN IMMEDIATE")
+            db.execute("BEGIN IMMEDIATE")
+            versions = dict(db.execute("SELECT key, revision FROM panel_runtime_setting_versions"))
+            revision = max(versions.values(), default=0)
+            if expected_revision is not None and (
+                expected_revision > revision or any(versions.get(k, 0) > expected_revision for k in keys)
+            ):
+                raise SettingsConflict("所编辑的设置已在另一页面更改，请重新读取后确认。")
+            current, overrides = _read_values(db, defaults, strict=True)
+            changed = [k for k in keys if (k in overrides if reset else k not in overrides or values[k] != current[k])]
+            switch = "DOWNLOAD_ACTIVITY_BACKGROUND"
+            if switch in changed and current[switch] and not (defaults[switch] if reset else values[switch]):
+                if not confirm_revoke:
+                    raise RevokeConfirmationRequired("关闭后台下载将撤销所有共享下载授权并删除其活动历史。")
                 _revoke_shared(db)
-            placeholders = ",".join("?" for _ in ordered)
-            db.execute(
-                f"DELETE FROM panel_runtime_settings WHERE key IN ({placeholders})",
-                ordered,
-            )
-        defaults = _defaults()
-        if _CACHE is None:
-            _CACHE = dict(defaults)
-        for name in ordered:
-            _CACHE[name] = defaults[name]
-            _OVERRIDES.discard(name)
-        return dict(_CACHE)
+            actor = str(actor or "unknown").strip()[:128] or "unknown"
+            now = int(time.time())
+            for k in changed:
+                if reset:
+                    db.execute("DELETE FROM panel_runtime_settings WHERE key=?", (k,))
+                    current[k] = defaults[k]
+                    overrides.discard(k)
+                else:
+                    db.execute("""INSERT INTO panel_runtime_settings(key,value_json,updated_at,updated_by)
+                         VALUES (?,?,?,?) ON CONFLICT(key) DO UPDATE SET value_json=excluded.value_json,
+                         updated_at=excluded.updated_at, updated_by=excluded.updated_by""",
+                         (k, json.dumps(values[k], ensure_ascii=False, allow_nan=False), now, actor))
+                    current[k] = values[k]
+                    overrides.add(k)
+                db.execute("""INSERT INTO panel_runtime_setting_versions(key,revision) VALUES (?,?)
+                              ON CONFLICT(key) DO UPDATE SET revision=excluded.revision""", (k, revision + 1))
+        _CACHE, _OVERRIDES = current, overrides
+        return dict(current)
 
 
-def update_settings(values: dict[str, Any], updated_by: str) -> dict[str, Any]:
-    """Validate and atomically persist safe runtime values."""
+def reset_settings(names: list[str] | tuple[str, ...] | set[str], updated_by: str, *,
+                   expected_revision: int | None = None, confirm_revoke: bool = True) -> dict[str, Any]:
+    """Remove overrides; invalidate even after delete/re-create of the same value."""
+    if not isinstance(names, (list, tuple, set)) or not names:
+        raise RuntimeSettingsError("keys 必须是非空配置项列表")
+    if any(not isinstance(name, str) or name not in _SETTING_DEFS for name in names):
+        raise RuntimeSettingsError("keys 包含不可恢复的配置项")
+    _ensure_loaded()
+    return _write(values={}, keys=list(dict.fromkeys(names)), reset=True, actor=updated_by,
+                  expected_revision=expected_revision, confirm_revoke=confirm_revoke)
+
+
+def update_settings(values: dict[str, Any], updated_by: str, *,
+                    expected_revision: int | None = None, confirm_revoke: bool = True) -> dict[str, Any]:
+    """Write only the requested fields. Compare and revoke inside the same transaction."""
     if not isinstance(values, dict) or not values:
         raise RuntimeSettingsError("settings 必须是非空对象")
     changes = {name: _normalise(name, value) for name, value in values.items()}
     _ensure_loaded()
-    actor = str(updated_by or "unknown").strip()[:128] or "unknown"
-    now = int(time.time())
-    global _OVERRIDES
-    with _LOCK:
-        with auth._db() as db:
-            db.execute(
-                """CREATE TABLE IF NOT EXISTS panel_runtime_settings (
-                    key TEXT PRIMARY KEY,
-                    value_json TEXT NOT NULL,
-                    updated_at INTEGER NOT NULL,
-                    updated_by TEXT NOT NULL
-                )"""
-            )
-            if changes.get("DOWNLOAD_ACTIVITY_BACKGROUND") is False:
-                db.execute("BEGIN IMMEDIATE")
-                _revoke_shared(db)
-            for name, value in changes.items():
-                db.execute(
-                    """INSERT INTO panel_runtime_settings(key, value_json, updated_at, updated_by)
-                       VALUES (?, ?, ?, ?)
-                       ON CONFLICT(key) DO UPDATE SET
-                         value_json=excluded.value_json,
-                         updated_at=excluded.updated_at,
-                         updated_by=excluded.updated_by""",
-                    (name, json.dumps(value, ensure_ascii=False, allow_nan=False), now, actor),
-                )
-        assert _CACHE is not None
-        _CACHE.update(changes)
-        _OVERRIDES.update(changes)
-        return dict(_CACHE)
+    return _write(values=changes, keys=list(changes), reset=False, actor=updated_by,
+                  expected_revision=expected_revision, confirm_revoke=confirm_revoke)

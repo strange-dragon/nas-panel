@@ -59,5 +59,24 @@ test('service center: independent desired and running states; uncertain/mismatch
   assert.match(notice,/不会清除已有的个人账号绑定/);
   assert.match(notice,/退役也不会停止或删除应用/);
   assert.equal(render(React.createElement(GlobalMaintenanceNotice,{})),'');
+  assert.match(notice,/两项受管入口都可能失去授权/);
+  const detail=(over,props={})=>render(React.createElement(EnrollmentRow,{row:{...r,...over},userId:'123',
+    delivery:true,done:()=>{},globalMaintenance:true,...props})).match(/<details[^>]*>[\s\S]*?<\/details>/)?.[0]??'';
+  assert.equal(detail({auto_apply:'applied',active:'active'}),'');
+  const blocked=detail({label:'secret-label',groups:['secret-group'],auto_apply:'blocked',last_proposal:last});
+  assert.match(blocked,/dual_role_changed/);
+  assert.match(blocked,/不是授权申请/);
+  assert.match(blocked,/<textarea[^>]*readonly/i);
+  assert.match(blocked,/两项受管入口共用授权/);
+  assert.match(blocked,new RegExp(r.candidate_id));assert.match(blocked,new RegExp(last.request_id));
+  assert.doesNotMatch(blocked,/secret-label|secret-group|<button|<a |<form/);
+  assert.match(detail({auto_apply:'blocked'},{recheck:()=>{}}),/<button type="button"[^>]*>重新核对宿主状态（只读）/);
+  assert.doesNotMatch(detail({auto_apply:'blocked'},{globalMaintenance:false}),/dual_role_changed|两项受管入口/);
+  assert.match(detail({service_available:false,service_match:'review_required'}),/比对原实例的目标地址、账号模式和访问范围/);
+  assert.match(detail({service_available:false,service_match:'missing'}),/新发现的实例必须由宿主单独审核/);
+  assert.match(detail({auto_apply:'admission_unconfirmed'}),/不要把暂存记录当作已生效/);
+  assert.match(detail({auto_apply:'disabled'}),/反复保存不会启用/);
+  assert.match(detail({...retired,allow_reenroll:false}),/该实例是否获准重新接入/);
+  assert.match(detail({}, {delivery:false}),/投递目录挂载和权限/);
 
 });

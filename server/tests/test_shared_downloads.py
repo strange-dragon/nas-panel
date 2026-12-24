@@ -128,7 +128,7 @@ class SharedDownloads(unittest.IsolatedAsyncioTestCase):
             for n in ["panel_shared_download_grants","panel_shared_download_events"]:db.execute("DROP TABLE "+n)
             db.execute("UPDATE nas_service_schema SET version=2")
         _verify_sqlite(self.path,check_restore_compatibility=True);store.initialize_store()
-        with closing(store._connect()) as db,db:self.assertEqual(db.execute("SELECT version FROM nas_service_schema").fetchone()[0],4)
+        with closing(store._connect()) as db,db:self.assertEqual(db.execute("SELECT version FROM nas_service_schema").fetchone()[0],5)
         self.assertIsNone(_database_issue(self.path));_verify_sqlite(self.path,check_restore_compatibility=True)
         with closing(store._connect()) as db,db:db.execute("ALTER TABLE panel_shared_download_grants ADD COLUMN unexpected INTEGER")
         self.assertIsNotNone(_database_issue(self.path))
@@ -172,6 +172,52 @@ class SharedDownloads(unittest.IsolatedAsyncioTestCase):
                 self.assertNotIn("ad"*8,str(activity));self.assertNotIn("token:share",str(activity))
         store.save_credentials(s["id"],self.admin["id"],{"token":"rotated"},self.admin["id"])
         self.assertFalse(shared.grants());self.assertEqual(self.event_count(),0)
+
+    async def test_rename_keeps_consent_events_and_queued_personal_history_after_restart(self):
+        sid=self.s["id"]; grant=await self.enable()
+        await self.observer.tick();self.progress=1;await self.observer.tick()
+        # Durable/queued personal events from a different downloader share no
+        # account or grant; the SQLite flush occurs AFTER the metadata edit.
+        per=self.make("qbittorrent","per-user");pid=per["id"];aid=self.alice["id"]
+        store.save_credentials(pid,aid,{"username":"alice","password":"fixture"},aid)
+        generation=store.get_service(pid,aid)["activity_revision"]
+        for done in [False,True]:
+            store.record_download_observation(pid,generation,aid,{"p":done})
+        before=store.get_service(sid)
+        with closing(store._connect()) as db,db:
+            db.execute("ALTER TABLE services DROP COLUMN download_revision")
+            db.execute("UPDATE nas_service_schema SET version=4")
+        _verify_sqlite(self.path,check_restore_compatibility=True)
+        store.initialize_store()
+        for i in range(2):
+            shared_row=store.update_service(sid,{"name":"新版"+str(i)},self.admin["id"])
+            store.update_service(pid,{"name":"个人新版"+str(i)},self.admin["id"])
+        self.assertEqual(shared_row["download_revision"],before["revision"])
+        self.assertGreater(shared_row["config_revision"],shared_row["download_revision"])
+        self.assertEqual(shared.grants(),[(sid,before["revision"],grant)])
+        self.assertEqual((await self.api(rev=shared_row["config_revision"])).json()["grant"],grant)
+        self.assertEqual((await self.api(rev=before["revision"])).status_code,409)
+        import time
+        await store.flush_collection_events(int(time.time()));store.initialize_store()
+        await store.restore_collection_events(int(time.time()))
+        history=str(store.collection_activity(self.alice))
+        self.assertIn("新版1 下载完成",history);self.assertIn("个人新版1 下载完成",history)
+        self.assertNotIn("个人新版1",str(store.collection_activity(self.admin)))
+        self.assertFalse(store.collection_activity(self.bob))
+        store.save_credentials(pid,aid,{"username":"new","password":"fixture"},aid)
+        self.assertNotIn("个人新版1",str(store.collection_activity(self.alice)))
+        self.assertIn("新版1 下载完成",str(store.collection_activity(self.alice)))
+        for groups in (["games"],["media"]):
+            store.update_service(sid,{"allowed_groups":groups},self.admin["id"])
+            self.assertFalse(shared.grants());self.assertFalse(self.event_count())
+        self.assertGreater(store.get_service(sid)["download_revision"],before["revision"])
+        with closing(store._connect()) as db,db:
+            db.execute("UPDATE services SET download_revision=revision+1")
+        with self.assertRaisesRegex(RuntimeError,"invalid download revision"):store.initialize_store()
+        with self.assertRaisesRegex(ValueError,"invalid download revision"):_verify_sqlite(self.path,check_restore_compatibility=True)
+        with closing(store._connect()) as db,db:db.execute("ALTER TABLE services DROP COLUMN download_revision")
+        self.assertIsNotNone(_database_issue(self.path))
+        with self.assertRaisesRegex(RuntimeError,"download revision column"):store.initialize_store()
 
     async def test_global_optout_purges_consent_and_history_without_revivals(self):
         await self.enable();await self.observer.tick();self.progress=1;await self.observer.tick()
