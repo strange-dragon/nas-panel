@@ -30,7 +30,7 @@ function parse(x:unknown,query:string):Page|null{
 function message(x:unknown,fallback:string){
   return object(x)&&typeof x.state==='string'&&Object.prototype.hasOwnProperty.call(labels,x.state)?labels[x.state]:labels[fallback];
 }
-export function NativeLibrary({id,rev,owner,accountId}:{id:string;rev:number;owner:string;accountId:number}){
+export function NativeLibrary({id,rev,owner,accountId,onPlayed}:{id:string;rev:number;owner:string;accountId:number;onPlayed?:()=>void}){
   const [q,setQ]=useState(''),[page,setPage]=useState<Page|null>(null),[msg,setMsg]=useState(''),[busy,setBusy]=useState(false);
   const req=useRef<AbortController|null>(null);
   useEffect(()=>()=>req.current?.abort(),[]);
@@ -47,7 +47,7 @@ export function NativeLibrary({id,rev,owner,accountId}:{id:string;rev:number;own
         if(favorite&&object(x)&&x.state==='favorite_saved'&&x.accountId===accountId&&x.account===page?.account&&x.title===row.title&&x.on===!row.liked){
           setMsg(page.account+' 已'+(x.on?'收藏':'取消收藏')+'《'+row.title+'》（仅本地曲库）。');
         }else if(!favorite&&object(x)&&x.state==='applied'&&x.account===page?.account&&x.accountId===page?.accountId&&x.title===row.title&&typeof x.inserted==='boolean'){
-          setMsg('webMusic 已为 '+page.account+(x.inserted?' 插入并选中':' 选中队列已有的')+'《'+row.title+'》。这不代表设备已经发出声音。');
+          onPlayed?.();setMsg('webMusic 已为 '+page.account+(x.inserted?' 插入并选中':' 选中队列已有的')+'《'+row.title+'》。这不代表设备已经发出声音。');
         }else setMsg(favorite&&(!object(x)||x.state==='favorite_saved'||x.state==='unknown')?'暂时无法确认收藏结果，不会自动重发。请重新搜索核对该曲。':message(x,'unknown'));
       }else{
         const p=parse(x,query);

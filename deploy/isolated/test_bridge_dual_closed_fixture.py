@@ -19,7 +19,7 @@ class Suite(unittest.TestCase):
         roles={r:{"cid":str(i)*64,"image_id":"sha256:"+str(i+1)*64,
             "compose_project":"naspbiz1234","compose_service":r,"ip":ri[r]}
             for i,r in enumerate(("haproxy","authelia","panel","webmusic","qbittorrent"),1)}
-        services={"webmusic":{"id":"1"*32,"config_revision":7},"qbittorrent":{"id":"2"*32,"config_revision":9}}
+        services={"webmusic":{"id":"1"*32,"sso_revision":7},"qbittorrent":{"id":"2"*32,"sso_revision":9}}
         pins={"edge":"1"*64,"music_leaf":"2"*64,"qbit_leaf":"3"*64,"music_ca":"4"*64,"qbit_ca":"5"*64}
         p=m.policy("9"*32,"12345678-1234-1234-1234-123456789012","e"*64,"172.24.41.0/24",
             roles,services,{"webmusic":"3"*32,"qbittorrent":"4"*32},ips,mn,qn,pins)

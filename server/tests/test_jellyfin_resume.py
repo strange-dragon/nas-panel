@@ -138,7 +138,7 @@ class JellyfinResume(IsolatedAsyncioTestCase):
             self.assertEqual((await self.targets()).json(),{"state":"no_device"})
 
     async def test_unsafe_versions_privilege_and_empty_devices(self):
-        for self.version in ("10.11.15","12.0.0","12.0","12.0-rc.5","12.5.0","12.1.14","13.0","",True):
+        for self.version in ("10.11.15","12.0.0","12.0","12.0-rc.5","12.5.0","13.0","",True):
             self.assertEqual((await self.targets()).json()["state"],"unsupported")
         for self.version in ("12.1.0","12.2.0","12.3.0","12.4.0"):
             self.assertEqual((await self.targets()).json()["state"],"ready")
@@ -149,6 +149,24 @@ class JellyfinResume(IsolatedAsyncioTestCase):
             setattr(self,key,True);self.assertEqual((await self.targets()).json()["state"],"no_device");setattr(self,key,False)
         self.caps=False;self.assertEqual((await self.targets()).json()["state"],"no_device");self.caps=True
         self.device=False;self.assertEqual((await self.targets()).json()["state"],"no_device");self.assertFalse(self.posts)
+
+    async def test_canonical_patch_version_bounds(self):
+        for self.version in ("12.0.1","12.1.00","12.4.01","12.4.2-rc1","12.4.2+dev","12.4.65535","12.4.１"):
+            self.assertEqual((await self.targets()).json(),{"state":"unsupported"})
+        for self.version in ("12.1.14","12.4.2"):
+            self.assertEqual((await self.targets()).json()["state"],"ready")
+        self.assertFalse(self.posts)
+
+    async def test_patch_line_uses_live_contract_and_invalidates_choice_on_upgrade(self):
+        self.version="12.4.1"  # Synthetic patch, not a claim that an upstream release exists.
+        self.assertEqual((await self.post(await self.ticket())).json(),{"state":"sent"})
+        old=await self.ticket()
+        self.version="12.4.2"
+        self.assertEqual((await self.post(old)).json(),{"state":"changed"})
+        current=await self.ticket()
+        self.caps=False
+        self.assertEqual((await self.post(current)).json(),{"state":"changed"})
+        self.assertEqual(self.posts,["a"])
 
     async def test_ambiguous_replay_expiry_and_payload_shape(self):
         t=await self.ticket()

@@ -62,7 +62,7 @@ if not path.is_absolute(): raise ValueError("absolute DB required")
 with sqlite3.connect(path.as_uri()+"?mode=ro",uri=True,timeout=2) as db:
  db.execute("PRAGMA query_only=ON")
  db.execute("PRAGMA trusted_schema=OFF")
- rows=db.execute("SELECT id,revision,name,adapter_id,base_url,public_url,visibility,allowed_groups_json,credential_mode FROM services WHERE adapter_id=? AND public_url=? LIMIT 2",("webmusic",sys.argv[1])).fetchall()
+ rows=db.execute("SELECT id,sso_revision,name,adapter_id,base_url,public_url,visibility,allowed_groups_json,credential_mode FROM services WHERE adapter_id=? AND public_url=? LIMIT 2",("webmusic",sys.argv[1])).fetchall()
 print(json.dumps(rows,ensure_ascii=True))
 """
 
@@ -184,7 +184,9 @@ def normalize(request,*,allocate=False):
     all_ips=[ip for r in roles.values() for ip in r["addresses"].values()]
     h.check(len(set(all_ips))==len(all_ips),"setup_duplicate_ip")
     c=q["candidate"]
-    h.obj(c,"candidate_id public_url allowed_groups upstream_tls_name native_port native_version")
+    h.obj(c,"candidate_id public_url allowed_groups upstream_tls_name native_port native_version"+
+          (" allow_reenroll" if isinstance(c,dict) and "allow_reenroll" in c else ""))
+    h.check(type(c.get("allow_reenroll",False)) is bool,"invalid_reenroll_policy")
     c["candidate_id"]=_id(c["candidate_id"],allocate)
     ah=h.origin(c["public_url"]);hn=h.tls_name(c["upstream_tls_name"])
     h.check(ah not in (ph,ih) and ah.split(".",1)[1]==ph.split(".",1)[1] and hn not in (ph,ih,ah),"setup_origins")
@@ -522,6 +524,7 @@ def prepare_created(plan,plan_sha,*,run=pf.docker):
        "visibility":s["visibility"],"panel_groups":s["panel_groups"],"credential_mode":s["credential_mode"],
        "allowed_groups":q["candidate"]["allowed_groups"],"qbit_version":None,"upstream_tls_name":q["candidate"]["upstream_tls_name"],
        "upstream_leaf_sha256":facts["files"]["upstream_leaf"],"role":r("webmusic")}
+    if "allow_reenroll" in q["candidate"]:c["allow_reenroll"]=q["candidate"]["allow_reenroll"]
     if q["profile"]==RELAY:
         ep=None
         if "egress" in nets:ep={"network_id":nets["egress"]["id"],"ip":q["roles"]["webmusic"]["addresses"]["egress"],"gateway_ip":q["networks"]["egress"]["gateway"]}

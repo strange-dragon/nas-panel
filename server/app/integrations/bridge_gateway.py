@@ -47,7 +47,7 @@ class BridgeGateway:
         principal=self._panel_principal(session_token,authenticated)
         digest=auth._hash(session_token)
         user,service=self.coordinator._current(digest,principal,service_id)
-        if service["revision"]!=service_revision:
+        if service["sso_revision"]!=service_revision:
             raise BrowserSessionError("binding_changed")
         # Refuse qBit shared-resource grants for members; validate registered
         # HTTPS public origin before any upstream authentication attempt.
@@ -60,7 +60,7 @@ class BridgeGateway:
             current,latest=self.coordinator._current(digest,principal,service_id)
             self.authority.for_authenticated_request(digest,authenticated.idp_cookie,
                                                      validated_remote_user=authenticated.remote_user)
-            if latest["revision"]!=service_revision or latest.get("_bridge_grant") != service.get("_bridge_grant"):
+            if latest["sso_revision"]!=service_revision or latest.get("_bridge_grant") != service.get("_bridge_grant"):
                 raise BrowserSessionError("binding_changed")
             if self.coordinator.state.native_cookie_guarded(service["base_url"],upstream):
                 raise BrowserSessionError("session_unverified")

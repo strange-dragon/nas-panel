@@ -72,6 +72,29 @@ class HostTest(unittest.TestCase):
         self.assertEqual(bound["stage"],"candidate_not_applied")
         self.assertNotIn("backend",bound["closed_haproxy"])
 
+    def test_reenroll_never_implicit_or_stage_only(self):
+        # First root review is immutable; changing its opt-in later is not a Panel operation.
+        p=copy.deepcopy(self.p);p["candidates"][0]["allow_reenroll"]=True
+        with self.assertRaisesRegex(ValueError,"authority_changed"):self.host.enroll(p)
+        for opt in (None,False,True):
+            with self.subTest(opt=opt), sqlite3.connect(":memory:") as db:
+                v=copy.deepcopy(self.p)
+                if opt is not None:v["candidates"][0]["allow_reenroll"]=opt
+                h.schema(db,v);h.process(db,v,req(1));h.process(db,v,req(2,verb="retire",rev=1,gs=[]))
+                self.assertEqual(h.process(db,v,req(3,verb="reenroll",rev=2))["code"],"invalid_transition")
+                confirmed={("a"*32,2)}
+                q=req(4,verb="reenroll",rev=2)
+                if opt is not True:
+                    self.assertEqual(h.process(db,v,q,confirmed_retired=confirmed)["code"],"invalid_transition")
+                else:
+                    # Missing/changed original host evidence must block even an exact known closed row.
+                    with db:db.execute("UPDATE receipts SET body_hash=? WHERE id=?",("c"*64,req(2)["request_id"]))
+                    self.assertEqual(h.process(db,v,q,confirmed_retired=confirmed)["code"],"invalid_transition")
+                self.assertEqual(h.catalog(db,v)["candidates"][0]["state"],"retired")
+        for value in (1,"true",None):
+            p["candidates"][0]["allow_reenroll"]=value
+            with self.assertRaises(ValueError):h.validate(p)
+
     def test_cas_concurrent_separate_connections(self):
         def direct(k):
             with self.host.db() as c:return h.process(c,self.p,req(k))

@@ -5,7 +5,7 @@ import {MusicSourceProvider} from '../../src/music-source';
 import {MusicControlPanel} from '../../src/music-control';
 import {LiveOwnerContext} from '../../src/store';
 import {CredentialDraftFields,useCredentialDraft} from '../../src/service-credential-fields';
-function Draft(){const m={credential_fields:[{key:'token',label:'MCP Token',secret:true},{key:'native_token',label:'普通账号原生 API Token',secret:true}],credential_combinations:[['token'],['token','native_token']]};
+function Draft(){const m={credential_fields:[{key:'token',label:'MCP Token',secret:true},{key:'native_token',label:'普通账号原生 API Token',secret:true},{key:'native_scoped_token',label:'自选原生权限',secret:true},{key:'native_scopes',label:'额外权限',secret:false}],credential_combinations:[['token'],['token','native_token'],['token','native_scoped_token','native_scopes']]};
  const draft=useCredentialDraft('user','fixture','webmusic',m);return <CredentialDraftFields draft={draft} disabled={false} onEdit={()=>{}}/>;}
 const root=createRoot(document.querySelector('#root'));
 let stage="start";
@@ -19,6 +19,11 @@ async function run(){
  select.value='native_token,token';select.dispatchEvent(new Event('change',{bubbles:true}));await wait(()=>text().includes('账号级')&&text().includes('不受 MCP 只读'));
  if(document.querySelectorAll('input[type=password]').length!==2)throw Error('missing separate credential');
  select.value='token';select.dispatchEvent(new Event('change',{bubbles:true}));await wait(()=>document.querySelectorAll('input[type=password]').length===1);
+ select.value='native_scoped_token,native_scopes,token';select.dispatchEvent(new Event('change',{bubbles:true}));
+ const box=t=>[...document.querySelectorAll('label')].find(l=>l.textContent.includes(t))?.querySelector('input[type=checkbox]');
+ await wait(()=>box('本地曲库搜索和点播'));if(!box('本地收藏').disabled||[...document.querySelectorAll('[type=checkbox]')].some(el=>el.checked))throw Error('silent scopes');
+ box('本地曲库搜索和点播').click();await wait(()=>!box('本地收藏').disabled);box('本地收藏').click();box('云音桥在线搜索').click();await wait(()=>box('云音桥在线搜索').checked&&box('本地收藏').checked);
+ box('本地曲库搜索和点播').click();await wait(()=>!box('本地收藏').checked&&box('本地收藏').disabled&&box('云音桥在线搜索').checked);
  stage='render';render('a');await wait(()=>button('原生账号播放器'));if(!text().includes('MCP测试账号甲的曲目'))throw Error('missing MCP track');if(text().includes('原生歌曲'))throw Error('unexpected fetched data');
  stage='read';button('原生账号播放器').click();await wait(()=>text().includes('原生乙（#2）'));await wait(()=>text().includes('52. 原生歌曲 51（当前）'));
  if(text().includes('MCP测试账号甲的曲目')||button('读取播放控制')||!text().includes('正在播放：原生歌曲 51'))throw Error('mixed accounts');
@@ -32,7 +37,18 @@ async function run(){
  await wait(()=>text().includes('播放客户端信息已过期，请刷新。'));
  if(text().includes('客厅播放客户端'))throw Error('expired label');
  stage='page';(await wait(()=>button('下一页'))).click();await wait(()=>text().includes('81. 原生歌曲 80'));
- stage='select';button('81. 原生歌曲 80').click();await wait(()=>text().includes('已更新播放队列'));await wait(()=>text().includes('81. 原生歌曲 80（当前）'));
+ stage='select';button('81. 原生歌曲 80').click();await wait(()=>text().includes('已接受播放操作'));await wait(()=>text().includes('81. 原生歌曲 80（当前）'));
+ stage='native sources';button('打开本地曲库').click();await wait(()=>text().includes('只搜索 webMusic'));button('打开云音桥在线曲库').click();
+ await wait(()=>text().includes('只展示当前原生账号')&&!text().includes('只搜索 webMusic'));if(!button('暂停'))throw Error('controls disappeared on source switch');
+ stage='transport';for(const name of ['暂停','播放','上一首','下一首']){
+   const prev=await wait(()=>button(name));prev.click();await wait(()=>!document.body.contains(prev));await wait(()=>button('上一首'));
+ }
+ for(const [label,value] of [['应用音量',77],['跳到此处',33000]]){
+   const input=[...document.querySelectorAll('input[type=range]')].find(i=>Number(i.max)===(label==='应用音量'?100:60000));
+   Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(input,String(value));
+   input.dispatchEvent(new Event('input',{bubbles:true}));const prev=await wait(()=>button(label));prev.click();
+   await wait(()=>!document.body.contains(prev));await wait(()=>button('上一首'));
+ }
  stage='shuffle';button('开启随机播放').click();await wait(()=>text().includes('不会自动重发'));if(button('开启随机播放'))throw Error('ambiguous retry exposed');
  await new Promise(r=>setTimeout(r,600));stage='switch account';render('b');button('原生账号播放器').click();await wait(()=>text().includes('未启用。'));
  if(text().includes('原生乙')||text().includes('原生歌曲'))throw Error('cross-account queue');stage='old target';render('a',2);button('原生账号播放器').click();await wait(()=>text().includes('不支持原生队列'));

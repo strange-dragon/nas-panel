@@ -181,6 +181,14 @@ class SetupTest(unittest.TestCase):
         self.assertEqual(facts["roles"]["panel"]["observed"],{"identity":"172.25.10.4"})
         self.assertEqual(set(x[0] for x in self.d.calls),{"info","image","network","ps","inspect","exec"})
 
+    def test_reenroll_must_be_explicit_in_root_setup_request(self):
+        self.start();self.d.ready()
+        self.q["candidate"]["allow_reenroll"]="true"
+        with self.assertRaisesRegex(ValueError,"invalid_reenroll_policy"):self.plan()
+        self.q["candidate"]["allow_reenroll"]=True
+        p=self.plan();policy,_=self.prepare(p)
+        self.assertIs(policy["candidates"][0]["allow_reenroll"],True)
+
     def test_direct_profile_and_native_leaf(self):
         self.start(False);self.d.ready();p=self.plan();policy,_=self.prepare(p)
         self.assertNotIn("native_transport",policy["candidates"][0])
@@ -269,14 +277,15 @@ class SetupTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             p=Path(tmp)/"catalog.sqlite"
             with sqlite3.connect(p) as db:
-                db.execute("CREATE TABLE services(id,revision,name,adapter_id,base_url,public_url,visibility,allowed_groups_json,credential_mode,credentials_ciphertext)")
-                db.execute("INSERT INTO services VALUES(?,?,?,?,?,?,?,?,?,?)",("a"*32,1,"Music","webmusic","https://x","https://music.example.test",
+                db.execute("CREATE TABLE services(id,revision,sso_revision,name,adapter_id,base_url,public_url,visibility,allowed_groups_json,credential_mode,credentials_ciphertext)")
+                db.execute("INSERT INTO services VALUES(?,?,?,?,?,?,?,?,?,?,?)",("a"*32,9,4,"Music","webmusic","https://x","https://music.example.test",
                            "members","[]","per-user","secret_never_read"))
             before=p.read_bytes()
             raw=subprocess.check_output([sys.executable,"-IB","-c",s.CATALOG_QUERY,"https://music.example.test"],
                                         env={**os.environ,"AUTH_DB_PATH":str(p)})
             self.assertNotIn(b"secret_never_read",raw)
             self.assertEqual(len(json.loads(raw)[0]),9)
+            self.assertEqual(json.loads(raw)[0][1],4)
             self.assertEqual(p.read_bytes(),before)
 
     def test_symlink_mount_source_and_private_output(self):

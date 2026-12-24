@@ -143,11 +143,17 @@ def _read_mounted_head_once():
         return value
 
 
+def login_revision(service):
+    # Legacy projections (protocol v1/v2) called this config_revision. Current
+    # database reads always carry sso_revision; keep the on-wire field stable.
+    return service.get("sso_revision", service.get("config_revision", service.get("revision")))
+
+
 def binding_digest(service, qbit_version):
     # This binds the reviewed native UI identity strategy as well as both ends
     # of the route and its group ACL. Collector credentials aren't UI bindings.
     data = ["nas-panel-bridge-binding-v1", config.PANEL_PUBLIC_ORIGIN, service["id"],
-            service.get("config_revision", service["revision"]), service["adapter_id"],
+            login_revision(service), service["adapter_id"],
             service["base_url"], service["public_url"], service["visibility"],
             sorted(set(service["allowed_groups"])), service["credential_mode"], qbit_version]
     return hashlib.sha256(json.dumps(data, ensure_ascii=False, separators=(",", ":")).encode()).hexdigest()
@@ -269,7 +275,7 @@ class ActiveLease:
                 return "inactive", None
             rev, epoch, bind, version, groups = record
             try:
-                correct = (service.get("config_revision", service["revision"]) == rev and
+                correct = (login_revision(service) == rev and
                            service["adapter_id"] == ("webmusic" if version is None else "qbittorrent") and
                            binding_digest(service, version) == bind and
                            (groups is None or _edge_ceiling(service,groups)))
@@ -278,6 +284,28 @@ class ActiveLease:
             if not correct:
                 return "inactive", None
             return "active", Grant(epoch, bind, version, self._continuity,groups)
+
+    def confirms_grant_absent(self,sid,*,allow_expired_empty):
+        """Management evidence only: read the exact root-owned *empty* head.
+        An expired empty head can never grant access. Without an open route
+        the issuer intentionally does not renew it. Never use for admission.
+        """
+        with self._lock:
+            try:
+                if self.schema!=2 or not _HEX32.fullmatch(sid):return False
+                try:return sid not in self._current()
+                except (ValueError,OSError,KeyError,TypeError,RecursionError):
+                    if not allow_expired_empty:return False
+                raw=_read_head();d=json.loads(raw.decode("utf-8"),object_pairs_hook=_unique)
+                if (set(d)!={"schema","deployment","generation","issued_at","expires_at","services"}
+                        or type(d["schema"]) is not int or d["schema"]!=self.schema or d["deployment"]!=self.deployment
+                        or d["services"]!={} or not all(_uint(d[k]) for k in ("generation","issued_at","expires_at"))):
+                    return False
+                gen,start,end=(d[k] for k in ("generation","issued_at","expires_at"))
+                return (end<=time.time() and 0<end-start<=_TTL and gen>=self._generation
+                        and (gen!=self._generation or self._digest==hashlib.sha256(raw).digest()))
+            except (OSError,ValueError,TypeError,KeyError,IndexError,StopIteration,RecursionError,AttributeError):
+                return False
 
     def require(self, service, user=None):
         # The legacy v1 structural API is retained only for the explicitly

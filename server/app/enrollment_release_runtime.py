@@ -254,7 +254,7 @@ class RuntimeProof:
         code=("import json,hashlib,sys;from app import config;from app.integrations import store,bridge_lease,bridge_activation;"
               "a=bridge_activation.ACTIVE;s=store.get_service(sys.argv[1]);"
               "out=[a.lease.schema,a.lease.deployment,a.networks,config.PANEL_PUBLIC_ORIGIN,"
-              "config.OIDC_ISSUER_URL,sorted(config.OIDC_ADMIN_GROUPS),s['config_revision'],"
+              "config.OIDC_ISSUER_URL,sorted(config.OIDC_ADMIN_GROUPS),s['sso_revision'],"
               "bridge_lease.binding_digest(s,None),hashlib.sha256(bridge_lease._read_head()).hexdigest()]")
         if self.relay is not None and transport_check:
             # The real nonroot Panel uses its own CA/SSRF/HTTP transport, no

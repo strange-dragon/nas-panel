@@ -166,14 +166,64 @@ class DownloadActivityTests(unittest.IsolatedAsyncioTestCase):
             self.assertTrue(any(method=='tellStopped' and params[:2]==[-9,120] for method,params in requests))
             self.assertEqual(store.collection_activity(self.b),[])
 
-    async def test_overflow_rotates_bounded_unfinished_ids_and_ignores_completed_baseline(self):
-        ids={f'{i:04}':False for i in range(300)}
-        for _ in range(3):
+    async def test_large_ongoing_queue_observes_immediate_completion_at_any_rank(self):
+        ids={f'{i:04}':False for i in range(2048)}
+        for rank in (0,127,128,1000,2047):
+            before=len(store.collection_activity(self.a,limit=64))
             self.observe(self.a, ids)
-            self.assertLessEqual(len(store._DOWNLOAD_OBSERVATIONS[(self.s["id"], self.a["id"])][1]),128)
-        ids['0299']=True
-        self.observe(self.a,ids);self.observe(self.a,ids)
-        self.assertEqual(len(store.collection_activity(self.a)),1)
+            updated={**ids,f'{rank:04}':True}
+            self.observe(self.a,updated);self.observe(self.a,updated)
+            self.assertEqual(len(store.collection_activity(self.a,limit=64)),before+1)
+        self.assertFalse(store.collection_activity(self.b))
+
+    async def test_aria_cross_bank_completion_survives_real_adapter_and_history_flush(self):
+        service=store.create_service({'name':'Fixture','adapter_id':'aria2','base_url':'https://aria.test','credential_mode':'shared'},self.a['id'])
+        store.save_credentials(service['id'],self.a['id'],{'token':'test'},self.a['id'])
+        service=store.get_service(service['id'],self.a['id'])
+        phase=0
+        gid='1'*16
+        def reply(req):
+            q=json.loads(req.content);method=q['id']
+            def row(status):
+                return dict(gid=gid,status=status,totalLength='20',completedLength='20' if status=='complete' else '19',downloadSpeed='0',files=[])
+            values={'getVersion':{'version':'1.37.0','enabledFeatures':[]},
+                    'getGlobalStat':dict(downloadSpeed='0',uploadSpeed='0',numActive='1',numWaiting='0',numStopped='1'),
+                    'tellActive':[row('active')] if phase<=1 else [],'tellWaiting':[],
+                    'tellStopped':[row('complete')] if phase>=1 else []}
+            return httpx.Response(200,json={'jsonrpc':'2.0','id':method,'result':values[method]})
+        async def client(*a,**kw):return httpx.AsyncClient(transport=httpx.MockTransport(reply))
+        with patch.object(owned_services,'upstream_client',side_effect=client):
+            for phase in range(3):
+                runtime._CACHE.clear()
+                result=await runtime.collect_service_data(service,self.a)
+                self.assertNotIn('_download_observation',result)
+                self.assertEqual(sum('下载完成' in e['title'] for e in store.collection_activity(self.a)),min(phase,1))
+        await store.flush_collection_events(int(time.time()))
+        await store.restore_collection_events(int(time.time()))
+        self.assertEqual(sum('下载完成' in e['title'] for e in store.collection_activity(self.a)),1)
+        self.assertFalse(store.collection_activity(self.b))
+
+    async def test_ordered_single_poll_crossing_previously_unseen_and_deduplicated(self):
+        async def no_extra(*a):raise AssertionError("unexpected RPC")
+        gid='0'*16
+        sample=await owned_services._aria_activity(no_extra,[dict(gid=gid,status='active')],[],
+            [dict(gid=gid,status='complete')],{'waiting':0,'stopped':1},[8,8],ordered=True)
+        self.observe(self.a,sample);self.observe(self.a,sample);self.observe(self.a,{gid:True})
+        self.assertEqual(sum('下载完成' in e['title'] for e in store.collection_activity(self.a)),1)
+        self.observe(self.b,{gid:True});self.assertFalse(store.collection_activity(self.b))
+
+    def test_partial_windows_remember_absent_ids_until_expiry_or_explicit_removal(self):
+        from app.integrations.download_sample import WindowSample
+        with patch.object(store.time,'monotonic',return_value=100):
+            base,_=store.download_transition({}, {'a':False,'b':False,'old':True})
+            sample=WindowSample(partial=True,forgotten={'b'})
+            next_,hit=store.download_transition(base,sample)
+            self.assertFalse(hit);self.assertEqual(set(next_),{'a'})
+            self.assertFalse(store.download_transition(next_,{'b':True})[1])
+        with patch.object(store.time,'monotonic',return_value=101):
+            self.assertTrue(store.download_transition(next_,{'a':True})[1])
+        with patch.object(store.time,'monotonic',return_value=101+store._DOWNLOAD_WINDOW_TTL):
+            self.assertFalse(store.download_transition(next_,{'a':True})[1])
 
     async def test_aria_compact_windows_rotate_and_are_isolated_by_user_and_revision(self):
         service={"id":"fake", "revision":1}

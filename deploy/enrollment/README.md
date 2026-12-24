@@ -39,7 +39,7 @@ sudo /opt/nas-panel/venv/bin/python -IB /opt/nas-panel/server/enrollment_admin.p
 sudo /opt/nas-panel/venv/bin/python -IB /opt/nas-panel/server/enrollment_admin.py --panel-uid 9912 show
 ```
 
-只读 root 投影包含已审核的候选、权限上限、所需管理员组和当前期望版本；每份申请仅含随机 ID、候选 ID、操作、CAS 版本、组。接入/修改不得增加宿主未批准的组，retire 为永久 tombstone。重复相同申请只返回同一回执。崩溃可从 SQLite 重新投影，最新回执优先。页面不提供路径、IP、配置文本、镜像或命令。
+只读 root 投影包含已审核的候选、权限上限、所需管理员组和当前期望版本；每份申请仅含随机 ID、候选 ID、操作、CAS 版本、组。接入/修改不得增加宿主未批准的组，默认情况下 retire 是永久退役；create 永远不能撤销退役。重复相同申请只返回同一回执。崩溃可从 SQLite 重新投影，最新回执优先。页面不提供路径、IP、配置文本、镜像或命令。
 
 ### 原生预检与执行边界
 
@@ -48,3 +48,11 @@ sudo /opt/nas-panel/venv/bin/python -IB /opt/nas-panel/server/enrollment_admin.p
 正式切换器仍未启用。其接口须消费 `deployment + generation + sha256 + 固定 daemon/role pins`，不接受页面参数；以独立 root 单写账本记录每个意图和操作结果。必须在宿主锁内做以下步骤：准备完整、独立渲染且兼容已有路由的代次，原子换目录选择器（非单文件 bind），验证两端实际读取的是同一代；先保持受影响域与控制路由关闭，在确切 worker 上观测 503，同时验证不相关服务不受影响；对同一容器重载，或确认停/起始终是同一 CID。校验实际 Authelia 策略、TLS、用户组/退出、多用户业务授权及 ACL，撤权立即生效、旧连接/票据不可复活；只在独立实时证据有效后发短期 active lease。新代次失败回到此前**已知关闸**代次并再读真实 worker；恢复证据不足则标 uncertain、保持拒绝、阻止后续推进，交操作员核对。不允许 `candidate_not_applied`、语法通过或旧回执自发激活。
 
 一次性 Linux GitHub-hosted runner 可取同一正式队列生成的两代字节运行 `python deploy/enrollment/check_closed_runner.py --disposable-runner`（仅可信 main 运行；先安装现有 Python 依赖、准备本地官方 `haproxy:3.2-trixie` 镜像）。仅在新建 internal 网络/临时容器观察 TLS 503 代次、同 CID 重载、拒绝非法配置及 stop/start 回滚；不验证 Authelia 或 SSO，不操作已有容器。这份检查不默认触发 CI。
+
+### 明确允许同一实例退役后重新接入
+
+首次宿主审核时，可在受管策略某个 `candidates[]` 对象中明确设置 `"allow_reenroll": true`（单实例安装规划输入为 `candidate.allow_reenroll`）。这是宿主 root 的选择，不是页面可修改的权限。省略或设为 false 保留原行为。已启用部署的策略、代码和种子有校验；本项不热迁移旧授权，请勿删除台账、强制改 JSON 或复用旧票据来开启。
+
+仅自动应用的单 webMusic 或固定双应用配置支持重新接入；stage-only 不支持。宿主必须已经完成该实例的退役、记录成功回执和确切闭合结果。管理员可在页面按原组上限选择组，并提交当前候选版本；qBittorrent 始终限原管理员组。没有新端点、用户名/密码、命令或额外服务随申请传入。即使私网采集仍可用，也不等同于公共入口已开启。
+
+成功申请仍只是入队。宿主重新验证候选、收据、既有进程/权限状态，执行封闭安装并为新接入签发新的授权代次。双应用仍有短暂全局维护。签发前不应宣布可用；中断或未知结果不能重放来签发新授权。全部退役后不必为了重新接入而续签空授权；缺失、不可信或包含此服务授权的读回不能替代闭合证据。

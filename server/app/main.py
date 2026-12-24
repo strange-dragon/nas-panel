@@ -62,6 +62,7 @@ _RATE_LIMITS = {
     "music_library": 30,
     "jellyfin_resume_read": 20,
     "jellyfin_resume_write": 8,
+    "music_plugin_browse": 60,
     "music_control_read": 60,
     "music_control_write": 15,
 }
@@ -74,7 +75,13 @@ def _rate_limit_bucket(request: Request) -> tuple[str, int] | None:
     elif path.startswith("/api/services/") and "/jellyfin-resume/" in path and method in {"GET", "POST"}:
         bucket = "jellyfin_resume_write" if method == "POST" else "jellyfin_resume_read"
     elif path.startswith("/api/services/") and "/music-control/" in path and method in {"GET", "POST"}:
-        bucket = "music_control_write" if method == "POST" and not path.endswith("/music-control/native/library/search") else "music_control_read"
+        # Only these fixed, projection-only plugin operations share the browser
+        # quota. A POST to play (or any future, unclassified POST) is a write.
+        route = path.partition("/music-control/")[2]
+        if method == "POST" and route in {"native/plugin/search", "native/plugin/playlists", "native/plugin/playlist"}:
+            bucket = "music_plugin_browse"
+        else:
+            bucket = "music_control_read" if method == "GET" or route == "native/library/search" else "music_control_write"
     elif path.startswith("/api/services/") and path.endswith("/docker-containers") and method == "GET":
         bucket = "docker_full"
     elif path.startswith("/api/services/") and path.endswith("/movie-recommendations") and method == "GET":

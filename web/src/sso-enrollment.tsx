@@ -1,7 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 
 const base = '/api/admin/sso-enrollment';
-const verbs = {create:'申请接入', update:'申请更改授权组', retire:'申请退役'} as const;
+const verbs = {create:'申请接入', update:'申请更改授权组', retire:'申请退役', reenroll:'申请重新接入'} as const;
 type Verb = keyof typeof verbs;
 const phases = {queued:'等待宿主处理', uncertain:'结果不明，需由宿主核对', rejected:'宿主已拒绝', candidate_not_applied:'宿主已暂存，尚未应用'} as const;
 const reasons:Record<string,string> = {unknown_candidate:'候选不存在', revision_conflict:'版本已变化', invalid_transition:'状态不允许',
@@ -13,7 +13,7 @@ const automatic = {ready:'宿主已允许自动应用', applying:'宿主正在�
 const desired = {available:'未接入', staged:'已暂存', retired:'已退役（暂存）'} as const;
 type Last = {request_id:string; state:keyof typeof phases; verb:Verb; expected_revision:number; groups:string[]; code?:string; revision?:number};
 type Row = {candidate_id:string; label:string; adapter_id:'webmusic'|'qbittorrent'; revision:number; groups:string[]; allowed_groups:string[];
-  required_groups:string[]; state:keyof typeof desired; active:keyof typeof active; service_available:boolean; last_proposal:Last|null; auto_apply?:keyof typeof automatic};
+  required_groups:string[]; state:keyof typeof desired; active:keyof typeof active; service_available:boolean; service_match?:'matched'|'review_required'|'missing'; last_proposal:Last|null; allow_reenroll?:boolean; auto_apply?:keyof typeof automatic};
 type View = {mode:'disabled'|'stage_only';items:Row[];delivery_available?:boolean;maintenance_scope?:'all_managed_routes'};
 const obj = (v:unknown):v is Record<string,unknown> => !!v && typeof v === 'object' && !Array.isArray(v);
 const key = (o:object,k:unknown) => typeof k === 'string' && Object.prototype.hasOwnProperty.call(o,k);
@@ -29,7 +29,8 @@ export function validEnrollment(v:unknown):v is View {
     v.items.every((r:unknown)=>obj(r)&&typeof r.candidate_id==='string'&&/^[a-f0-9]{32}$/.test(r.candidate_id)&&
       typeof r.label==='string'&&[...r.label].length>0&&[...r.label].length<=64&&(r.adapter_id==='webmusic'||r.adapter_id==='qbittorrent')&&
       rev(r.revision)&&groups(r.groups)&&groups(r.required_groups)&&!!r.required_groups.length&&groups(r.allowed_groups)&&
-      key(active,r.active)&&key(desired,r.state)&&typeof r.service_available==='boolean'&&validLast(r.last_proposal)&&(!Object.prototype.hasOwnProperty.call(r,'auto_apply')||key(automatic,r.auto_apply)))&&
+      key(active,r.active)&&key(desired,r.state)&&typeof r.service_available==='boolean'&&(!Object.prototype.hasOwnProperty.call(r,'service_match')||
+        ((r.service_match==='matched'||r.service_match==='missing'||r.service_match==='review_required')&&(r.service_match==='matched')===r.service_available))&&(!Object.prototype.hasOwnProperty.call(r,'allow_reenroll')||typeof r.allow_reenroll==='boolean')&&validLast(r.last_proposal)&&(!Object.prototype.hasOwnProperty.call(r,'auto_apply')||key(automatic,r.auto_apply)))&&
     new Set(v.items.map(r=>r.candidate_id)).size===v.items.length&&
     (!Object.prototype.hasOwnProperty.call(v,'maintenance_scope')||v.items.every(r=>key(automatic,r.auto_apply)));
 }
@@ -37,60 +38,86 @@ const button='focus-ring rounded-lg border border-slate-700 px-3 py-2 text-xs di
 const headers=(id:string)=>({'X-NAS-User-ID':id});
 const opts:RequestInit={cache:'no-store', credentials:'same-origin', redirect:'error'};
 
-export function SsoEnrollment({userId}:{userId:string}) {
-  const [open,setOpen]=useState(false);
+// Do not derive a launch URL from a catalog or a receipt. Only the service list
+// knows the authenticated viewer's actual launch target. Ignore harmless polls.
+function launchKey(v:View) {
+  return JSON.stringify([v.mode,v.items.map(r=>[r.candidate_id,r.revision,r.state,r.service_available,r.active,r.auto_apply??null])
+    .sort((a,b)=>String(a[0]).localeCompare(String(b[0])))]);
+}
+type EnrollmentProps={userId:string;open:boolean;onToggle:()=>void;onRegistryChanged:()=>void};
+export function SsoEnrollment({userId,open,onToggle,onRegistryChanged}:EnrollmentProps) {
+  const [visited,setVisited]=useState(false);
+  useEffect(()=>{if(open)setVisited(true);},[open]);
   return <section className="rounded-xl border border-slate-700 p-4 text-sm" aria-label="应用单点登录接入">
-    <button className={button} aria-expanded={open} onClick={()=>setOpen(!open)}>应用单点登录接入</button>
-    {open&&<EnrollmentList key={userId} userId={userId}/>}
+    <button id="sso-enrollment-toggle" className={button} aria-expanded={open} onClick={onToggle}>应用单点登录接入</button>
+    {(open||visited)&&<div hidden={!open}><EnrollmentList key={userId} userId={userId} open={open} onRegistryChanged={onRegistryChanged}/></div>}
   </section>;
 }
 export function GlobalMaintenanceNotice({scope}:{scope?:View['maintenance_scope']}){
   return scope==='all_managed_routes'?<p role="note">这两项服务共用网关。接入、更改授权组或退役会短暂关闭全部受管入口，并换发运行授权；不会清除已有的个人账号绑定，退役也不会停止或删除应用。</p>:null;
 }
-function EnrollmentList({userId}:{userId:string}){
+function EnrollmentList({userId,open,onRegistryChanged}:Pick<EnrollmentProps,'userId'|'open'|'onRegistryChanged'>){
   const [v,setV]=useState<View|null>(null),[count,setCount]=useState(0),[msg,setMsg]=useState(''),[failed,setFailed]=useState(false);
+  const lastKey=useRef<string|null>(null),watching=useRef(false);
   useEffect(()=>{
+    if(!open&&!watching.current)return;
     const ac=new AbortController();let timer:number|undefined;
+    function observe(key:string){
+      if(lastKey.current!==key){lastKey.current=key;onRegistryChanged();}
+    }
     (async()=>{
       try{
         const r=await fetch(base,{...opts,headers:headers(userId),signal:ac.signal});
         if(!r.ok)throw Error();
         const data:unknown=await r.json();
         if(!validEnrollment(data))throw Error();
-        if(!ac.signal.aborted){setV(data);setFailed(false);
-          if(data.mode==='stage_only'&&data.items.some(r=>r.auto_apply!==undefined||r.last_proposal?.state==='queued'))timer=window.setTimeout(()=>setCount(n=>n+1),5000);}
-      }catch{if(!ac.signal.aborted){setV(null);setFailed(true);}}
+        if(ac.signal.aborted)return;
+        setV(data);setFailed(false);
+        observe(launchKey(data));
+        // Follow a submitted change even when the administrator folds the
+        // section. After a terminal result the folded panel no longer polls.
+        watching.current=data.mode==='stage_only'&&data.items.some(r=>r.last_proposal?.state==='queued'||
+          r.auto_apply==='applying'||(r.last_proposal?.state==='candidate_not_applied'&&
+            (r.revision<Number(r.last_proposal.revision)||(r.auto_apply==='unknown'))));
+        if(watching.current||(open&&data.items.some(r=>r.auto_apply!==undefined)))
+          timer=window.setTimeout(()=>setCount(n=>n+1),5000);
+      }catch{if(!ac.signal.aborted){setV(null);setFailed(true);observe('unavailable');
+        if(open||watching.current)timer=window.setTimeout(()=>setCount(n=>n+1),15000);
+      }}
     })();
     return ()=>{ac.abort();if(timer!==undefined)window.clearTimeout(timer);};
-  },[userId,count]);
+  },[userId,open,count,onRegistryChanged]);
   const refresh=()=>{setV(null);setFailed(false);setCount(n=>n+1);};
   return <div className="mt-3 space-y-3">
-    <p>这里只能对宿主预先允许的实例提申请。已启用自动应用的实例由宿主核验后处理；暂存不等于运行授权，且不会修改个人账号绑定。</p>
+    <p>Docker 发现和添加服务只会创建面板入口，不会授予自动登录。请在以下宿主已审核的候选中选择实例；webMusic 使用个人绑定，qBittorrent 的受管入口仅供管理员使用。未列出的服务保留原有登录方式。</p>
     <GlobalMaintenanceNotice scope={v?.maintenance_scope}/>
     {msg&&<p role="status">{msg}</p>}
     {v?.mode==='stage_only'&&!v.delivery_available&&<p role="alert">宿主投递目录未就绪，本页只读。</p>}
     {failed?<p role="alert">未能读取宿主目录或当前账号无权访问。不能判断是否生效。</p>:
       !v?<p role="status">正在读取接入状态…</p>:v.mode==='disabled'?<p>此部署尚未启用页面送审。请先由宿主管理员配置只读候选目录和独立的投递目录。</p>:
       !v.items.length?<p>宿主尚未预授权任何候选服务。</p>:v.items.map(row=><EnrollmentRow key={row.candidate_id+':'+row.revision}
-        row={row} delivery={v.delivery_available===true} userId={userId} globalMaintenance={v.maintenance_scope==='all_managed_routes'} done={message=>{setMsg(message);refresh();}}/>)}
+        row={row} delivery={v.delivery_available===true} userId={userId} globalMaintenance={v.maintenance_scope==='all_managed_routes'} done={message=>{watching.current=true;setMsg(message);refresh();}}/>)}
     <button className={button} onClick={()=>{setMsg('');refresh();}}>刷新接入状态</button>
   </div>;
 }
 export function EnrollmentRow({row,userId,done,delivery,globalMaintenance=false}:{row:Row;delivery:boolean;userId:string;done:(m:string)=>void;globalMaintenance?:boolean}){
-  const [chosen,setChosen]=useState<string[]>(row.state==='available'?row.required_groups:row.groups),[busy,setBusy]=useState(false);
+  const [chosen,setChosen]=useState<string[]>(row.state==='staged'?row.groups:row.required_groups),[busy,setBusy]=useState(false);
   const pending=useRef(false),live=useRef(true);
   useEffect(()=>{live.current=true;return()=>{live.current=false;};},[]);
   const last=row.last_proposal;
-  const commonHeld=!delivery||row.state==='retired'||row.revision===2147483647||
+  const commonHeld=!delivery||row.revision===2147483647||
     last?.state==='queued'||last?.state==='uncertain'||(last?.state==='candidate_not_applied'&&row.revision<Number(last.revision));
-  const next:Verb=row.state==='available'?'create':'update';
+  const next:Verb=row.state==='available'?'create':row.state==='retired'?'reenroll':'update';
   const stageOnly=row.auto_apply===undefined;
-  const canChange=!commonHeld&&row.service_available&&(stageOnly||row.auto_apply===(next==='create'?'ready':'applied'));
+  const canChange=!commonHeld&&row.service_available&&(next==='reenroll'?
+    row.allow_reenroll===true&&row.auto_apply==='retired_closed'&&row.active!=='active':
+    stageOnly||row.auto_apply===(next==='create'?'ready':'applied'));
   const canRetire=!commonHeld&&row.state==='staged'&&(stageOnly?row.service_available:
     row.auto_apply==='applied'||row.auto_apply==='admission_unconfirmed');
   async function send(verb:Verb){
     if((verb==='retire'?!canRetire:!canChange)||pending.current)return;
     if(verb==='retire'&&!window.confirm('为「'+row.label+'」提交退役申请？只退役受管单点登录入口（专用入口将关闭），不停止、不删除原应用；申请并非即时生效。'+(globalMaintenance?'本次维护期间两项受管入口都会短暂关闭。':'')))return;
+    if(verb==='reenroll'&&!window.confirm('为「'+row.label+'」重新申请自动登录？宿主将按本次所选的组重新核验并签发新授权。'+(globalMaintenance?'维护期间两项受管入口都会短暂关闭。':'')))return;
     pending.current=true;setBusy(true);
     let m='未能确认投递结果。请核对申请状态，不会自动重发。';
     try{
@@ -109,7 +136,11 @@ export function EnrollmentRow({row,userId,done,delivery,globalMaintenance=false}
     {row.auto_apply&&<p role="status">自动应用：{automatic[row.auto_apply]}。</p>}
     {last&&<p>最近申请：{verbs[last.verb]} · {last.state==='candidate_not_applied'&&!stageOnly?'已受理，运行结果见上方':phases[last.state]}{last.state==='rejected'?'（'+reasons[last.code!]+'）':''} · 基于版本 {last.expected_revision} · 组：{last.groups.join('、')||'无'}</p>}
     {last?.state==='uncertain'&&<p className="break-all">宿主核对编号：<code>{last.request_id}</code>。核对之前不会重复投递。</p>}
-    {!row.service_available&&<p>找不到匹配的服务实例或配置版本已变化；不能新建或扩大授权。</p>}
+    {!row.service_available&&<p role="status">{row.service_match==='review_required'?
+      '登录配置已变化，等待宿主重新审核。请核对地址、账号模式和访问组；旧授权不能用于当前配置。':
+      row.service_match==='missing'?'原有服务实例已不存在。同名或重新发现的服务不会继承它的登录授权。':
+      '找不到与宿主审核记录匹配的服务；请核对服务实例和登录配置。'}</p>}
+    {row.state==='retired'&& !canChange&&<p>重新接入需要同一实例的宿主预授权和已确认关闭的入口，不能通过重建面板卡片恢复。</p>}
     {(canChange||canRetire)&&<fieldset disabled={busy} className="space-y-2"><legend>接入操作</legend>
       {canChange&&<>
       <div className="flex flex-wrap gap-3">{(row.adapter_id==='qbittorrent'?row.required_groups:row.allowed_groups).map(g=>

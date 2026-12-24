@@ -183,7 +183,7 @@ def policy(deployment,daemon,identity_id,identity_subnet,roles,services,candidat
     for adapter in ("webmusic","qbittorrent"):
         item=payloads[adapter];row=services[adapter]
         config={ "candidate_id":candidate_ids[adapter],"service_id":row["id"],"label":item["name"],
-                 "adapter_id":adapter,"config_revision":row["config_revision"],"base_url":item["base_url"],
+                 "adapter_id":adapter,"config_revision":row["sso_revision"],"base_url":item["base_url"],
                  "public_url":item["public_url"],"visibility":item["visibility"],"panel_groups":item["allowed_groups"],
                  "credential_mode":item["credential_mode"],"role":roles[adapter],
                  "allowed_groups":sorted([ADMIN_GROUP,*item["allowed_groups"]]),

@@ -9,11 +9,13 @@ from typing import Any
 from cryptography.fernet import Fernet, InvalidToken
 from .. import config
 from ..credential_epoch_schema import validate_credential_epochs
+from . import music_grants
 from .adapter_settings import validate_settings
 from .detector import normalize_service_url
+from .download_sample import Baseline
 from .registry import get_manifest
 
-_STORE_SCHEMA_VERSION = 3
+_STORE_SCHEMA_VERSION = 4
 
 # Service form IDs are local, bundled icons; no supplied HTML, URL or asset loading.
 _SERVICE_ICONS = frozenset("box film music image folder shield activity download globe layers database terminal "
@@ -23,8 +25,12 @@ _CREDENTIAL_MODES = {"per-user", "shared"}
 HEALTH_STATES = frozenset({"healthy", "unhealthy", "auth_required", "redirect", "unknown"})
 _COLLECTION_STATUS: dict[tuple[str, str], dict[str, Any]] = {}
 _COLLECTION_STATUS_LIMIT = 256
-_DOWNLOAD_OBSERVATIONS: dict[tuple[str, str], tuple[int, dict[str, bool]]] = {}
-_DOWNLOAD_IDS_LIMIT = 128
+_DOWNLOAD_OBSERVATIONS: dict[tuple[str, str], tuple[int, dict[str, float]]] = {}
+# Enough to cover even the compact id/status samples allowed by the transport.
+# Independent global limits prevent hundreds of large accounts multiplying RAM.
+_DOWNLOAD_IDS_LIMIT = 32768
+_DOWNLOAD_POOL_IDS = 65536
+_DOWNLOAD_WINDOW_TTL = 1800
 _MEDIA_OBSERVATIONS: dict[tuple[str, str], tuple[int, str, str, bool]] = {}
 _COLLECTION_EVENTS: deque[dict[str, Any]] = deque(maxlen=512)
 _COLLECTION_PENDING: deque[dict[str, Any]] = deque(maxlen=512)
@@ -66,7 +72,7 @@ def initialize_store() -> None:
             )
         """)
         row = db.execute("SELECT version FROM nas_service_schema WHERE id = 1").fetchone()
-        if row is not None and row["version"] not in (1, 2, _STORE_SCHEMA_VERSION):
+        if row is not None and row["version"] not in (1, 2, 3, _STORE_SCHEMA_VERSION):
             raise RuntimeError(
                 "Unsupported NAS Panel service-store schema version; use a compatible application version"
             )
@@ -90,6 +96,18 @@ def initialize_store() -> None:
             db.execute("ALTER TABLE services ADD COLUMN shared_credentials_ciphertext TEXT")
         if "revision" not in columns:
             db.execute("ALTER TABLE services ADD COLUMN revision INTEGER NOT NULL DEFAULT 1")
+        # Seed the independent login generation from exactly the last globally
+        # reviewed revision, never 1 or a hash of the current target. Reverting
+        # a changed target must not resurrect a previous authorization.
+        from ..sso_revision_schema import validate_sso_revision
+        if row is None or row["version"] < 4:
+            if "sso_revision" not in columns:
+                db.execute("ALTER TABLE services ADD COLUMN sso_revision INTEGER NOT NULL DEFAULT 1")
+            db.execute("UPDATE services SET sso_revision=revision")
+        try:
+            validate_sso_revision(db)
+        except ValueError as exc:
+            raise RuntimeError(str(exc)) from exc
         if "health_last_success_at" not in columns:
             db.execute("ALTER TABLE services ADD COLUMN health_last_success_at INTEGER")
             # Old checks did not reliably track configuration changes. Do not backfill them.
@@ -169,8 +187,10 @@ def initialize_store() -> None:
                 details_json TEXT NOT NULL DEFAULT '{}', created_at INTEGER NOT NULL
             )
         """)
+        from .import_hints import initialize as initialize_import_hints
+        initialize_import_hints(db)
         from ..shared_download_schema import schema as shared_schema
-        shared_schema(db, initialize=True,required=row is not None and row["version"]==3)
+        shared_schema(db, initialize=True,required=row is not None and row["version"]>=3)
         db.execute("INSERT INTO nas_service_schema(id,version) VALUES(1,?) ON CONFLICT(id) DO UPDATE SET version=excluded.version", (_STORE_SCHEMA_VERSION,))
     try: path.chmod(0o600)
     except OSError: pass
@@ -219,8 +239,10 @@ def _validate_credential_combination(adapter_id: str, clean: dict[str, str], man
         if clean["token"].strip().startswith("ypm_api_"):
             raise ValueError("不能将原生 API Token 用作 MCP 凭据")
         if any(not re.fullmatch(r"ypm_api_[A-Za-z0-9_-]{43}", clean[key])
-               for key in ("native_token","native_library_token","native_local_favorite_token","native_plugin_token") if key in clean):
+               for key in music_grants.TOKEN_KEYS if key in clean):
             raise ValueError("原生 Token 格式不正确；不能使用 MCP 凭据")
+        if "native_scoped_token" in clean and not music_grants.scopes(clean.get("native_scopes")):
+            raise ValueError("请选择有效的原生权限；本地收藏需要本地曲库。")
     if adapter_id == "aria2" and clean["token"].startswith("token:"):
         raise ValueError("RPC Secret 不应包含 token: 前缀")
 
@@ -389,17 +411,38 @@ async def flush_collection_events(now: int) -> None:
 
 
 def download_transition(prior, sample):
-    current = {k: v for k, v in sample.items() if isinstance(k, str) and len(k) <= 64 and (v is None or type(v) is bool)}
-    # Only unfinished tasks can produce a later completion. Already-complete
-    # torrents must not crowd active downloads out of the bounded baseline.
-    # Compare every valid completion in this response before bounding storage.
-    keys = sorted(k for k, v in current.items() if v is False or (v is None and k in prior))
+    now = time.monotonic()
+    lower = now - _DOWNLOAD_WINDOW_TTL
+    previous_crossings = getattr(prior,"crossed",frozenset())
+    prior = {k:v for k,v in prior.items() if lower <= v <= now}
+    current = {k: v for k, v in sample.items() if isinstance(k, str) and 0 < len(k) <= 64 and (v is None or type(v) is bool)}
+    crossed = getattr(sample,"crossed",set())
+    complete = any(v is True and (k in prior or k in crossed and k not in previous_crossings)
+                   for k,v in current.items())
+    # Missing from a full snapshot = continuity broken. Missing from a bounded
+    # Aria2 window = unknown; retain old evidence (without renewing its TTL).
+    unseen = Baseline()
+    if getattr(sample, "partial", False):
+        unseen.update((k,v) for k,v in prior.items() if k not in current and k not in sample.forgotten)
+    keys = [k for k,v in current.items() if v is False or (v is None and k in prior)]
     if len(keys) > _DOWNLOAD_IDS_LIMIT:
-        # Rotate bounded evidence rather than permanently ignoring higher IDs.
+        keys.sort()
         start = bisect_right(keys, next(reversed(prior), "")) % len(keys)
         keys = keys[start:start + _DOWNLOAD_IDS_LIMIT] + keys[:max(0, start + _DOWNLOAD_IDS_LIMIT - len(keys))]
-    unfinished = dict.fromkeys(keys, False)
-    return unfinished, any(value and prior.get(task_id) is False for task_id, value in current.items())
+    room = _DOWNLOAD_IDS_LIMIT - len(keys)
+    if len(unseen) > room:
+        unseen = Baseline(sorted(unseen.items(),key=lambda kv:kv[1],reverse=True)[:room])
+    unseen.update(dict.fromkeys(keys,now))
+    # At most two compact stopped banks (8 preview + 120 supplemental).
+    unseen.crossed = frozenset(crossed)
+    return unseen, complete
+
+
+def trim_download_pool(pool, *, personal):
+    size = lambda value: len(value[1] if personal else value)
+    count = sum(size(value) for value in pool.values())
+    while len(pool) > _COLLECTION_STATUS_LIMIT or count > _DOWNLOAD_POOL_IDS:
+        count -= size(pool.pop(next(iter(pool))))
 
 
 def record_download_observation(service_id: str, revision: int, user_id: str, sample: dict[str, bool | None] | None) -> None:
@@ -418,10 +461,9 @@ def record_download_observation(service_id: str, revision: int, user_id: str, sa
     prior = previous[1] if previous is not None and previous[0] == revision else {}
     unfinished, completed = download_transition(prior, sample)
     _DOWNLOAD_OBSERVATIONS[key] = (revision, unfinished)
-    while len(_DOWNLOAD_OBSERVATIONS) > _COLLECTION_STATUS_LIMIT:
-        _DOWNLOAD_OBSERVATIONS.pop(next(iter(_DOWNLOAD_OBSERVATIONS)))
-    if previous is None or previous[0] != revision:
-        return
+    trim_download_pool(_DOWNLOAD_OBSERVATIONS,personal=True)
+    # A first sample of *already* complete rows never emits; a proven change
+    # between two ordered RPC reads in one poll is a genuine observation.
     if not completed:
         return
     event = {"id": "collection-" + uuid.uuid4().hex, "service_id": service_id, "user_id": user_id,
@@ -559,6 +601,7 @@ def _row(row: sqlite3.Row) -> dict[str, Any]:
         "health": _health_view(row),
         "created_by": row["created_by"], "created_at": row["created_at"], "updated_at": row["updated_at"],
         "config_revision": row["revision"],
+        "sso_revision": row["sso_revision"],
         "revision": max(row["revision"], row["personal_epoch"] if "personal_epoch" in row.keys() else 0),
     }
 
@@ -602,7 +645,7 @@ def for_user(service: dict[str, Any], user: dict[str, Any], *,
         # Never expose an internal service hostname to ordinary users.
         result["url"] = "" if service.get("adapter_id")=="ziwei" else service.get("public_url") or ""
     from .bridge_activation import launch_path
-    path = launch_path({**service, "revision":service.get("config_revision",service["revision"])},user)
+    path = launch_path(service,user)
     if path:
         result["browser_bridge"] = True
         result["url"] = path
@@ -871,8 +914,26 @@ def update_service(service_id: str, data: dict[str, Any], actor_id: str) -> dict
         row = db.execute("SELECT * FROM services WHERE id=?", (service_id,)).fetchone()
         if not row or row["revision"] != current["revision"]:
             raise ServiceChanged("服务已变更，请刷新后重试")
+        # An identical normalized form is still subject to the same CAS, but
+        # must not purge collector grants, tickets, audit history or health.
+        old_settings=current["settings"]
+        same_settings=(json.dumps(old_settings,sort_keys=True)==json.dumps(settings,sort_keys=True))
+        if (not reset and public_url == (current["public_url"] or "") and name == current["name"]
+                and icon == current["icon"] and visibility == current["visibility"]
+                and groups == sorted(set(current["allowed_groups"])) and same_settings):
+            return _row(db.execute(_SCOPED_SERVICES + " WHERE services.id=?", (actor_id,service_id)).fetchone())
         _purge_shared_observation(db,service_id)
-        if reset or public_url != current["public_url"]:
+        revision = _next_revision(db, row)
+        target_changed = reset or public_url != (current["public_url"] or "")
+        # Match all inputs to the proxy's reviewed identity and access policy;
+        # names, icons and ordinary collector parameters are not part of it.
+        def edge_policy(value):
+            raw=value.get("authelia_groups") or []
+            return sorted(set(raw)) if isinstance(raw,list) and all(isinstance(g,str) for g in raw) else raw
+        authorization_changed = (target_changed or visibility != current["visibility"]
+                                 or groups != sorted(set(current["allowed_groups"]))
+                                 or edge_policy(settings) != edge_policy(old_settings))
+        if target_changed:
             db.execute("DELETE FROM browser_service_bindings WHERE service_id=?", (service_id,))
         if reset:
             db.execute("DELETE FROM service_user_credentials WHERE service_id=?", (service_id,))
@@ -880,10 +941,11 @@ def update_service(service_id: str, data: dict[str, Any], actor_id: str) -> dict
                           WHERE id=?""", (service_id,))
         db.execute(f"""
             UPDATE services SET name=?, icon=?, adapter_id=?, base_url=?, public_url=?, visibility=?,
-                allowed_groups_json=?, settings_json=?, credential_mode=?, updated_at=?, revision=?,
+                allowed_groups_json=?, settings_json=?, credential_mode=?, updated_at=?, revision=?, sso_revision=?,
                 {_CLEAR_HEALTH} WHERE id=?
         """, (name, icon, merged["adapter_id"], base_url, public_url, visibility,
-              json.dumps(groups), json.dumps(settings, ensure_ascii=False), credential_mode, now, _next_revision(db,row), service_id))
+              json.dumps(groups), json.dumps(settings, ensure_ascii=False), credential_mode, now, revision,
+              revision if authorization_changed else row["sso_revision"], service_id))
         _audit(db, actor_id, "service.update", service_id, {"visibility": visibility,
                "credential_mode": credential_mode, "credentials_reset": reset})
         row = db.execute(_SCOPED_SERVICES + " WHERE services.id=?", (actor_id,service_id)).fetchone()
@@ -922,6 +984,8 @@ def save_credentials(service_id: str, user_id: str, credentials: Any, actor_id: 
         _validate_credential_combination(adapter_id, clean, get_manifest(adapter_id) or {}, verify=False)
         if adapter_id == "jellyfin" and "resume_token" in clean and service["credential_mode"] != "per-user":
             raise ValueError("续播授权只允许个人账号")
+        if adapter_id == "webmusic" and service["credential_mode"] != "per-user" and any(k in clean for k in music_grants.TOKEN_KEYS):
+            raise ValueError("原生播放授权只允许个人账号")
         existing, scope = _credential_slot(db, service, user_id)
         if existing is not None:
             # Check only the target slot, before replacing or clearing it in this write transaction.
@@ -975,7 +1039,7 @@ def _load_service_slot(service_id: str, user_id: str | None,
         if jellyfin_resume: return {"token": granted} if granted else {}
         if granted and service["credential_mode"] == "per-user": values["token"] = granted
     if service["adapter_id"] == "webmusic":
-        native_values = {key: values.pop(key) for key in ("native_token","native_library_token","native_local_favorite_token","native_plugin_token") if key in values}
+        native_values = {key: values.pop(key) for key in music_grants.PRIVATE_KEYS if key in values}
         if native: return native_values
     return values
 
@@ -988,24 +1052,29 @@ def load_jellyfin_resume_token(service_id: str, user_id: str, *, expected_revisi
     return _load_service_slot(service_id, user_id, expected_revision, jellyfin_resume=True).get("token")
 
 
+def load_music_access(service_id: str, user_id: str, *, expected_revision: int):
+    return music_grants.access(_load_service_slot(service_id, user_id, expected_revision, native=True))
+
+
 def load_music_native_token(service_id: str, user_id: str, *, expected_revision: int) -> str | None:
-    v = _load_service_slot(service_id, user_id, expected_revision, native=True)
-    return v.get("native_token") or v.get("native_library_token") or v.get("native_local_favorite_token") or v.get("native_plugin_token")
+    return load_music_access(service_id,user_id,expected_revision=expected_revision)[0]
+
+
+def _music_scope_token(service_id, user_id, revision, capability):
+    token, granted = load_music_access(service_id,user_id,expected_revision=revision)
+    return token if capability in granted else None
 
 
 def load_music_library_token(service_id: str, user_id: str, *, expected_revision: int) -> str | None:
-    # Previous queue-only grants never confer library access.
-    v = _load_service_slot(service_id, user_id, expected_revision, native=True)
-    return v.get("native_library_token") or v.get("native_local_favorite_token")
+    return _music_scope_token(service_id,user_id,expected_revision,"library")
 
 
 def load_music_favorite_token(service_id: str, user_id: str, *, expected_revision: int) -> str | None:
-    return _load_service_slot(service_id, user_id, expected_revision, native=True).get("native_local_favorite_token")
+    return _music_scope_token(service_id,user_id,expected_revision,"favorite")
 
 
 def load_music_plugin_token(service_id: str, user_id: str, *, expected_revision: int) -> str | None:
-    # Previous queue/local-library/favorite grants never confer plugin access.
-    return _load_service_slot(service_id,user_id,expected_revision,native=True).get("native_plugin_token")
+    return _music_scope_token(service_id,user_id,expected_revision,"plugin")
 
 
 def _purge_shared_observation(db,service_id):

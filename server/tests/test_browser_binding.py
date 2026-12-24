@@ -24,13 +24,13 @@ class BrowserBindingTest(unittest.TestCase):
 
     def save(self,user=ALICE,rev=None,service=None,session=UPSTREAM,confirmed=False):
         s=service or self.s
-        return bb.save_verified_binding(s["id"],user,expected_service_revision=s["revision"],
+        return bb.save_verified_binding(s["id"],user,expected_service_revision=s["sso_revision"],
             expected_binding_revision=rev,username="fixture-user",password="fixture-private-password",
             verified=session,shared_instance_confirmed=confirmed)
 
     def read(self,user=ALICE,service=None):
         s=service or self.s
-        return bb.read_binding(s["id"],user,expected_service_revision=s["revision"])
+        return bb.read_binding(s["id"],user,expected_service_revision=s["sso_revision"])
 
     def test_ciphertext_separate_scope_and_account(self):
         r=self.save()

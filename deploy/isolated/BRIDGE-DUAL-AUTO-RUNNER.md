@@ -53,3 +53,12 @@ Local unit tests validate observation/queue contracts and Python/JS syntax;
 they do not prove actual Docker, MFA, native service, reload, or automatic
 production acceptance. Only successful ordinary trusted-main actual CI on
 this exact source may support those claims.
+
+The automatic-only root seed explicitly permits webMusic re-enrollment;
+qBittorrent retains its default one-way retirement. Following double public
+retirement and private-only renewal, the administrator must select reviewed
+groups in the real page and confirm new authorization. The runner checks
+the next actual worker/epoch, denies Alice's old browser before and after
+her fresh MFA/browser reaches the original native account without rebinding,
+and retires music again before the original final closed/stop proof. Local
+orchestration tests do not establish that this disposable Docker job passed.

@@ -174,7 +174,9 @@ def validate(policy):
         # Old staged ledgers remain readable, but runtime requires an explicit
         # reviewed DNS SAN. Never derive it from a label or public hostname.
         obj(c,fields+(" upstream_tls_name" if isinstance(c,dict) and "upstream_tls_name" in c else "")
-             +(" native_transport" if isinstance(c,dict) and "native_transport" in c else ""))
+             +(" native_transport" if isinstance(c,dict) and "native_transport" in c else "")
+             +(" allow_reenroll" if isinstance(c,dict) and "allow_reenroll" in c else ""))
+        check(type(c.get("allow_reenroll",False)) is bool,"invalid_reenroll_policy")
         match(c["candidate_id"], HEX); match(c["service_id"], HEX)
         check(isinstance(c["label"],str) and 1 <= len(c["label"]) <= 64 and
               all(unicodedata.category(ch)[0] != "C" for ch in c["label"]))
@@ -257,12 +259,29 @@ def review_tls_identity(con,old,new,check_leaf,*,state_root,active_path):
         con.execute("UPDATE authority SET policy=?, generation=generation+1",(data(new),))
         render(con,new)
 
+def retired_receipt(con, cid, revision):
+    # At most one pointer per opted-in candidate. This references the exact
+    # accepted retire, not the most recent (possibly rejected) inbox message.
+    if not con.execute("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='reenroll_retirements'").fetchone():
+        return None
+    row=con.execute("""SELECT t.receipt_id,r.body_hash,r.receipt FROM reenroll_retirements t
+        JOIN receipts r ON r.id=t.receipt_id WHERE t.candidate_id=? AND t.revision=?""",(cid,revision)).fetchone()
+    if row is None:return None
+    rid=match(row[0],HEX)
+    req={"version":1,"request_id":rid,"candidate_id":cid,"verb":"retire","expected_revision":revision-1,"groups":[]}
+    rec={"version":1,"request_id":rid,"candidate_id":cid,"revision":revision,"code":"ok","state":"candidate_not_applied"}
+    return rid if row[1]==digest(req) and row[2]==data(rec) else None
+
+
 def catalog(con, p):
     rows = []
     for c in p["candidates"]:
         rev,state,gs = con.execute("SELECT rev,state,groups_json FROM desired WHERE id=?",(c["candidate_id"],)).fetchone()
         rows.append({**{k:c[k] for k in ("candidate_id","service_id","label","adapter_id","allowed_groups","config_revision")},
                      "required_groups":p["admin_groups"],"groups":json.loads(gs),"revision":rev,"state":state})
+        if c.get("allow_reenroll") is True and state=="retired":
+            rid=retired_receipt(con,c["candidate_id"],rev)
+            if rid is not None:rows[-1].update(allow_reenroll=True,retirement_receipt=rid)
     return {"version":1,"candidates":rows}
 
 
@@ -331,11 +350,11 @@ def render(con,p):
     return result
 
 
-def process(con,p,request):
+def process(con,p,request,*,confirmed_retired=()):
     req=obj(request,"version request_id candidate_id verb expected_revision groups")
     key=match(req["request_id"],HEX); cid=match(req["candidate_id"],HEX)
     integer(req["version"],1,1); integer(req["expected_revision"],0,MAXREV)
-    verb=req["verb"];check(verb in ("create","update","retire")); gs=groups(req["groups"])
+    verb=req["verb"];check(verb in ("create","update","retire","reenroll")); gs=groups(req["groups"])
     with con:
         con.execute("BEGIN IMMEDIATE")
         old=con.execute("SELECT body_hash,receipt FROM receipts WHERE id=?",(key,)).fetchone()
@@ -348,7 +367,9 @@ def process(con,p,request):
         if c is not None:
             revision,state,oldgs=con.execute("SELECT rev,state,groups_json FROM desired WHERE id=?",(cid,)).fetchone()
             if req["expected_revision"]!=revision or revision==MAXREV: code="revision_conflict"
-            elif (verb=="create" and state!="available" or verb!="create" and state!="staged"
+            elif (verb=="reenroll" and (state!="retired" or oldgs!="[]" or not c.get("allow_reenroll") or
+                  (cid,revision) not in confirmed_retired or not retired_receipt(con,cid,revision)) or
+                  verb=="create" and state!="available" or verb in ("update","retire") and state!="staged"
                   or verb=="update" and json.loads(oldgs)==gs): code="invalid_transition"
             elif (verb=="retire" and gs or verb!="retire" and
                   not set(p["admin_groups"]) <= set(gs) <= set(c["allowed_groups"])): code="group_scope"
@@ -361,4 +382,11 @@ def process(con,p,request):
         receipt={"version":1,"request_id":key,"candidate_id":cid,"revision":revision,"code":code,
                  "state":"candidate_not_applied" if code=="ok" else "rejected"}
         con.execute("INSERT INTO receipts VALUES(?,?,?)",(key,digest(req),data(receipt)))
+        if code=="ok" and c.get("allow_reenroll") is True:
+            if verb=="retire":
+                con.execute("""CREATE TABLE IF NOT EXISTS reenroll_retirements (
+                    candidate_id TEXT PRIMARY KEY,revision INTEGER NOT NULL,receipt_id TEXT NOT NULL UNIQUE)""")
+                con.execute("INSERT OR REPLACE INTO reenroll_retirements VALUES(?,?,?)",(cid,revision,key))
+            elif verb=="reenroll":
+                con.execute("DELETE FROM reenroll_retirements WHERE candidate_id=?",(cid,))
         return receipt

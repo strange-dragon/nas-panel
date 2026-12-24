@@ -185,7 +185,7 @@ https://panel.example.com/api/auth/callback
 
 ## 服务级认证预览（HAProxy + Authelia）
 
-**部署方式：** 普通 Compose 安装或升级不会创建、启动或启用单点登录网关。全新的专用单 webMusic 受管环境可按[安装规划](deploy/enrollment/SETUP-PLAN.md)、[只创建缺失容器](deploy/enrollment/SETUP-CREATE-ONLY.md)、[审核后闭合启动](deploy/enrollment/SETUP-START-CLOSED.md)进行；启动不等于授权。专用双应用环境可按[双应用受管配置与自动应用](deploy/enrollment/DUAL-CLOSED-CANDIDATE.md)由宿主管理员明确启用。不自动迁移普通 YAML Compose、共享网关或已有身份库；专用安装助手需要审核实际的字面 JSON Compose 文件和独占拓扑，不可用导出的 JSON 冒充原运行配置。
+**部署方式：** 普通 Compose 安装或升级不会创建、启动或启用单点登录网关。全新的专用单 webMusic 受管环境可按[安装规划](deploy/enrollment/SETUP-PLAN.md)、[只创建缺失容器](deploy/enrollment/SETUP-CREATE-ONLY.md)、[审核后闭合启动](deploy/enrollment/SETUP-START-CLOSED.md)进行；启动不等于授权。专用双应用环境可按[双应用受管配置与自动应用](deploy/enrollment/DUAL-CLOSED-CANDIDATE.md)由宿主管理员明确启用；预先允许重新接入的已审核实例，在退役并核实关闭后可从页面再次申请。不自动迁移普通 YAML Compose、共享网关或已有身份库；专用安装助手需要审核实际的字面 JSON Compose 文件和独占拓扑，不可用导出的 JSON 冒充原运行配置。
 
 以下是独立的旧版配置预览/手动重载路径，仍然保留：
 

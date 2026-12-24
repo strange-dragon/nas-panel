@@ -99,12 +99,14 @@ def catalog(fd):
     rows = {}
     services = set()
     for r in top["candidates"]:
-        if not isinstance(r, dict) or set(r) != {
+        ext={"allow_reenroll","retirement_receipt"} if isinstance(r,dict) and "allow_reenroll" in r else set()
+        if not isinstance(r, dict) or set(r)-ext != {
             "candidate_id", "service_id", "config_revision", "adapter_id", "label", "allowed_groups", "required_groups", "groups", "revision", "state"
         }:
             raise ValueError("invalid candidate")
         cid, sid, label, state = r["candidate_id"], r["service_id"], r["label"], r["state"]
-        if (not identifier(cid) or cid in rows or not identifier(sid) or sid in services
+        if (ext and (r["allow_reenroll"] is not True or not identifier(r.get("retirement_receipt")) or state!="retired")
+                or not identifier(cid) or cid in rows or not identifier(sid) or sid in services
                 or r["adapter_id"] not in ("webmusic", "qbittorrent") or state not in ("available", "staged", "retired")
                 or not isinstance(label, str) or not 1 <= len(label) <= 64 or any(unicodedata.category(ch)[0] == "C" for ch in label)
                 or not revision(r["config_revision"]) or not r["config_revision"]

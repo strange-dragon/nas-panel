@@ -3,6 +3,8 @@ Uses the existing launcher, substituting ONLY a transport for one synthetic HTTP
 origin to its exact loopback AOT (does not test TLS or any real NAS/renderer).
 """
 import json
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from contextlib import ExitStack
 from unittest.mock import patch
 import httpx
@@ -23,10 +25,9 @@ async def exercise(loopback,password):
         device=launch.check(await alice.post('/api/playback/devices',json={'name':'test','platform':'web'}),201)['device']['id']
         state=launch.check(await alice.post('/api/playback/devices/'+device+'/claim',headers=header,json={'takeover':True}),200)['session']
         tracks=[{'id':str(i),'source':'local','name':'song '+str(i),'duration':16000} for i in range(97)]
-        launch.check(await alice.post('/api/playback/authority/activate',headers=header,json={'deviceId':device,'expectedRevision':state['revision'],'snapshot':{'tracks':tracks,'index':51,'shuffle':False}}),200)
-        users={key:{'id':key,'role':'member'} for key in ('a','b')}
+        launch.check(await alice.post('/api/playback/authority/activate',headers=header,json={'deviceId':device,'expectedRevision':state['revision'],'snapshot':{'tracks':tracks,'index':51,'shuffle':False,'playing':False,'volumePercent':50}}),200)
+        users={key:{'id':key*64,'role':'member','groups':[]} for key in ('a','b')}
         origin='https://native-fixture.invalid'
-        svc={'id':'fixture','adapter_id':'webmusic','credential_mode':'per-user','revision':7,'base_url':origin}
         posts=[]
         class ExactLoopback(httpx.AsyncBaseTransport):
             def __init__(self):self.inner=httpx.AsyncHTTPTransport(retries=0,trust_env=False)
@@ -43,15 +44,23 @@ async def exercise(loopback,password):
         with ExitStack() as stack:
             mock=lambda obj,name,**kw:stack.enter_context(patch.object(obj,name,**kw))
             mock(launch.ctl.config,'SESSION_SECRET',new='synthetic'*8);mock(launch.ctl.config,'PANEL_PUBLIC_ORIGIN',new='https://panel.test')
-            mock(n.auth,'is_configured',return_value=True);mock(n.auth,'session_user',side_effect=lambda c:users.get(c))
-            mock(n.store,'get_service',side_effect=lambda s, uid:svc if s=='fixture' else None);mock(n.store,'can_access',return_value=True)
-            mock(n.store,'load_music_native_token',side_effect=lambda sid,user,**kw:tokens[0 if user=='a' else 1])
-            mock(n.store,'load_music_library_token',return_value=None)  # independent queue-only grant
+            root=Path(stack.enter_context(TemporaryDirectory()))
+            mock(launch.ctl.config,'AUTH_DB_PATH',new=root/'panel.db')
+            mock(launch.ctl.config,'SERVICE_ENCRYPTION_KEY',new='synthetic-only'*4)
+            mock(n.auth,'is_configured',return_value=True)
+            await launch.main.startup()
+            cookies={k:n.auth.create_session(u,'') for k,u in users.items()}
+            svc=n.store.create_service({'name':'fixture','base_url':origin,'public_url':origin,'adapter_id':'webmusic','visibility':'members'},'d'*64)
+            rev={}
+            for k,creds in [('a',{'native_scoped_token':tokens[0],'native_scopes':'library,plugin,transport'}),
+                            ('b',{'native_token':tokens[1]})]:
+                uid=users[k]['id']
+                rev[k]=n.store.save_credentials(svc['id'],uid,{'token':'fixture-mcp-not-used',**creds},uid,expected_revision=svc['revision'])
             mock(n,'upstream_client',new=exact);mock(launch.main,'_REQUEST_LIMITER',new=launch.SlidingWindowLimiter())
             async with httpx.AsyncClient(base_url='https://panel.test',transport=httpx.ASGITransport(app=launch.main.app)) as panel:
                 async def call(user,body=None):
-                    h={'Origin':'https://panel.test','Cookie':n.auth.SESSION_COOKIE+'='+user,'X-NAS-User-ID':user,'X-NAS-Service-Revision':'7'}
-                    path='/api/services/fixture/music-control/native/'
+                    h={'Origin':'https://panel.test','Cookie':n.auth.SESSION_COOKIE+'='+cookies[user],'X-NAS-User-ID':users[user]['id'],'X-NAS-Service-Revision':str(rev[user])}
+                    path='/api/services/'+svc['id']+'/music-control/native/'
                     r=await (panel.post(path+'intent',headers=h,json=body) if body else panel.get(path+'queue',headers=h))
                     return launch.check(r,200)
                 async def receive(expect):
@@ -71,8 +80,20 @@ async def exercise(loopback,password):
                 q=await call('a');assert q['index']==57
                 assert (await call('a',{'ticket':q['ticket'],'action':'setShuffle','enabled':True,'intentId':'b'*32}))['state']=='applied'
                 await receive({'shuffle':True});assert (await call('a'))['shuffle'] is True
-                assert posts==['playQueueAt','setShuffle']
-    print('PASS: real Panel ASGI → webMusic AOT, 2 disposable accounts, PAT identity, paged select, shuffle, renderer projections, stale duplicate refused. No real audio.')
+                actions=[
+                    ('pause',{}, {'playing':False}), ('play',{}, {'playing':True}),
+                    ('next',{}, {'index':58}), ('prev',{}, {'index':57}),
+                    ('setVolume',{'volumePercent':73},{'volumePercent':73}),
+                    ('seekTo',{'positionMs':3456},{'positionMs':3456}),
+                ]
+                for i,(action,payload,expected) in enumerate(actions):
+                    q=await call('a')
+                    assert q['libraryGranted'] and q['pluginGranted'] and q['transport']
+                    applied=await call('a',{'ticket':q['ticket'],'intentId':f'{i:032x}','action':action,**payload})
+                    assert applied['state']=='applied',(action,applied['state'])
+                    await receive(expected)
+                assert posts==['playQueueAt','setShuffle',*(a for a,_,_ in actions)]
+    print('PASS: real Panel ASGI → webMusic AOT, 2 disposable accounts, PAT identity, composable grants, paged select, shuffle, play/pause/next/prev/volume/seek renderer projections, stale duplicate refused. No real audio.')
 if __name__=='__main__':
     launch.exercise=exercise
     launch.run()

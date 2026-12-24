@@ -71,6 +71,20 @@ class SsoEnrollment(unittest.IsolatedAsyncioTestCase):
                      "candidate_id":CID,"state":"candidate_not_applied","code":"ok","revision":v["expected_revision"]+1}|extra)
         p.unlink()
 
+    async def test_match_reason_admin_only_without_target_disclosure(self):
+        self.assertEqual((await self.view())["service_match"], "matched")
+        self.c["config_revision"] += 1
+        self.catalog()
+        changed=await self.view()
+        self.assertEqual((changed["service_match"], changed["service_available"]), ("review_required",False))
+        self.assertNotIn(self.s["id"], json.dumps(changed))
+        self.assertNotIn("music.test", json.dumps(changed))
+        self.assertEqual((await self.post()).status_code,409)
+        self.c["service_id"]="e"*32
+        self.catalog()
+        self.assertEqual((await self.view())["service_match"],"missing")
+        self.assertEqual((await self.client.get(BASE,headers=self.headers(True))).status_code,403)
+
     async def test_automatic_status_needs_exact_desired_revision_and_live_epoch(self):
         from types import SimpleNamespace
         def projection(revision,state,epoch=None):
@@ -184,6 +198,94 @@ class SsoEnrollment(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await self.post(expected_revision=3)).status_code,409)
         self.assertEqual(store.get_service(self.s["id"]),before)
 
+    async def test_dual_reenroll_asgi_to_host_and_back(self):
+        # HTTP middleware, both SQLite stores, directory transport, journal,
+        # checksums, two real renderers and root reconciliation run together.
+        # Container/IdP native IO is the existing explicitly modeled fixture.
+        import time
+        from types import SimpleNamespace
+        import test_enrollment_dual_auto as native
+        from app.integrations import bridge_lease as leases
+        p=native.fixture.policy()
+        self.enterContext(patch.object(config,"OIDC_ADMIN_GROUPS",p["admin_groups"]))
+        q=store.create_service({"name":"q","base_url":"https://q.test","adapter_id":"qbittorrent",
+                                "visibility":"admin","credential_mode":"shared"},self.admin["id"])
+        regs=[self.s,q]
+        for c,s in zip(p["candidates"],regs):
+            c.update(service_id=s["id"],config_revision=s["revision"])
+            with store._connect() as db:
+                db.execute("UPDATE services SET base_url=?,public_url=?,visibility=?,allowed_groups_json=?,credential_mode=? WHERE id=?",
+                           (c["base_url"],c["public_url"],c["visibility"],json.dumps(c["panel_groups"]),c["credential_mode"],s["id"]))
+        worker=native.DualAutoTest();self.addCleanup(worker.doCleanups)
+        with patch.object(native.fixture,"policy",return_value=p):worker.setUp()
+        self.proj,self.inbox=worker.real.public,worker.real.inbox
+        lease=leases.ActiveLease(p["deployment"]);now=int(time.time())
+        head={"schema":2,"deployment":p["deployment"],"generation":1,"issued_at":now,"expires_at":now+60,"services":{}}
+        self.enterContext(patch.object(leases,"_read_head",side_effect=lambda:json.dumps(head).encode()))
+        self.enterContext(patch.object(routes.bridge_activation,"ACTIVE",SimpleNamespace(lease=lease)))
+        for i,verb,rev,groups in ((0,"create",0,["admin","family"]),(1,"create",0,["admin"]),(0,"retire",1,[]),
+                                  (0,"reenroll",2,["admin"]),(0,"retire",3,[]),(1,"retire",1,[]),(1,"reenroll",2,["admin"])):
+            c=p["candidates"][i]
+            if verb=="reenroll":
+                listing=await self.client.get(BASE,headers=self.headers())
+                self.assertTrue(listing.json()["items"][i]["allow_reenroll"])
+            response=await self.post(candidate_id=c["candidate_id"],verb=verb,expected_revision=rev,groups=groups)
+            self.assertEqual(response.status_code,202,(i,verb,response.text))
+            self.assertEqual(native.a.reconcile(worker.host,worker.uid)["processed"],1)
+            j=worker.job();want=j["desired"]
+            # Model only the issuer's public fixture head; authorization reader is real.
+            now=int(time.time());gen=j["epoch"] if j["epoch"] is not None else head["generation"]+1
+            head.update(generation=gen,issued_at=now,expires_at=now+60,services={})
+            for pc,r in zip(p["candidates"],want):
+                if r["state"]!="staged":continue
+                with routes.readonly() as db:s=routes.selected_service(db,pc)
+                head["services"][s["id"]]={"config_revision":pc["config_revision"],"binding_sha256":leases.binding_digest(s,pc["qbit_version"]),
+                    "grant_epoch":gen,"qbit_version":pc["qbit_version"],"edge_groups":r["groups"]}
+            rows=(await self.client.get(BASE,headers=self.headers())).json()["items"]
+            self.assertEqual(rows[i]["last_proposal"]["state"],"candidate_not_applied")
+            self.assertEqual(rows[i]["revision"],rev+1)
+            self.assertEqual(rows[i]["auto_apply"],"retired_closed" if verb=="retire" else "applied")
+            self.assertEqual(rows[i]["active"],"inactive" if verb=="retire" else "active")
+        self.assertEqual([r["state"] for r in worker.view()["items"]],["retired_closed","applied"])
+        self.assertTrue(worker.cursor)
+
+    async def test_reenroll_verified_retirement_only_and_fail_closed(self):
+        import time
+        from types import SimpleNamespace
+        from app.integrations import bridge_lease as leases
+        deploy="d"*32; lease=leases.ActiveLease(deploy)
+        self.enterContext(patch.object(routes.bridge_activation,"ACTIVE",SimpleNamespace(lease=lease)))
+        now=int(time.time());gen=7
+        head={"schema":2,"deployment":deploy,"generation":gen,"issued_at":now-100,"expires_at":now-55,"services":{}}
+        rid="a"*32
+        self.c.update(state="retired",revision=2,allow_reenroll=True,retirement_receipt=rid);self.catalog()
+        self.project("auto-apply.json",{"version":1,"candidate_id":CID,"revision":2,"state":"retired_closed","epoch":None})
+        receipt={"version":1,"request_id":rid,"candidate_id":CID,"revision":2,"code":"ok","state":"candidate_not_applied"}
+        body={"verb":"reenroll","expected_revision":2,"groups":["admin"]}
+        raw=self.enterContext(patch.object(leases,"_read_head",side_effect=lambda:json.dumps(head).encode()))
+        # Cannot recover from missing/cross-service/stale receipt or an unreadable/positive head.
+        self.assertNotIn("allow_reenroll",await self.view());self.assertEqual((await self.post(**body)).status_code,409)
+        for bad in (receipt|{"candidate_id":"f"*32},receipt|{"revision":1}):
+            self.project("receipt-"+rid+".json",bad)
+            self.assertNotIn((await self.post(**body)).status_code,(200,202))
+        self.project("receipt-"+rid+".json",receipt)
+        raw.side_effect=FileNotFoundError
+        self.assertNotIn("allow_reenroll",await self.view());self.assertEqual((await self.post(**body)).status_code,409)
+        raw.side_effect=lambda:json.dumps(head).encode()
+        head["services"]={self.s["id"]:{}}
+        self.assertNotIn("allow_reenroll",await self.view());self.assertEqual((await self.post(**body)).status_code,409)
+        head["services"]={}
+        self.assertTrue((await self.view())["allow_reenroll"])
+        self.assertEqual((await self.post(**(body|{"verb":"create"}))).status_code,409)
+        self.assertEqual((await self.post(**(body|{"groups":["outside"]}))).status_code,409)
+        self.assertEqual((await self.client.post(BASE+"/proposals",headers=self.headers(True),json=self.body|body)).status_code,403)
+        result=await asyncio.gather(self.post(**body),self.post(**body));self.assertEqual(sorted(r.status_code for r in result),[202,409])
+        self.assertNotIn("allow_reenroll",await self.view())
+        path,=self.inbox.glob("*.json");self.assertEqual(json.loads(path.read_bytes())["verb"],"reenroll")
+        path.unlink()
+        self.assertEqual((await self.view())["last_proposal"]["state"],"uncertain")
+        self.assertEqual((await self.post(**body)).status_code,409)
+
     async def test_concurrency_uncertain_and_rejected(self):
         responses=await asyncio.gather(self.post(),self.post())
         self.assertEqual(sorted(r.status_code for r in responses),[202,409])
@@ -243,8 +345,9 @@ class SsoEnrollment(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(list(self.inbox.iterdir()),[])
 
     async def test_config_rotation_hides_stale_candidate_not_personal_revision(self):
-        with store._connect() as db:
-            db.execute("UPDATE services SET revision=revision+1 WHERE id=?",(self.s["id"],))
+        store.update_service(self.s["id"],{"name":"新名称"},self.admin["id"])
+        self.assertTrue((await self.view())["service_available"])
+        store.update_service(self.s["id"],{"public_url":"https://changed.test"},self.admin["id"])
         self.assertFalse((await self.view())["service_available"])
         self.assertEqual((await self.post()).status_code,409)
         self.assertFalse(list(self.inbox.iterdir()))
@@ -259,7 +362,7 @@ class SsoEnrollment(unittest.IsolatedAsyncioTestCase):
         # GET does not create a journal or mutate even an older schema 3 deployment.
         self.assertIsNone((await self.view())["last_proposal"])
         with closing(store._connect()) as db:
-            self.assertEqual(db.execute("SELECT version FROM nas_service_schema").fetchone()[0],3)
+            self.assertEqual(db.execute("SELECT version FROM nas_service_schema").fetchone()[0],4)
             self.assertIsNone(db.execute("SELECT name FROM sqlite_schema WHERE name='sso_enrollment_requests'").fetchone())
         def backup_stage(name):
             b=root/(name+"-bundle");s=root/(name+"-stage")

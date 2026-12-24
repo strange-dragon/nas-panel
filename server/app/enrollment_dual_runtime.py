@@ -279,7 +279,7 @@ class DualRuntimeProof(RuntimeProof):
               "  rows=[]\n"
               "  for sid,ver,path,version in json.loads(sys.argv[1]):\n"
               "   s=store.get_service(sid)\n"
-              "   row=[s['config_revision'],bridge_lease.binding_digest(s,ver)]\n"
+              "   row=[s['sso_revision'],bridge_lease.binding_digest(s,ver)]\n"
               "   async with await upstream_client(s['base_url'],timeout=httpx.Timeout(2),limit=8192,credentials=True,request_deadline=4) as c:\n"
               "    r=await c.get(s['base_url']+path)\n"
               "    row += [r.status_code,not any(k in r.headers for k in ('set-cookie','remote-user','remote-groups','remote-email','x-nasp-upstream-cookie','x-nasp-gateway-secret'))]\n"

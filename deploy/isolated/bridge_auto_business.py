@@ -120,7 +120,7 @@ if(location.origin!==origin){done(false);return;}
 (async()=>{
     const r=await fetch('/api/services/'+sid,{credentials:'same-origin',cache:'no-store',redirect:'error'});
     const s=(await r.json()).service;
-    if(r.status!==200||s?.id!==sid||s.config_revision!==revision||s.browser_bridge||s.url==='/bridge-launch/'+sid)return false;
+    if(r.status!==200||s?.id!==sid||s.sso_revision!==revision||s.browser_bridge||s.url==='/bridge-launch/'+sid)return false;
     const me=await fetch('/api/auth/me',{credentials:'same-origin',cache:'no-store'});
     const user=(await me.json()).user;
     if(!user?.id)return false;

@@ -31,7 +31,7 @@ class Fixture:
     def __init__(self, service, *, qbit=None):
         self.svc = service
         self.now = int(time.time())
-        self.record = {"config_revision":service["revision"], "binding_sha256":lease.binding_digest(service,qbit),
+        self.record = {"config_revision":lease.login_revision(service), "binding_sha256":lease.binding_digest(service,qbit),
                        "qbit_version":qbit, "grant_epoch":1}
         self.data = {"schema":1, "deployment":DEPLOYMENT, "generation":1,
                      "issued_at":self.now, "expires_at":self.now+60, "services":{service["id"]:self.record}}
@@ -410,17 +410,37 @@ class DynamicRoutes(unittest.IsolatedAsyncioTestCase):
             ok=await self.client.post("/api/browser-bridge/bind",headers=headers,json=form)
             self.assertEqual(ok.status_code,200,ok.text)
             login.assert_awaited_once_with(q["base_url"],"q-user","fixture-only",verified_version="5.2.0")
+            # The shared collection credential is never the explicit browser account.
+            from app import main
+            with patch.object(auth,"is_configured",return_value=True):
+                async with httpx.AsyncClient(transport=httpx.ASGITransport(app=main.app),base_url=native.PANEL) as ui:
+                    creds=await ui.put("/api/services/"+q["id"]+"/credentials",headers=headers,json={
+                        "revision":q["revision"],"credentials":{"username":"collector","password":"synthetic-collector"}})
+                    self.assertEqual(creds.status_code,200,creds.text)
+                    new=(await ui.get("/api/services/"+q["id"],headers=headers)).json()["service"]
+            self.assertGreater(new["config_revision"],q["revision"])
+            self.assertEqual(new["sso_revision"],q["revision"])
+            self.assertEqual(new["url"],"/bridge-launch/"+q["id"])
+            status=await self.client.get("/api/browser-bridge/status/"+q["id"],headers=headers)
+            self.assertEqual(status.status_code,200,status.text)
+            self.assertEqual(status.json()["binding_revision"],ok.json()["binding_revision"])
 
     async def test_unobserved_expiry_then_same_epoch_cannot_revive_cookie_or_ticket(self):
-        end=int(time.time()) + 2
+        # Only the two lease clocks advance deterministically. SQLite, native
+        # auth over real TCP and the HTTP broker/one-use ticket clocks stay real.
+        # A busy runner must not expire the lease while setting up the old cookie.
+        instant=[self.head.now,100.]
+        self.enterContext(patch.object(lease,"time",SimpleNamespace(
+            time=lambda:instant[0],monotonic=lambda:instant[1])))
+        end=self.head.now+2
         self.head.data["expires_at"]=end
         self.assertEqual((await self.bind()).status_code,200)
         old=(await self.redeem(await self.ticket())).cookies[COOKIE]
         delayed=await self.ticket()
         # No status/poll/request observes expiry; the broker sees only the
         # new valid head with the SAME record and grant epoch after a gap.
-        await asyncio.sleep(max(0,end + 1.05 - time.time()))
-        issued=int(time.time())
+        instant[0]+=3;instant[1]+=3
+        issued=instant[0]
         self.assertGreater(issued,end)
         self.head.data.update(generation=2,issued_at=issued,expires_at=issued+30)
         self.assertEqual((await self.authorize(old)).status_code,403)

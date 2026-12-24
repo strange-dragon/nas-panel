@@ -40,6 +40,21 @@ class ServiceRouteContracts(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(r.status_code, 201, r.text)
         return r.json()["service"]
 
+    async def test_service_list_refuses_stale_owner_and_revoked_session(self):
+        stale=self.headers[1]|{"X-NAS-User-ID":self.users[0]["id"]}
+        result=await self.client.get("/api/services",headers=stale)
+        self.assertEqual(result.status_code,409)
+        self.assertNotIn("services",result.json())
+        cookie=self.headers[1]["cookie"].split("=",1)[1]
+        def revoked(_):
+            auth.revoke_session(cookie)
+            return [{"id":"must-not-leak"}]
+        with patch.object(service_routes.service_store,"list_services",side_effect=revoked):
+            result=await self.client.get("/api/services",headers=self.headers[1])
+        self.assertEqual(result.status_code,401)
+        self.assertNotIn("must-not-leak",result.text)
+        self.assertEqual(result.headers["cache-control"],"no-store")
+
     async def test_registry_lifecycle_and_group_projection(self):
         service = await self.create()
         url = "/api/services/" + service["id"]

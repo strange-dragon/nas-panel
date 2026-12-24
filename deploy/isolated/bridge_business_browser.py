@@ -327,7 +327,7 @@ const status=r=>[200,401,403,404,409,421,429,500,502,503,504].includes(r.status)
     const j=await r.json().catch(()=>null);
     if(!j||typeof j!=='object')return 'unexpected-json';
     const s=j.service;
-    if (!s||s.id!==sid||s.config_revision!==revision) return 'service-mismatch';
+    if (!s||s.id!==sid||s.sso_revision!==revision) return 'service-mismatch';
     if(allowed)return s.browser_bridge===true&&s.url==='/bridge-launch/'+sid?'ok':'launch-unavailable';
     return !s.browser_bridge?'ok':'unexpected-launch';
 })().then(done,()=>done('network-or-redirect'));

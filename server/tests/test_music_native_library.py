@@ -97,6 +97,13 @@ class LibraryPlayback(unittest.IsolatedAsyncioTestCase):
         r=await self.read(page)
         return {"q":"track","page":page,"ref":r["rows"][slot]["ref"],"intentId":"a"*32}
     async def play(self,b,i=0):return (await self.request("play",b,i)).json()["state"]
+    async def test_combined_grant_plays_current_account_only(self):
+        uid=self.users[0]["id"];self.user_revs[0]=store.save_credentials(self.sid,uid,
+            {"token":"unrelated-mcp","native_scoped_token":self.tokens[0],"native_scopes":"library,plugin"},uid,expected_revision=self.user_revs[0])
+        q=await self.read();self.assertNotIn("favoriteRef",q["rows"][0])
+        ref=await self.args(0,0);self.assertEqual(await self.play(ref,1),"target_changed");self.assertEqual(await self.play(ref),"applied")
+        self.assertEqual(len(self.posts),1)
+
     async def test_paged_projection_click_empty_insert_and_existing(self):
         r=await self.read(1)
         self.assertEqual((r["account"],r["total"],r["more"],len(r["rows"])),("Native 0",61,False,11))

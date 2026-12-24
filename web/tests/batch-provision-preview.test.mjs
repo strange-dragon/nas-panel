@@ -124,7 +124,7 @@ test('bridge batch requires exact combined revisions and cannot use the legacy a
   t.after(()=>vite.close());
   const {loadBatchPlan,checkBundle}=await vite.ssrLoadModule('/src/batch-provision-preview.tsx');
   const service_id='a'.repeat(32),revision=4;
-  const choices=[{service_id,revision,auth_mode:'session_bridge'}];
+  const choices=[{service_id,revision:11,sso_revision:revision,auth_mode:'session_bridge'}];
   const runtime={activation:'deployment_operator_only',shared_gateway_once:true,requires_native_validation:true,
     service_revision:revision,strategy:'webmusic_personal_session',panel_environment:{},haproxy_environment:{},
     private_backend:'backend be_nasp_broker',panel_access_rule:'policy: two_factor',note:'review'};
@@ -137,7 +137,11 @@ test('bridge batch requires exact combined revisions and cannot use the legacy a
     haproxy_global:'global',haproxy_frontend:'frontend rules',haproxy_backends:'backend rules',
     authelia_access_control:'rules',panel_environment:{},haproxy_environment:{}};
   const payload={previews:[preview],applied:false,requires_manual_merge:true,combined_bridge:combined};
-  const fetch=t.mock.method(globalThis,'fetch',async()=>Response.json(payload));
+  const fetch=t.mock.method(globalThis,'fetch',async(_url,init)=>{
+    // Admin edit CAS stays the full config revision, but the deployed login grant is scoped.
+    assert.deepEqual(JSON.parse(init.body).services,[{service_id,revision:11,auth_mode:'session_bridge'}]);
+    return Response.json(payload);
+  });
   const signal=new AbortController().signal;
   assert.deepEqual(await loadBatchPlan('admin',choices,signal),{previews:[preview],combined});
   await assert.rejects(checkBundle('admin',choices,signal),/旧部署写入器/);

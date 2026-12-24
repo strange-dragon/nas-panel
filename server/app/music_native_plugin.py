@@ -1,4 +1,4 @@
-"""Explicit read/point-to-play integration for reviewed 云音桥 0.5.9 only.
+"""Explicit read/point-to-play integration for explicitly reviewed 云音桥 releases.
 
 No arbitrary plugin invocation, settings/login, stream URL, provider favorite
 mutation or untrusted raw IDs. The underlying plugin account cannot be CAS-
@@ -33,6 +33,13 @@ from .sampling import coordinator
 router=APIRouter(prefix="/api/services/{service_id}/music-control/native/plugin")
 SOURCE="purewhite.unlock"
 VERSION="0.5.9"
+# Reviewed upstream tags strange-dragon/ypm_plugin_whole v0.5.8 / v0.5.9.
+# Their account/search/playlists/isLiked exports and sanitized track shape agree.
+# 0.5.8 playlist() lacks 0.5.9's post-fetch session guard; browse only.
+# No stable plugin API version is advertised. Do not infer a contract from
+# semver (or accept unknown releases merely because export names look similar).
+_READ_OPS=frozenset({"account","search","playlists","playlist","isLiked"})
+_CONTRACTS={"0.5.8":_READ_OPS,VERSION:_READ_OPS|{"stream"}}
 PROVIDER_ID=re.compile(r"[1-9][0-9]{0,19}")
 REF=re.compile(r"[a-f0-9]{32}\.[a-f0-9]{64}")
 CLOUD_SEARCH_LIMIT=30
@@ -46,6 +53,10 @@ MAX_TRACKS=5000
 SNAPSHOT_BYTES=512*1024
 READ_TTL=90
 PLAY_TTL=40
+BROWSE_IDLE=3*60
+BROWSE_MAX=30*60
+BROWSE_RECHECK=90
+_browse_clock=time.monotonic
 
 
 @dataclass(frozen=True)
@@ -59,7 +70,21 @@ class Ref:
 
 
 _refs: OrderedDict[str,Ref]=OrderedDict()
-_snapshots: OrderedDict[str,dict]=OrderedDict()
+@dataclass
+class Browse:
+    scope: tuple
+    uid: int
+    provider: str
+    seed: str
+    playlist: dict
+    snapshot: dict
+    idle: float
+    hard: float
+    check_at: float
+
+# Separate small LRU: issuing thousands of short-lived track selections must
+# not evict an active browse session halfway through a 5,000-row playlist.
+_snapshots: OrderedDict[str,Browse]=OrderedDict()
 
 
 def _seal(scope,uid,provider,kind,payload,expires,nonce):
@@ -71,8 +96,7 @@ def _issue(scope,uid,provider,kind,payload,ttl):
     nonce=secrets.token_hex(16)
     key=nonce+"."+_seal(scope,uid,provider,kind,payload,expires,nonce)
     while len(_refs)>=2048:
-        stale,_=_refs.popitem(last=False)
-        _snapshots.pop(stale,None)
+        _refs.popitem(last=False)
     _refs[key]=Ref(scope,uid,provider,kind,expires,payload)
     return key
 
@@ -229,7 +253,7 @@ class Context:
         self.live()
         return n._json(res,write=write)
 
-    async def init_plugin(self):
+    async def read_contract(self):
         # Fixed plugin list is user-initiated only; this call may initialize
         # the user's installed plugin. No manifest settings leave the server.
         raw=await self.request("/api/v1/plugins/list",{})
@@ -238,11 +262,17 @@ class Context:
         hits=[p for p in plugins if isinstance(p,dict) and p.get("id")==SOURCE]
         if len(hits)!=1:raise n.State("unsupported_plugin")
         item=hits[0];manifest=item.get("manifest");exports=item.get("exports")
-        if (not isinstance(manifest,dict) or manifest.get("id")!=SOURCE or manifest.get("version")!=VERSION
+        if (not isinstance(manifest,dict) or manifest.get("id")!=SOURCE or not isinstance(manifest.get("version"),str) or manifest["version"] not in _CONTRACTS
                 or item.get("stopped") is not None or not isinstance(exports,list) or len(exports)>128
                 or not all(isinstance(v,str) and 0<len(v)<=64 for v in exports)):
             raise n.State("unsupported_plugin")
-        self.exports=set(exports)
+        version=manifest["version"]
+        return version,tuple(sorted(set(exports)&_CONTRACTS[version]))
+
+    async def init_plugin(self):
+        self.contract=await self.read_contract()
+        self.exports=set(self.contract[1])
+        self.scope=(*self.scope,*self.contract)
         self.provider,self.provider_name=await self.read_provider()
 
     async def invoke(self,op,params):
@@ -280,6 +310,13 @@ class Context:
         if len(matches)!=1 or matches[0]["name"]!=playlist["name"]:raise n.State("target_changed")
         return matches[0]
 
+    async def check_membership(self,playlist,snapref):
+        try:
+            if await self.find_playlist(playlist)!=playlist:raise n.State("target_changed")
+        except n.State as exc:
+            if str(exc)=="target_changed":_snapshots.pop(snapref,None)
+            raise
+
     async def likes(self,tracks):
         if not tracks or "isLiked" not in self.exports:return None
         ids=list(dict.fromkeys(t["id"] for _,t in tracks))
@@ -306,7 +343,7 @@ class Context:
         # Page projection does not require an active playback client. When
         # absent/unready, return browse-only data and never a point-to-play ref.
         state=None
-        player="unsupported"
+        player="browse_only" if "stream" not in _CONTRACTS[self.contract[0]] else "unsupported"
         if "stream" in self.exports:
             try:state,_=await self.session();player="ready"
             except n.State as exc:
@@ -344,24 +381,58 @@ class Context:
 
     async def detail(self,body):
         if set(body)!={"ref","offset","snapshot"}:raise n.State("invalid_request")
-        offset=_offset(body["offset"]);playlist=self.resolve(body["ref"],"playlist").payload
-        snapref=body["snapshot"]
+        offset=_offset(body["offset"]);seed=body["ref"];snapref=body["snapshot"]
+        now=_browse_clock()
         if snapref is None:
             if offset!=0:raise n.State("invalid_request")
+            playlist=self.resolve(seed,"playlist").payload
             current=await self.find_playlist(playlist)
+            if current!=playlist:raise n.State("target_changed")
             snap=await self.get_playlist(current)
             await self.check_provider()
-            snapref=self.issue("snapshot",{"playlist":playlist,"digest":snap["digest"]})
-            while len(_snapshots)>=4:_snapshots.popitem(last=False)
-            _snapshots[snapref]=snap
+            # The original short-lived playlist selection is used once to OPEN a
+            # snapshot. Continuations prove possession of a separate random handle
+            # bound to that exact selection, checked even after its bootstrap expires.
+            nonce=secrets.token_hex(16)
+            snapref=nonce+"."+_sig(self.scope,"plugin-browse-v1",[self.uid,self.provider,seed,snap["digest"],nonce])
+            view=Browse(self.scope,self.uid,self.provider,seed,playlist,snap,now+BROWSE_IDLE,
+                        now+BROWSE_MAX,now+BROWSE_RECHECK)
         else:
-            record=self.resolve(snapref,"snapshot")
-            snap=_snapshots.get(snapref)
-            if not snap or record.payload!={"playlist":playlist,"digest":snap["digest"]}:raise n.State("target_changed")
+            view=_snapshots.get(snapref)
+            if (not view or (view.scope,view.uid,view.provider,view.seed)!=(self.scope,self.uid,self.provider,seed)
+                    or now>=min(view.idle,view.hard)):
+                raise n.State("target_changed")
+            playlist,snap=view.playlist,view.snapshot
+            if offset>len(snap["rows"]):raise n.State("target_changed")
+            await self.check_membership(playlist,snapref)
+            # The upstream only offers full detail, no ETag or conditional page
+            # API. Browse one immutable projection; periodically recheck its digest,
+            # and ALWAYS reread before applying any playback command.
+            if now>=view.check_at:
+                fresh=await self.get_playlist(playlist)
+                if (fresh["digest"],fresh["count"])!=(snap["digest"],snap["count"]):
+                    _snapshots.pop(snapref,None);raise n.State("target_changed")
         total=len(snap["rows"])
-        if offset>total:raise n.State("target_changed")
         page=await self.track_page(list(enumerate(snap["rows"][offset:offset+PAGE],offset)),
                     {"kind":"playlist","playlist":playlist,"digest":snap["digest"]})
+        await self.check_membership(playlist,snapref)
+        if await self.read_contract()!=self.contract:
+            _snapshots.pop(snapref,None);raise n.State("target_changed")
+        await self.check_provider()
+        # Recheck the IN-FLIGHT lease before returning data or extending idle:
+        # another tab can evict/invalidate it, or it can expire while upstream runs.
+        end=_browse_clock()
+        if end>=min(view.idle,view.hard):raise n.State("target_changed")
+        if body["snapshot"] is None:
+            # Failed opens never displace another user's valid snapshot.
+            self.resolve(seed,"playlist")
+            if len(_snapshots)>=4:_snapshots.popitem(last=False)
+            _snapshots[snapref]=view
+        elif _snapshots.get(snapref) is not view:
+            raise n.State("target_changed")
+        if now>=view.check_at:view.check_at=end+BROWSE_RECHECK
+        view.idle=min(view.hard,end+BROWSE_IDLE)
+        _snapshots.move_to_end(snapref)
         return {**self.view(),**page,"playlist":snap["name"],"offset":offset,"snapshot":snapref,"count":total,
                 "reportedTotal":snap["count"],"partial":snap["count"] is None or snap["count"]>total,
                 "nextOffset":offset+len(page["rows"]) if offset+len(page["rows"])<total else None}
@@ -397,6 +468,7 @@ class Context:
         live,live_raw=await self.session()
         if (live!=state or _queue_ids(live_raw["session"]["snapshot"]["tracks"])!=_queue_ids(queue)):
             raise n.State("target_changed")
+        if await self.read_contract()!=self.contract:raise n.State("target_changed")
         await self.check_provider()
         self.live()
         if record.expires<=time.time() or _refs.pop(body["ref"],None)!=record:raise n.State("target_changed")
@@ -411,6 +483,7 @@ class Context:
                     or _queue_ids(raw["session"]["snapshot"]["tracks"])!=expected_order
                     or raw["session"]["snapshot"].get("playing") is not True):
                 raise n.State("unknown")
+            if await self.read_contract()!=self.contract:raise n.State("unknown")
             await self.check_provider()
         except n.State:raise n.State("unknown") from None
         return {"state":"applied","account":self.account,"accountId":self.uid,"provider":self.provider_name,

@@ -1,10 +1,12 @@
 import React,{useEffect,useRef,useState} from 'react';
 import {NativeLibrary} from './native-library';
 import {NativeDeviceStatus} from './native-device';
+import {NativeTransport,parseTransport,type TransportIntent} from './native-transport';
 import {NativePlugin} from './native-plugin';
 import {fetchJson,object} from './service-api';
 
 const states:Record<string,string>={
+  not_granted:'尚未授权原生播放控制。可在服务中心为自己的账号选择自选原生权限。',
   not_configured:'未启用。可在服务中心的个人凭据中选择额外的原生 API Token；不影响已有 MCP 控制。',
   not_authorized:'原生 Token 不能使用管理员账号，或该账号无权访问。原有 MCP 控制不受影响。',
   invalid_credentials:'原生 API Token 已失效，请到服务中心重新绑定。',
@@ -14,7 +16,7 @@ const states:Record<string,string>={
   http_credentials_blocked:'账号级 Token 仅通过 HTTPS 发送。',busy:'播放器正处理其他操作，请稍后刷新队列。',
   target_changed:'队列、播放设备或凭据已变更。请刷新后重新选曲。',
   intent_conflict:'此操作编号已被使用，未重发。请刷新队列。',unchanged:'随机模式已是所选状态。',
-  applied:'webMusic 已更新播放队列；这不代表设备已经发出声音。',
+  applied:'webMusic 已接受播放操作；这不代表设备已经发出声音。',
   unknown:'未能确认操作结果，不会自动重发。请先刷新队列核对当前状态。',unavailable:'暂时无法读取该账号的队列。'
 };
 type Row={index:number;title:string};
@@ -23,7 +25,7 @@ function account(x:unknown):Account|null{
   return object(x)&&typeof x.account==='string'&&!!x.account&&x.account.length<=64&&typeof x.accountId==='number'&&Number.isSafeInteger(x.accountId)&&x.accountId>0&&typeof x.libraryGranted==='boolean'?
     {account:x.account,accountId:x.accountId,libraryGranted:x.libraryGranted,pluginGranted:x.pluginGranted===true}:null;
 }
-type Queue={currentTitle:string;playing:boolean|null;count:number;page:number;index:number;shuffle:boolean;account:string;accountId:number;rows:Row[];ticket:string};
+type Queue={transport:ReturnType<typeof parseTransport>;currentTitle:string;playing:boolean|null;count:number;page:number;index:number;shuffle:boolean;account:string;accountId:number;rows:Row[];ticket:string};
 function parse(x:unknown):Queue|null{
   if(!object(x)||x.state!=='ready'||!account(x)||typeof x.currentTitle!=='string'||!x.currentTitle||x.currentTitle.length>240||(x.playing!==null&&typeof x.playing!=='boolean')||typeof x.account!=='string'||!x.account||x.account.length>64||
     typeof x.accountId!=='number'||!Number.isSafeInteger(x.accountId)||x.accountId<1||typeof x.ticket!=='string'||
@@ -33,7 +35,7 @@ function parse(x:unknown):Queue|null{
     !Number.isSafeInteger(page)||page<0||page*40>=count||typeof index!=='number'||!Number.isSafeInteger(index)||
     index<0||index>=count||!Array.isArray(rows)||rows.length!==Math.min(40,count-page*40)||
     !rows.every((r,i)=>object(r)&&r.index===page*40+i&&typeof r.title==='string'&&r.title.length<=240))return null;
-  return {currentTitle:x.currentTitle,playing:x.playing===true?true:x.playing===false?false:null,count,page,index,rows:rows as Row[],account:x.account,accountId:x.accountId,ticket:x.ticket,shuffle:x.shuffle};
+  return {transport:parseTransport(x.transport),currentTitle:x.currentTitle,playing:x.playing===true?true:x.playing===false?false:null,count,page,index,rows:rows as Row[],account:x.account,accountId:x.accountId,ticket:x.ticket,shuffle:x.shuffle};
 }
 const status=(x:unknown,fallback:string)=>object(x)&&typeof x.state==='string'&&Object.prototype.hasOwnProperty.call(states,x.state)?x.state:fallback;
 
@@ -43,9 +45,9 @@ export function NativeQueue({id,rev,owner}:{id:string;rev:number;owner:string}){
   const [pageInput,setPageInput]=useState('');
   const ref=useRef<AbortController|null>(null), alive=useRef(false);
   useEffect(()=>{alive.current=true;return()=>{alive.current=false;ref.current?.abort();ref.current=null;};},[]);
-  async function call(page?:number,intent?:{action:'playQueueAt'|'setShuffle';index?:number;enabled?:boolean}){
+  async function call(page?:number,intent?:{action:'playQueueAt'|'setShuffle';index?:number;enabled?:boolean}|TransportIntent,afterPlay=false){
     if(ref.current||(!q&&intent))return;
-    const control=new AbortController();ref.current=control;setBusy(true);setQ(null);setPrincipal(null);setLibrary(false);setPlugin(false);setMessage('');
+    const control=new AbortController();ref.current=control;setBusy(true);setQ(null);if(!afterPlay){setPrincipal(null);setLibrary(false);setPlugin(false);}setMessage('');
     try{
       const headers={'X-NAS-User-ID':owner,'X-NAS-Service-Revision':String(rev)};
       const base='/api/services/'+encodeURIComponent(id)+'/music-control/native/';
@@ -58,10 +60,16 @@ export function NativeQueue({id,rev,owner}:{id:string;rev:number;owner:string}){
       if(!alive.current||control.signal.aborted)return;
       const applied=intent&&object(x)&&x.state==='applied';
       const value=applied&&object(x)?parse(x.queue):intent?null:parse(x);
+      if(intent&&object(x)&&x.state==='applied'&&(!value||value.accountId!==q?.accountId||value.account!==q?.account)){setMessage('unknown');return;}
+      const received=account(applied&&object(x)?x.queue:x);
+      if(afterPlay&&(!received||received.accountId!==principal?.accountId||received.account!==principal?.account)){
+        setPrincipal(null);setLibrary(false);setPlugin(false);setMessage('target_changed');return;
+      }
       if(value){setQ(value);setPageInput('');setPrincipal(account(applied&&object(x)?x.queue:x));}
       else if(!intent&&object(x)&&['empty','no_player','unsupported','too_large'].includes(String(x.state)))setPrincipal(account(x));
+      else if(!value)setPrincipal(null);
       if(intent||!value)setMessage(status(x,intent?'unknown':'unavailable'));
-    }catch{if(alive.current&&!control.signal.aborted)setMessage(intent?'unknown':'unavailable');}
+    }catch{if(alive.current&&!control.signal.aborted){setPrincipal(null);setMessage(intent?'unknown':'unavailable');}}
     finally{if(ref.current===control)ref.current=null;if(alive.current&&!control.signal.aborted)setBusy(false);}
   }
   // A source switch is an explicit read; never dispatch a playback command on mount.
@@ -73,13 +81,16 @@ export function NativeQueue({id,rev,owner}:{id:string;rev:number;owner:string}){
     {principal&&<p>原生账号：{principal.account}（#{principal.accountId}）。仅显示和控制此账号。</p>}
     {principal&&<NativeDeviceStatus key={JSON.stringify([owner,id,rev,principal.accountId])} id={id} rev={rev} owner={owner} accountId={principal.accountId}/>}
     {principal?.libraryGranted&&<button type="button" className="focus-ring text-accent" aria-pressed={library}
-      onClick={()=>{if(library)void call();else {setLibrary(true);setQ(null);setMessage('');}}}>{library?'返回原生播放队列':'打开本地曲库'}</button>}
-    {library&&principal?.libraryGranted&&<NativeLibrary id={id} rev={rev} owner={owner} accountId={principal.accountId}/>}
+      onClick={()=>{if(library)void call();else {setLibrary(true);setPlugin(false);setMessage('');}}}>{library?'返回原生播放队列':'打开本地曲库'}</button>}
+
     {principal?.pluginGranted&&<button type="button" className="focus-ring text-accent" aria-pressed={plugin}
-      onClick={()=>{if(plugin)void call();else {setPlugin(true);setQ(null);setMessage('');}}}>{plugin?'返回原生播放队列':'打开云音桥在线曲库'}</button>}
-    {plugin&&principal?.pluginGranted&&<NativePlugin id={id} rev={rev} owner={owner} accountId={principal.accountId}/>}
+      onClick={()=>{if(plugin)void call();else {setPlugin(true);setLibrary(false);setMessage('');}}}>{plugin?'返回原生播放队列':'打开云音桥在线曲库'}</button>}
+
     {q&&<>
       <p><strong>{q.playing===true?'正在播放':q.playing===false?'已暂停':'当前曲目'}：{q.currentTitle}</strong></p>
+      {q.transport&&<NativeTransport key={q.ticket} value={q.transport} submit={i=>void call(undefined,i)}/>}
+      {!q.transport&&<p className="text-slate-400">播放控制需要服务中心的个人播放授权及兼容播放器。</p>}
+      {!library&&!plugin&&<>
       <p>共 {q.count} 首，当前第 {q.index+1} 首。随机播放：{q.shuffle?'开':'关'}。</p>
       <button type="button" className="focus-ring text-accent" onClick={()=>void call(undefined,{action:'setShuffle',enabled:!q.shuffle})}>{q.shuffle?'关闭随机播放':'开启随机播放'}</button>
       <ol start={q.page*40+1} className="max-h-64 overflow-y-auto">{q.rows.map(row=>
@@ -93,7 +104,9 @@ export function NativeQueue({id,rev,owner}:{id:string;rev:number;owner:string}){
           className="w-16 rounded bg-slate-900 p-1" value={pageInput} onChange={e=>setPageInput(e.target.value)}/> 页</label>
           <button type="button" disabled={!/^\d{1,3}$/.test(pageInput)||Number(pageInput)<1||Number(pageInput)>Math.ceil(q.count/40)}
             onClick={()=>void call(Number(pageInput)-1)}>跳转</button></>}
-      </nav>
+      </nav></>}
     </>}
+    {library&&principal?.libraryGranted&&<NativeLibrary id={id} rev={rev} owner={owner} accountId={principal.accountId} onPlayed={()=>void call(undefined,undefined,true)}/>}
+    {plugin&&principal?.pluginGranted&&<NativePlugin id={id} rev={rev} owner={owner} accountId={principal.accountId} onPlayed={()=>void call(undefined,undefined,true)}/>}
   </section>;
 }

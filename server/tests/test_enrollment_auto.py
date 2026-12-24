@@ -23,6 +23,7 @@ class AutoTests(unittest.TestCase):
     def setUp(self):
         self.tmp=tempfile.TemporaryDirectory(); self.addCleanup(self.tmp.cleanup)
         self.r=Path(self.tmp.name);self.p=p1();self.uid=os.getuid() or 9912
+        self.p["candidates"][0]["allow_reenroll"]=True
         for d,mode in (("state",0o700),("public",0o755),("inbox",0o700)):
             f=self.r/d;f.mkdir();f.chmod(mode)
         self.real=Host(self.r/"state",self.r/"public",self.r/"inbox",os.getuid(),os.getuid())
@@ -116,6 +117,32 @@ class AutoTests(unittest.TestCase):
         self.events.clear()
         self.assertEqual(self.step(req(4,rev=3)),"retired_closed")
         self.assertEqual(self.events,[])
+
+    def test_reenroll_after_committed_closed_uses_new_generation(self):
+        self.step(req(1,gs=["admin","family"]));first=self.status()["epoch"]
+        self.step(req(2,verb="retire",rev=1,gs=[]))
+        with self.host.db() as con:
+            self.assertEqual(a.renew_if_allowed(con,self.p,self.art,self.uid),{"state":"retired_closed","active":False})
+        self.assertEqual(self.step(req(3,verb="reenroll",rev=2,gs=["admin"])),"applied")
+        self.assertGreater(self.status()["epoch"],first)
+        self.assertEqual(self.status()["revision"],3)
+        with self.host.db() as con:
+            c=h.catalog(con,self.p)["candidates"][0];self.assertEqual(c["groups"],["admin"])
+            self.assertNotIn("retirement_receipt",c)
+        self.events.clear()
+        self.assertEqual(self.step(req(3,verb="reenroll",rev=2,gs=["admin"])),"idle")
+        self.assertEqual(self.events,["continuity"])
+
+    def test_interrupted_retirement_blocks_reenroll(self):
+        self.step(req(1));self.step(req(2,verb="retire",rev=1,gs=[]))
+        self.post(req(3,verb="reenroll",rev=2))
+        path=self.art.root/"transition.json"
+        j=h.decode(path.read_bytes());put(path,h.data(j|{"stage":"uncertain"}),0o600)
+        self.events.clear()
+        with self.assertRaisesRegex(ValueError,"retirement_not_installed"):a.reconcile(self.host,self.uid)
+        self.assertEqual(self.status()["state"],"blocked")
+        self.assertNotIn("activate",self.events)
+        self.assertEqual(len(list(self.real.inbox.glob("*.json"))),1)
 
     def test_default_scope_and_dual_consumer_rejected(self):
         with self.assertRaisesRegex(ValueError,"automatic_requires_reconciliation"):self.real.poll()

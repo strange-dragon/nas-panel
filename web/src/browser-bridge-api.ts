@@ -1,7 +1,7 @@
-import { configRevision } from './service-api';
+import { ssoRevision } from './service-api';
 import type { ServiceRecord } from './service-api';
 
-export type BridgeService = Pick<ServiceRecord, 'id'|'config_revision'|'revision'|'public_url'|'adapter_id'>;
+export type BridgeService = Pick<ServiceRecord, 'id'|'config_revision'|'sso_revision'|'revision'|'public_url'|'adapter_id'>;
 export type BridgeStatus = { supported:true; bound:boolean; binding_revision:string|null;
   service_revision:number; shared_instance:boolean; account_hint?:string|null };
 export type BridgeLaunch = { action:string; ticket:string };
@@ -34,7 +34,7 @@ async function bridgeRequest(userId:string,path:string,method:'GET'|'POST',body?
 
 export async function bridgeStatus(userId:string,service:BridgeService,signal?:AbortSignal,management=false):Promise<BridgeStatus> {
   const d=await bridgeRequest(userId,'status/'+encodeURIComponent(service.id),'GET',undefined,signal,management);
-  if(!record(d)||d.supported!==true||typeof d.bound!=='boolean'||d.service_revision!==configRevision(service)||
+  if(!record(d)||d.supported!==true||typeof d.bound!=='boolean'||d.service_revision!==ssoRevision(service)||
     typeof d.shared_instance!=='boolean'||(d.bound?!revision(d.binding_revision):d.binding_revision!==null)) return invalid();
   if(management && d.account_hint!==undefined && d.account_hint!==null && !(typeof d.account_hint==='string' &&
     /^[\p{L}\p{N}]…[\p{L}\p{N}]$/u.test(d.account_hint) && d.bound))return invalid();
@@ -43,23 +43,23 @@ export async function bridgeStatus(userId:string,service:BridgeService,signal?:A
 
 export async function bindBrowserAccount(userId:string,service:BridgeService,status:BridgeStatus,
   fields:{username:string;password:string;shared_instance_confirmed:boolean}):Promise<{binding_revision:string;verification_logout_confirmed:boolean}> {
-  if(status.service_revision!==configRevision(service)||!fields.username.trim()||!fields.password||
+  if(status.service_revision!==ssoRevision(service)||!fields.username.trim()||!fields.password||
      (status.shared_instance&&!fields.shared_instance_confirmed)) return invalid();
-  const d=await bridgeRequest(userId,'bind','POST',{service_id:service.id,service_revision:configRevision(service),
+  const d=await bridgeRequest(userId,'bind','POST',{service_id:service.id,service_revision:ssoRevision(service),
     binding_revision:status.binding_revision,...fields});
   if(!record(d)||d.bound!==true||!revision(d.binding_revision)||typeof d.verification_logout_confirmed!=='boolean')return invalid();
   return {binding_revision:d.binding_revision,verification_logout_confirmed:d.verification_logout_confirmed};
 }
 
 export async function unbindBrowserAccount(userId:string,service:BridgeService,status:BridgeStatus):Promise<void>{
-  if(!status.bound||!revision(status.binding_revision)||status.service_revision!==configRevision(service))return invalid();
-  const d=await bridgeRequest(userId,'unbind','POST',{service_id:service.id,service_revision:configRevision(service),
+  if(!status.bound||!revision(status.binding_revision)||status.service_revision!==ssoRevision(service))return invalid();
+  const d=await bridgeRequest(userId,'unbind','POST',{service_id:service.id,service_revision:ssoRevision(service),
     binding_revision:status.binding_revision});
   if(!record(d)||d.bound!==false) return invalid();
 }
 
 export async function prepareBrowserLaunch(userId:string,service:BridgeService):Promise<BridgeLaunch>{
-  const d=await bridgeRequest(userId,'start','POST',{service_id:service.id,service_revision:configRevision(service)});
+  const d=await bridgeRequest(userId,'start','POST',{service_id:service.id,service_revision:ssoRevision(service)});
   if(!record(d)||typeof d.action!=='string'||typeof d.ticket!=='string'||!/^[A-Za-z0-9_-]{43}$/.test(d.ticket))return invalid();
   let target:URL;
   try{target=new URL(service.public_url||'');}catch{return invalid();}

@@ -21,6 +21,7 @@ from test_enrollment_runtime import base
 class DualAutoTest(unittest.TestCase):
     def setUp(self):
         self.tmp=self.enterContext(tempfile.TemporaryDirectory());self.r=Path(self.tmp);self.p=fixture.policy()
+        for c in self.p["candidates"]:c["allow_reenroll"]=True
         self.uid=os.getuid() or 9912
         dirs=[self.r/n for n in ("state","public","inbox")]
         for path,mode in zip(dirs,(0o700,0o755,0o700)):
@@ -166,6 +167,30 @@ class DualAutoTest(unittest.TestCase):
         self.assertEqual(self.run_renew()["state"],"dual_private_active")
         self.assertEqual(a.reconcile(self.host,self.uid)["state"],"retired_closed")
         self.assertIn("global_withdraw",self.events);self.assertIn("private_enable",self.events)
+
+    def test_reenroll_each_after_confirmed_retirement_not_old_create_or_replay(self):
+        self.step(req(1,gs=["admin","family"]));self.step(req(2,cand="b"))
+        first=self.job()["epoch"];self.step(req(3,verb="retire",rev=1,gs=[]))
+        # WebMusic is retired; qBit and the separately approved private reader are live.
+        before=self.job()
+        for k,rev,verb,groups in ((4,2,"create",["admin"]),(5,1,"reenroll",["admin"]),(6,2,"reenroll",["outside"])):
+            self.events.clear();self.step(req(k,verb=verb,rev=rev,gs=groups))
+            self.assertEqual(self.job(),before);self.assertNotIn("install",self.events)
+        self.step(req(7,verb="reenroll",rev=2,gs=["admin"]))
+        self.assertGreater(self.job()["epoch"],first)
+        self.assertEqual([r["groups"] for r in self.job()["desired"]],[["admin"],["admin"]])
+        self.step(req(8,cand="b",verb="retire",rev=1,gs=[]))
+        self.step(req(9,verb="retire",rev=3,gs=[]))
+        self.assertIsNone(self.b);self.assertTrue(self.cursor)
+        closed=self.job()
+        self.step(req(10,cand="b",verb="reenroll",rev=2,gs=["admin","family"]))
+        self.assertEqual(self.job(),closed)
+        q=req(11,cand="b",verb="reenroll",rev=2,gs=["admin"])
+        self.step(q);self.assertEqual([r["state"] for r in self.view()["items"]],["retired_closed","applied"])
+        reopened=self.job();self.assertGreater(reopened["epoch"],first)
+        self.assertTrue(self.cursor);self.assertTrue(reopened["private_active"])
+        self.events.clear();self.step(q);self.assertEqual(self.job(),reopened)
+        self.assertNotIn("install",self.events);self.assertNotIn("activate",self.events)
 
     def test_real_queue_commit_before_intent_failure_blocks_no_repeat(self):
         self.post(req(1,gs=["admin","family"]))

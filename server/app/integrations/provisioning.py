@@ -323,7 +323,8 @@ def _bridge_preview(service: dict[str, Any], *, registered_services: Iterable[di
         raise ValueError("此服务没有受支持的 WebUI 会话适配")
     if not _deployment.SESSION_COOKIE_SECURE:
         raise ValueError("中间层必须使用安全 HTTPS Panel 会话")
-    revision=service.get("revision")
+    from .bridge_lease import login_revision
+    revision=login_revision(service)
     if type(revision) is not int or not 0<revision<2**53:
         raise ValueError("必须确认当前服务配置版本")
     if adapter=="qbittorrent":

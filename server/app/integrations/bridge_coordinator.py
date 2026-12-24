@@ -104,13 +104,13 @@ class BridgeCoordinator:
             raise BrowserSessionError("bridge_denied")
         digest = auth._hash(session_token)
         user, service = self._current(digest, principal, service_id)
-        if expected_service_revision is not None and service["revision"]!=expected_service_revision:
+        if expected_service_revision is not None and service["sso_revision"]!=expected_service_revision:
             raise BrowserSessionError("binding_changed")
-        binding = browser_binding.read_binding(service_id, user, expected_service_revision=service["revision"])
+        binding = browser_binding.read_binding(service_id, user, expected_service_revision=service["sso_revision"])
         if binding is None:
             raise BrowserSessionError("binding_required")
         scope = BridgeScope(user["id"], principal.preferred_username, digest,
-                            service_id, service["revision"], binding.revision, _public_origin(service),
+                            service_id, service["sso_revision"], binding.revision, _public_origin(service),
                             service["adapter_id"], binding.account_id, binding.shared_instance,
                             upstream_origin=service["base_url"],grant=service.get("_bridge_grant"))
         self.check_grant(service, scope.grant,user)
@@ -122,13 +122,13 @@ class BridgeCoordinator:
         # The verified route origin is supplied by the trusted gateway, never
         # an arbitrary Origin, Host, X-Forwarded-* or URL provided by the browser.
         if (public_origin != previous.public_origin or _public_origin(service) != previous.public_origin
-                or service["revision"] != previous.service_revision
+                or service["sso_revision"] != previous.service_revision
                 or service["adapter_id"] != previous.adapter_id or service["base_url"] != previous.upstream_origin
                 or user["id"] != previous.user_id
                 or principal.preferred_username != previous.provider_username):
             raise BrowserSessionError("bridge_denied")
         rev = browser_binding.binding_revision(previous.service_id,user,
-                                              expected_service_revision=service["revision"])
+                                              expected_service_revision=service["sso_revision"])
         self.check_grant(service, previous.grant,user)
         if rev != previous.credential_revision:
             raise BrowserSessionError("bridge_denied")
@@ -149,7 +149,7 @@ class BridgeCoordinator:
     async def redeem(self, ticket: str, principal: VerifiedPrincipal, public_origin: str) -> str:
         scope = self.state.scope_for(ticket, launch=True)
         user, service = self._recheck(scope, principal, public_origin)
-        binding = browser_binding.read_binding(scope.service_id, user, expected_service_revision=service["revision"])
+        binding = browser_binding.read_binding(scope.service_id, user, expected_service_revision=service["sso_revision"])
         if (binding is None or binding.revision != scope.credential_revision
                 or binding.account_id != scope.upstream_account_id
                 or binding.shared_instance != scope.shared_instance_confirmed):

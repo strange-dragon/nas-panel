@@ -47,7 +47,7 @@ def _service_for(db, service_id: str, user: dict, expected_revision: int) -> tup
     if not row or not isinstance(uid, str) or not uid or not store.can_access(store._row(row), user):
         raise BrowserSessionError("binding_denied")
     service = store._row(row)
-    if service["revision"] != expected_revision:
+    if service["sso_revision"] != expected_revision:
         raise BrowserSessionError("binding_changed")
     # Single-instance qBittorrent permissions do not constitute multi-user
     # isolation; first release permits bridge for administrators only.
@@ -154,9 +154,9 @@ def revoke_binding(service_id: str, user: dict, *, expected_service_revision: in
         db.execute("BEGIN IMMEDIATE")
         # Current owner may revoke their own binding even after service ACL
         # removal; must not look up/reveal others' bindings or use revoked data.
-        row = db.execute("SELECT revision FROM services WHERE id=?", (service_id,)).fetchone()
+        row = db.execute("SELECT sso_revision FROM services WHERE id=?", (service_id,)).fetchone()
         uid = user.get("id")
-        if not uid or not row or row["revision"] != expected_service_revision:
+        if not uid or not row or row["sso_revision"] != expected_service_revision:
             raise BrowserSessionError("binding_changed")
         changed = db.execute("DELETE FROM browser_service_bindings WHERE service_id=? AND user_id=? AND revision=?",
                              (service_id, uid, expected_binding_revision)).rowcount

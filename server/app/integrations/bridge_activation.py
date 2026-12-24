@@ -13,7 +13,7 @@ from types import MappingProxyType
 from collections.abc import Mapping
 
 from .. import config
-from .bridge_lease import ActiveLease
+from .bridge_lease import ActiveLease, login_revision
 
 log = logging.getLogger(__name__)
 
@@ -97,7 +97,7 @@ def launch_path(service: dict, user: dict) -> str | None:
         grant=ACTIVE.lease.inspect(service)[1]
         if grant is None or not grant.permits(user):
             return None
-    elif ACTIVE.services.get(service.get("id")) != service.get("revision"):
+    elif not login_revision(service) or ACTIVE.services.get(service.get("id")) != login_revision(service):
         return None
     if service.get("adapter_id")=="qbittorrent" and (user.get("role")!="admin" or
             (ACTIVE.lease is None and service.get("id") not in ACTIVE.qbit_versions)):

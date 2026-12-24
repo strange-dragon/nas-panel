@@ -5,7 +5,9 @@ import { transferStatusLabel } from './transfer-data';
 const filters = {all: '全部', active: '活动', paused: '暂停 / 停止', complete: '已完成', error: '错误'};
 type Filter = keyof typeof filters;
 const importLabels = {
-  matched:'本批已发现入库文件（至少一项，不代表整项完成）', not_found_recent:'最近媒体记录暂未匹配',
+  matched:'已发现入库文件（本次核实至少一个，不代表整项入库）',
+  pending_recheck:'已有核对记录，本轮未复核', source_changed:'下载文件已改变，需重新核对',
+  rechecking:'先前匹配的位置已变化，需继续检查', not_found_recent:'最近媒体记录暂未匹配',
   media_credentials_required:'请先在服务中心关联个人 Jellyfin 凭据',
   no_match_batch:'本批媒体记录暂未匹配', queued:'此任务本轮未检查',
   unavailable:'入库检查暂不可用', not_checked:'未取得可验证的文件路径'

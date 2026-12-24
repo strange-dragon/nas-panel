@@ -259,7 +259,12 @@ def reconcile(host,uid):
             a=runtime.DualArtifacts(host.state/"runtime")
             s,last,plan,rows,base=_checked(con,p,a,uid,render=True)
             prior=_continuity(con,p,a,uid,s,last)
-            receipts=host.poll_locked(con,p,limit=1,details=True)
+            # _checked validates the exact committed terminal pair, installed
+            # runtime and its journal; _continuity covers the independent
+            # public/private grants. Neither the inbox nor a stage-only poll
+            # can claim any retirement was physically completed.
+            closed={(r["candidate_id"],r["revision"]) for r in rows if last is not None and r["state"]=="retired"}
+            receipts=host.poll_locked(con,p,limit=1,details=True,confirmed_retired=closed)
             new=h.render(con,p);after=_desired(con,p)
             if new["generation"]==plan["generation"]:
                 h.check(after==rows,"dual_auto_unexpected_revision")

@@ -237,7 +237,7 @@ def run(sha, *, auto_reconcile=False, private_relay=False):
         service=json.loads(s.docker("exec","-i",panel,"python","-c",
              "import sys,json;from app.integrations import store;s=store.create_service(json.load(sys.stdin),'disposable-fixture-bootstrap');print(json.dumps(s))",
              stdin=s.dump(payload)))
-        sid,rev=service["id"],service["config_revision"]
+        sid,rev=service["id"],service["sso_revision"]
         policy={"version":1,"deployment":deployment,
             "daemon_id":s.docker("info","--format","{{.ID}}").decode().strip(),"network_id":netid,
             "panel_origin":b.PANEL,"issuer_origin":b.AUTH,"admin_groups":["nas-admins"],"tls_cert_sha256":cert_sha(tls/"edge.pem"),

@@ -33,7 +33,7 @@ class CloudPluginContract(unittest.IsolatedAsyncioTestCase):
         self.calls=[];self.writes=[];self.version=p.VERSION;self.exports=["account","search","stream","playlist","playlists","isLiked","like","signIn"]
         self.native_admin=False;self.ambiguous=False;self.after=None;self.page_changed=False
         self.current=0;self.revision=9;self.active="device01";self.queue=[self.track(100)];self.playing=False
-        self.playlist_size=257;self.playlist_declared=260;self.detail_changed=False
+        self.listed=True;self.playlist_size=257;self.playlist_declared=260;self.detail_changed=False
         self.panel=httpx.AsyncClient(base_url="https://panel.test",transport=httpx.ASGITransport(app=main.app))
         self.addAsyncCleanup(self.panel.aclose)
         async def client(base,**kw):
@@ -90,7 +90,7 @@ class CloudPluginContract(unittest.IsolatedAsyncioTestCase):
             elif op=="playlists":
                 self.assertEqual(params,{})
                 data=[{"id":"77777777777","name":"My playlist","mine":True,"saved":False,"trackCount":self.playlist_declared,
-                       "imageUrl":"https://secret.test/cover"}]
+                       "imageUrl":"https://secret.test/cover"}] if self.listed else []
             elif op=="playlist":
                 self.assertEqual(params,{"id":"77777777777"})
                 data={"id":"77777777777","name":"My playlist","trackCount":self.playlist_declared,
@@ -124,6 +124,13 @@ class CloudPluginContract(unittest.IsolatedAsyncioTestCase):
 
     async def search(self,who=0):return await self.req("search",{"q":"song","offset":0},who)
     async def play(self,ref,who=0):return await self.req("play",{"ref":ref,"intentId":"a"*32},who)
+
+    async def test_combined_grant_plays_current_account_only(self):
+        uid=self.users[0]["id"];self.revs[0]=store.save_credentials(self.sid,uid,
+            {"token":"unrelated-mcp","native_scoped_token":self.tokens[0],"native_scopes":"library,plugin"},uid,expected_revision=self.revs[0])
+        q=(await self.search()).json();self.assertEqual(q["state"],"ready")
+        ref=q["rows"][0]["ref"];self.assertEqual((await self.play(ref,1)).json()["state"],"target_changed")
+        self.assertEqual((await self.play(ref)).json()["state"],"applied");self.assertEqual(len(self.writes),1)
 
     async def test_explicit_grant_and_exact_private_projection(self):
         r=await self.search();data=r.json();self.assertEqual(data["state"],"ready",r.text)
@@ -243,3 +250,115 @@ class CloudPluginContract(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(store.load_music_library_token(self.sid,uid,expected_revision=self.revs[0]))
         self.assertIsNone(store.load_music_favorite_token(self.sid,uid,expected_revision=self.revs[0]))
         self.assertNotIn(self.tokens[0].encode(),config.AUTH_DB_PATH.read_bytes())
+
+    async def open_detail(self):
+        listing=await self.req("playlists",{"offset":0})
+        ref=listing.json()["rows"][0]["ref"]
+        data=(await self.req("playlist",{"ref":ref,"offset":0,"snapshot":None})).json()
+        self.assertEqual(data["state"],"ready")
+        return {"ref":ref,"snapshot":data["snapshot"],"offset":40}
+
+    async def test_1200_titles_30_pages_145_seconds_read_quota_never_spends_play_budget(self):
+        # Advance only the resolver clocks, not ASGI session/SQLite TTL or the
+        # limiter. All 31 browse POSTs therefore run in ONE real limiter window.
+        from types import SimpleNamespace
+        tick=[0];clock=lambda:tick[0]
+        self.enterContext(patch.object(p,"_browse_clock",new=clock))
+        self.enterContext(patch.object(p,"time",new=SimpleNamespace(time=clock)))
+        self.playlist_size=self.playlist_declared=1200
+        request=await self.open_detail()
+        ref=request["ref"];snap=request["snapshot"]
+        for page in range(1,30):
+            tick[0]=page*5
+            r=await self.req("playlist",{**request,"offset":page*40})
+            data=r.json()
+            self.assertEqual((r.status_code,data.get("state"),data.get("offset")),(200,"ready",page*40),r.text)
+            self.assertEqual([t["title"] for t in data["rows"]],
+                             ["Cloud song "+str(i) for i in range(1000+page*40,1040+page*40)])
+            self.assertEqual(data["snapshot"],snap)
+            if page==14:
+                self.assertEqual((await self.play(data["rows"][0]["ref"])).json()["state"],"applied")
+        self.assertIsNone(data["nextOffset"]);self.assertEqual(len(self.writes),1)
+        self.assertEqual((await self.req("playlist",{"ref":ref,"snapshot":None,"offset":0})).json()["state"],"target_changed")
+        # No full-playlist download for each 40 rows: initial fetch, pre-play
+        # authoritative check, and one resumable read checkpoint at t=90.
+        self.assertEqual(sum(bool(c[2] and c[2].get("op")=="playlist") for c in self.calls),3)
+        with patch.dict(main._RATE_LIMITS,music_plugin_browse=31):
+            limited=await self.search()
+            self.assertEqual(limited.status_code,429);self.assertIn("retry-after",limited.headers)
+            self.assertEqual((await self.play(data["rows"][-1]["ref"])).json()["state"],"applied")
+        with patch.dict(main._RATE_LIMITS,music_control_write=2):
+            self.assertEqual((await self.play(data["rows"][-1]["ref"])).status_code,429)
+            self.assertEqual((await self.search()).status_code,200)
+
+    async def test_lease_idle_hard_expiry_inflight_prevents_renewal(self):
+        tick=[0];self.enterContext(patch.object(p,"_browse_clock",new=lambda:tick[0]))
+        req=await self.open_detail()
+        # Valid browsing across many real 90s revalidation windows cannot
+        # refresh the fixed hard cap or create a replacement snapshot.
+        for t in range(100,p.BROWSE_MAX,100):
+            tick[0]=t;self.assertEqual((await self.req("playlist",req)).json()["state"],"ready")
+        tick[0]=p.BROWSE_MAX
+        self.assertEqual((await self.req("playlist",req)).json(),{"state":"target_changed"})
+        req=await self.open_detail();tick[0]+=p.BROWSE_IDLE-1
+        self.after=lambda op:tick.__setitem__(0,tick[0]+2) if op=="isLiked" else None
+        r=await self.req("playlist",req)
+        self.assertEqual(r.json(),{"state":"target_changed"});self.assertNotIn("Cloud song",r.text)
+        self.after=None
+        self.assertEqual((await self.req("playlist",req)).json(),{"state":"target_changed"})
+
+    async def test_scope_digest_and_revocation_during_page(self):
+        tick=[0];self.enterContext(patch.object(p,"_browse_clock",new=lambda:tick[0]))
+        req=await self.open_detail()
+        self.assertEqual((await self.req("playlist",req,1)).json(),{"state":"target_changed"})
+        self.provider[0]="700000000001"
+        self.assertEqual((await self.req("playlist",req)).json(),{"state":"target_changed"})
+        self.provider[0]="100000000000001"
+        self.detail_changed=True;tick[0]=p.BROWSE_RECHECK+1
+        self.assertEqual((await self.req("playlist",req)).json(),{"state":"target_changed"})
+        self.detail_changed=False
+        self.assertEqual((await self.req("playlist",req)).json(),{"state":"target_changed"})
+        req=await self.open_detail()
+        self.after=lambda op:auth.revoke_session(self.cookies[0]) if op=="isLiked" else None
+        r=await self.req("playlist",req)
+        self.assertEqual((r.status_code,r.json()),(401,{"error":"unauthorized"}))
+        self.assertNotIn("Cloud song",r.text);self.assertFalse(self.writes)
+
+    async def test_cache_pressure_and_genuine_retired_snapshot_fail_closed(self):
+        req=await self.open_detail()
+        for i in range(2080):
+            p._issue(("other-user","other-server",1),99,"123","track",{"slot":i},1)
+        self.assertNotIn(req["ref"],p._refs)
+        self.assertEqual((await self.req("playlist",req)).json()["state"],"ready")
+        for _ in range(4):await self.open_detail()
+        self.assertEqual(len(p._snapshots),4)
+        self.assertEqual((await self.req("playlist",req)).json(),{"state":"target_changed"})
+
+    async def test_known_contracts_require_real_exports_and_unknown_versions_stay_closed(self):
+        self.version="0.5.8"
+        result=(await self.search()).json()
+        self.assertEqual(result["state"],"ready");self.assertNotIn("ref",result["rows"][0])
+        req=await self.open_detail()
+        self.assertNotIn("ref",(await self.req("playlist",req)).json()["rows"][0])
+        self.version="0.5.9"
+        self.assertEqual((await self.req("playlist",req)).json(),{"state":"target_changed"})
+        result=(await self.search()).json()
+        self.assertIn("ref",result["rows"][0])
+        self.version="0.5.10"
+        self.assertEqual((await self.play(result["rows"][0]["ref"])).json(),{"state":"unsupported_plugin"})
+        self.version="0.5.9";self.exports.remove("search")
+        self.assertEqual((await self.search()).json(),{"state":"unsupported_plugin"})
+        self.assertFalse(self.writes)
+
+    async def test_plugin_changes_mid_page_and_removed_playlist_requires_new_open(self):
+        req=await self.open_detail()
+        self.listed=False
+        self.assertEqual((await self.req("playlist",req)).json(),{"state":"target_changed"})
+        self.listed=True
+        self.assertEqual((await self.req("playlist",req)).json(),{"state":"target_changed"})
+        req=await self.open_detail()
+        self.after=lambda op:setattr(self,"version","0.5.8") if op=="isLiked" else None
+        r=await self.req("playlist",req)
+        self.assertEqual(r.json(),{"state":"target_changed"});self.assertNotIn("Cloud song",r.text)
+        self.after=None;self.version="0.5.9"
+        self.assertEqual((await self.req("playlist",req)).json(),{"state":"target_changed"})

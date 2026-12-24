@@ -1,4 +1,4 @@
-import {configRevision} from './service-api';
+import {ssoRevision} from './service-api';
 import React,{useEffect,useId,useRef,useState} from 'react';
 import type { BridgeService,BridgeStatus } from './browser-bridge-api';
 import { bindBrowserAccount,bridgeStatus,prepareBrowserLaunch,submitBrowserLaunch,unbindBrowserAccount } from './browser-bridge-api';
@@ -7,13 +7,13 @@ export function BrowserBridgePanel({enabled,userId,service}:{enabled:boolean;use
   // Until the actual proxy + server capability is enabled, render nothing
   // and do not send requests (unknown apps keep their normal login links).
   if(!enabled||!['webmusic','qbittorrent'].includes(service.adapter_id))return null;
-  return <BridgeAccount key={userId+':'+service.id+':'+configRevision(service)} userId={userId} service={service}/>;
+  return <BridgeAccount key={userId+':'+service.id+':'+ssoRevision(service)} userId={userId} service={service}/>;
 }
 
 type ManagementProps={enabled:boolean;userId:string;service:BridgeService & {name:string}};
 export function BrowserBindingManagement({enabled,userId,service}:ManagementProps){
   if(!enabled||!['webmusic','qbittorrent'].includes(service.adapter_id))return null;
-  return <ManagementToggle key={JSON.stringify([userId,service.id,configRevision(service)])} userId={userId} service={service}/>;
+  return <ManagementToggle key={JSON.stringify([userId,service.id,ssoRevision(service)])} userId={userId} service={service}/>;
 }
 function ManagementToggle({userId,service}:Omit<ManagementProps,'enabled'>){
   const [open,setOpen]=useState(false), bodyId=useId();
@@ -35,7 +35,7 @@ function BridgeAccount({userId,service,management=false}:{userId:string;service:
     bridgeStatus(userId,service,controller.signal,management).then(value=>{if(!controller.signal.aborted)setStatus(value);})
       .catch((e:unknown)=>{if(!controller.signal.aborted)setError(e instanceof Error?e.message:'读取自动登录状态失败');});
     return()=>{active.current=false;controller.abort();};
-  },[userId,service.id,configRevision(service),reload,management]);
+  },[userId,service.id,ssoRevision(service),reload,management]);
   const run=async(action:'bind'|'open'|'unbind')=>{
     if(!status||busy||running.current)return;running.current=true;setBusy(true);setError('');setNotice('');
     try{

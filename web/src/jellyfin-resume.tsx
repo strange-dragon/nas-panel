@@ -6,7 +6,7 @@ const messages: Record<string, string> = {
   not_configured:'未授权设备续播。可在服务中心为自己的 Jellyfin 账号选择带续播权限的个人 Token。',
   no_device:'没有可选设备。请先在自己的设备打开 Jellyfin；只显示支持遥控、未播放且名称可区分的设备。',
   not_authorized:'需要带播放权限的 Jellyfin 普通账号；不能使用管理员或服务器 API Key。',
-  unsupported:'目前设备续播仅支持已核对的 Jellyfin 12.1～12.4 版本。仍可打开影片详情。',
+  unsupported:'此服务未通过 Jellyfin 12.1～12.4 稳定版本检查。仍可打开影片详情。',
   http_credentials_blocked:'设备续播需要 HTTPS 服务地址。',
   unavailable:'未能读取设备或进度。仍可打开影片详情。',
   changed:'设备、影片、进度或账号已变化。请重新选择设备。',

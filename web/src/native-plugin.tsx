@@ -4,10 +4,11 @@ import {fetchJson,object} from './service-api';
 const labels:Record<string,string>={
   not_configured:'此功能需要独立的云音桥原生授权。',not_authorized:'此账号未获授权。',
   invalid_credentials:'原生 API Token 无效。',http_credentials_blocked:'原生账号必须通过 HTTPS 访问。',
-  unsupported_plugin:'当前仅支持已核对的云音桥 0.5.9 及相应能力；请在 webMusic 安装或更新插件。',
+  unsupported_plugin:'当前插件版本或接口尚未适配。云音桥 0.5.8 可浏览，0.5.9 支持点播；请在 webMusic 核对版本。',
   plugin_sign_in:'请先通过下方「打开音乐服务」在 webMusic 登录云音桥。',
+  browse_only:'此云音桥版本已验证可浏览，但不支持在面板点播。',
   no_player:'原生账号没有活动播放客户端，仅可浏览。',unsupported:'当前播放客户端不支持权威队列控制。',
-  invalid_request:'请求参数无效，请重新读取。',target_changed:'账号、曲目、歌单或播放器已变化，请重新读取。',
+  invalid_request:'请求参数无效，请重新读取。',target_changed:'账号、曲目、歌单或播放器已变化，或本次浏览已过期。请重新读取歌单或搜索。',
   too_large:'实际返回内容超过安全上限，请在 webMusic 查看完整内容。',
   ambiguous_track:'曲目标识存在歧义，请在原应用核对。',unknown:'无法确认点播结果，不会自动重发。请刷新原生播放队列。',
   unavailable:'暂时无法读取云音桥或播放器。',busy:'服务繁忙，请稍后重新读取。',
@@ -35,7 +36,7 @@ function parse(x:unknown,mode:Page['mode'],query='',playlistRef=''):Page|null{
       !x.rows.every(r=>object(r)&&string(r.name,120)&&(r.count===null||uint(r.count,2**31-1))&&typeof r.mine==='boolean'&&typeof r.saved==='boolean'&&opaque(r.ref)))return null;
     return {...a,...cursor,mode,rows:x.rows as Playlist[],count:x.count};
   }
-  if(typeof x.playerState!=='string'||!['ready','no_player','unsupported','too_large','unavailable'].includes(x.playerState)||
+  if(typeof x.playerState!=='string'||!['ready','no_player','unsupported','browse_only','too_large','unavailable'].includes(x.playerState)||
      typeof x.favoritesUnavailable!=='boolean'||x.rows.length>40||!x.rows.every(r=>object(r)&&string(r.title,120)&&
        Array.isArray(r.artists)&&r.artists.length<=8&&r.artists.every(s=>string(s,80))&&typeof r.album==='string'&&r.album.length<=120&&
        typeof r.unavailable==='boolean'&&(r.liked===undefined||typeof r.liked==='boolean')&&
@@ -52,7 +53,7 @@ function parse(x:unknown,mode:Page['mode'],query='',playlistRef=''):Page|null{
 }
 const message=(x:unknown,fallback:string)=>object(x)&&typeof x.state==='string'&&Object.prototype.hasOwnProperty.call(labels,x.state)?labels[x.state]:labels[fallback];
 
-export function NativePlugin({id,rev,owner,accountId}:{id:string;rev:number;owner:string;accountId:number}){
+export function NativePlugin({id,rev,owner,accountId,onPlayed}:{id:string;rev:number;owner:string;accountId:number;onPlayed?:()=>void}){
   const [q,setQ]=useState(''),[page,setPage]=useState<Page|null>(null),[msg,setMsg]=useState(''),[busy,setBusy]=useState(false);
   const request=useRef<AbortController|null>(null);
   useEffect(()=>()=>request.current?.abort(),[]);
@@ -68,7 +69,7 @@ export function NativePlugin({id,rev,owner,accountId}:{id:string;rev:number;owne
       if(!value)setMsg(message(x,'unavailable'));
       else if(value.accountId!==accountId||value.offset!==offset)setMsg(labels.target_changed);
       else setPage(value);
-    }catch{if(!c.signal.aborted)setMsg(labels.unavailable);}
+    }catch(e){if(!c.signal.aborted)setMsg(e instanceof Error&&e.message==='rate_limited'?'浏览过快，请稍后重新读取。播放控制不受此浏览额度影响。':labels.unavailable);}
     finally{if(!c.signal.aborted){request.current=null;setBusy(false);}}
   }
   async function play(row:Track){
@@ -80,9 +81,9 @@ export function NativePlugin({id,rev,owner,accountId}:{id:string;rev:number;owne
         method:'POST',signal:c.signal,headers:{'X-NAS-User-ID':owner,'X-NAS-Service-Revision':String(rev)},body:JSON.stringify({ref:row.ref,intentId})});
       if(c.signal.aborted)return;
       if(object(x)&&x.state==='applied'&&x.accountId===accountId&&x.account===current.account&&x.provider===current.provider&&x.title===row.title&&typeof x.inserted==='boolean'){
-        setMsg('webMusic 已更新《'+row.title+'》的队列。插件按当前登录会话解析音源，这不代表已发出声音。');
+        onPlayed?.();setMsg('webMusic 已更新《'+row.title+'》的队列。插件按当前登录会话解析音源，这不代表已发出声音。');
       }else setMsg(message(x,'unknown'));
-    }catch{if(!c.signal.aborted)setMsg(labels.unknown);}
+    }catch(e){if(!c.signal.aborted)setMsg(e instanceof Error&&e.message==='rate_limited'?'播放操作过快，本次未发送。请稍后再试。':labels.unknown);}
     finally{if(!c.signal.aborted){request.current=null;setBusy(false);}}
   }
   const move=(offset:number)=>{
@@ -110,7 +111,7 @@ export function NativePlugin({id,rev,owner,accountId}:{id:string;rev:number;owne
           {' · '}{r.mine?'自有':r.saved?'已收藏':'其他'}{r.count!==null?' · '+r.count+' 首':''}
         </li>)}</ul>
       </>:<>
-        {page.mode==='playlist'&&<p>{page.playlist} · 实际返回 {page.count} 首。{page.partial?(page.reportedTotal===null?'上游总数未知。':'上游报告 '+page.reportedTotal+' 首，缺失曲目未补造。'):''}</p>}
+        {page.mode==='playlist'&&<p>{page.playlist} · 本次歌单快照实际返回 {page.count} 首。{page.partial?(page.reportedTotal===null?'上游总数未知。':'上游报告 '+page.reportedTotal+' 首，缺失曲目未补造。'):''}</p>}
         {page.mode==='search'&&page.skippedLocal>0&&<p>本页已跳过 {page.skippedLocal} 条本地文件结果。</p>}
         {page.mode==='search'&&page.limited&&<p>已达到搜索安全上限，请缩小搜索范围。</p>}
         {page.playerState!=='ready'&&<p role="status">{labels[page.playerState]||labels.unavailable}</p>}

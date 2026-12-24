@@ -333,14 +333,22 @@ class TransferBrowser(unittest.IsolatedAsyncioTestCase):
             for secret in ["/download","/media","aaaaaaa","personal-media","e32.mkv"]:
                 self.assertNotIn(secret,response.text)
         self.assertEqual(offsets,[0,100,0,100])
-        # A single matched file is NOT a claim for the other 32. No positive
-        # cache. Removing it yields no match and reaches end-of-library/end-of-
-        # files, then the next check starts at 0 and still requires fresh proof.
+        # The confirmed file/page is a durable lookup hint, never a cached
+        # assertion. A worker restart forgets selectors/cursors but not evidence.
+        media_import._cursors.clear()
+        for _ in range(3):
+            response=await self.read(filter="complete",check=ref)
+            self.assertEqual(response.json()["items"][0]["import_state"],"matched")
+        self.assertEqual(offsets,[0,100,0,100,100,100,100])
+        # If Jellyfin stops returning the file, an old positive cannot persist.
         visible=False
-        for start in [0,100]:
-            response = await self.read(filter="complete",check=ref)
-            self.assertEqual(response.json()["items"][0]["import_state"],"no_match_batch")
-            self.assertEqual(offsets[-1],start)
+        response=await self.read(filter="complete",check=ref)
+        self.assertEqual(response.json()["items"][0]["import_state"],"rechecking")
+        self.assertEqual(offsets[-1],100)
+        response=await self.read(filter="complete",check=ref)
+        self.assertEqual(response.json()["items"][0]["import_state"],"no_match_batch")
+        self.assertEqual(offsets[-1],0)
+        before=offsets.copy()
         # An independent Panel session cannot replay the previous session's selector.
         fresh=auth.create_session(self.users[1],"")
         stale=await self.panel.get(self.url,params={"filter":"complete","check":ref},headers={
@@ -348,7 +356,32 @@ class TransferBrowser(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(stale.status_code,409)
         store.save_credentials(target["id"],self.users[1]["id"],{"token":"replacement"},self.users[1]["id"])
         self.assertEqual((await self.read(filter="complete",check=ref)).status_code,409)
-        self.assertEqual(offsets,[0,100,0,100,0,100])
+        self.assertEqual(offsets,before)
+
+    async def test_durable_witness_needs_same_current_path_and_live_visible_library(self):
+        from app.integrations import import_hints
+        from contextlib import closing
+        self.make();self.link_media()
+        self.media_client()
+        moved=False
+        def handle(r):
+            if r.url.path.endswith("/files") and int(r.url.params["hash"],16)==0 and moved:
+                return httpx.Response(200,json=[{"name":"renamed/real.mkv","progress":1}])
+            return self.complete_qb(r)
+        self.handle=handle
+        r=(await self.read(filter="complete")).json()["items"][0]
+        self.assertEqual(r["import_state"],"matched")
+        # Stored rows have no title, upstream/task ID, credential or file path.
+        with closing(store._connect()) as db:
+            row=db.execute(f"SELECT * FROM {import_hints.TABLE}").fetchone()
+            self.assertEqual([len(row[x]) for x in ("ref","file_key")],[64,64])
+            self.assertEqual(len(row),5)
+        moved=True
+        r=(await self.read(filter="complete",check=r["import_ref"])).json()["items"][0]
+        self.assertEqual(r["import_state"],"source_changed")
+        self.assertNotIn("real.mkv",str(r))
+        with closing(store._connect()) as db:
+            self.assertFalse(db.execute(f"SELECT 1 FROM {import_hints.TABLE}").fetchone())
 
     async def test_same_task_two_panel_accounts_are_independent_even_same_media_account(self):
         self.make();target=self.link_media();self.handle=self.complete_qb

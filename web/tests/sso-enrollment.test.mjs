@@ -30,6 +30,14 @@ test('service center: independent desired and running states; uncertain/mismatch
   assert.match(markup({last_proposal:{...last,state:'candidate_not_applied',code:'ok',revision:1},active:'active'}),/宿主已暂存，尚未应用/);
   assert.match(markup({last_proposal:{...last,state:'rejected',code:'group_scope',revision:1}}),/宿主已拒绝（组别超出范围）/);
   assert.doesNotMatch(markup({state:'retired'}),/<fieldset/);
+  const retired={state:'retired',groups:[],auto_apply:'retired_closed',active:'unknown',allow_reenroll:true};
+  assert.match(markup(retired),/申请重新接入<\/button>/);
+  for(const bad of [{allow_reenroll:false},{active:'active'},{service_available:false},{auto_apply:'applying'}])
+    assert.doesNotMatch(markup({...retired,...bad}),/申请重新接入<\/button>/);
+  assert.match(markup({service_available:false,service_match:'review_required'}),/等待宿主重新审核/);
+  assert.match(markup({service_available:false,service_match:'missing'}),/同名或重新发现的服务不会继承/);
+  assert.equal(validEnrollment(props({...r,service_match:'missing'})),false);
+  assert.equal(validEnrollment(props({...r,allow_reenroll:'yes'})),false);
   assert.doesNotMatch(markup({adapter_id:'qbittorrent'}),/family/);
   assert.match(markup({state:'available',revision:0,groups:[]}),/申请接入<\/button>/);
   assert.ok(validEnrollment(props({...r,auto_apply:'applied'})));

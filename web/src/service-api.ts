@@ -12,6 +12,7 @@ export interface ServiceRecord {
   id: string;
   revision: number;
   config_revision?: number;
+  sso_revision?: number;
   favorite?: boolean;
   name: string;
   icon: string;
@@ -31,6 +32,10 @@ export interface ServiceRecord {
 // Old servers reported only one revision, shared by config and business data.
 export function configRevision(service: Pick<ServiceRecord,'config_revision'|'revision'>): number {
   return service.config_revision ?? service.revision;
+}
+
+export function ssoRevision(service: Pick<ServiceRecord,'sso_revision'|'config_revision'|'revision'>): number {
+  return service.sso_revision ?? configRevision(service);
 }
 
 export interface ServiceUpdate {
@@ -97,6 +102,8 @@ export function isService(value: unknown): value is ServiceRecord {
     && (value.favorite === undefined || typeof value.favorite === 'boolean')
     && (value.visibility === 'admin' || value.visibility === 'members' || value.visibility === 'groups')
     && (value.credential_mode === 'per-user' || value.credential_mode === 'shared')
+    && (value.sso_revision === undefined || (typeof value.sso_revision === 'number' && Number.isSafeInteger(value.sso_revision)
+      && value.sso_revision >= 1 && value.sso_revision <= Number(value.config_revision ?? value.revision)))
     && typeof value.credentials_configured === 'boolean'
     && (value.browser_bridge === undefined || typeof value.browser_bridge === 'boolean')
     && (value.allowed_groups === undefined || allStrings(value.allowed_groups))
@@ -142,8 +149,8 @@ const base = '/api/services';
 function unexpected(): never {
   throw new Error('服务接口返回的格式无效');
 }
-export async function listRegisteredServices(signal?: AbortSignal): Promise<ServiceRecord[]> {
-  const data = await fetchJson(base, { signal });
+export async function listRegisteredServices(signal?: AbortSignal, expectedUser?:string): Promise<ServiceRecord[]> {
+  const data = await fetchJson(base, { signal, headers:expectedUser?{'X-NAS-User-ID':expectedUser}:undefined });
   if (!object(data) || !Array.isArray(data.services) || !data.services.every(isService)) return unexpected();
   return data.services;
 }

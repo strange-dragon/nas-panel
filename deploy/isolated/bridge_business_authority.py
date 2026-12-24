@@ -273,7 +273,7 @@ class ProductionFixtureAuthority:
         # must agree with host-reviewed plan, never trust staged self-report.
         code=("import sys,json;from app.integrations import store,bridge_lease;"
               "s=store.get_service(sys.argv[1]);"
-              "print(json.dumps([s['revision'],bridge_lease.binding_digest(s,None)]))")
+              "print(json.dumps([s['sso_revision'],bridge_lease.binding_digest(s,None)]))")
         got=json.loads(self.dk(["exec",self.panel,"python","-c",code,self.sid]))
         h.check(got==[self.record["config_revision"],self.record["binding_sha256"]],"actual_panel_binding")
         # Closed worker is verified by real enrolled leaf/SNI and HTTP 503

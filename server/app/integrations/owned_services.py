@@ -17,6 +17,7 @@ from typing import Any, Callable
 
 import httpx
 
+from .download_sample import WindowSample
 from .upstream import credentials_blocked, upstream_client
 
 _TIMEOUT = httpx.Timeout(5.0, connect=3.0)
@@ -94,7 +95,7 @@ def _aria_page_offsets(service, user_id, counts):
     return offsets
 
 
-async def _aria_activity(call, active, waiting, stopped, counts, offsets):
+async def _aria_activity(call, active, waiting, stopped, counts, offsets, *, ordered=False):
     """Collect private ID/status evidence independently of the eight visible rows."""
     # tellActive has no native paging; transport already caps its response bytes.
     # For an actual backlog, read one extra compact page per bank, never file paths.
@@ -111,9 +112,17 @@ async def _aria_activity(call, active, waiting, stopped, counts, offsets):
             return []
     w, s = await asyncio.gather(extra("tellWaiting", offsets[0], len(waiting) == 8 and counts["waiting"] > 8),
                                 extra("tellStopped", -1 - offsets[1], len(stopped) == 8 and counts["stopped"] > 8))
-    observations, seen = {}, set()
+    partial = (counts["waiting"] > len(waiting)+len(w) or counts["stopped"] > len(stopped)+len(s)
+               or bool(w) and offsets[0] != len(waiting) or bool(s) and offsets[1] != len(stopped))
+    forgotten = set()
+    observations = WindowSample(partial=partial, forgotten=forgotten)
+    # A task can move between banks while separate RPC reads are in flight.
+    # A single valid terminal result corroborates a previous unfinished sample.
+    # Never infer completion from an error, removal, duplicate within a bank,
+    # unknown state, mere absence, or from an unseen already-complete task.
     for rows, allowed in ((active, {"active"}), (waiting + w, {"waiting", "paused"}),
                           (stopped + s, {"complete", "error", "removed"})):
+        seen = set()
         for row in rows:
             if not isinstance(row, dict):
                 continue
@@ -121,12 +130,21 @@ async def _aria_activity(call, active, waiting, stopped, counts, offsets):
             if not isinstance(gid, str) or not re.fullmatch(r"[a-fA-F0-9]{16}", gid):
                 continue
             gid = gid.lower()
-            if gid in seen:  # snapshots of independently read banks may overlap
-                observations.pop(gid, None)
-                continue
-            seen.add(gid)
-            if isinstance(state, str) and state in allowed and state not in {"error", "removed"}:
+            if gid in seen or not isinstance(state,str) or state not in allowed or state in {"error", "removed"}:
+                forgotten.add(gid)
+                observations.pop(gid,None)
+            elif gid not in forgotten:
                 observations[gid] = state == "complete"
+            seen.add(gid)
+    if ordered:
+        # Only these earlier banks finished *before* the stopped request began.
+        # Supplementary waiting pages are concurrent and give no such proof.
+        for rows, allowed in ((active,{"active"}),(waiting,{"waiting","paused"})):
+            for row in rows:
+                if isinstance(row,dict) and isinstance(row.get("status"),str) and row["status"] in allowed:
+                    gid=row.get("gid")
+                    if isinstance(gid,str) and observations.get(gid.lower()) is True:
+                        observations.crossed.add(gid.lower())
     return observations
 
 
@@ -162,13 +180,19 @@ async def aria2_data(service: dict, credentials: dict, *, verify_only: bool = Fa
             if verify_only:
                 return {**result, "state": "healthy", "account_state": "ready"}
             keys = ["gid", "status"] if observation_only else ["gid", "status", "totalLength", "completedLength", "downloadSpeed", "files", "bittorrent"]
-            active, waiting, stopped = await asyncio.gather(
-                call("tellActive", [keys]), call("tellWaiting", [0, 8, keys]), call("tellStopped", [-1, 8, keys]))
+            if observation_only or observation_user:
+                # Ordered active/waiting -> stopped makes a bank-to-bank change
+                # observable even if this task was not in the previous poll.
+                active, waiting = await asyncio.gather(call("tellActive",[keys]),call("tellWaiting",[0,8,keys]))
+                stopped = await call("tellStopped",[-1,8,keys])
+            else:
+                active, waiting, stopped = await asyncio.gather(
+                    call("tellActive", [keys]), call("tellWaiting", [0, 8, keys]), call("tellStopped", [-1, 8, keys]))
             if not all(isinstance(rows, list) for rows in (active, waiting, stopped)):
                 raise RpcError("unhealthy")
             if observation_only:
                 offsets = _aria_page_offsets(service, observation_user, counts)
-                obs = await _aria_activity(call, active, waiting, stopped, counts, offsets)
+                obs = await _aria_activity(call, active, waiting, stopped, counts, offsets, ordered=True)
                 return {"state": "healthy", "_download_observation": obs}
             rows = []
             seen = set()
@@ -182,7 +206,7 @@ async def aria2_data(service: dict, credentials: dict, *, verify_only: bool = Fa
                         seen.add(row["id"])
             if observation_user:
                 offsets = _aria_page_offsets(service, observation_user, counts)
-                result["_download_observation"] = await _aria_activity(call, active, waiting, stopped, counts, offsets)
+                result["_download_observation"] = await _aria_activity(call, active, waiting, stopped, counts, offsets, ordered=True)
             return {**result, "state": "healthy", "server": server, "counts": counts,
                     "recent": rows, "scope": "shared_instance"}
     except RpcError as exc:

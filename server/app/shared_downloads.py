@@ -113,7 +113,7 @@ async def observe(ticket):
             prior=_baselines.pop(ticket,{})
             following,completed=store.download_transition(prior,current)
             _baselines[ticket]=following
-            while len(_baselines)>_MAX_GRANTS: _baselines.popitem(last=False)
+            store.trim_download_pool(_baselines,personal=False)
             if completed:
                 now=int(time.time())
                 with closing(store._connect()) as db,db:

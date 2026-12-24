@@ -69,13 +69,12 @@ def request_state(fd, row):
 def selected_service(db, c):
     # Only fields required by the runtime binding digest. Never select ciphertext
     # or personal credential epochs, even for an administrator.
-    s = db.execute("""SELECT id,revision,adapter_id,base_url,public_url,visibility,allowed_groups_json,credential_mode
-        FROM services WHERE id=? AND adapter_id=? AND revision=?""",
+    s = db.execute("""SELECT id,sso_revision,adapter_id,base_url,public_url,visibility,allowed_groups_json,credential_mode
+        FROM services WHERE id=? AND adapter_id=? AND sso_revision=?""",
         (c["service_id"], c["adapter_id"], c["config_revision"])).fetchone()
     if s is None:
         return None
     out = dict(s)
-    out["config_revision"] = s["revision"]
     out["allowed_groups"] = json.loads(out.pop("allowed_groups_json"))
     out["public_url"] = out["public_url"] or None
     return out
@@ -112,6 +111,32 @@ def auto_state(projected,c,epoch,candidates=None):
     return projected["state"]
 
 
+def reenroll_ready(fd,db,c,service,active,state,candidates,automatic):
+    if not (c.get("allow_reenroll") is True and service and c["state"]=="retired" and state=="retired_closed"):
+        return False
+    try:
+        rec=io.receipt(fd,{"request_id":c["retirement_receipt"],"candidate_id":c["candidate_id"],
+                           "expected_revision":c["revision"]-1})
+    except ERR:
+        return False
+    if rec is None or rec["state"]!="candidate_not_applied":return False
+    if automatic["version"]==2:
+        for peer in candidates.values():
+            if peer["candidate_id"]==c["candidate_id"]:continue
+            # Structural maintenance affects both routes. Never schedule a
+            # regrant over an unconfirmed supposedly still-open sibling.
+            ps=peer["state"]
+            if ps=="staged":
+                sibling,epoch=active_observation(selected_service(db,peer))
+                if sibling!="active" or auto_state(automatic,peer,epoch,candidates)!="applied":return False
+            elif auto_state(automatic,peer,None,candidates)!={"retired":"retired_closed","available":"ready"}[ps]:return False
+    # When every public route is closed, expiry of the intentionally unrenewed
+    # empty head is expected. A missing, unreadable or positive head is not.
+    a=bridge_activation.ACTIVE
+    return (active!="active" and a is not None and a.lease is not None and
+            a.lease.confirms_grant_absent(c["service_id"],allow_expired_empty=not any(r["state"]=="staged" for r in candidates.values())))
+
+
 @router.get("")
 async def view(request: Request):
     def read():
@@ -135,12 +160,20 @@ async def view(request: Request):
                                       groups=json.loads(proposal["groups_json"]))
                     active,epoch=active_observation(s)
                     ap=auto_state(automatic,c,epoch,candidates)
+                    can_reenroll=reenroll_ready(fd,db,c,s,active,ap,candidates,automatic) if not status or status["state"] not in ("uncertain","queued") else False
                     if automatic is not None and automatic["version"]==2 and active=="active" and ap!="applied":
                         # A partially committed outer automatic attempt must
                         # not be advertised as verified active in this view.
                         active="unknown"
-                    row={k: v for k, v in c.items() if k not in ("service_id", "config_revision")} | {
+                    row={k: v for k, v in c.items() if k not in ("service_id", "config_revision", "allow_reenroll", "retirement_receipt")} | {
                         "service_available": s is not None, "active": active, "last_proposal": status}
+                    # Do not expose an unapproved target, URL, revision or service ID.
+                    # Distinguish a missing registration from an existing row whose
+                    # login-relevant identity no longer matches the host's review.
+                    row["service_match"] = "matched" if s is not None else (
+                        "review_required" if db.execute("SELECT 1 FROM services WHERE id=?", (c["service_id"],)).fetchone()
+                        else "missing")
+                    if can_reenroll:row["allow_reenroll"]=True
                     if ap is not None:row["auto_apply"]=ap
                     rows.append(row)
                 try:
@@ -159,7 +192,8 @@ async def view(request: Request):
 def allowed(c, verb, groups):
     if verb == "retire":
         return c["state"] == "staged" and not groups
-    return ((verb == "create" and c["state"] == "available" or verb == "update" and c["state"] == "staged")
+    return ((verb == "create" and c["state"] == "available" or verb == "update" and c["state"] == "staged"
+             or verb == "reenroll" and c.get("allow_reenroll") is True and c["state"]=="retired")
             and groups != c["groups"] and set(c["required_groups"]) <= set(groups) <= set(c["allowed_groups"])
             and (c["adapter_id"] != "qbittorrent" or groups == c["required_groups"]))
 
@@ -189,7 +223,7 @@ async def propose(request: Request):
         return error("invalid_proposal", 400)
     if (not isinstance(data, dict) or set(data) != {"candidate_id", "expected_revision", "verb", "groups"}
             or not io.identifier(data["candidate_id"]) or not io.revision(data["expected_revision"])
-            or data["verb"] not in ("create", "update", "retire") or not io.valid_groups(data["groups"])):
+            or data["verb"] not in ("create", "update", "retire", "reenroll") or not io.valid_groups(data["groups"])):
         return error("invalid_proposal", 400)
     cid, rev, verb, groups = (data[k] for k in ("candidate_id", "expected_revision", "verb", "groups"))
 
@@ -200,9 +234,10 @@ async def propose(request: Request):
             if not (c and c["revision"] == rev and rev < io.MAX_REV and allowed(c,verb,groups)):return None
             s=selected_service(db,c)
             auto=io.automatic(fd)
-            if auto is None:return c if s is not None else None
-            _,epoch=active_observation(s)
+            if auto is None:return c if s is not None and verb!="reenroll" else None
+            active,epoch=active_observation(s)
             state=auto_state(auto,c,epoch,candidates)
+            if verb=="reenroll":return c if reenroll_ready(fd,db,c,s,active,state,candidates,auto) else None
             # Precise retire is deny-only and does not need a usable Panel
             # service revision. Host independently proves/withdraws its route.
             if verb=="retire" and state in ("applied","admission_unconfirmed"):return c

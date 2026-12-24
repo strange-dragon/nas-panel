@@ -131,7 +131,7 @@ def create_private_bridge_router(*,secret: str,trusted_networks: list[str],
         if dynamic:
             from . import store
             service=store.get_service(service_id)
-            if service is None or service["revision"] != revision:
+            if service is None or service["sso_revision"] != revision:
                 raise BrowserSessionError("bridge_denied")
             if core.coordinator.lease.inspect(service)[1] is None:
                 raise BrowserSessionError("bridge_denied")
@@ -174,7 +174,7 @@ def create_private_bridge_router(*,secret: str,trusted_networks: list[str],
             ctx=trusted(request); token=require_panel(request,ctx,mutating=False)
             principal=core._panel_principal(token,ctx)
             user,service=core.coordinator._current(auth._hash(token),principal,service_id)
-            approved(service_id,service["revision"])
+            approved(service_id,service["sso_revision"])
             extra = {}
             # Normal launch/status observes revisions without decrypting a password.
             # The management view opts in after an explicit click, on the same
@@ -182,21 +182,21 @@ def create_private_bridge_router(*,secret: str,trusted_networks: list[str],
             management = request.headers.getlist("x-nas-binding-view") == ["manage"]
             if management:
                 try:
-                    binding=browser_binding.read_binding(service_id,user,expected_service_revision=service["revision"])
+                    binding=browser_binding.read_binding(service_id,user,expected_service_revision=service["sso_revision"])
                     revision=binding.revision if binding else None
                     extra["account_hint"]=_account_hint(binding.username,binding.password) if binding else None
                 except BrowserSessionError as exc:
                     if str(exc) != "binding_unavailable":
                         raise
                     # An unreadable credential must still be revocable by its owner.
-                    revision=browser_binding.binding_revision(service_id,user,expected_service_revision=service["revision"])
+                    revision=browser_binding.binding_revision(service_id,user,expected_service_revision=service["sso_revision"])
                     extra["account_hint"]=None
             else:
-                revision=browser_binding.binding_revision(service_id,user,expected_service_revision=service["revision"])
+                revision=browser_binding.binding_revision(service_id,user,expected_service_revision=service["sso_revision"])
             core.coordinator.check_grant(service,service.get("_bridge_grant"),user)
             return JSONResponse({**extra,"supported":True,"bound":revision is not None,
                                  "binding_revision":str(revision) if revision is not None else None,
-                                 "service_revision":service["revision"],
+                                 "service_revision":service["sso_revision"],
                                  "shared_instance":service["adapter_id"]=="qbittorrent"},headers=_NO_STORE)
         except BrowserSessionError as exc:
             return _error(exc)

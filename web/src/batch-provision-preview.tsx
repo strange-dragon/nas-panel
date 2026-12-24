@@ -1,4 +1,4 @@
-import { configRevision } from './service-api';
+import { configRevision, ssoRevision } from './service-api';
 import React, { useEffect, useRef, useState } from 'react';
 import { fetchJson, object, type ServiceRecord } from './service-api';
 import { isReviewOnlyPreview, type OidcClientAuthMethod, type ProvisionPreview } from './service-actions-api';
@@ -11,11 +11,11 @@ const modes = {
   session_bridge: '原生会话接入（只读组合）',
 } as const;
 type Mode = keyof typeof modes;
-type Choice = { service_id: string; revision: number; auth_mode: Mode; oidc_client_auth_method?: OidcClientAuthMethod };
+type Choice = { service_id: string; revision: number; sso_revision?: number; auth_mode: Mode; oidc_client_auth_method?: OidcClientAuthMethod };
 function matchesChoice(choice: Choice, preview: ProvisionPreview | undefined): boolean {
   if (choice.oidc_client_auth_method !== undefined && choice.oidc_client_auth_method !== 'client_secret_basic'
       && choice.oidc_client_auth_method !== 'client_secret_post') return false;
-  return !!preview && preview.auth_mode === choice.auth_mode && (choice.auth_mode!=='session_bridge'||preview.required_runtime.bridge?.service_revision===choice.revision) && (choice.auth_mode === 'oidc'
+  return !!preview && preview.auth_mode === choice.auth_mode && (choice.auth_mode!=='session_bridge'||preview.required_runtime.bridge?.service_revision===(choice.sso_revision ?? choice.revision)) && (choice.auth_mode === 'oidc'
     ? (preview.oidc_client_auth_method ?? 'client_secret_basic') === (choice.oidc_client_auth_method ?? 'client_secret_basic')
     : !choice.oidc_client_auth_method && !preview.oidc_client_auth_method);
 }
@@ -64,7 +64,7 @@ function isCombinedBridge(raw:unknown,services:Choice[]):raw is CombinedBridge {
   if(!object(raw)||raw.applied!==false||raw.requires_manual_merge!==true||!object(raw.service_revisions))return false;
   const revisions=raw.service_revisions;
   return expected.length>0&&Object.keys(revisions).length===expected.length
-    &&expected.every(s=>revisions[s.service_id]===s.revision)
+    &&expected.every(s=>revisions[s.service_id]===(s.sso_revision ?? s.revision))
     &&combinedFields.every(key=>typeof raw[key]==='string')
     &&strings(raw.panel_environment)&&strings(raw.haproxy_environment);
 }
@@ -73,7 +73,7 @@ export async function loadBatchPlan(userId: string, services: Choice[], signal: 
     throw new Error('请选择 1–20 个不同的服务');
   }
   const raw = await fetchJson('/api/services/provision/batch-preview', {
-    method: 'POST', headers: { 'X-NAS-User-ID': userId }, signal, body: JSON.stringify({ services }),
+    method: 'POST', headers: { 'X-NAS-User-ID': userId }, signal, body: JSON.stringify({ services: services.map(({ sso_revision: _sso, ...choice }) => choice) }),
   });
   if (object(raw) && raw.applied === false && raw.requires_manual_merge === true && Array.isArray(raw.previews)
       && raw.previews.length === services.length && raw.previews.every(isReviewOnlyPreview)) {
@@ -250,6 +250,7 @@ export function BatchProvisionPreview({ userId, services, allowedModes, renderPr
                     const others = previous.filter(row => row.service_id !== s.id);
                     return isMode(mode) && options.includes(mode) && others.length < 20
                       ? [...others, { service_id: s.id, revision: configRevision(s), auth_mode: mode,
+                          ...(mode === 'session_bridge' ? { sso_revision: ssoRevision(s) } : {}),
                           ...(mode === 'oidc' ? { oidc_client_auth_method: 'client_secret_basic' as const } : {}) }] : others;
                   });
                 }}>

@@ -323,7 +323,7 @@ def submit(driver,p,c,verb,expected,groups):
         for group in c["allowed_groups"]:
             require(driver.script(TOGGLE,[b.PANEL,c["label"],group,group in groups]) is True,
                     "actual automatic UI authorized group selection")
-    button={"create":"申请接入","update":"申请更改授权组","retire":"申请退役"}[verb]
+    button={"create":"申请接入","update":"申请更改授权组","retire":"申请退役","reenroll":"申请重新接入"}[verb]
     ref=chrome.wait_for(driver,ACTION,[b.PANEL,c["label"],button],"dual automatic enrollment action",15)
     require(isinstance(ref,dict),"actual automatic UI action")
     driver.send_element(ref,None)
@@ -331,6 +331,11 @@ def submit(driver,p,c,verb,expected,groups):
         message=driver.command("GET","/alert/text")
         require(type(message) is str and "两项受管入口都会短暂关闭" in message and "不停止、不删除原应用" in message,
                 "actual automatic retire confirmation scope")
+        driver.command("POST","/alert/accept",{})
+    elif verb=="reenroll":
+        message=driver.command("GET","/alert/text")
+        require(type(message) is str and c["label"] in message and "签发新授权" in message and
+                "两项受管入口都会短暂关闭" in message,"actual automatic re-enrollment confirmation scope")
         driver.command("POST","/alert/accept",{})
     chrome.wait_for(driver,QUEUED,[b.PANEL],"dual automatic actual 202 queued UI notice",15)
     # The actual preliminary queue readback must occur before any root
@@ -508,7 +513,7 @@ if(location.origin!==panel){done('wrong-origin');return;}
  if([403,404].includes(r.status))return 'registry-hidden';
  if(r.status!==200)return 'registry-unconfirmed';
  const s=(await r.json().catch(()=>null))?.service;
- if(s?.id!==sid||s?.config_revision!==revision)return 'registry-mismatch';
+ if(s?.id!==sid||s?.sso_revision!==revision)return 'registry-mismatch';
  return s.browser_bridge===true&&s.url==='/bridge-launch/'+sid?'registry-advertised':'registry-not-advertised';
 })().then(done,()=>done('registry-unconfirmed'));
 """
@@ -567,6 +572,40 @@ def observed_native_probe(driver,owner,adapter,who,expected,previous,operation):
         if snapshot is not None:previous[key]=snapshot
     return result
 
+
+# Disposable full-stack regression. Use the logged-in admin's public Panel
+# API, then check both original upstreams using the existing native sessions.
+# No host fixtures or approvals are edited; no passwords or response bodies
+# are returned from the browser.
+DAILY_SERVICE_EDITS=r"""
+const [origin,musicId,qbitId,musicEpoch,qbitEpoch,password,done]=arguments;
+if(location.origin!==origin){done(false);return;}
+(async()=>{
+ const opts={credentials:'same-origin',cache:'no-store',redirect:'error'};
+ const me=await fetch('/api/auth/me',opts);const u=(await me.json()).user;
+ if(me.status!==200||!u?.id||u.role!=='admin')return false;
+ const read=async id=>{
+  const r=await fetch('/api/services/'+id,opts);if(!r.ok)return null;
+  return (await r.json()).service;
+ };
+ const mutate=async(url,method,data)=>(await fetch(url,{...opts,method,
+   headers:{'X-NAS-User-ID':u.id,'Content-Type':'application/json'},body:JSON.stringify(data)})).ok;
+ const active=(s,id,rev)=>s?.id===id&&s.sso_revision===rev&&s.browser_bridge===true&&s.url==='/bridge-launch/'+id;
+ let music=await read(musicId),qb=await read(qbitId);
+ if(!active(music,musicId,musicEpoch)||!active(qb,qbitId,qbitEpoch)||qb.credential_mode!=='shared')return false;
+ const musicRev=music.config_revision,qbitRev=qb.config_revision,name=music.name+' (fixture rename)';
+ if(!await mutate('/api/services/'+musicId,'PATCH',{revision:musicRev,name}))return false;
+ music=await read(musicId);
+ if(!active(music,musicId,musicEpoch)||music.name!==name||!(music.config_revision>musicRev))return false;
+ const newRev=music.config_revision;
+ if(!await mutate('/api/services/'+musicId,'PATCH',{revision:newRev,name}))return false;
+ if(!await mutate('/api/services/'+qbitId+'/credentials','PUT',{revision:qb.revision,
+     credentials:{username:'fixture-admin',password}}))return false;
+ music=await read(musicId);qb=await read(qbitId);
+ return active(music,musicId,musicEpoch)&&music.config_revision===newRev&&active(qb,qbitId,qbitEpoch)&&
+     qb.config_revision>qbitRev&&qb.credentials_configured===true;
+})().then(done,()=>done(false));
+"""
 
 class People:
     def __init__(self,browser,proxy,ca,process_as,p,passwords):
@@ -728,6 +767,16 @@ def run(source,art,p,base,seed,held,browser,ca,proxy_ip,passwords,qbit_password,
                 owner.keep();people.probe_qbit(x,"admin_a",owner)
                 owner.keep();people.probe_music(a,"a",owner)
                 print("PASS dual automatic both original HTML/API sessions: music A and independently bound shared-instance qBit admins X/Y.",flush=True)
+                stage="daily registry edits preserve both authorized native sessions across host renewal"
+                owner.keep();admin.go(b.PANEL+"/#services")
+                require(admin.script(DAILY_SERVICE_EDITS,[b.PANEL,c["service_id"],q["service_id"],
+                    c["config_revision"],q["config_revision"],qbit_password],asynchronous=True) is True,
+                    "actual daily service edits with scoped login epochs")
+                owner.renew()  # Independent root/runtime proof; must retain the active epoch.
+                owner.keep();people.probe_music(a,"a",owner)
+                owner.keep();people.probe_qbit(x,"admin_a",owner)
+                owner.keep();people.probe_qbit(y,"admin_b",owner)
+                print("PASS daily UI API edits, automatic root renewal, and unchanged native music/qBit sessions.",flush=True)
                 stage="music groups narrow from actual administrator screen"
                 narrowed=sorted([dual.ADMIN_GROUP,dual.MUSIC_GROUPS[0]])
                 state,owner=transition(source,art,p,admin,c,"update",narrowed,state,3,owner.state,owner)
@@ -764,6 +813,20 @@ def run(source,art,p,base,seed,held,browser,ca,proxy_ip,passwords,qbit_password,
                 require(panel_probe(owner.engine,"/api/version")=="native-version" and
                         panel_probe(owner.engine,"/api/me")=="native-anonymous","actual automatic private-only renew")
                 print("PASS dual automatic both retired: actual empty public lease, private original data read and independent renewal remain.",flush=True)
+
+                stage="music re-enrollment from actual administrator screen"
+                # Start from two physically closed public origins, not a grant
+                # or preloaded session. Revise the reviewed groups explicitly.
+                state,owner=transition(source,art,p,admin,c,"reenroll",c["allowed_groups"],state,6,owner.state,owner)
+                people.old_music(a,"a",owner)
+                fresh=people.login(remaining,"a",owner);people.music(fresh,"a",owner)
+                # Same user and same original upstream binding, but old
+                # browser remains denied while the new epoch reaches /api/me.
+                people.old_music(a,"a",owner)
+                stage="music retires again after successful native re-entry"
+                state,owner=transition(source,art,p,admin,c,"retire",[],state,7,owner.state,owner)
+                people.old_music(fresh,"a",owner,closed=True)
+                print("PASS dual automatic page re-enrollment: fresh music admission, previous capability denied, then both public routes retired again.",flush=True)
 
             stage="actual automatic explicit stop and disabled renewal"
             require(invoke(source,"runtime-dual-auto-stop")==
@@ -814,7 +877,7 @@ _SAFE_FAILURES={
 "actual automatic private-only renewal","actual automatic renewal result","actual automatic live deadline",
 "actual automatic administrator readback","actual automatic page candidates","actual automatic page runtime projection",
 "actual automatic page receipt retained as staged","actual automatic UI authorized group selection","actual automatic UI action",
-"actual automatic retire confirmation scope","actual automatic nonroot queue readback","actual automatic exact typed page proposal",
+"actual automatic retire confirmation scope","actual automatic re-enrollment confirmation scope","actual automatic nonroot queue readback","actual automatic exact typed page proposal",
 "actual automatic queue has not applied","actual automatic global closed TLS maintenance","actual automatic initial queued remains empty",
 "actual automatic exactly one applied proposal","actual automatic sibling binding preserved","actual automatic MFA period",
 "actual automatic pristine hold","actual automatic explicit enable","actual automatic member proposal refusal","actual automatic retained private collector",

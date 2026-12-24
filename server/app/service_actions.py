@@ -21,7 +21,7 @@ from pydantic import BaseModel, ConfigDict, Field, StringConstraints, Validation
 
 from . import auth, config
 from .contracts import RequestBodyError, json_object
-from .integrations import managed_routes, provisioning as service_provisioning
+from .integrations import music_grants, managed_routes, provisioning as service_provisioning
 from .integrations import runtime as integration_runtime
 from .integrations import store as service_store
 from .service_routes import is_admin
@@ -143,7 +143,7 @@ async def put_service_credentials(service_id: str, request: Request):
         return invalid_credentials()
     if service["adapter_id"] == "jellyfin" and draft.credentials.get("resume_token"):
         return JSONResponse({"error":"resume_requires_verification", "message":"个人续播授权必须先经 HTTPS 验证普通账号。"},status_code=400)
-    if service["adapter_id"] == "webmusic" and any(draft.credentials.get(k) for k in ("native_token","native_library_token","native_local_favorite_token","native_plugin_token")):
+    if service["adapter_id"] == "webmusic" and any(draft.credentials.get(k) for k in music_grants.TOKEN_KEYS):
         return JSONResponse({"error":"native_token_requires_verification",
                              "message":"账号级 Token 必须通过 HTTPS 验证普通账号后才能保存。"},status_code=400)
     try:
@@ -190,7 +190,7 @@ async def verify_and_save_credentials(service_id: str, request: Request):
     current = service_store.get_service(service_id, user["id"])
     if not current or current["revision"] != service["revision"] or not service_store.can_access(current, user):
         return JSONResponse({"error": "service_changed", "message": "服务已变更，请重新打开向导"}, status_code=409)
-    native = (credentials.get("native_token") or credentials.get("native_library_token") or credentials.get("native_local_favorite_token") or credentials.get("native_plugin_token")) if service["adapter_id"] == "webmusic" else None
+    native = next((credentials[k] for k in music_grants.TOKEN_KEYS if credentials.get(k)), None) if service["adapter_id"] == "webmusic" else None
     if native and urlsplit(service["base_url"]).scheme != "https":
         return JSONResponse({"ok":False,"verification":"http_credentials_blocked","saved":False})
     evidence: dict = {}
@@ -206,7 +206,7 @@ async def verify_and_save_credentials(service_id: str, request: Request):
     elif service["adapter_id"]=="qbittorrent":
         state=await integration_runtime.verify_draft_credentials(service,user,credentials,evidence=evidence)
     else:
-        mcp_or_other = {key: value for key, value in credentials.items() if key not in ("native_token","native_library_token","native_local_favorite_token","native_plugin_token")}
+        mcp_or_other = {key: value for key, value in credentials.items() if key not in music_grants.PRIVATE_KEYS}
         state = await integration_runtime.verify_draft_credentials(service, user, mcp_or_other)
     if state == "verified" and native:
         from .music_native_queue import verify_native_token, guard

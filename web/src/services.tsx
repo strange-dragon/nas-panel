@@ -628,6 +628,8 @@ const ServiceCenterAccount = ({ user, registrationRequested, onRegistrationOpene
   const loadVersion = useRef(0);
   const loadRequest = useRef<AbortController | null>(null);
   const [loading, setLoading] = useState(true);
+  const [registryFailed,setRegistryFailed]=useState(false);
+  const [enrollmentOpen,setEnrollmentOpen]=useState(false);
   const [error, setError] = useState('');
   const [saving, setSaving] = useState(false);
   const [testing, setTesting] = useState<string | null>(null);
@@ -688,23 +690,31 @@ const ServiceCenterAccount = ({ user, registrationRequested, onRegistrationOpene
     setError('');
     try {
       const [serviceResult, integrationResult] = await Promise.all([
-        listRegisteredServices(controller.signal),
+        listRegisteredServices(controller.signal,user.id),
         api<{ integrations: Integration[] }>('/api/integrations', { signal: controller.signal }),
       ]);
       if (version !== loadVersion.current || controller.signal.aborted) return;
+      setRegistryFailed(false);
       setServices(serviceResult);
       setIntegrations(integrationResult.integrations || []);
     } catch (e) {
       if (controller.signal.aborted) return;
-      if (version === loadVersion.current) setError(e instanceof Error ? e.message : '读取服务列表失败');
+      if (version === loadVersion.current) {
+        setServices([]); setRegistryFailed(true); setError(e instanceof Error ? e.message : '读取服务列表失败');
+      }
     } finally {
       if (loadRequest.current === controller) {
         loadRequest.current = null;
         if (version === loadVersion.current) setLoading(false);
       }
     }
-  }, []);
-  useEffect(() => { void load(); }, [load]);
+  }, [user.id]);
+  useEffect(() => {
+    void load();
+    const resumed=()=>{if(document.visibilityState==='visible')void load();};
+    document.addEventListener('visibilitychange',resumed);
+    return ()=>document.removeEventListener('visibilitychange',resumed);
+  }, [load]);
 
   const browserTarget = serviceBrowserTarget(form);
   const integrationMap = useMemo(
@@ -1000,7 +1010,7 @@ const ServiceCenterAccount = ({ user, registrationRequested, onRegistrationOpene
         </div>
       </header>
 
-      {isAdmin && <SsoEnrollment key={user.id} userId={user.id}/>}
+      {isAdmin && <SsoEnrollment key={user.id} userId={user.id} open={enrollmentOpen} onToggle={()=>setEnrollmentOpen(v=>!v)} onRegistryChanged={load}/>}
       {shouldRenderDockerInventory(isAdmin) && <>
         <DockerInventory key="docker-inventory" userId={user.id} onLink={openDockerLink} />
         <DockerAssociationPanel userId={user.id} onChanged={() => void load()} />
@@ -1036,7 +1046,7 @@ const ServiceCenterAccount = ({ user, registrationRequested, onRegistrationOpene
       <h2 id="registered-service-list" tabIndex={-1} className="sr-only">已关联服务</h2>
       {loading ? (
         <div className="rounded-2xl border border-slate-800 bg-slate-900/50 px-5 py-12 text-center text-[12px] text-slate-500">正在读取服务…</div>
-      ) : filteredServices.length ? (
+      ) : registryFailed ? <p role="status" className="text-sm text-slate-400">无法确认服务列表，旧入口已隐藏。请点击刷新重试。</p> : filteredServices.length ? (
         <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-3">
           {filteredServices.map((service) => {
             const integration = integrationMap.get(service.adapter_id);
@@ -1103,6 +1113,10 @@ const ServiceCenterAccount = ({ user, registrationRequested, onRegistrationOpene
                     testing={testing === service.id} deleting={deleting === service.id}
                     onView={() => void openDetails(service)} onConfigure={() => openCredentials(service)}
                     onTest={() => void test(service)} onEdit={() => openEdit(service)} onRemove={() => void remove(service)} />
+                  {isAdmin&&!service.browser_bridge&&(service.adapter_id==='webmusic'||service.adapter_id==='qbittorrent'&&service.visibility==='admin')&&
+                    <button type="button" className="focus-ring mt-2 text-xs text-accent" onClick={()=>{
+                      setEnrollmentOpen(true);document.getElementById('sso-enrollment-toggle')?.focus();
+                    }}>查看可接入的单点登录实例</button>}
                   <BrowserBindingManagement enabled={service.browser_bridge===true} userId={user.id} service={service}/>
                 </div>
               </article>
@@ -1233,7 +1247,7 @@ const ServiceCenterAccount = ({ user, registrationRequested, onRegistrationOpene
             <footer className="flex justify-end gap-2 border-t border-slate-800 px-5 py-3">
               <button type="button" disabled={saving} onClick={closeCredentials}
                 className="focus-ring h-9 rounded-lg border border-slate-700 px-3.5 text-[12px] text-slate-300 hover:bg-slate-800">取消</button>
-              {!(credentialDraft.hasValues && credentialDraft.choice?.fields.some(f => f.key === 'native_token' || f.key === 'native_library_token' || f.key==='native_local_favorite_token' || f.key==='native_plugin_token' || f.key === 'resume_token')) && <button type="button" onClick={() => void saveCredentials(credentialDraft.hasValues ? 'save' : 'clear')}
+              {!(credentialDraft.hasValues && credentialDraft.choice?.fields.some(f => f.key === 'native_token' || f.key === 'native_library_token' || f.key==='native_local_favorite_token' || f.key==='native_plugin_token' || f.key==='native_scoped_token' || f.key === 'resume_token')) && <button type="button" onClick={() => void saveCredentials(credentialDraft.hasValues ? 'save' : 'clear')}
                 disabled={saving || (credentialDraft.hasValues && !credentialDraft.ready)} className={setupButton}>
                 {credentialDraft.hasValues ? '仅保存（不验证）' : '清除凭据'}
               </button>}

@@ -2,7 +2,10 @@
 
 No shared/admin credential, generic command, raw session ID from the browser, or retry.
 Version floor: GHSA-4vx8-xhc9-qg6x. Vulnerable 12.0-rc5 and stable 12.0 both
-report 12.0.0 via ApplicationVersion.ToString(3); only the reviewed 12.1–12.4 release builds are eligible.
+report 12.0.0 via ApplicationVersion.ToString(3); keep all 12.0 builds out.
+Treat canonical numeric patches in the reviewed 12.1–12.4 lines as candidates,
+not authorization: require the personal identity, resume and device contracts
+on both reads and pin the reported build in the one-use choice.
 """
 import asyncio
 from collections import Counter, OrderedDict
@@ -27,7 +30,9 @@ from .sampling import coordinator
 
 router = APIRouter(prefix="/api/services/{service_id}/jellyfin-resume")
 CAPACITY, TTL = 1024, 45
-_VERSION = re.compile(r"12\.[1-4]\.0")
+# Jellyfin v12.4 SessionController.GetSessions/Play and the 12.0 security
+# advisory GHSA-4vx8-xhc9-qg6x. Do not infer compatibility of later lines.
+_VERSION = re.compile(r"12\.[1-4]\.(0|[1-9][0-9]{0,4})")
 _GUID = re.compile(r"(?:[a-fA-F0-9]{32}|[a-fA-F0-9]{8}(?:-[a-fA-F0-9]{4}){3}-[a-fA-F0-9]{12})")
 _TICKET = re.compile(r"[A-Za-z0-9_-]{32}")
 _LABEL = re.compile(r"[\w ()·（）+.:：-]{1,64}")
@@ -38,6 +43,7 @@ _LIMIT = 512 * 1024
 class Choice:
     scope: tuple
     server: str
+    version: str
     account: str
     item: str
     ticks: int
@@ -100,7 +106,9 @@ async def read(client, path, check, headers=None, params=None):
 async def identity(client, base, token, check):
     info = await read(client, base + "/System/Info/Public", check)
     if (not isinstance(info, dict) or info.get("ProductName") not in ("Jellyfin", "Jellyfin Server")
-            or not _VERSION.fullmatch(str(info.get("Version", ""))) or not (server := guid(info.get("Id")))):
+            or not isinstance(version := info.get("Version"), str)
+            or not (match := _VERSION.fullmatch(version)) or int(match[1]) > 65534
+            or not (server := guid(info.get("Id")))):
         raise State("unsupported")
     headers = media_headers(token)
     me = await read(client, base + "/Users/Me", check, headers)
@@ -110,7 +118,7 @@ async def identity(client, base, token, check):
     if (not isinstance(policy, dict) or policy.get("IsAdministrator") is not False
             or policy.get("IsDisabled") is not False or policy.get("EnableMediaPlayback") is not True):
         raise State("not_authorized")
-    return server, owner, headers
+    return server, version, owner, headers
 
 
 async def verify_grant(service, token, check):
@@ -148,7 +156,7 @@ def position(doc, iid):
     return ticks, length
 
 
-def devices(doc, scope, server, owner, iid, pos, token):
+def devices(doc, scope, server, version, owner, iid, pos, token):
     if not isinstance(doc, list) or len(doc) > 128:
         raise State("unavailable")
     candidates = []
@@ -164,7 +172,7 @@ def devices(doc, scope, server, owner, iid, pos, token):
                 or not isinstance(label, str) or not _LABEL.fullmatch(label) or not label.strip()
                 or token in label or label == device):
             continue
-        candidates.append(Choice(scope, server, owner, iid, *pos, session, device, label.strip()))
+        candidates.append(Choice(scope, server, version, owner, iid, *pos, session, device, label.strip()))
     ids, labels = Counter(c.session for c in candidates), Counter(c.label.casefold() for c in candidates)
     # Identically named devices cannot be distinguished by the person clicking.
     return [c for c in candidates if ids[c.session] == labels[c.label.casefold()] == 1][:12]
@@ -204,15 +212,15 @@ async def run(request, sid, *, item=None, server=None, ref=None):
             raise State("http_credentials_blocked")
         async with asyncio.timeout(12), coordinator().adapters:
             async with await upstream_client(base, credentials=True, timeout=httpx.Timeout(4, connect=2), limit=_LIMIT) as client:
-                remote, owner, headers = await identity(client, base, token, check)
-                if remote != server or (expected and owner != expected.account):
+                remote, version, owner, headers = await identity(client, base, token, check)
+                if remote != server or (expected and (owner != expected.account or version != expected.version)):
                     raise State("changed")
                 rows = await read(client, base+"/UserItems/Resume", check, headers,
                                   {"userId":owner, "limit":32,"includeItemTypes":"Movie,Episode","mediaTypes":"Video",
                                    "enableImages":"false","enableUserData":"true","enableTotalRecordCount":"false"})
                 pos = position(rows, item)
                 sessions = await read(client, base+"/Sessions", check, headers, {"controllableByUserId":owner,"activeWithinSeconds":180})
-                available = devices(sessions, scope, remote, owner, item, pos, token)
+                available = devices(sessions, scope, remote, version, owner, item, pos, token)
                 check()
                 if expected is None:
                     return {"state":"ready","devices":[{"name":c.label,"ticket":issue(c)} for c in available]} if available else {"state":"no_device"}

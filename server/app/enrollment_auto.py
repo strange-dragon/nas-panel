@@ -224,6 +224,18 @@ def enable(host, uid, base_path):
         return {"state": "automatic_ready", "active": False}
 
 
+def _confirmed_retired(con,p,art,j,row):
+    c=_candidate(p)
+    if not (c.get("allow_reenroll") and j and j["phase"]=="retired_closed" and row["state"]=="retired"):
+        return ()
+    key=j["runtime_key"];m=art.get(key,p);log=release._journal(art)
+    h.check(release.block(con) is None and art.current("edge")== (key,"target") and art.current("idp")== (key,"idp")
+            and log["stage"]=="closed_installed" and log["target"]==key and log["active"] is False
+            and m["plan_sha256"]==j["plan_sha256"] and m["desired_generation"]==j["generation"],
+            "automatic_retirement_not_installed")
+    return ((c["candidate_id"],row["revision"]),)
+
+
 def reconcile(host, uid):
     """One bounded scheduler invocation. No automatic restart/retry of attempts."""
     with host.db() as con:
@@ -251,7 +263,8 @@ def reconcile(host, uid):
             prior_private=None
             if previous is not None and c.get("native_transport") is not None:
                 prior_private=native_gate.lineage(con,p)
-            receipts = host.poll_locked(con, p, limit=1, details=True)
+            closed=_confirmed_retired(con,p,art,previous,row)
+            receipts = host.poll_locked(con, p, limit=1, details=True, confirmed_retired=closed)
             next_plan, next_row = _plan(con, p)
             if next_plan["generation"] == plan["generation"]:
                 return {"state": "retired_closed" if previous and previous["phase"] == "retired_closed" else "idle", "processed": len(receipts)}
@@ -305,6 +318,9 @@ def renew_if_allowed(con, p, art, uid):
     try:
         j, plan, row, _ = _checked(con, p, art, uid)
         b = release.block(con)
+        if _confirmed_retired(con,p,art,j,row):
+            h.check(not h.native_transport(_candidate(p)),"automatic_private_renewal_required")
+            return {"state":"retired_closed","active":False}
         h.check(j is not None and j["phase"] == "applied" and row["state"] == "staged" and
                 b is not None and b["desired_generation"] == plan["generation"] and
                 b["plan_sha256"] == j["plan_sha256"] and b["epoch"] == j["epoch"] and b["runtime_key"] == j["runtime_key"],

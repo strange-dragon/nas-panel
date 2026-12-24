@@ -107,7 +107,7 @@ class Host:
                 h.check(not enrollment_dual_auto.configured(con),"dual_automatic_requires_reconciliation")
             return self.poll_locked(con,p)
 
-    def poll_locked(self,con,p,*,limit=4,details=False):
+    def poll_locked(self,con,p,*,limit=4,details=False,confirmed_retired=()):
         """Caller holds this Host's exclusive lock. No native apply operation."""
         h.integer(limit,1,4)
         h.check(con.execute("SELECT policy FROM authority").fetchone()[0]==h.data(p))
@@ -133,7 +133,7 @@ class Host:
                 raw=file_bytes(path,self.panel_uid,0o600,2048)
                 q=h.decode(raw)
                 h.check(isinstance(q,dict) and q.get("request_id")==e.name[:-5])
-                receipt=h.process(con,p,q)
+                receipt=h.process(con,p,q,confirmed_retired=confirmed_retired)
             except (ValueError,TypeError,UnicodeError,FileNotFoundError,OSError,RecursionError):
                 # Permanent malformed envelopes never authorize a change. Do not let
                 # them overwrite the immutable receipt for the same id.

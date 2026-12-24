@@ -10,6 +10,8 @@ import re
 import hmac
 import json
 import secrets
+import time
+from . import import_hints
 from collections import OrderedDict, Counter
 import httpx
 
@@ -94,8 +96,8 @@ def aria_files(mapping, task):
     return result
 
 
-# Worker-local cursors are disposable. No paths, credentials or prior positive
-# observations are retained. Every displayed match uses two fresh read results.
+# Worker-local traversal cursors and opaque selectors are disposable. Scanning
+# hints survive restart; every current match still needs two fresh reads.
 _secret = secrets.token_bytes(32)
 _cursors = OrderedDict()
 _CAPACITY = 8192
@@ -126,17 +128,24 @@ class AccessChanged(Exception):
 
 
 class ImportScan:
-    def __init__(self, scope, page, wanted=None, check=lambda: None):
+    def __init__(self, scope, page, wanted=None, check=lambda: None, hint_scope=""):
         self.check = check
         self.scope, self.page, self.wanted = scope, page, wanted
         self.refs, self.batches = {}, {}
         self.chosen = set()
+        self.hint_scope = hint_scope
+        self.hint_refs, self.hints = {}, {}
+        self.drops = []
+        self.source_changed = set()
 
     def select(self, candidates):
         # candidates: (display row, validated upstream identity); ambiguous
         # identities have no selector. IDs never form a caller-controlled URL.
         counts = Counter(value for i, value in candidates)
         self.refs = {i: digest("task", self.scope, value) for i, value in candidates if counts[value] == 1}
+        self.hint_refs = {self.refs[i]:import_hints.key(self.hint_scope,value)
+                          for i,value in candidates if i in self.refs and self.hint_scope}
+        self.hints = import_hints.load(self.hint_refs.values())
         refs = list(self.refs.values())
         if self.wanted:
             self.chosen = {self.wanted} & set(refs)
@@ -148,19 +157,38 @@ class ImportScan:
             advance(key, start, (start + len(self.chosen)) % len(refs))
 
     def batch(self, ref, files, project):
-        if not isinstance(files, list) or not files:
+        if not isinstance(files,list):
             return
-        previous = cursor(ref, (0, 0))
-        f, lib = previous
+        key = self.hint_refs.get(ref)
+        hint = self.hints.get(key)
+        # First try exactly the last positive file batch/page. Source paths and
+        # completion are re-projected; renames, deselections and moves do not
+        # preserve a positive. An unrelated page cannot demote a genuine match.
+        previous = cursor(ref,(0,0))
+        f,lib = previous
+        if hint:
+            file_key, old_f, old_lib, _ = hint
+            old_paths = project(files[old_f:old_f+MAX_FILES])
+            same_file = any(import_hints.key(key,p)==file_key for p in old_paths)
+            if same_file:
+                f,lib = old_f,old_lib
+            else:
+                self.drops.append((key,*hint))
+                self.source_changed.add(ref)
+                hint = None
+        if not files:
+            return
         if f >= len(files):
-            f, lib = 0, 0
-        subset = files[f:f+MAX_FILES]
-        next_file = f+len(subset) if f+len(subset)<len(files) else 0
-        self.batches[ref] = (previous, f, lib, next_file, project(subset))
+            f,lib=0,0
+        subset=files[f:f+MAX_FILES]
+        next_file=f+len(subset) if f+len(subset)<len(files) else 0
+        self.batches[ref]=(previous,f,lib,next_file,project(subset),hint)
+
 
     async def correlate(self, items, media, credentials):
-        offsets = {lib for _,_,lib,_,paths in self.batches.values() if paths}
+        offsets = {lib for _,_,lib,_,paths,_ in self.batches.values() if paths}
         pages = await visible_pages(media, credentials, sorted(offsets), self.check) if offsets else {}
+        upserts=[]
         for i, row in enumerate(items):
             ref = self.refs.get(i)
             if ref:
@@ -168,9 +196,10 @@ class ImportScan:
             if not ref or ref in self.chosen and ref not in self.batches:
                 row["import_state"] = "not_checked"
             elif ref not in self.chosen:
-                row["import_state"] = "queued"
+                row["import_state"] = ("pending_recheck" if pages and self.hint_refs.get(ref) in self.hints else "queued")
             else:
-                previous, f, lib, next_file, paths = self.batches[ref]
+                previous, f, lib, next_file, paths, hint = self.batches[ref]
+                key=self.hint_refs.get(ref)
                 if not paths:
                     row["import_state"] = "not_checked"
                     advance(ref, previous, (next_file, 0))
@@ -178,12 +207,26 @@ class ImportScan:
                     row["import_state"] = "unavailable"
                 else:
                     visible, more = pages[lib]
-                    if visible & paths:
+                    if matching := visible & paths:
                         row["import_state"] = "matched"
+                        if key:
+                            witness=import_hints.key(key,min(matching))
+                            if not hint or hint[:3] != (witness,f,lib) or hint[3] < int(time.time())-3600:
+                                upserts.append((key,witness,f,lib))
+                    elif hint:
+                        # May have moved to another Jellyfin page or lost visibility.
+                        # Forget the stale location and resume the ordinary fair scan.
+                        self.drops.append((key,*hint))
+                        row["import_state"] = "rechecking"
                     else:
                         row["import_state"] = "no_match_batch"
-                    # Even a positive batch must not starve later files.
+                    # The traversal cursor is independent of a positive lookup hint.
                     advance(ref, previous, (f, lib+MAX_ITEMS) if more and lib<2_147_480_000 else (next_file, 0))
+
+            if ref in self.source_changed and row["import_state"] not in {"matched","unavailable"}:
+                row["import_state"] = "source_changed"
+        self.check()
+        import_hints.save(upserts,self.drops)
 
 
 async def visible_pages(service, credentials, offsets, check):

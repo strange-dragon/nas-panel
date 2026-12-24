@@ -208,7 +208,15 @@ async def discover_docker_inventory(request: Request):
 
 @router.get("/api/services")
 async def list_services(request: Request):
-    return JSONResponse({"services": service_store.list_services(request.state.user)})
+    user=request.state.user
+    expected=request.headers.getlist("x-nas-user-id")
+    headers={"Cache-Control":"no-store","Vary":"Cookie"}
+    if expected and expected != [user["id"]]:
+        return JSONResponse({"error":"account_changed"},status_code=409,headers=headers)
+    rows=service_store.list_services(user)
+    if expected and auth.session_user(request.cookies.get(auth.SESSION_COOKIE),read_only=True) != user:
+        return JSONResponse({"error":"unauthorized"},status_code=401,headers=headers)
+    return JSONResponse({"services":rows},headers=headers)
 
 
 @router.post("/api/services")
@@ -286,7 +294,8 @@ async def patch_service(service_id: str, request: Request):
         return JSONResponse({"error": "invalid_service", "message": str(exc)}, status_code=400)
     if not service:
         return JSONResponse({"error": "service_not_found"}, status_code=404)
-    integration_runtime.clear_service_cache(service_id)
+    if service["config_revision"] != data.get("revision"):
+        integration_runtime.clear_service_cache(service_id)
     return JSONResponse({"ok": True, "service": service})
 
 

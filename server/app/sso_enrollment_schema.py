@@ -24,7 +24,7 @@ def validate(db, *, create=False, check_rows=False):
         for i, row in enumerate(rows):
             cid,rid,rev,verb,gs,actor,queued,created = tuple(row)
             if (i >= 256 or not io.identifier(cid) or not io.identifier(rid) or not io.revision(rev)
-                    or verb not in ("create", "update", "retire") or not isinstance(gs, str) or len(gs)>1024
+                    or verb not in ("create", "update", "retire", "reenroll") or not isinstance(gs, str) or len(gs)>1024
                     or not isinstance(actor, str) or not re.fullmatch(r"[a-f0-9]{64}", actor)
                     or type(queued) is not int or queued not in (0, 1) or type(created) is not int or created < 0):
                 raise ValueError("Invalid NAS Panel enrollment journal entry")

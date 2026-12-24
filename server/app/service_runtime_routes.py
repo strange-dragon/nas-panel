@@ -414,7 +414,12 @@ async def transfer_jobs(service_id: str, request: Request):
                         if not media_current(mcreds):
                             raise media_import.AccessChanged(JSONResponse({"error":"service_changed"},status_code=409))
                     if mcreds.get("token") or mcreds.get("api_key"):
-                        scan = media_import.ImportScan(scope, position, wanted, check_live)
+                        # Unlike short-lived selectors, the durable lookup key must
+                        # survive worker restarts. Still bound to this exact login
+                        # session, both accounts/services, revisions and mapping.
+                        hint_scope=media_import.import_hints.key(user["id"],request.cookies.get(auth.SESSION_COOKIE),
+                            service_id,service["revision"],creds,media["id"],media["revision"],mcreds,mapping)
+                        scan = media_import.ImportScan(scope, position, wanted, check_live,hint_scope)
                     elif wanted:
                         return JSONResponse({"error":"check_changed"},status_code=409)
                     result = await transfer_browser.page(service, creds, kind, position, mapping, scan)

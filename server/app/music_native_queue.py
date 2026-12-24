@@ -12,7 +12,7 @@ import httpx
 from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse
 
-from . import auth
+from . import auth, music_native_transport as transport
 from .contracts import RequestBodyError, json_object
 from .integrations import store
 from .integrations.upstream import upstream_client
@@ -145,7 +145,7 @@ def _ticket(scope, account, state, expiry):
     return f"{expiry}:{state.page}:" + _sig(scope,"native-queue-v1",[expiry,account,state])
 
 
-def _view(scope, uid, name, state, rows, raw, library, plugin=False):
+def _view(scope, uid, name, state, rows, raw, library, plugin=False, control=False):
     session=raw["session"]
     current=session["snapshot"]["tracks"][state.current]
     playing=session.get("observedPlaying")
@@ -153,24 +153,31 @@ def _view(scope, uid, name, state, rows, raw, library, plugin=False):
             "currentTitle":_text(current.get("name"),"未命名曲目"),
             "playing":playing if type(playing) is bool else None, "libraryGranted":library,
             **({"pluginGranted":True} if plugin else {}),
+            **({"transport":transport.projection(raw, state)} if control else {}),
             "index":state.current,"shuffle":state.shuffle,"page":state.page,"rows":rows,
             "ticket":_ticket(scope,uid,state,int(time.time())+TTL)}
 
 
 def _parse_cmd(body):
     action = body.get("action")
-    extra = "index" if action == "playQueueAt" else "enabled" if action == "setShuffle" else None
-    if (extra is None or set(body) != {"action","intentId","ticket",extra} or not isinstance(body["intentId"], str)
+    if not isinstance(action, str) or (action not in transport.PARAM and action not in transport.TRANSPORT):
+        raise State("invalid_control")
+    extra = transport.PARAM.get(action)
+    required = {"action","intentId","ticket"} | ({extra} if extra else set())
+    if (set(body) != required or not isinstance(body["intentId"], str)
             or not ID.fullmatch(body["intentId"]) or not isinstance(body["ticket"], str)):
         raise State("invalid_control")
     parsed = TICKET.fullmatch(body["ticket"])
     if not parsed or int(parsed[1]) <= time.time() or int(parsed[1]) > time.time()+TTL+2: raise State("target_changed")
     page = int(parsed[2])
     if page >= (MAX_ROWS + PAGE - 1)//PAGE: raise State("invalid_control")
+    if extra is None: return page, int(parsed[1]), {}
     value = body[extra]
     if extra == "index" and (type(value) is not int or not page*PAGE <= value < (page+1)*PAGE):
         raise State("invalid_control")
     if extra == "enabled" and type(value) is not bool: raise State("invalid_control")
+    if extra == "positionMs" and not transport.uint(value, transport.MAX_MS): raise State("invalid_control")
+    if extra == "volumePercent" and not transport.uint(value, 100): raise State("invalid_control")
     return page, int(parsed[1]), {extra:value}
 
 
@@ -191,7 +198,7 @@ async def _run(sid, request, page, cmd=None):
     account_view = {}
     try:
         if cmd is not None: page, expiry, payload = _parse_cmd(cmd)
-        token = store.load_music_native_token(sid,user["id"],expected_revision=rev)
+        token, grants = store.load_music_access(sid,user["id"],expected_revision=rev)
         if not token: raise State("not_configured")
         if not isinstance(token,str) or not TOKEN.fullmatch(token): raise State("invalid_credentials")
         if urlsplit(base).scheme != "https": raise State("http_credentials_blocked")
@@ -200,8 +207,7 @@ async def _run(sid, request, page, cmd=None):
             async with await upstream_client(base, credentials=True, timeout=httpx.Timeout(4), limit=MAX_BODY) as client:
                 if denied := check(): return denied
                 uid, name = await _identity(client,base,headers)
-                library = store.load_music_library_token(sid,user["id"],expected_revision=rev) == token
-                plugin = store.load_music_plugin_token(sid,user["id"],expected_revision=rev) == token
+                library, plugin, control = ("library" in grants, "plugin" in grants, "transport" in grants)
                 account_view = {"accountId":uid,"account":name,"libraryGranted":library,**({"pluginGranted":True} if plugin else {})}
                 headers["X-YPM-Account"] = str(uid)  # native endpoint itself rejects changed identity
                 if denied := check(): return denied
@@ -210,10 +216,14 @@ async def _run(sid, request, page, cmd=None):
                 state, rows = _session(raw_session,page)
                 if denied := check(): return denied
                 if cmd is None:
-                    result = _view(scope,uid,name,state,rows,raw_session,library,plugin)
+                    result = _view(scope,uid,name,state,rows,raw_session,library,plugin,control)
                 else:
                     if expiry <= time.time() or not hmac.compare_digest(cmd["ticket"],_ticket(scope,uid,state,expiry)):
                         raise State("target_changed")
+                    if cmd["action"] in transport.TRANSPORT:
+                        if not control: raise State("not_granted")
+                        if not transport.available(cmd["action"], payload, transport.projection(raw_session,state)):
+                            raise State("invalid_control")
                     if "index" in payload and not payload["index"] < state.count: raise State("invalid_control")
                     if cmd["action"] == "setShuffle" and payload["enabled"] == state.shuffle: raise State("unchanged")
                     # Stable ID for this browser gesture, including on a repeated request.
@@ -234,7 +244,9 @@ async def _run(sid, request, page, cmd=None):
                             or ("enabled" in payload and (after.shuffle != payload["enabled"]
                                 or after.current_id != state.current_id))):
                         raise State("unknown")
-                    result = {"state":"applied","queue":_view(scope,uid,name,after,new_rows,raw,library,plugin)}  # not proof of sound
+                    if cmd["action"] in transport.TRANSPORT and not transport.confirms(cmd["action"],payload,state,after,raw_session,raw):
+                        raise State("unknown")
+                    result = {"state":"applied","queue":_view(scope,uid,name,after,new_rows,raw,library,plugin,control)}  # not proof of sound
     except State as exc:
         result = {"state":str(exc)}
         if cmd is None and str(exc) in ("no_player","empty","unsupported","too_large"):

@@ -42,7 +42,7 @@ class ServiceSchemaVersionTests(unittest.TestCase):
         with self.connect() as db, db:
             self.assertEqual(db.execute("SELECT id, name, revision, health_last_success_at FROM services").fetchone(),
                              ("stable-id", "local fixture", 1, None))
-            self.assertEqual(db.execute("SELECT version FROM nas_service_schema").fetchone(), (3,))
+            self.assertEqual(db.execute("SELECT version FROM nas_service_schema").fetchone(), (4,))
             self.assertEqual(db.execute("SELECT name FROM sibling_component").fetchone(), ("unchanged",))
             db.execute("UPDATE services SET revision = 2, health_last_success_at = 42")
         store.initialize_store()
@@ -78,6 +78,49 @@ class ServiceSchemaVersionTests(unittest.TestCase):
         with self.connect() as db, db: db.execute("DROP TABLE service_credential_epochs")
         with self.assertRaisesRegex(RuntimeError,"Missing.*epochs"):
             store.initialize_store()
+
+    def test_v3_review_epoch_migrates_exactly_and_v4_is_never_reseeded(self):
+        from app import auth
+        from app.integrations import bridge_lease
+        from tools import panel_backup
+        auth.initialize_store()
+        store.initialize_store()
+        svc=store.create_service({"name":"Legacy","adapter_id":"webmusic","base_url":"https://up.test",
+            "public_url":"https://svc.test","visibility":"members"},"admin")
+        sid=svc["id"]
+        with self.connect() as db,db:
+            db.execute("ALTER TABLE services DROP COLUMN sso_revision")
+            db.execute("UPDATE services SET revision=7 WHERE id=?",(sid,))
+            db.execute("UPDATE nas_service_schema SET version=3")
+        legacy={**svc,"revision":7,"config_revision":7}
+        legacy.pop("sso_revision")
+        digest=bridge_lease.binding_digest(legacy,None)
+        panel_backup._verify_sqlite(config.AUTH_DB_PATH,check_restore_compatibility=True)
+        store.initialize_store()
+        same=store.update_service(sid,{"name":"new"},"admin")
+        self.assertEqual(same["sso_revision"],7)
+        self.assertEqual(bridge_lease.binding_digest(same,None),digest)
+        self.assertNotEqual(same["config_revision"],7)
+        store.initialize_store()
+        self.assertEqual(store.get_service(sid)["sso_revision"],7)
+        panel_backup._verify_sqlite(config.AUTH_DB_PATH,check_restore_compatibility=True)
+        for change in ({"settings":{"authelia_groups":["family"]}},
+                       {"visibility":"groups","allowed_groups":["family"]},
+                       {"base_url":"https://new.test","confirm_credentials_reset":True},
+                       {"public_url":"https://new.example.test"},
+                       {"adapter_id":"qbittorrent","credential_mode":"shared","confirm_credentials_reset":True}):
+            old=store.get_service(sid)
+            new=store.update_service(sid,change,"admin")
+            self.assertGreater(new["sso_revision"],old["sso_revision"])
+            self.assertNotEqual(bridge_lease.binding_digest(new,None),digest)
+        with self.connect() as db, db:db.execute("UPDATE services SET sso_revision=revision+1")
+        with self.assertRaisesRegex(RuntimeError,"invalid SSO revision"):store.initialize_store()
+        with self.assertRaisesRegex(ValueError,"invalid SSO revision"):
+            panel_backup._verify_sqlite(config.AUTH_DB_PATH,check_restore_compatibility=True)
+        with self.connect() as db, db:db.execute("ALTER TABLE services DROP COLUMN sso_revision")
+        with self.assertRaisesRegex(RuntimeError,"SSO revision column"):store.initialize_store()
+        with self.assertRaisesRegex(ValueError,"SSO revision column"):
+            panel_backup._verify_sqlite(config.AUTH_DB_PATH,check_restore_compatibility=True)
 
     def test_migration_error_rolls_back_new_columns_and_version_marker(self):
         self.legacy(fail=True)

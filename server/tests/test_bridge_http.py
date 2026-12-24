@@ -99,7 +99,29 @@ class PrivateBridgeHttpTest(unittest.IsolatedAsyncioTestCase):
             self.assertEqual((await panel.delete(url+"/credentials",params={"revision":bob2["revision"]},headers=hb)).status_code,200)
             tomb=await svc(hb);self.assertFalse(tomb["credentials_configured"]);self.assertGreater(tomb["revision"],bob2["revision"])
             self.assertEqual((await self.client.get("/internal/browser-bridge/authorize",headers=self.headers(APP,APP,native))).status_code,204)
-            store.update_service(sid,{"name":"renamed","revision":cfg},"test-admin")
+            reviewer=auth.create_session({"id":"fixture-reviewer","username":"root","role":"admin","groups":["admins"]},"test-token")
+            hdr={"Cookie":f"{auth.SESSION_COOKIE}={reviewer}","Origin":PANEL}
+            rev=cfg
+            for update in ({"name":"renamed"}, {"icon":"radio"}, {"settings":{"poll_seconds":60}}, {}):
+                r=await panel.patch(url,headers=hdr,json={"revision":rev,**update})
+                self.assertEqual(r.status_code,200,r.text)
+                self.assertEqual(r.json()["service"]["sso_revision"],cfg)
+                if update:self.assertGreater(r.json()["service"]["config_revision"],rev)
+                else:self.assertEqual(r.json()["service"]["config_revision"],rev)
+                rev=r.json()["service"]["config_revision"]
+                for h in (ha,hb):self.assertEqual((await svc(h))["url"],"/bridge-launch/"+sid)
+                self.assertEqual((await self.client.get("/internal/browser-bridge/authorize",headers=self.headers(APP,APP,native))).status_code,204)
+            self.assertEqual((await panel.patch(url,headers=hdr,json={"revision":cfg,"name":"stale"})).status_code,409)
+            status=await self.client.get("/api/browser-bridge/status/"+sid,headers=self.headers())
+            self.assertEqual(status.json()["binding_revision"],binding)
+            pending=await self.client.post("/api/browser-bridge/start",headers=self.headers(),json={"service_id":sid,"service_revision":cfg})
+            self.assertEqual(pending.status_code,200,pending.text)
+            for groups in (["family"],[]):
+                r=await panel.patch(url,headers=hdr,json={"revision":rev,"allowed_groups":groups})
+                self.assertEqual(r.status_code,200,r.text)
+                rev=r.json()["service"]["config_revision"]
+                self.assertEqual(r.json()["service"]["sso_revision"],rev)
+            self.assertEqual((await self.client.post(APP+"/.nas-panel-bridge/redeem",headers=self.headers(APP),data={"ticket":pending.json()["ticket"]})).status_code,403)
             self.assertFalse((await svc(ha)).get("browser_bridge"))
             self.assertFalse((await svc(hb)).get("browser_bridge"))
             self.assertEqual((await self.client.get("/internal/browser-bridge/authorize",headers=self.headers(APP,APP,native))).status_code,403)

@@ -36,7 +36,7 @@ class NativeQueueContract(unittest.IsolatedAsyncioTestCase):
         async def client(base,**kwargs):
             self.assertEqual(base,"https://music.test");self.assertIn(kwargs["limit"],{8192,n.MAX_BODY})
             self.assertTrue(kwargs["credentials"])
-            return httpx.AsyncClient(transport=httpx.MockTransport(self.upstream),follow_redirects=False)
+            return httpx.AsyncClient(transport=httpx.MockTransport(lambda request:self.upstream(request)),follow_redirects=False)
         self.enterContext(patch.object(n,"upstream_client",new=client))
         for i in range(2): self.save(i,{"token":"mcp-of-other-"+str(i),"native_token":self.tokens[i]})
     def save(self,i,creds):
@@ -217,6 +217,66 @@ class NativeQueueContract(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn(self.tokens[1],r.text)
         self.assertEqual((await self.req()).json()["account"],"native-1")
         self.save(0,{"token":"only-MCP"});self.assertIsNone(store.load_music_native_token(self.sid,uid,expected_revision=self.user_revs[0]))
+
+    async def test_scope_combinations_verify_once_never_expand_old_or_mcp_slots(self):
+        uid=self.users[0]["id"];token=self.tokens[0]
+        headers={"Cookie":auth.SESSION_COOKIE+"="+self.cookies[0],"Origin":"https://panel.test","X-NAS-User-ID":uid}
+        endpoint="/api/services/"+self.sid+"/credentials"
+        creds={"token":"independent-mcp","native_scoped_token":token,"native_scopes":"library,plugin,transport"}
+        for invalid in ("favorite", "library,admin", "plugin,plugin", "library, plugin"):
+            with self.assertRaises(ValueError):store.validate_draft_credentials("webmusic",{**creds,"native_scopes":invalid})
+        with self.assertRaises(ValueError):store.validate_draft_credentials("webmusic",{**creds,"native_plugin_token":self.tokens[1]})
+        body={"revision":self.user_revs[0],"credentials":creds}
+        self.assertEqual((await self.panel.put(endpoint,headers=headers,json=body)).json()["error"],"native_token_requires_verification")
+        old=(await self.req()).json()
+        cmd={"action":"pause","ticket":old["ticket"],"intentId":"a"*32}
+        self.assertEqual((await self.req("intent",cmd)).json()["state"],"not_granted")
+        m=AsyncMock(return_value="verified")
+        with patch.object(runtime,"verify_draft_credentials",new=m):
+            self.assertTrue((await self.panel.post(endpoint+"/verify-and-save",headers=headers,json=body)).json()["saved"])
+        self.assertEqual(m.await_args.args[2],{"token":"independent-mcp"})
+        self.user_revs[0]=store.get_service(self.sid,uid)["revision"]
+        self.assertEqual((await self.req("intent",cmd)).json()["state"],"target_changed")
+        q=(await self.req()).json()
+        self.assertTrue(q["libraryGranted"] and q["pluginGranted"])
+        # No scope grants favorites incidentally. Other Panel principal remains queue-only.
+        self.assertIsNone(store.load_music_favorite_token(self.sid,uid,expected_revision=self.user_revs[0]))
+        self.assertNotIn("transport",(await self.req(i=1)).json())
+        self.assertEqual(store.load_credentials(self.sid,uid),{"token":"independent-mcp"})
+        self.save(0,{"token":"mcp","native_scoped_token":token,"native_scopes":"library,plugin"})
+        self.assertEqual((await self.req("intent",{**cmd,"ticket":q["ticket"]})).json()["state"],"target_changed")
+        self.assertEqual((await self.req("intent",{**cmd,"ticket":(await self.req()).json()["ticket"]})).json()["state"],"not_granted")
+        self.assertFalse(self.post)
+
+    async def test_native_transport_validates_target_fields_limits_and_receipt(self):
+        self.save(0,{"token":"mcp","native_scoped_token":self.tokens[0],"native_scopes":"transport"})
+        q=(await self.req()).json()
+        def command(action,**fields):return {"ticket":q["ticket"],"intentId":"d"*32,"action":action,**fields}
+        # No trustworthy authority fields → unavailable controls, no upstream write.
+        self.assertEqual(q["transport"],{})
+        self.assertEqual((await self.req("intent",command("play"))).json()["state"],"invalid_control")
+        original=self.session
+        def session():
+            s=original();s["snapshot"].update(volumePercent=50,playing=False,positionMs=1)
+            s["snapshot"]["tracks"][self.index]["duration"]=1000
+            return s
+        self.session=session
+        q=(await self.req()).json();self.assertEqual(q["transport"],{"desiredPlaying":False,"volumePercent":50,"durationMs":1000,"positionMs":1})
+        for cmd in (command("setVolume",volumePercent=True),command("seekTo",positionMs=1001),
+                    command("pause",device="X"),command("prev",positionMs=0),command({"method":"play"})):
+            self.assertEqual((await self.req("intent",cmd)).json()["state"],"invalid_control")
+        self.assertFalse(self.post)
+        target=self.upstream
+        def mismatch(req):
+            if req.method!="POST":return target(req)
+            self.post.append(json.loads(req.content));self.revision+=1
+            return httpx.Response(200,json={"session":session()})  # claims playing unchanged
+        self.upstream=mismatch
+        r=(await self.req("intent",command("play"))).json()
+        self.assertEqual(r,{"state":"unknown"});self.assertEqual(len(self.post),1)
+        q=(await self.req()).json();self.session=lambda:{**session(),"activeDeviceId":"other-device"}
+        self.assertEqual((await self.req("intent",command("play"))).json()["state"],"target_changed")
+        self.assertEqual(len(self.post),1)
 
     async def test_mismatched_success_receipt_never_confirms_other_track(self):
         q=(await self.req()).json()

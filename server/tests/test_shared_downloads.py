@@ -42,7 +42,7 @@ class SharedDownloads(unittest.IsolatedAsyncioTestCase):
                     return httpx.Response(204)
                 self.assertEqual(req.url.path,"/api/v2/sync/maindata")
                 return httpx.Response(200,json={"full_update":True,"server_state":{},"torrents":{
-                    "d"*40:{"state":"uploading" if self.progress==1 else "downloading","progress":self.progress,"name":"private-task-name"}}})
+                    **getattr(self,"other_tasks",{}),"d"*40:{"state":"uploading" if self.progress==1 else "downloading","progress":self.progress,"name":"private-task-name"}}})
             return httpx.AsyncClient(transport=httpx.MockTransport(respond))
         self.enterContext(patch.object(runtime,"upstream_client",side_effect=factory))
 
@@ -98,6 +98,18 @@ class SharedDownloads(unittest.IsolatedAsyncioTestCase):
         await self.observer.tick();self.assertEqual(len(self.calls),6)
         self.assertNotEqual(await self.enable(),grant);await self.observer.tick();self.assertEqual(self.event_count(),0)
 
+    async def test_large_shared_queue_tracks_completion_after_512_unfinished(self):
+        self.other_tasks={format(i,"040x"):{"state":"downloading","progress":.7} for i in range(512)}
+        await self.enable();await self.observer.tick()
+        self.assertEqual(self.event_count(),0)
+        self.progress=1
+        await self.observer.tick();await self.observer.tick()
+        self.assertEqual(self.event_count(),1)
+        self.assertIn("下载完成",str(store.collection_activity(self.alice)))
+        self.assertFalse(store.collection_activity(self.bob))
+        store.initialize_store()
+        self.assertEqual(self.event_count(),1)
+
     async def test_disable_between_login_and_summary_and_stale_acl(self):
         grant=await self.enable()
         self.side_effect=lambda: runtime_settings.update_settings({"DOWNLOAD_ACTIVITY_BACKGROUND":False},"admin")
@@ -116,7 +128,7 @@ class SharedDownloads(unittest.IsolatedAsyncioTestCase):
             for n in ["panel_shared_download_grants","panel_shared_download_events"]:db.execute("DROP TABLE "+n)
             db.execute("UPDATE nas_service_schema SET version=2")
         _verify_sqlite(self.path,check_restore_compatibility=True);store.initialize_store()
-        with closing(store._connect()) as db,db:self.assertEqual(db.execute("SELECT version FROM nas_service_schema").fetchone()[0],3)
+        with closing(store._connect()) as db,db:self.assertEqual(db.execute("SELECT version FROM nas_service_schema").fetchone()[0],4)
         self.assertIsNone(_database_issue(self.path));_verify_sqlite(self.path,check_restore_compatibility=True)
         with closing(store._connect()) as db,db:db.execute("ALTER TABLE panel_shared_download_grants ADD COLUMN unexpected INTEGER")
         self.assertIsNotNone(_database_issue(self.path))

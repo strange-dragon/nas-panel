@@ -292,6 +292,11 @@ def run(sha,*,positive=False,auto_reconcile=False):
         services=stage_services(panel,payloads)
         p=dual.policy(deployment,setup.docker("info","--format","{{.ID}}").decode().strip(),nid,str(block),
                       roles,services,{k:secrets.token_hex(16) for k in services},ips,music_nets,qbit_nets,pins)
+        if auto_reconcile:
+            # Reviewed before the first seed; never mutate a running policy.
+            # Only music may be reenrolled. Keep qBit on its default tombstone.
+            p["candidates"][0]["allow_reenroll"]=True
+            h.validate(p)
         exact_policy=root/"dual-policy.json";setup.write(exact_policy,h.data(p))
         base=root/"dual-idp-base.json";setup.write(base,h.data(idp_base))
         stage="actual production dual hold seed"
