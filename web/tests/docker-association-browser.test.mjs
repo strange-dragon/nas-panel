@@ -17,7 +17,12 @@ const root = '/api/services/discover/docker';
 const candidates = [
   { container_id: 'old', name: 'Fixture existing', adapter_id: 'generic-http', base_url: 'http://nas.example.test:8000' },
   { container_id: 'missing', name: 'Fixture missing', adapter_id: 'generic-http', base_url: '' },
-  { container_id: 'music', name: 'Fixture music', source: 'docker-image', adapter_id: 'webmusic', base_url: 'https://nas.example.test:7654' },
+  { container_id: 'music', name: 'Fixture music', source: 'docker-image', adapter_id: 'webmusic',
+    port: 7654, published: true, base_url: 'https://nas.example.test:7654',
+    network_note: '根据已知镜像和已发布的应用 TCP 端口建议；尚未测试连通性。' },
+  { container_id: 'qbit-unknown', name: 'Fixture nonstandard qB', source: 'docker-image', adapter_id: 'qbittorrent',
+    published: true, base_url: '',
+    network_note: '识别到 qBittorrent，但无法确定 WebUI 端口。请填写 Panel 可达的 WebUI 地址，不要填写 BT 端口。' },
 ];
 function record(candidate) {
   return { id: candidate.container_id, revision: 1, name: candidate.name, icon: 'box', adapter_id: candidate.adapter_id,

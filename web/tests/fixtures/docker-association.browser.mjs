@@ -19,8 +19,17 @@ async function run() {
   await waitFor(panel, 'real Service Center with Docker association did not mount');
   await waitFor(() => reads('根据已知镜像与已发布的应用端口'), 'missing opt-in label guidance');
   control('查找可关联服务').click();
-  await waitFor(() => choice('Fixture missing'), 'three Docker candidates were not shown');
-  assert(reads('镜像与端口匹配 · webmusic'), 'no source badge for inferred service');
+  await waitFor(() => choice('Fixture missing'), 'Docker candidates were not shown');
+  // Image recognition is deliberately distinct from matching an application
+  // port: a known image with a nonstandard WebUI port needs human review.
+  const candidateRow = name => choice(name)?.closest('label')?.parentElement;
+  assert(candidateRow('Fixture music')?.textContent.includes('镜像识别 · webmusic'), 'no source badge for inferred service');
+  assert(candidateRow('Fixture music')?.textContent.includes('尚未测试连通性'), 'inferred endpoint lacks verification guidance');
+  const uncertain = candidateRow('Fixture nonstandard qB');
+  assert(uncertain?.textContent.includes('镜像识别 · qbittorrent'), 'unknown qB WebUI port lost its image hint');
+  assert(uncertain.textContent.includes('无法确定 WebUI 端口') && uncertain.textContent.includes('不要填写 BT 端口') &&
+    uncertain.querySelector('[aria-label="Fixture nonstandard qB：服务端地址"]')?.value === '' &&
+    !choice('Fixture nonstandard qB').checked, 'unverified qB port was implied or selected');
   assert(control('生成关联草稿').disabled, 'preview allowed without selection');
   choice('Fixture missing').click();
   control('生成关联草稿').click();
