@@ -1,5 +1,8 @@
 """Local orchestration/guard invariants. No Docker or real root proof here."""
 import copy
+import json
+import sys
+from tempfile import TemporaryDirectory
 from contextlib import redirect_stdout
 from io import StringIO
 import unittest
@@ -30,6 +33,46 @@ class DualRunnerTests(unittest.TestCase):
             else:sv["haproxy"]["cap_drop"]=[]
             with self.subTest(alter=alter),self.assertRaises(RuntimeError):
                 runner.validate_compose(x,qbit_egress=True)
+
+    def test_real_panel_sqlite_bootstrap_projection_uses_login_not_edit_revision(self):
+        # Run the exact embedded Docker Python source with real Panel store
+        # and SQLite. Only the container invocation itself is replaced.
+        from app import config
+        from app.integrations import store
+        import bridge_dual_closed_fixture as dual
+        payloads=dual.service_payloads({"haproxy":"172.24.41.10"},
+                                      {"app":{"native":"172.27.44.11"}})
+        original=store.create_service
+        def create_with_metadata_edit(payload,actor):
+            service=original(payload,actor)
+            newer=store.update_service(service["id"],{"name":payload["name"]+" renamed"},actor)
+            self.assertGreater(newer["config_revision"],newer["sso_revision"])
+            return newer
+        def run_container(*args,stdin):
+            self.assertEqual(args[:6],("exec","-i","fixture-panel","python","-B","-c"))
+            self.assertEqual(len(args),7)
+            with patch.object(sys,"stdin",StringIO(stdin.decode("utf-8"))),redirect_stdout(StringIO()) as out:
+                exec(args[6],{})
+            return out.getvalue().encode("utf-8")
+        with TemporaryDirectory() as tmp,patch.object(config,"AUTH_DB_PATH",Path(tmp)/"panel.sqlite"):
+            store.initialize_store()
+            with (patch.object(store,"create_service",side_effect=create_with_metadata_edit),
+                  patch.object(runner.setup,"docker",side_effect=run_container)):
+                rows=runner.stage_services("fixture-panel",payloads)
+            self.assertEqual(set(rows),set(payloads))
+            for name,row in rows.items():
+                actual=store.get_service(row["id"])
+                self.assertEqual(row,{"id":actual["id"],"sso_revision":actual["sso_revision"]})
+                self.assertEqual(actual["adapter_id"],name)
+                self.assertNotEqual(actual["config_revision"],row["sso_revision"])
+
+    def test_registry_projection_refuses_missing_or_old_revision_without_fallback(self):
+        payloads={"webmusic":{},"qbittorrent":{}}
+        good={"id":"a"*32,"sso_revision":1}
+        for bad in ({"id":"b"*32,"config_revision":1},{"id":"b"*32,"sso_revision":True},
+                    {"id":"b"*32,"sso_revision":0},{"id":"b"*32,"sso_revision":2**53}):
+            with patch.object(runner.setup,"docker",return_value=json.dumps({"webmusic":good,"qbittorrent":bad}).encode()):
+                with self.assertRaises(RuntimeError):runner.stage_services("fixture-panel",payloads)
 
     def test_counter_is_exact_actual_read_only_query_shape(self):
         e=Mock();policy={"candidates":[{"service_id":"a"*32},{"service_id":"b"*32}]}

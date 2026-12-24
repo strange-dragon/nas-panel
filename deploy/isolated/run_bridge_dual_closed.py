@@ -79,8 +79,16 @@ def role(compose,project,name,ip,h):
 def stage_services(panel,payloads):
     code=("import sys,json;from app.integrations import store;"
           "rows={k:store.create_service(v,'disposable-dual-bootstrap') for k,v in json.load(sys.stdin).items()};"
-          "print(json.dumps({k:{'id':v['id'],'config_revision':v['config_revision']} for k,v in rows.items()}))")
-    return json.loads(setup.docker("exec","-i",panel,"python","-B","-c",code,stdin=setup.dump(payloads)))
+          "print(json.dumps({k:{'id':v['id'],'sso_revision':v['sso_revision']} for k,v in rows.items()}))")
+    # The policy consumes the login authorization generation, not the edit/
+    # collection CAS revision. Keep this narrow Docker readback explicit.
+    rows=json.loads(setup.docker("exec","-i",panel,"python","-B","-c",code,stdin=setup.dump(payloads)))
+    setup.require(isinstance(rows,dict) and set(rows)==set(payloads) and all(
+        isinstance(v,dict) and set(v)=={"id","sso_revision"}
+        and isinstance(v["id"],str) and re.fullmatch(r"[a-f0-9]{32}",v["id"])
+        and type(v["sso_revision"]) is int and 0<v["sso_revision"]<2**53
+        for v in rows.values()),"dual Panel login revision readback")
+    return rows
 
 
 def actual_qbit_egress(p,music):
@@ -267,11 +275,13 @@ def run(sha,*,positive=False,auto_reconcile=False):
                       setup.docker("image","inspect","--format",'{{index .Config.Labels "org.opencontainers.image.revision"}}',
                            roles["panel"]["image_id"]).decode().strip()==sha,"exact published native and checkout Panel images")
         print("PASS dual setup: exactly five reviewed real Compose CIDs, one HAProxy/IdP/Panel, two original native images, no published ports.",flush=True)
-        stage="actual native data plane and Panel service registry"
+        stage="actual Panel and two native role startup"
         compose("start","panel","webmusic","qbittorrent",timeout=90)
+        stage="actual Panel readiness and migrated database"
         panel=roles["panel"]["cid"]
         wait(lambda:setup.docker("exec",panel,"python","-B","-c",
             "import json,urllib.request;assert json.load(urllib.request.urlopen('http://127.0.0.1:8788/api/ready',timeout=2))['ok'] is True"))
+        stage="actual webMusic native version and authentication readiness"
         def music_ready():
             import httpx
             try:
@@ -283,13 +293,18 @@ def run(sha,*,positive=False,auto_reconcile=False):
                 raise RuntimeError("original music startup") from None
             return True
         wait(music_ready,90)
+        stage="actual qBit native version"
         actual_qversion=setup.docker("exec",roles["qbittorrent"]["cid"],"/usr/bin/qbittorrent-nox","--version").decode().strip()
         rt_dual.qbit_version(actual_qversion,dual.QBIT_VERSION)
+        stage="actual qBit native TLS readiness"
         dual.wait_qbit_native(bundle,ips["qbittorrent"],pins["qbit_leaf"])
+        stage="actual qBit native TLS profile readback"
         setup.require(all(qb.profile_observation(qstate,ips["qbittorrent"],dual.QBIT_VERSION).values()),
                       "actual original qbit TLS profile")
+        stage="actual Panel service registry scoped SSO revisions"
         payloads=dual.service_payloads(ips,qbit_nets)
         services=stage_services(panel,payloads)
+        stage="actual dual root policy projection from registered login revisions"
         p=dual.policy(deployment,setup.docker("info","--format","{{.ID}}").decode().strip(),nid,str(block),
                       roles,services,{k:secrets.token_hex(16) for k in services},ips,music_nets,qbit_nets,pins)
         if auto_reconcile:
