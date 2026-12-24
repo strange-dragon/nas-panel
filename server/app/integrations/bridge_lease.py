@@ -72,7 +72,30 @@ def _read_head():
     return _read_mounted_head()
 
 
+class _ReplacedHead(ValueError):
+    """An opened inode was displaced while observing the current pathname."""
+
+
 def _read_mounted_head():
+    # Atomic root renewals can unlink the previous inode between open/fstat,
+    # read/fstat or final pathname verification. Never authorize its bytes:
+    # reopen once from the verified mount root, then check the new head fully.
+    # Missing files, malformed metadata/content and repeated races still deny.
+    try:
+        return _read_mounted_head_once()
+    except _ReplacedHead:
+        return _read_mounted_head_once()
+
+
+def _inode(st):
+    return st.st_dev,st.st_ino
+
+
+def _metadata(st):
+    return _inode(st),st.st_uid,st.st_gid,st.st_mode,st.st_size,st.st_mtime_ns
+
+
+def _read_mounted_head_once():
     with ExitStack() as stack:
         def acquire(name, flags, parent=None):
             fd = os.open(name, flags | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=parent)
@@ -89,13 +112,33 @@ def _read_mounted_head():
         if _mnt(run) == mount_id:
             raise ValueError
         fd, st = acquire("active.json", os.O_RDONLY | os.O_NONBLOCK, mount)
-        if (not stat.S_ISREG(st.st_mode) or st.st_nlink != 1 or
+        if (not stat.S_ISREG(st.st_mode) or st.st_nlink not in (0,1) or
                 not 0 < st.st_size <= _MAX or _mnt(fd) != mount_id):
             raise ValueError
+        if st.st_nlink == 0:
+            raise _ReplacedHead
         with os.fdopen(fd, "rb", closefd=False) as stream:
             value = stream.read(_MAX + 1)
         after = os.fstat(fd)
-        if len(value) != st.st_size or (st.st_size, st.st_mtime_ns) != (after.st_size, after.st_mtime_ns):
+        if len(value) != st.st_size or _metadata(st) != _metadata(after):
+            raise ValueError
+        if after.st_nlink == 0:
+            raise _ReplacedHead
+        if after.st_nlink != 1 or st.st_ctime_ns != after.st_ctime_ns:
+            raise ValueError
+        # A rename just after the final fstat can also displace the inode.
+        # A missing path must deny immediately, not fall back to old bytes.
+        current = os.stat("active.json", dir_fd=mount, follow_symlinks=False)
+        # An observed unsafe successor is a real authority error, not merely
+        # a displaced valid inode to hide with another successful open.
+        if (not stat.S_ISREG(current.st_mode) or current.st_uid != 0 or
+                current.st_mode & 0o022 or current.st_nlink not in (0,1) or
+                not 0 < current.st_size <= _MAX):
+            raise ValueError
+        if _inode(current) != _inode(after) or current.st_nlink == 0:
+            raise _ReplacedHead
+        if (current.st_nlink != 1 or _metadata(current) != _metadata(after)
+                or current.st_ctime_ns != after.st_ctime_ns):
             raise ValueError
         return value
 

@@ -185,6 +185,10 @@ https://panel.example.com/api/auth/callback
 
 ## 服务级认证预览（HAProxy + Authelia）
 
+**部署方式：** 普通 Compose 安装或升级不会创建、启动或启用单点登录网关。全新的专用单 webMusic 受管环境可按[安装规划](deploy/enrollment/SETUP-PLAN.md)、[只创建缺失容器](deploy/enrollment/SETUP-CREATE-ONLY.md)、[审核后闭合启动](deploy/enrollment/SETUP-START-CLOSED.md)进行；启动不等于授权。专用双应用环境可按[双应用受管配置与自动应用](deploy/enrollment/DUAL-CLOSED-CANDIDATE.md)由宿主管理员明确启用。不自动迁移普通 YAML Compose、共享网关或已有身份库；专用安装助手需要审核实际的字面 JSON Compose 文件和独占拓扑，不可用导出的 JSON 冒充原运行配置。
+
+以下是独立的旧版配置预览/手动重载路径，仍然保留：
+
 服务详情中的“生成预览”以及管理员批量预览只生成可审查的配置片段，不会写入外部 HAProxy/Authelia 配置、下载 Lua 文件、执行 reload，或伪造第三方身份提供商已经完成免登录。接口响应中的 `required_runtime` 是部署清单，始终包含 `applied: false`：
 
 - `required_files`：需要由部署管理员提供的文件。ForwardAuth/trusted proxy/local 模式所需 Lua 文件标记为 `repository_owned: false`，路径使用 `<deployment>` 占位符；
@@ -258,7 +262,7 @@ ES-DE 是可选集成。管理员登录后在“系统设置”填写面板容�
 - qBittorrent：速度和任务摘要
 - Aria2：只读下载任务摘要
 - OpenSubsonic：最近专辑和播放状态
-- webMusic：当前曲目、播放状态和队列摘要（只读；不发送播放、切歌、音量或收藏操作，需要控制请打开 webMusic）
+- webMusic：当前曲目、播放状态、队列及曲库；默认只读，使用已验证账号与对应的显式控制授权后，按上游能力提供播放、切歌、音量、队列、点播及本地收藏等操作。
 - ES-DE：游戏库、最近游玩和封面
 - Docker：容器状态和已发布端口
 

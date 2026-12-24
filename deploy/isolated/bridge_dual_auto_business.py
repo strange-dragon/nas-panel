@@ -7,6 +7,8 @@ All observation is read-only; a queued page proposal is not a grant.
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack, closing, contextmanager
 import hashlib
+import json
+from datetime import datetime,timezone
 import os
 from pathlib import Path
 import re
@@ -437,10 +439,139 @@ def maintain_during_mfa(owner):
     owner.keep()
 
 
+# Failure-only diagnostics: no substitute authorization, no native retry,
+# no raw credentials/cookies/IDs/URLs, and no new success criteria.
+def cookie_snapshot(driver):
+    rows=driver.command("GET","/cookie")
+    if not isinstance(rows,list):return None
+    out={}
+    for name in ("__Host-nasp_bridge","nas_panel_identity"):
+        values=[row.get("value") for row in rows if isinstance(row,dict) and row.get("name")==name]
+        if len(values)!=1:out[name]=("missing" if not values else "duplicate",None)
+        elif isinstance(values[0],str) and 0<len(values[0])<=8192:
+            # Local comparison only. Never return a digest to logs.
+            out[name]=("single",hashlib.sha256(values[0].encode("utf-8")).digest())
+        else:out[name]=("unknown",None)
+    return out
+
+
+def cookie_report(before,after,prior):
+    answer={}
+    for label,name in (("bridge","__Host-nasp_bridge"),("idp","nas_panel_identity")):
+        previous=before.get(name,("unknown",None)) if before else ("unknown",None)
+        current=after.get(name,("unknown",None)) if after else ("unknown",None)
+        last=prior.get(name,("unknown",None)) if prior else ("unknown",None)
+        answer[label+"_before"]=previous[0];answer[label+"_after"]=current[0]
+        answer[label+"_changed_during"]=None if previous[1] is None or current[1] is None else previous[1]!=current[1]
+        answer[label+"_changed_since_success"]=None if last[1] is None or current[1] is None else last[1]!=current[1]
+    return answer
+
+
+def safe_observation(fn):
+    try:return fn()
+    except Exception:return None
+
+
+def broker_counts(raw):
+    # Aggregate access-log status only. The exact private endpoint has no
+    # credential/query data in these counts; nothing else in the raw
+    # disposable container log, including IPs or other routes, is returned.
+    pattern=rb'"HEAD /internal/browser-bridge/authorize HTTP/1\.[01]" ([1-5][0-9]{2})(?: |$)'
+    out={"204":0,"401":0,"403":0,"429":0,"503":0,"other":0}
+    for line in raw.splitlines():
+        if found:=re.search(pattern,line):
+            code=found[1].decode("ascii")
+            out[code if code in out else "other"]+=1
+    return out
+
+
+def broker_window(owner,start,end):
+    def iso(ns):
+        return datetime.fromtimestamp(ns//10**9,timezone.utc).strftime("%Y-%m-%dT%H:%M:%S")+"."+f"{ns%10**9:09d}Z"
+    raw=setup.docker("logs","--since",iso(start),"--until",iso(end),"--tail","200",
+                     owner.p["roles"]["panel"]["cid"],limit=131072,timeout=6,include_stderr=True)
+    return broker_counts(raw)
+
+
+REGISTRY_DIAGNOSTIC=r"""
+const [panel,sid,revision,username,role,done]=arguments;
+if(location.origin!==panel){done('wrong-origin');return;}
+(async()=>{
+ const opts={credentials:'same-origin',cache:'no-store',redirect:'error'};
+ const me=await fetch('/api/auth/me',opts);
+ if(me.status===401||me.status===403)return 'panel-session-refused';
+ if(me.status!==200)return 'panel-session-unconfirmed';
+ const data=await me.json().catch(()=>null);
+ if(data?.authenticated!==true)return 'panel-session-refused';
+ if(data.user?.username!==username||data.user?.role!==role)return 'panel-identity-mismatch';
+ const r=await fetch('/api/services/'+sid,opts);
+ if([403,404].includes(r.status))return 'registry-hidden';
+ if(r.status!==200)return 'registry-unconfirmed';
+ const s=(await r.json().catch(()=>null))?.service;
+ if(s?.id!==sid||s?.config_revision!==revision)return 'registry-mismatch';
+ return s.browser_bridge===true&&s.url==='/bridge-launch/'+sid?'registry-advertised':'registry-not-advertised';
+})().then(done,()=>done('registry-unconfirmed'));
+"""
+
+
+def registry_diagnostic(driver,owner,who,adapter):
+    c=owner.roles[adapter];username,group=dual.SUBJECTS[who]
+    driver.go(b.PANEL+"/api/auth/me")
+    value=driver.script(REGISTRY_DIAGNOSTIC,[b.PANEL,c["service_id"],c["config_revision"],username,
+                  "admin" if group==dual.ADMIN_GROUP else "member"],asynchronous=True)
+    return value if type(value) is str and value in {"wrong-origin","panel-session-refused","panel-session-unconfirmed",
+        "panel-identity-mismatch","registry-hidden","registry-unconfirmed","registry-mismatch",
+        "registry-advertised","registry-not-advertised"} else "unclassified"
+
+
+def current_lease_report(owner):
+    value=owner.observed(owner.gate,active=bool(owner.plan["bindings"]),private_active=True)
+    return {"epoch_matches":value.epoch==owner.epoch,"generation_matches":value.generation==owner.generation,
+            "public_live":bool(value.epoch is not None and value.expires_at>time.time()),
+            "private_live":value.private_deadline is not None and value.private_deadline>time.time(),
+            "selected_worker_and_role_pin_checked":True}
+
+
+def observed_native_probe(driver,owner,adapter,who,expected,previous,operation):
+    # Both positive and known denial checks are still performed by the
+    # exact existing business helper. Diagnostic sampling is optional and
+    # does not authorize a request or change pass/fail conditions.
+    key=(driver,adapter)
+    before_cookie=safe_observation(lambda:cookie_snapshot(driver))
+    before_count=safe_observation(lambda:owner.counter(adapter))
+    start=time.time_ns()
+    try:
+        result=operation()
+    except Exception:
+        end=time.time_ns()
+        after_cookie=safe_observation(lambda:cookie_snapshot(driver))
+        after_count=safe_observation(lambda:owner.counter(adapter))
+        aggregate=("unconfirmed" if type(before_count) is not int or type(after_count) is not int
+                   else "increased" if after_count>before_count else "unchanged" if after_count==before_count else "decreased")
+        # Concurrent legitimate traffic may advance actual counters/logs.
+        # This is a bounded aggregate observation, never a marker witness.
+        report={"actor":who if who in dual.SUBJECTS else "unknown",
+                "adapter":adapter if adapter in ("webmusic","qbittorrent") else "unknown",
+                "expected_status":expected if expected in (200,403,503) else "unknown",
+                "public_native_counter_aggregate":aggregate,
+                "broker_authorize_status_aggregate":safe_observation(lambda:broker_window(owner,start,end)),
+                "source_cookie_flags":cookie_report(before_cookie,after_cookie,previous.get(key)),
+                "actual_root_readback":safe_observation(lambda:current_lease_report(owner))}
+        # Same browser's actual Panel identity/registry, after capturing
+        # failure and cookie flags. No re-login/rebind/native API retry.
+        report["same_browser_panel_registry"]=safe_observation(lambda:registry_diagnostic(driver,owner,who,adapter))
+        print("Disposable dual automatic native failure classification: "+json.dumps(report,sort_keys=True),flush=True)
+        raise
+    if expected==200:
+        snapshot=safe_observation(lambda:cookie_snapshot(driver))
+        if snapshot is not None:previous[key]=snapshot
+    return result
+
+
 class People:
     def __init__(self,browser,proxy,ca,process_as,p,passwords):
         self.browser,self.proxy,self.ca,self.flow=browser,proxy,ca,process_as
-        self.accounts={};self.period={};self.sequence=0
+        self.accounts={};self.period={};self.sequence=0;self.last_native_cookie={}
         native=manual.create_music_accounts(p["candidates"][0]["role"])
         for who,(name,_) in dual.SUBJECTS.items():
             raw=setup.docker("exec",p["roles"]["authelia"]["cid"],"authelia","storage","user","totp","generate",
@@ -474,9 +605,9 @@ class People:
             owner.keep();driver.go(b.PANEL+"/bridge-launch/"+sid)
             chrome.wait_for(driver,b.ORIGIN_PATH,[b.APP,"/"],"bound account auto-entry",35)
             owner.keep();b.check_root(driver,owner.harness("webmusic"))
-        owner.keep();b.probe(driver,owner.harness("webmusic"),who,account)
+        owner.keep();self.probe_music(driver,who,owner)
 
-    def qbit(self,driver,owner,password,*,bind=False):
+    def qbit(self,driver,who,owner,password,*,bind=False):
         c=owner.roles["qbittorrent"];sid=c["service_id"]
         owner.keep();b.expect_registry(driver,sid,c["config_revision"],True)
         if bind:
@@ -486,13 +617,21 @@ class People:
             owner.keep();driver.go(b.PANEL+"/bridge-launch/"+sid)
         chrome.wait_for(driver,b.ORIGIN_PATH,[manual.QB,"/"],"bound account auto-entry",35)
         owner.keep();manual.qbit_root(driver,owner.harness("qbittorrent"))
-        owner.keep();manual.qbit_probe(driver,owner.harness("qbittorrent"))
+        owner.keep();self.probe_qbit(driver,who,owner)
+
+    def probe_music(self,driver,who,owner,*,expected=200):
+        return observed_native_probe(driver,owner,"webmusic",who,expected,self.last_native_cookie,
+            lambda:b.probe(driver,owner.harness("webmusic"),who,self.accounts[who],closed=expected==503,denied=expected==403))
+
+    def probe_qbit(self,driver,who,owner,*,expected=200):
+        return observed_native_probe(driver,owner,"qbittorrent",who,expected,self.last_native_cookie,
+            lambda:manual.qbit_probe(driver,owner.harness("qbittorrent"),expected))
 
     def old_music(self,driver,who,owner,*,closed=False):
-        owner.keep();b.probe(driver,owner.harness("webmusic"),who,self.accounts[who],closed=closed,denied=not closed)
+        owner.keep();self.probe_music(driver,who,owner,expected=503 if closed else 403)
 
-    def old_qbit(self,driver,owner,*,closed=False):
-        owner.keep();manual.qbit_probe(driver,owner.harness("qbittorrent"),503 if closed else 403)
+    def old_qbit(self,driver,who,owner,*,closed=False):
+        owner.keep();self.probe_qbit(driver,who,owner,expected=503 if closed else 403)
 
 
 def stopped_ledger(con,owner,state,raw):
@@ -575,8 +714,8 @@ def run(source,art,p,base,seed,held,browser,ca,proxy_ip,passwords,qbit_password,
                     "actual automatic member proposal refusal")
                 owner.keep();bb.go(b.APP+"/api/me")
                 chrome.wait_for(bb,b.ORIGIN_PATH,[b.APP,"/api/me"],"native launch",15)
-                owner.keep();b.probe(bb,owner.harness("webmusic"),"b",people.accounts["b"])
-                owner.keep();b.probe(a,owner.harness("webmusic"),"a",people.accounts["a"])
+                owner.keep();people.probe_music(bb,"b",owner)
+                owner.keep();people.probe_music(a,"a",owner)
                 stage="qBit create fresh global epoch"
                 state,owner=transition(source,art,p,admin,q,"create",q["allowed_groups"],state,2,owner.state,owner)
                 people.old_music(a,"a",owner);people.old_music(bb,"b",owner)
@@ -584,15 +723,15 @@ def run(source,art,p,base,seed,held,browser,ca,proxy_ip,passwords,qbit_password,
 
             with ExitStack() as both:
                 a=people.login(both,"a",owner);people.music(a,"a",owner)
-                x=people.login(both,"admin_a",owner);people.qbit(x,owner,qbit_password,bind=True)
-                y=people.login(both,"admin_b",owner);people.qbit(y,owner,qbit_password,bind=True)
-                owner.keep();manual.qbit_probe(x,owner.harness("qbittorrent"))
-                owner.keep();b.probe(a,owner.harness("webmusic"),"a",people.accounts["a"])
+                x=people.login(both,"admin_a",owner);people.qbit(x,"admin_a",owner,qbit_password,bind=True)
+                y=people.login(both,"admin_b",owner);people.qbit(y,"admin_b",owner,qbit_password,bind=True)
+                owner.keep();people.probe_qbit(x,"admin_a",owner)
+                owner.keep();people.probe_music(a,"a",owner)
                 print("PASS dual automatic both original HTML/API sessions: music A and independently bound shared-instance qBit admins X/Y.",flush=True)
                 stage="music groups narrow from actual administrator screen"
                 narrowed=sorted([dual.ADMIN_GROUP,dual.MUSIC_GROUPS[0]])
                 state,owner=transition(source,art,p,admin,c,"update",narrowed,state,3,owner.state,owner)
-                people.old_music(a,"a",owner);people.old_qbit(x,owner);people.old_qbit(y,owner)
+                people.old_music(a,"a",owner);people.old_qbit(x,"admin_a",owner);people.old_qbit(y,"admin_b",owner)
                 print("PASS dual automatic group change burns prior music AND qBit capabilities.",flush=True)
 
             with ExitStack() as narrowed_sessions:
@@ -603,11 +742,11 @@ def run(source,art,p,base,seed,held,browser,ca,proxy_ip,passwords,qbit_password,
                 owner.keep();bb.go(b.PANEL+"/#services")
                 owner.keep();b.expect_registry(bb,q_sid,q["config_revision"],False)
                 owner.keep();manual.denied_launch(bb,owner,"qbittorrent",q_sid)
-                y=people.login(narrowed_sessions,"admin_b",owner);people.qbit(y,owner,qbit_password)
+                y=people.login(narrowed_sessions,"admin_b",owner);people.qbit(y,"admin_b",owner,qbit_password)
                 print("PASS dual automatic updated groups: fresh MFA A enters without rebinding, B's actual registry/start/bind and native paths denied, qBit Y enters existing binding.",flush=True)
                 stage="qBit retirement from actual administrator screen"
                 state,owner=transition(source,art,p,admin,q,"retire",[],state,4,owner.state,owner)
-                people.old_qbit(y,owner,closed=True);people.old_music(a,"a",owner)
+                people.old_qbit(y,"admin_b",owner,closed=True);people.old_music(a,"a",owner)
                 print("PASS dual automatic qBit retirement: its actual native route503, remaining music old capability revoked.",flush=True)
 
             with ExitStack() as remaining:

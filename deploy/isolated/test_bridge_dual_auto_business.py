@@ -131,6 +131,51 @@ class AutomaticFixtureTests(unittest.TestCase):
         with self.assertRaisesRegex(a.Failure,"stopped private and public authority"):
             a.stopped_ledger(con,owner,state,raw)
 
+    def test_failure_diagnostics_aggregate_internal_authorize_only_and_no_cookie_material(self):
+        raw=(b'INFO synthetic "HEAD /internal/browser-bridge/authorize HTTP/1.1" 204 No Content\n'
+             b'INFO synthetic "HEAD /internal/browser-bridge/authorize HTTP/1.1" 403 Forbidden\n'
+             b'INFO raw-query "GET /api/auth/callback?code=SECRET HTTP/1.1" 200 OK\n'
+             b'INFO synthetic "HEAD /internal/browser-bridge/authorize HTTP/1.0" 500 Internal Error\n')
+        self.assertEqual(a.broker_counts(raw),{"204":1,"401":0,"403":1,"429":0,"503":0,"other":1})
+        driver=Mock()
+        driver.command.return_value=[{"name":"__Host-nasp_bridge","value":"original-secret"},
+                                      {"name":"nas_panel_identity","value":"identity-secret"}]
+        before=a.cookie_snapshot(driver)
+        driver.command.return_value=[{"name":"__Host-nasp_bridge","value":"different-secret"},
+                                      {"name":"nas_panel_identity","value":"identity-secret"}]
+        after=a.cookie_snapshot(driver)
+        report=a.cookie_report(before,after,before)
+        self.assertEqual(report,{"bridge_before":"single","bridge_after":"single","bridge_changed_during":True,
+            "bridge_changed_since_success":True,"idp_before":"single","idp_after":"single","idp_changed_during":False,
+            "idp_changed_since_success":False})
+        self.assertNotIn("secret",json.dumps(report))
+
+    def test_failed_native_probe_remains_failure_without_repeating_or_reauth(self):
+        driver=Mock();owner=Mock();owner.counter.side_effect=[11,11]
+        original=RuntimeError("synthetic business failure");operation=Mock(side_effect=original)
+        previous={}
+        with patch.object(a,"cookie_snapshot",return_value={}),patch.object(a,"broker_window",return_value={"204":0,"403":1}),\
+             patch.object(a,"current_lease_report",return_value={"epoch_matches":True}),\
+             patch.object(a,"registry_diagnostic",return_value="registry-advertised") as registry,patch("builtins.print") as out:
+            with self.assertRaises(RuntimeError) as exc:
+                a.observed_native_probe(driver,owner,"webmusic","a",200,previous,operation)
+        self.assertIs(exc.exception,original)
+        operation.assert_called_once_with();registry.assert_called_once_with(driver,owner,"a","webmusic")
+        report=json.loads(out.call_args.args[0].split(": ",1)[1])
+        self.assertEqual(report["public_native_counter_aggregate"],"unchanged")
+        self.assertEqual(report["broker_authorize_status_aggregate"],{"204":0,"403":1})
+        self.assertEqual(report["actor"],"a")
+        self.assertEqual(previous,{})
+
+    def test_success_does_not_run_failure_registry_or_log_probe(self):
+        driver=Mock();owner=Mock();previous={}
+        operation=Mock(return_value="existing-success")
+        with patch.object(a,"cookie_snapshot",return_value={}),patch.object(a,"broker_window") as logs,\
+             patch.object(a,"registry_diagnostic") as registry:
+            result=a.observed_native_probe(driver,owner,"qbittorrent","admin_b",200,previous,operation)
+        self.assertEqual(result,"existing-success");operation.assert_called_once_with()
+        logs.assert_not_called();registry.assert_not_called()
+
     def test_automatic_observer_cannot_call_manual_positive_controls(self):
         owner=object.__new__(a.Observed)
         for fn in (owner.activate,owner.withdraw,owner.private_renew):

@@ -37,6 +37,17 @@ class Tests(unittest.TestCase):
             driver.command.return_value=raw
             with self.assertRaises(p.Failure):p.assert_qbit_cookie_boundary(driver)
 
+    def test_qbit_failure_status_is_same_with_safe_endpoint_label_only(self):
+        from unittest.mock import patch
+        with patch("builtins.print") as out:
+            self.assertEqual(p.qbit_probe_result("torrents:http-403"),"http-403")
+            self.assertEqual(p.qbit_probe_result("version:http-403"),"http-403")
+            self.assertEqual(p.qbit_probe_result("sync:http-403"),"http-403")
+            self.assertEqual(p.qbit_probe_result("ok"),"ok")
+            self.assertEqual(p.qbit_probe_result("unknown:raw-synthetic-value"),"unknown:raw-synthetic-value")
+        self.assertEqual(out.call_count,3)
+        self.assertNotIn("raw-synthetic-value",repr(out.call_args_list))
+
     def test_safe_cli_only_known_status_no_raw_secret(self):
         raw=b"Dual enrollment refused (dual_private_lineage/private_expired/closed). Check root policy and actual role/readback.\n"
         self.assertEqual(p.safe_cli(raw),"dual_private_lineage/private_expired/closed")

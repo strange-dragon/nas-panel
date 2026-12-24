@@ -1,6 +1,11 @@
 """Host-document rules and dynamic authority exercised through the deployed router."""
 import asyncio
 import json
+import os
+from pathlib import Path
+from types import SimpleNamespace
+import tempfile
+from contextlib import ExitStack
 import time
 import unittest
 from unittest.mock import AsyncMock, patch
@@ -121,6 +126,148 @@ class LeasePolicy(unittest.TestCase):
         self.assertIsNone(activation.read_activation({**env,"NASP_BRIDGE_ENABLED":"0"}))
 
 
+class MountedFiles:
+    """Actual local kernel FDs and atomic replacements, modeled root mount/UID.
+
+    The isolated namespace acceptance additionally exercises genuine
+    root-owned tmpfs and read-only bind. Here only root ownership and mount
+    IDs are modeled so the ordinary non-root backend suite can reproduce the
+    exact open/read/rename race using real inode/link counts.
+    """
+    def __init__(self,stack,raw):
+        root=Path(stack.enter_context(tempfile.TemporaryDirectory()))
+        self.mount=root/"run/nas-panel-active";self.mount.mkdir(parents=True)
+        self.file=self.mount/"active.json"
+        self.action=None;self.when=None;self.count=0;self.old_links=[];self.opens=0
+        self.publish(raw)
+        self.real_open,self.real_fstat,self.real_stat=os.open,os.fstat,os.stat
+        def fstat(fd):
+            current=self.real_fstat(fd)
+            if self.target(fd) and self.when=="after" and self.action is not None:
+                self.count+=1
+                if self.count==2:
+                    self.trigger(fd)
+                    current=self.real_fstat(fd)
+            dest=os.readlink(f"/proc/self/fd/{fd}")
+            return self.rooted(current) if dest==str(root) or dest.startswith(str(root)+"/") else current
+        def open_(name,*args,**kw):
+            fd=self.real_open(root if name=="/" else name,*args,**kw)
+            if name=="active.json":
+                self.opens+=1
+                if self.when=="open" and self.action is not None:self.trigger(fd)
+            return fd
+        def stat_(name,*args,**kw):
+            if name=="active.json" and self.when=="stat" and self.action is not None:
+                self.trigger(None)
+            current=self.real_stat(name,*args,**kw)
+            return self.rooted(current) if name=="active.json" and kw.get("dir_fd") is not None else current
+        stack.enter_context(patch.object(lease.os,"open",side_effect=open_))
+        stack.enter_context(patch.object(lease.os,"fstat",side_effect=fstat))
+        stack.enter_context(patch.object(lease.os,"stat",side_effect=stat_))
+        stack.enter_context(patch.object(lease,"_check_mount",return_value=2))
+        stack.enter_context(patch.object(lease,"_mnt",side_effect=lambda fd:2 if self.target(fd,dir_ok=True) else 1))
+
+    def target(self,fd,dir_ok=False):
+        dest=os.readlink(f"/proc/self/fd/{fd}")
+        return dest.startswith(str(self.file)) or (dir_ok and dest==str(self.mount))
+
+    @staticmethod
+    def rooted(st):
+        # Preserve every actual inode, nlink, size, mode and time field.
+        attrs=("st_dev","st_ino","st_gid","st_mode","st_size","st_mtime_ns",
+               "st_ctime_ns","st_nlink")
+        return SimpleNamespace(st_uid=0,**{name:getattr(st,name) for name in attrs})
+
+    def publish(self,raw,mode=0o644):
+        tmp=self.mount/"next.json"
+        tmp.write_bytes(raw);tmp.chmod(mode);os.replace(tmp,self.file)
+
+    def race(self,when,action):
+        self.when=when;self.action=action;self.count=0
+
+    def trigger(self,fd):
+        action=self.action;self.action=None
+        action()
+        if fd is not None:self.old_links.append(self.real_fstat(fd).st_nlink)
+
+
+class MountedReadRace(unittest.TestCase):
+    def setUp(self):
+        self.f=Fixture(SERVICE)
+        self.enterContext(patch.object(config,"OIDC_ADMIN_GROUPS",["admins"]))
+        self.f.data["schema"]=2;self.f.record["edge_groups"]=["admins","family"]
+        self.other={**SERVICE,"id":"b"*32,"public_url":"https://other.example.test"}
+        self.f.data["services"][self.other["id"]]={**self.f.record,
+             "binding_sha256":lease.binding_digest(self.other,None)}
+        stack=self.enterContext(ExitStack())
+        self.files=MountedFiles(stack,self.f.read())
+        self.enterContext(patch.object(lease,"_read_head",lease._read_mounted_head))
+        self.reader=lease.ActiveLease(DEPLOYMENT)
+        self.old=self.reader.inspect(SERVICE)[1];self.sibling=self.reader.inspect(self.other)[1]
+        self.assertIsNotNone(self.old);self.assertIsNotNone(self.sibling)
+
+    def renew(self):
+        self.f.data["generation"]+=1
+        self.files.publish(self.f.read())
+
+    def test_actual_replace_between_open_fstat_keeps_same_epoch(self):
+        self.files.race("open",self.renew)
+        self.assertEqual(self.reader.inspect(SERVICE),("active",self.old))
+        self.assertEqual(self.files.old_links,[0])
+        self.assertEqual(self.reader.inspect(self.other),("active",self.sibling))
+
+    def test_actual_replace_after_read_keeps_same_epoch(self):
+        self.files.race("after",self.renew)
+        self.assertEqual(self.reader.inspect(SERVICE),("active",self.old))
+        self.assertEqual(self.files.old_links,[0])
+
+    def test_final_path_verification_refuses_old_positive_on_withdrawal(self):
+        def withdrawn():
+            self.f.withdraw();self.files.publish(self.f.read())
+        self.files.race("stat",withdrawn)
+        self.assertEqual(self.reader.inspect(SERVICE),("inactive",None))
+        self.assertEqual(self.reader.inspect(self.other),("inactive",None))
+        self.f.regrant();self.files.publish(self.f.read())
+        self.assertNotEqual(self.reader.inspect(SERVICE)[1],self.old)
+
+    def test_unlink_and_missing_path_break_continuity_no_fallback(self):
+        self.files.race("after",self.files.file.unlink)
+        self.assertEqual(self.reader.inspect(SERVICE),("unknown",None))
+        self.assertEqual(self.files.old_links,[0])
+        self.renew()
+        self.assertNotEqual(self.reader.inspect(SERVICE)[1],self.old)
+
+    def test_malformed_or_unsafe_successor_is_not_stale_fallback(self):
+        self.files.race("open",lambda:self.files.publish(b"invalid"))
+        self.assertEqual(self.reader.inspect(SERVICE),("unknown",None))
+        self.renew();self.assertNotEqual(self.reader.inspect(SERVICE)[1],self.old)
+        self.files.race("open",lambda:self.files.publish(self.f.read(),0o666))
+        self.assertEqual(self.reader.inspect(SERVICE),("unknown",None))
+
+    def test_observed_unsafe_final_path_denies_without_reopening(self):
+        before=self.files.opens
+        self.files.race("stat",lambda:self.files.publish(self.f.read(),0o666))
+        self.assertEqual(self.reader.inspect(SERVICE),("unknown",None))
+        self.assertEqual(self.files.opens-before,1)
+
+    def test_second_displaced_inode_has_bounded_denial(self):
+        def again():
+            self.renew()
+            self.files.race("open",self.renew)
+        self.files.race("open",again)
+        self.assertEqual(self.reader.inspect(SERVICE),("unknown",None))
+        self.assertEqual(self.files.old_links,[0,0])
+        self.assertNotEqual(self.reader.inspect(SERVICE)[1],self.old)
+
+    def test_successor_expired_breaks_continuity(self):
+        def expires():
+            self.f.data.update(generation=2,issued_at=self.f.now-61,expires_at=self.f.now-1)
+            self.files.publish(self.f.read())
+        self.files.race("open",expires)
+        self.assertEqual(self.reader.inspect(SERVICE),("unknown",None))
+        self.assertEqual(self.files.old_links,[0])
+
+
 class DynamicRoutes(unittest.IsolatedAsyncioTestCase):
     headers=native.SlowNativeLogin.headers
     bind=native.SlowNativeLogin.bind
@@ -180,6 +327,29 @@ class DynamicRoutes(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(unbind.status_code,200,unbind.text)
         self.assertEqual(self.paths,paths)
         self.assertIsNone(browser_binding.binding_revision(self.row["id"],self.user,expected_service_revision=self.row["revision"]))
+
+    async def test_actual_atomic_renewal_preserves_bound_browser_but_not_withdrawal(self):
+        # Real SQLite + ASGI router and native TCP login. Only mount/owner
+        # checks modeled to allow the unprivileged suite; replacements and
+        # unlinks use actual Linux files and old open inode observations.
+        with ExitStack() as stack:
+            files=MountedFiles(stack,self.head.read())
+            stack.enter_context(patch.object(lease,"_read_head",lease._read_mounted_head))
+            self.assertEqual((await self.bind()).status_code,200)
+            old=(await self.redeem(await self.ticket())).cookies[COOKIE]
+            delayed=await self.ticket()
+            def renew():
+                self.head.data["generation"]+=1;files.publish(self.head.read())
+            files.race("open",renew)
+            self.assertEqual((await self.authorize(old)).status_code,204)
+            self.assertEqual(files.old_links,[0])
+            self.assertEqual((await self.redeem(delayed)).status_code,303)
+            def withdraw():
+                self.head.withdraw();files.publish(self.head.read())
+            files.race("stat",withdraw)
+            self.assertEqual((await self.authorize(old)).status_code,403)
+            self.head.regrant();files.publish(self.head.read())
+            self.assertEqual((await self.authorize(old)).status_code,403)
 
     async def test_revocation_in_binding_transaction_rolls_back(self):
         audit=store._audit

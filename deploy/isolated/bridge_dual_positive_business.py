@@ -276,20 +276,21 @@ const status=r=>[200,401,403,404,409,421,429,500,502,503,504].includes(r.status)
 (async()=>{
  const path='/api/v2/app/version?nas_probe='+marker;
  const r=await fetch(path,{credentials:'same-origin',cache:'no-store',redirect:'error'});
- if(r.status!==expected)return status(r);
- if(r.headers.has('x-nasp-upstream-cookie'))return 'internal-header-exposed';
+ if(r.status!==expected)return 'version:'+status(r);
+ if(r.headers.has('x-nasp-upstream-cookie'))return 'version:internal-header-exposed';
  if(expected!==200)return 'ok';
  const v=(await r.text()).trim();
- if(v!==version&&v!=='v'+version)return 'wrong-native-identity';
+ if(v!==version&&v!=='v'+version)return 'version:wrong-native-identity';
  const list=await fetch('/api/v2/torrents/info',{credentials:'same-origin',cache:'no-store',redirect:'error'});
- if(list.status!==200)return status(list);
+ if(list.status!==200)return 'torrents:'+status(list);
  const torrents=await list.json().catch(()=>null);
- if(!Array.isArray(torrents)||torrents.length)return 'unexpected-json';
+ if(!Array.isArray(torrents)||torrents.length)return 'torrents:unexpected-json';
  const sync=await fetch('/api/v2/sync/maindata?rid=0',{credentials:'same-origin',cache:'no-store',redirect:'error'});
- if(sync.status!==200)return status(sync);
- if(sync.headers.has('x-nasp-upstream-cookie')||list.headers.has('x-nasp-upstream-cookie'))return 'internal-header-exposed';
+ if(sync.status!==200)return 'sync:'+status(sync);
+ if(list.headers.has('x-nasp-upstream-cookie'))return 'torrents:internal-header-exposed';
+ if(sync.headers.has('x-nasp-upstream-cookie'))return 'sync:internal-header-exposed';
  const data=await sync.json().catch(()=>null);
- return data&&Number.isInteger(data.rid)&&data.rid>=0?'ok':'unexpected-json';
+ return data&&Number.isInteger(data.rid)&&data.rid>=0?'ok':'sync:unexpected-json';
 })().then(done,()=>done('network-or-redirect'));
 """
 QB_HTML=r"""
@@ -369,9 +370,20 @@ def qbit_root(driver,harness):
     chrome.wait_for(driver,b.ORIGIN_PATH,[QB,QB_VERSION_PATH],"native launch",15)
 
 
+def qbit_probe_result(result):
+    # Same existing result contract and failure; extra endpoint enum only.
+    if type(result) is str:
+        endpoint,sep,status=result.partition(":")
+        if sep and endpoint in ("version","torrents","sync") and status in b._RESULTS:
+            print("Disposable qBit native API failure: endpoint="+endpoint+", result="+status,flush=True)
+            return status
+    return result
+
+
 def qbit_probe(driver,harness,expected=200):
     marker=secrets.token_hex(16);before=b.native_begin(harness,marker)
-    b.result_ok(driver.script(QB_READ,[QB,dual.QBIT_VERSION,marker,expected],asynchronous=True),"native-me")
+    result=driver.script(QB_READ,[QB,dual.QBIT_VERSION,marker,expected],asynchronous=True)
+    b.result_ok(qbit_probe_result(result),"native-me")
     b.native_end(harness,marker,before,expect_hit=expected==200)
     if expected==200:assert_qbit_cookie_boundary(driver)
 
