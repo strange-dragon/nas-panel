@@ -1,0 +1,23 @@
+services:
+  nas-panel:
+    image: ghcr.io/strange-dragon/nas-panel:latest
+    restart: unless-stopped
+    ports:
+      - "8788:8788"
+    volumes:
+      - nas-panel-data:/app/server/data
+    environment:
+      OIDC_ISSUER_URL: ""              # 例如 https://auth.example.com
+      OIDC_CLIENT_ID: "nas-panel"
+      OIDC_CLIENT_SECRET: ""           # 身份提供商分配的客户端密钥
+      OIDC_REDIRECT_URI: ""            # 例如 https://panel.example.com/api/auth/callback
+      OIDC_ADMIN_GROUPS: "nas-admins"  # 身份提供商中的实际管理员组
+      SESSION_SECRET: ""              # 独立生成的随机密钥
+      SERVICE_ENCRYPTION_KEY: ""      # 另一段独立的随机密钥
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+
+volumes:
+  nas-panel-data:
