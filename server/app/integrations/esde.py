@@ -8,6 +8,8 @@ from __future__ import annotations
 
 import hashlib
 import hmac
+from heapq import nlargest
+from collections import OrderedDict
 import math
 import re
 import time
@@ -60,6 +62,47 @@ class _Index:
     fallback_checked: float
     fallback_cursor: int
     art: _ArtworkIndex
+    views: _IndexViews
+
+
+class _IndexViews:
+    """Derived metadata for one immutable game ordering, not user responses.
+
+    Keep only a limited number of date keys per library; timezone settings
+    map to effective dates, so different accounts on the same day share work.
+    Artwork and service-specific URL generation remain live on every request.
+    """
+    def __init__(self, games):
+        self.games = games
+        self.lock = Lock()
+        self.systems = tuple(sorted({g["system"] for g in games}))
+        self.catalogue_systems = tuple(sorted(self.systems, key=lambda x: (x.casefold(), x)))
+        self._summary = None
+        self._recent = None
+        self._daily = OrderedDict()
+
+    def summary(self, day):
+        with self.lock:
+            if self._summary is None:
+                top = nlargest(100, self.games, key=lambda g: (g["playcount"], g["lastplayed"]))
+                latest = max((g for g in self.games if g["lastplayed"]),
+                             key=lambda g: g["lastplayed"], default=None)
+                total = sum(g["playcount"] for g in self.games)
+                self._summary = (top, latest, total)
+            if day in self._daily:
+                self._daily.move_to_end(day)
+            else:
+                self._daily[day] = min(self.games, key=lambda g: hashlib.sha256((day + g["id"]).encode()).digest())
+                if len(self._daily) > 4:
+                    self._daily.popitem(last=False)
+            return (*self._summary, self._daily[day])
+
+    def recent(self):
+        with self.lock:
+            if self._recent is None:
+                self._recent = sorted((g for g in self.games if g["lastplayed"]),
+                                      key=lambda g: g["lastplayed"], reverse=True)
+            return self._recent
 
 
 _INDEX: dict[Path, _Index] = {}
@@ -441,7 +484,7 @@ def _metadata_signature(library: Path, path: Path, watch: MetadataWatch):
     return _signature(target.stat())
 
 
-def _game_index(library: Path, *, verify: str | None = None) -> tuple[list[dict], dict[str, dict], bool]:
+def _game_index(library: Path, *, verify: str | None = None) -> _Index:
     with _SCAN_LOCKS[hash(library) % len(_SCAN_LOCKS)]:
         with _INDEX_LOCK:
             previous = _INDEX.get(library)
@@ -476,7 +519,7 @@ def _game_index(library: Path, *, verify: str | None = None) -> tuple[list[dict]
                         checked[path] = sig
                 if not checked:
                     previous.fallback_checked, previous.fallback_cursor = fallback_checked, fallback_cursor
-                    return previous.games, previous.by_id, previous.incomplete
+                    return previous
 
         scan = _Scan()
         systems = {}
@@ -534,13 +577,15 @@ def _game_index(library: Path, *, verify: str | None = None) -> tuple[list[dict]
         else:
             games.sort(key=lambda item: (item["title"].casefold(), item["system"].casefold(), item["id"]))
             by_id = {item["id"]: item for item in games}
+        index = _Index(time.monotonic() if full else previous.checked,
+                       systems, games, by_id, scan.incomplete, paths, watch,
+                       fallback_checked, fallback_cursor, previous.art if previous else _ArtworkIndex(library),
+                       previous.views if previous and games is previous.games else _IndexViews(games))
         with _INDEX_LOCK:
             if library not in _INDEX and len(_INDEX) >= 4:
                 _INDEX.pop(next(iter(_INDEX)))
-            _INDEX[library] = _Index(time.monotonic() if full else previous.checked,
-                                    systems, games, by_id, scan.incomplete, paths, watch,
-                                    fallback_checked, fallback_cursor, previous.art if previous else _ArtworkIndex(library))
-        return games, by_id, scan.incomplete
+            _INDEX[library] = index
+        return index
 
 
 def _daily_date(settings: dict[str, Any] | None = None) -> str:
@@ -575,23 +620,23 @@ def catalogue_page(settings: dict[str, Any], service_id: str, page: int, query: 
                    view: str = "all", favorites: frozenset = frozenset()) -> dict:
     """Search the whole bounded library; neither the dashboard preview nor ROM paths are used."""
     _, library = _roots(settings)
-    games, _, incomplete = _game_index(library)
+    index = _game_index(library)
+    games, incomplete = index.games, index.incomplete
     term, platform = query.strip().casefold(), system.strip().casefold()
-    matches = [item for item in games
-               if (view != "favorites" or item["id"] in favorites)
-               and (view != "recent" or item["lastplayed"])
-               and (not platform or platform == item["system"].casefold())
-               and (not term or term in item["title"].casefold())]
-    if view == "recent":
-        matches.sort(key=lambda item: item["lastplayed"], reverse=True)
+    source = index.views.recent() if view == "recent" else games
+    matches = source if view != "favorites" and not platform and not term else [
+        item for item in source
+        if (view != "favorites" or item["id"] in favorites)
+        and (not platform or platform == item["system"].casefold())
+        and (not term or term in item["title"].casefold())]
     pages = max(1, (len(matches) + _CATALOG_PAGE_SIZE - 1) // _CATALOG_PAGE_SIZE)
     page = min(max(page, 1), pages)
     first = (page - 1) * _CATALOG_PAGE_SIZE
-    systems = sorted({item["system"] for item in games}, key=lambda x: (x.casefold(), x))
+    systems = index.views.catalogue_systems
     return {
         "state": ("partial" if games else "unavailable") if incomplete else ("healthy" if games else "empty"),
         "page": page, "pages": pages, "matched": len(matches),
-        "systems": systems[:256], "more_systems": len(systems) > 256,
+        "systems": list(systems[:256]), "more_systems": len(systems) > 256,
         "games": [{**_public_game(item, service_id), "favorite": item["id"] in favorites, "play_count": item["_play_count"]}
                   for item in matches[first:first + _CATALOG_PAGE_SIZE]],
     }
@@ -600,7 +645,7 @@ def catalogue_page(settings: dict[str, Any], service_id: str, page: int, query: 
 def game_detail(settings, service_id, game_id, *, metadata=True):
     """Keep large descriptions out of the index/dashboard. Parse only one capped gamelist on detail."""
     _, library = _roots(settings)
-    _, indexed, _ = _game_index(library, verify=game_id)
+    indexed = _game_index(library, verify=game_id).by_id
     row = indexed.get(game_id)
     if row is None:
         return None
@@ -628,22 +673,20 @@ def game_detail(settings, service_id, game_id, *, metadata=True):
 
 def read_library(settings: dict[str, Any] | None = None, service_id: str = "") -> dict[str, Any]:
     _, library = _roots(settings)
-    games, _, incomplete = _game_index(library)
+    index = _game_index(library)
+    games, incomplete = index.games, index.incomplete
     if not games and incomplete:
         return {"adapter": "es-de", "state": "unavailable", "systems": [], "games": []}
     if not games:
         return {"adapter": "es-de", "state": "empty", "counts": {"games": 0}, "systems": [], "games": []}
-    ordered = sorted(games, key=lambda item: (item["playcount"], item["lastplayed"]), reverse=True)
-    played = [item for item in games if item["lastplayed"]]
-    # ES-DE lastplayed has sortable timestamp form. Daily choice deterministic per date/library.
-    latest = max(played, key=lambda item: item["lastplayed"], default=None)
-    day = _daily_date(settings)
-    daily = min(games, key=lambda item: hashlib.sha256((day + item["id"]).encode()).digest())
+    # Stable top 100, play totals, last-played and deterministic daily pick
+    # are derived once for this index/day, not once per snapshot request.
+    ordered, latest, total, daily = index.views.summary(_daily_date(settings))
     return {
         "adapter": "es-de", "state": "partial" if incomplete else "healthy",
-        **({} if incomplete else {"counts": {"games": len(games), "played": sum(item["playcount"] for item in games)}}),
-        "systems": sorted({item["system"] for item in games}),
-        "games": [_public_game(item, service_id) for item in ordered[:100]],
+        **({} if incomplete else {"counts": {"games": len(games), "played": total}}),
+        "systems": list(index.views.systems),
+        "games": [_public_game(item, service_id) for item in ordered],
         "last_played": _public_game(latest, service_id) if latest else None,
         "daily_pick": _public_game(daily, service_id),
     }
@@ -653,7 +696,7 @@ def find_game_image(game_id: str, settings: dict[str, Any] | None = None) -> Pat
     if len(game_id) != 32 or any(char not in "0123456789abcdef" for char in game_id):
         return None
     _, library = _roots(settings)
-    _, indexed, _ = _game_index(library)
+    indexed = _game_index(library).by_id
     game = indexed.get(game_id)
     return _artwork(game,force=True)[0] if game else None
 

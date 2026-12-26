@@ -174,6 +174,7 @@ export function resolveWidgetState(data: Instance | null, sectionState?: unknown
 }
 
 const stateLabels: Record<string, string> = {
+  pending: '正在采集数据',
   http_credentials_blocked: '面板已阻止明文凭据，请使用 HTTPS 服务端地址',
   credentials_required: '尚未配置服务凭据', invalid_credentials: '服务凭据无效',
   unreachable: '服务无法连接', unhealthy: '服务响应异常', unavailable: '数据暂不可用',

@@ -84,12 +84,21 @@ def _save_cache(service_id: str, user_id: str, revision: int, data: dict[str, An
 
 
 def clear_adapter_cache(adapter_id: str) -> None:
-    for service_id in {key[0] for key, entry in _CACHE.items() if entry[2].get("adapter") == adapter_id}:
+    service_ids = {key[0] for key, entry in _CACHE.items() if entry[2].get("adapter") == adapter_id}
+    if adapter_id == "qbittorrent":
+        service_ids.update(key[0] for key in (*_QBIT_SYNC, *_QBIT_PAGED))
+    for service_id in service_ids:
         clear_service_cache(service_id)
 
 
 def clear_service_cache(service_id: str, user_id: str | None = None) -> None:
     subsonic_covers.clear_service(service_id, user_id)
+    for key in tuple(_QBIT_SYNC):
+        if key[0] == service_id and (user_id is None or key[1] == user_id):
+            _QBIT_SYNC.pop(key, None)
+    for key in tuple(_QBIT_PAGED):
+        if key[0] == service_id and (user_id is None or key[1] == user_id):
+            _QBIT_PAGED.pop(key, None)
     for key in [key for key in _PARTIAL_MUSIC if key[0] == service_id and (user_id is None or key[1] == user_id)]:
         _PARTIAL_MUSIC.pop(key, None)
     for key in [key for key in _CACHE if key[0] == service_id and (user_id is None or key[1] == user_id)]:
@@ -324,6 +333,85 @@ _QBIT_SCOPE_SECRET = secrets.token_bytes(32)
 _QBIT_PAGE = 512
 _QBIT_PAGE_LIMIT = 32
 _QBIT_PAGE_BUDGET = 5.0
+# Native sync IDs are session scoped. Store only display-safe fields, never
+# provider response bodies; the private SID is scoped to the exact credentials.
+_QBIT_SYNC = OrderedDict()
+_QBIT_SYNC_MAX_ROWS = 12000
+_QBIT_SYNC_MAX_SCOPES = 8
+_QBIT_SYNC_TTL = 120
+_QBIT_SYNC_LIMIT = 8 * 1024 * 1024
+_QBIT_FIELDS = ("name", "state", "progress", "dlspeed", "size", "added_on")
+_QBIT_SERVER_FIELDS = ("dl_info_speed", "up_info_speed", "free_space_on_disk")
+
+def _qbit_compact(row):
+    result = {}
+    for k in _QBIT_FIELDS:
+        if k not in row: continue
+        v = row[k]
+        if k in ("name", "state"):
+            if not isinstance(v,str): raise ValueError("invalid torrent string")
+            v = v[:120 if k=="name" else 32]
+        elif type(v) not in (int,float) or not math.isfinite(v) or v<0:
+            raise ValueError("invalid torrent numeric field")
+        if k=="progress" and v>1: raise ValueError("invalid torrent progress")
+        result[k]=v
+    return result
+
+def _qbit_valid_hash(tid):
+    return isinstance(tid,str) and re.fullmatch(r"[0-9a-fA-F]{40,64}",tid) is not None
+
+def _qbit_apply_sync(payload, previous):
+    if not isinstance(payload,dict): raise ValueError("invalid sync")
+    full = payload.get("full_update") is True
+    if not full and (previous is None or payload.get("full_update",False) is not False):
+        raise ValueError("unanchored sync delta")
+    updates=payload.get("torrents",{})
+    removed=payload.get("torrents_removed",[])
+    raw_state=payload.get("server_state",{})
+    if not isinstance(updates,dict) or not isinstance(removed,list) or not isinstance(raw_state,dict):
+        raise ValueError("invalid sync shapes")
+    rid=payload.get("rid")
+    if not full and (type(rid) is not int or not 0<rid<=2147483647 or rid<previous[1] or (rid==previous[1] and (updates or removed or raw_state))):
+        raise ValueError("invalid delta rid")
+    rows={} if full else dict(previous[2])
+    state={} if full else dict(previous[3])
+    removed_ids=set()
+    for tid in removed:
+        if not _qbit_valid_hash(tid): raise ValueError("invalid removed hash")
+        tid=tid.lower()
+        if tid in removed_ids: raise ValueError("duplicate removed id")
+        removed_ids.add(tid)
+        if not full and tid not in rows: raise ValueError("unknown removed id")
+        rows.pop(tid,None)
+    seen=set()
+    for tid,row in updates.items():
+        if not isinstance(row,dict): raise ValueError("invalid torrent")
+        # Older servers/test fixtures may not report hashes; render a fresh
+        # full result but never retain such a baseline for delta reuse.
+        if not _qbit_valid_hash(tid) and not full: raise ValueError("invalid delta hash")
+        tid=tid.lower()
+        if tid in removed_ids: raise ValueError("conflicting removal")
+        if tid in seen: raise ValueError("duplicate hash")
+        seen.add(tid)
+        merged={**rows.get(tid,{}),**_qbit_compact(row)}
+        if not isinstance(merged.get("state"),str) or (not full and "progress" not in merged): raise ValueError("incomplete torrent row")
+        rows[tid]=merged
+    for k in _QBIT_SERVER_FIELDS:
+        if k in raw_state:
+            v=raw_state[k]
+            if type(v) not in (int,float) or not math.isfinite(v): raise ValueError("invalid server statistics")
+            state[k]=v
+    return rid,rows,state
+
+def _qbit_save_sync(key,sid,rid,rows,state,created):
+    if (key is None or not isinstance(sid,str) or not re.fullmatch(r"[A-Za-z0-9_=-]{1,256}",sid)
+            or type(rid) is not int or not 0<rid<=2147483647 or len(rows)>_QBIT_SYNC_MAX_ROWS
+            or any(not _qbit_valid_hash(tid) or "progress" not in row for tid,row in rows.items())):
+        return
+    _QBIT_SYNC[key]=(sid,rid,rows,state,created)
+    while len(_QBIT_SYNC)>_QBIT_SYNC_MAX_SCOPES or sum(len(v[2]) for v in _QBIT_SYNC.values())>_QBIT_SYNC_MAX_ROWS:
+        _QBIT_SYNC.popitem(last=False)
+
 
 def _qbit_paged_key(service, user_id, credentials):
     # Explicit verification may operate on an unsaved draft. It still starts
@@ -405,40 +493,71 @@ async def _qbittorrent(service: dict[str, Any], user_id: str, credentials: dict[
     if not username or not password:
         return {"adapter": "qbittorrent", "state": "credentials_required"}
     base = _base(service)
-    async with await upstream_client(base, timeout=_TIMEOUT, credentials=bool(credentials)) as client:
+    key = _qbit_paged_key(service,user_id,credentials)
+    # Only normal personal collection uses a retained upstream session.
+    # Grant-based background observation and draft verification stay fresh.
+    sync_key = key if activity_sample and user_id is not None and not probe_version and read_guard is None else None
+    now=time.monotonic()
+    for stale in tuple(_QBIT_SYNC):
+        if now - _QBIT_SYNC[stale][4] >= _QBIT_SYNC_TTL:
+            _QBIT_SYNC.pop(stale,None)
+    previous=_QBIT_SYNC.pop(sync_key,None)
+    created=previous[4] if previous is not None else now
+    async with await upstream_client(base, timeout=_TIMEOUT, credentials=bool(credentials),
+                                     **({"limit":_QBIT_SYNC_LIMIT} if sync_key is not None else {})) as client:
         try:
             headers = {"Referer": base + "/"}
-            if read_guard: read_guard()
-            login = await client.post(
-                base + "/api/v2/auth/login",
-                data={"username": username, "password": password},
-                headers=headers,
-            )
-            if not _qbit_login_succeeded(login.status_code, login.text):
-                return {"adapter": "qbittorrent", "state": "invalid_credentials", "status_code": login.status_code}
-            key = _qbit_paged_key(service,user_id,credentials)
+            async def authenticate():
+                if read_guard: read_guard()
+                login = await client.post(base + "/api/v2/auth/login",
+                    data={"username":username,"password":password},headers=headers)
+                return login
             paged = key is not None and time.monotonic() - _QBIT_PAGED.get(key, -1e9) < _QBIT_PAGED_TTL
             complete = True
+            if previous is not None and not paged:
+                headers["Cookie"]="SID="+previous[0]
+            else:
+                previous=None
+                login=await authenticate()
+                if not _qbit_login_succeeded(login.status_code,login.text):
+                    return {"adapter":"qbittorrent","state":"invalid_credentials","status_code":login.status_code}
             if not paged:
-                if read_guard: read_guard()
-                try:
-                    response = await client.get(base + "/api/v2/sync/maindata", headers=headers)
-                except UpstreamResponseTooLarge:
-                    _qbit_mark_paged(key)
-                    paged = True
-                else:
+                for attempt in range(2):
+                    if read_guard: read_guard()
+                    try:
+                        response=await client.get(base+"/api/v2/sync/maindata",headers=headers,
+                            **({"params":{"rid":previous[1]}} if previous is not None else {}))
+                    except UpstreamResponseTooLarge:
+                        _qbit_mark_paged(key)
+                        paged=True
+                        break
                     if response.status_code != 200:
-                        return {"adapter": "qbittorrent", "state": "unhealthy", "status_code": response.status_code}
-                    payload = response.json()
-                    # A fresh sync (default rid=0) must be a full response; an omitted
-                    # torrents map in a full response represents a genuinely empty list.
-                    if not isinstance(payload, dict) or payload.get("full_update") is not True:
-                        return {"adapter": "qbittorrent", "state": "unhealthy"}
-                    torrents = payload.get("torrents", {})
-                    state = payload.get("server_state", {})
-                    if not isinstance(torrents, dict) or not isinstance(state, dict) or any(
-                            not isinstance(row, dict) or not isinstance(row.get("state"), str) for row in torrents.values()):
-                        return {"adapter": "qbittorrent", "state": "unhealthy"}
+                        if previous is not None and response.status_code in (401,403):
+                            previous=None
+                            headers.pop("Cookie",None)
+                            created=now
+                            login=await authenticate()
+                            if not _qbit_login_succeeded(login.status_code,login.text):
+                                return {"adapter":"qbittorrent","state":"invalid_credentials","status_code":login.status_code}
+                            continue
+                        return {"adapter":"qbittorrent","state":"unhealthy","status_code":response.status_code}
+                    try:
+                        rid,torrents,state=_qbit_apply_sync(response.json(),previous)
+                    except (ValueError,TypeError,OverflowError):
+                        if previous is None: return {"adapter":"qbittorrent","state":"unhealthy"}
+                        # Don't merge more into suspect state: force fresh full
+                        # sync on the same authenticated session (rid=0).
+                        previous=None
+                        continue
+                    # Multiple conflicting SID cookies are ambiguous and must not
+                    # become retained credentials. Fresh responses remain usable.
+                    sid_values={cookie.value for cookie in client.cookies.jar if cookie.name=="SID"}
+                    sid=(previous[0] if previous is not None else headers["Cookie"][4:]
+                         if "Cookie" in headers else next(iter(sid_values)) if len(sid_values)==1 else None)
+                    _qbit_save_sync(sync_key,sid,rid,torrents,state,created)
+                    break
+                else:
+                    return {"adapter":"qbittorrent","state":"unhealthy"}
             if paged:
                 torrents, complete, error = await _qbit_pages(client,base,headers,read_guard)
                 if error: return {"adapter":"qbittorrent","state":error}
@@ -499,8 +618,10 @@ async def _qbittorrent(service: dict[str, Any], user_id: str, credentials: dict[
                 summary["_download_observation"] = observed
             return summary
         except httpx.HTTPError:
+            _QBIT_SYNC.pop(sync_key,None)
             return {"adapter": "qbittorrent", "state": "unreachable"}
         except (ValueError, TypeError, OverflowError):
+            _QBIT_SYNC.pop(sync_key,None)
             return {"adapter": "qbittorrent", "state": "unhealthy"}
 
 
@@ -772,7 +893,7 @@ async def collect_service_data(service: dict[str, Any], user: dict[str, Any], re
         return cached
     deadline = asyncio.get_running_loop().time() + _COLLECTION_LIMIT
 
-    async def collect():
+    async def collect_once():
         # Bound queueing separately. A slow blocking local adapter retains its slot
         # until the actual worker returns, even when a caller times out.
         async with asyncio.timeout_at(deadline):
@@ -806,6 +927,25 @@ async def collect_service_data(service: dict[str, Any], user: dict[str, Any], re
             return _save_cache(service_id, user_id, revision, result)
         finally:
             state.adapters.release()
+
+    async def collect():
+        try:
+            return await collect_once()
+        except TimeoutError:
+            if service["adapter_id"] not in {"jellyfin", "qbittorrent", "aria2"}:
+                raise
+            # A soft dashboard timeout detaches all waiters without canceling
+            # the flight. A subsequent *hard* network/queue timeout must still
+            # publish the real failure under the current account and revision.
+            # Otherwise every later dashboard would restart and show pending.
+            check_current()
+            result = {"adapter": service["adapter_id"], "state": "unavailable"}
+            if service["adapter_id"] in {"qbittorrent", "aria2"}:
+                store.record_download_observation(service_id, activity_revision, user_id, None)
+            else:
+                store.record_media_observation(service_id, revision, user_id, service["adapter_id"], None)
+            store.record_collection_status(service_id, activity_revision, result, user_id=user_id)
+            return _save_cache(service_id, user_id, revision, result)
 
     try:
         task = state.flight(state.adapter_jobs, (service_id, user_id, revision, generation), collect, 27)

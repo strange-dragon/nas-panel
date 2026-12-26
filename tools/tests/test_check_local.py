@@ -26,6 +26,9 @@ class RunnerTests(unittest.TestCase):
             (self.root / name).mkdir(parents=True, exist_ok=True)
         (self.root / "server/app/example.py").write_text("fixture = 1", encoding="utf-8")
         (self.root / "web/tests/example.test.mjs").touch()
+        (self.root / "web/tests/fixtures").mkdir()
+        (self.root / "web/tests/fixtures/example.jsx").touch()
+        (self.root / "deploy/enrollment/systemd/example.service").touch()
 
     def test_only_allowed_source_and_sanitized_env_reach_workspace(self):
         ignored = ("server/.env", "server/app/.env.test", "server/data/auth.sqlite3",
@@ -44,6 +47,9 @@ class RunnerTests(unittest.TestCase):
         self.assertTrue((self.target / "web/node_modules/vite").is_symlink())
         self.assertFalse((self.target / "web/node_modules/.vite").exists())
         self.assertTrue((self.target / "server/app/example.py").is_file())
+        self.assertTrue((self.target / "web/tests/fixtures/example.jsx").is_file())
+        self.assertTrue((self.target / "deploy/enrollment/systemd/example.service").is_file())
+        self.assertTrue((self.target / "deploy/docker-inventory/host_metrics.py").is_file())
         with patch.dict(os.environ, {"SESSION_SECRET": "fixture", "AUTH_DB_PATH": "/synthetic",
                                      "DOCKER_HOST": "tcp://192.0.2.1", "NPM_TOKEN": "fixture"}):
             env = runner.fixture_env(self.target)

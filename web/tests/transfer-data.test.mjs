@@ -19,6 +19,12 @@ test('transfer summary counts full authorized totals but never mistakes a failed
     assert.equal(summarizeTransfers({ clients: [] }, [qbit, aria]).active, null);
     assert.equal(summarizeTransfers({ clients: [] }, [qbit, aria]).state, 'unavailable');
     assert.equal(summarizeTransfers({ clients: [] }, [qbit, aria]).credentialsMissing, true);
+    const qPending = {...qbit, data_state:'pending'}, aPending = {...aria, data_state:'pending'};
+    assert.deepEqual(summarizeTransfers({clients:[]},[qPending,aPending]), {state:'pending',clients:[],active:null,download:null,credentialsMissing:false});
+    assert.equal(summarizeTransfers({clients:[]},[qPending,aria]).state,'unavailable');
+    assert.equal(summarizeTransfers({clients:[]},[qPending,aria]).credentialsMissing,true);
+    assert.equal(summarizeTransfers({clients:[rows]},[qbit,aPending]).state,'partial');
+    assert.equal(summarizeTransfers({clients:[rows]},[qbit,aPending]).active,11);
     assert.deepEqual(summarizeTransfers({ clients: [qEmpty] }, [qbit]), {
       state: 'empty', active: 0, download: 0, clients: [qEmpty], credentialsMissing: false,
     });
@@ -50,8 +56,9 @@ test('transfer summary counts full authorized totals but never mistakes a failed
     assert.deepEqual(revoked.clients, []);
     assert.equal(revoked.active, null);
     assert.equal(summarizeTransfers(sample, [qManifest, { ...aManifest, widgets: [] }], false, 'aria').state, 'source_unavailable');
-    const { widgetServiceCapability, widgetServiceOptions } = await server.ssrLoadModule('/src/business-data.tsx');
+    const { widgetServiceCapability, widgetServiceOptions, businessEmpty } = await server.ssrLoadModule('/src/business-data.tsx');
     assert.equal(widgetServiceCapability({ kind: 'widget', widget: 'transfer' }), 'transfer-list');
+    assert.equal(businessEmpty({state:'pending'},'没有媒体'),'正在采集数据');
     assert.equal(widgetServiceCapability({ kind: 'widget', widget: 'transfer', dataKey: 'games' }), null);
     assert.deepEqual(widgetServiceOptions(undefined, [...sources, { ...docker, name: 'Docker', widgets: ['transfer-list'] }], 'transfer-list')
       .map(source => source.id), ['qbit', 'aria']);

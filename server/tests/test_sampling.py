@@ -114,6 +114,120 @@ class SamplingTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual((await self.get())["music"]["instances"][0]["now"]["title"], "ready")
             self.assertEqual(self.counts["slow"], 1)
 
+    async def test_concurrent_media_and_download_waits_are_pending_not_failed(self):
+        # Three adapters contend for the existing bounded transport. Do not
+        # extend the UI budget just to hide an in-progress collection.
+        services = {adapter: store.create_service({
+            "name": adapter, "adapter_id": adapter,
+            "base_url": "https://" + adapter + ".test", "public_url": "https://" + adapter + ".test", "visibility": "members",
+        }, self.users[0]["id"]) for adapter in ("jellyfin", "aria2", "qbittorrent")}
+        ids = {service["id"] for service in services.values()}
+        release, entered = asyncio.Event(), asyncio.Event()
+        active = peak = 0
+        calls = Counter()
+
+        async def collect(service, uid, revision):
+            nonlocal active, peak
+            adapter = service["adapter_id"]
+            calls[adapter] += 1
+            if adapter == "webmusic":
+                return {"state": "healthy"}
+            active += 1
+            peak = max(peak, active)
+            if active == 3:
+                entered.set()
+            try:
+                await release.wait()
+                return {"adapter": adapter, "state": "unreachable" if adapter == "aria2" else "healthy"}
+            finally:
+                active -= 1
+
+        with patch.object(runtime, "_collect_uncached", collect), patch.object(config, "PANEL_COLLECTION_BUDGET", .08):
+            # Warm host separately so thread scheduling does not affect the service check.
+            await sampling.coordinator().observe("admin-fast", snapshot._fast_host, 3, stale_for=30)
+            try:
+                pending = asyncio.create_task(self.get())
+                await asyncio.wait_for(entered.wait(), 1)
+                row = await asyncio.wait_for(pending, 1)
+                self.assertFalse(release.is_set())
+                self.assertEqual({s["data_state"] for s in row["services"] if s["id"] in ids}, {"pending"})
+                self.assertEqual(row["transfers"]["clients"], [])
+                self.assertEqual(row["media"]["instances"][0]["state"], "pending")
+                self.assertEqual(row["system"]["host"], "private-host")
+                self.assertEqual(peak, 3)
+                # A second tab joins the same work, not an additional request.
+                again = await self.get()
+                self.assertEqual({s["data_state"] for s in again["services"] if s["id"] in ids}, {"pending"})
+                self.assertEqual({a: calls[a] for a in services}, {a: 1 for a in services})
+            finally:
+                release.set()
+                await asyncio.gather(*list(sampling.coordinator().adapter_jobs.values()), return_exceptions=True)
+            row = await self.get()
+            status = {s["adapter_id"]: s["data_state"] for s in row["services"] if s["id"] in ids}
+            self.assertEqual(status, {"jellyfin": "healthy", "qbittorrent": "healthy", "aria2": "unreachable"})
+            self.assertEqual([c["id"] for c in row["transfers"]["clients"]], [services["qbittorrent"]["id"]])
+            self.assertEqual({a: calls[a] for a in services}, {a: 1 for a in services})
+
+    async def test_detached_download_deadline_remains_unavailable_with_backoff(self):
+        service = store.create_service({"name": "qBit", "adapter_id": "qbittorrent",
+            "base_url": "https://qbit.test", "public_url": "https://qbit.test",
+            "visibility": "members"}, self.users[0]["id"])
+        sid, uid = service["id"], self.users[0]["id"]
+        started, released = asyncio.Event(), asyncio.Event()
+        calls = 0
+
+        async def collect(item, current_uid, revision):
+            nonlocal calls
+            if item["id"] != sid:
+                return {"state": "healthy"}
+            calls += 1
+            started.set()
+            try:
+                await asyncio.Event().wait()
+            finally:
+                released.set()
+
+        with patch.object(runtime, "_collect_uncached", collect), patch.object(config, "PANEL_COLLECTION_BUDGET", .05), patch.object(runtime, "_COLLECTION_LIMIT", 3):
+            first = await self.get()
+            status = lambda row: next(s["data_state"] for s in row["services"] if s["id"] == sid)
+            self.assertEqual(status(first), "pending")
+            self.assertTrue(started.is_set())
+            self.assertFalse(released.is_set())
+            state = sampling.coordinator()
+            self.assertTrue(state.adapter_pending(sid, uid, service["revision"], "qbittorrent"))
+            self.assertFalse(state.adapter_pending(sid, self.users[1]["id"], service["revision"], "qbittorrent"))
+            self.assertFalse(state.adapter_pending(sid, uid, service["revision"] + 1, "qbittorrent"))
+            await asyncio.wait_for(released.wait(), 6)
+            await asyncio.gather(*list(state.adapter_jobs.values()), return_exceptions=True)
+            self.assertFalse(state.adapter_pending(sid, uid, service["revision"], "qbittorrent"))
+            self.assertEqual(status(await self.get()), "unavailable")
+            self.assertEqual(calls, 1, "hard deadline must not trigger retries in failure backoff")
+
+    async def test_detached_download_failure_after_revocation_is_not_cached(self):
+        admin, member = self.users[0], self.users[1]
+        service = store.create_service({"name": "qBit", "adapter_id": "qbittorrent",
+            "base_url": "https://qbit.test", "public_url": "https://qbit.test",
+            "visibility": "members"}, admin["id"])
+        sid = service["id"]
+        release = asyncio.Event()
+
+        async def collect(item, uid, revision):
+            if item["id"] != sid:
+                return {"state": "healthy"}
+            await release.wait()
+            raise TimeoutError
+
+        with patch.object(runtime, "_collect_uncached", collect), patch.object(config, "PANEL_COLLECTION_BUDGET", .10):
+            try:
+                first = await self.get(1)
+                self.assertEqual(next(s["data_state"] for s in first["services"] if s["id"] == sid), "pending")
+                store.update_service(sid, {"visibility": "admin"}, admin["id"])
+            finally:
+                release.set()
+                await asyncio.gather(*list(sampling.coordinator().adapter_jobs.values()), return_exceptions=True)
+            self.assertNotIn((sid, member["id"]), runtime._CACHE)
+            self.assertNotIn(sid, {s["id"] for s in (await self.get(1))["services"]})
+
     async def test_slow_disk_not_restarted_or_waited_on_per_client(self):
         # Warm only the independent fast source before using the deliberately tiny
         # 50ms collection budget; unrelated thread scheduling on CI is not a disk test.

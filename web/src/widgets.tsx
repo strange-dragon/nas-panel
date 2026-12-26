@@ -30,6 +30,7 @@ import { StorageListButton,DockerListButton, AlertDetailsCard } from './home-det
 import { usePanel } from './sort';
 import { dockcgEntry } from './service-view';
 import { fetchJson } from './service-api';
+import { watchVisible } from './visible-transfer-poll';
 import {
   Icon, Panel, Tile, GroupHead, Bar, Stat, Chip, Spark, Empty, fmtSpeed,
   DOCKER_ROWS, ACT_ROWS, STORAGE_POOLS,
@@ -126,8 +127,9 @@ const ResourceRangeButtons = ({ range, setRange }: { range: ResourceRange; setRa
   </div>
 );
 const ResourcePanel = ({ group }) => {
+  const owner = useContext(LiveOwnerContext);
   const [range, setRange] = useState<ResourceRange>('1H');
-  const [history, setHistory] = useState<MetricHistory | null>(null);
+  const [history, setHistory] = useState<{ owner: string; value: MetricHistory } | null>(null);
   const [historyState, setHistoryState] = useState<'loading' | 'ready' | 'empty' | 'error' | 'forbidden'>('loading');
   const mock = CONFIG.live.mode === 'mock';
   const m = useLive(group?.dataKey || 'monitor') || { cpu: [], net: [] };
@@ -135,29 +137,24 @@ const ResourcePanel = ({ group }) => {
   useEffect(() => {
     if (mock) { setHistoryState('ready'); return; }
     if (sys.restricted) { setHistory(null); setHistoryState('forbidden'); return; }
-    const controller = new AbortController(); let timer: ReturnType<typeof setTimeout>;
+    if (!owner) { setHistory(null); setHistoryState('loading'); return; }
     setHistory(null); setHistoryState('loading');
-    const load = async () => {
-      try {
-        const value = await fetchJson('/api/metrics?range=' + range, { signal: controller.signal });
-        if (controller.signal.aborted) return;
-        if (!isMetricHistory(value, range)) throw new Error('invalid_metric_history');
-        setHistory(value); setHistoryState(value.state === 'fresh' ? 'ready' : 'empty');
-      } catch (error) {
-        if (controller.signal.aborted) return;
-        setHistory(null);
-        const message = error instanceof Error ? error.message : '';
-        if (message === 'forbidden' || message === 'HTTP 403') { setHistoryState('forbidden'); return; }
-        setHistoryState('error');
-      }
-      timer = setTimeout(load, 60000);
-    };
-    void load();
-    return () => { controller.abort(); clearTimeout(timer); };
-  }, [mock, range, sys.restricted]);
+    return watchVisible(document, async signal => {
+      const value = await fetchJson('/api/metrics?range=' + range, { signal, headers: {'X-NAS-User-ID':owner} });
+      if (!isMetricHistory(value, range)) throw new Error('invalid_metric_history');
+      return value;
+    }, value => {
+      setHistory({owner,value}); setHistoryState(value.state === 'fresh' ? 'ready' : 'empty');
+    }, error => {
+      setHistory(null);
+      const message = error instanceof Error ? error.message : '';
+      if (message === 'forbidden' || message === 'HTTP 403') { setHistoryState('forbidden'); return false; }
+      setHistoryState('error');
+    }, () => {}, 60_000); // Keep the last same-range sample during a hidden-page pause.
+  }, [mock, range, sys.restricted, owner]);
   if (sys.restricted) return <div className="p-5"><Empty title="仅管理员可查看资源指标" desc={null} hint={null} /></div>;
   const ram = sys.ram || {}, st = sys.storage || {};
-  const current = history?.window === range ? history : null;
+  const current = owner && history?.owner === owner && history.value.window === range ? history.value : null;
   const cpu = mock ? (m.cpu || []) : (current?.bins.cpu || []); const net = mock ? (m.net || []) : (current?.bins.net || []);
   const avg = (a: number[]) => a.length ? Math.round(a.reduce((x, y) => x + y, 0) / a.length) : 0;
   const peak = (a: number[]) => a.length ? Math.round(Math.max(...a)) : 0;

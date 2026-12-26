@@ -89,6 +89,7 @@ async def measure(mode: str, tabs: int, seconds: float) -> dict:
     with patch.multiple(config, AUTH_DB_PATH=db, SESSION_SECRET="fixture-only-" * 4,
                         OIDC_ISSUER_URL=ORIGIN, OIDC_CLIENT_ID="fixture", OIDC_CLIENT_SECRET="fixture",
                         OIDC_REDIRECT_URI=ORIGIN + "/api/auth/callback", PANEL_PUBLIC_ORIGIN=ORIGIN,
+                        OIDC_ADMIN_GROUPS=("fixture-admins",), SERVICE_ENCRYPTION_KEY="fixture-only-" * 4,
                         SESSION_COOKIE_SECURE=True, WEATHER_ENABLE=True, UPDATES_ENABLE=True), \
          patch.object(socket, "getaddrinfo", blocked_network), \
          patch.object(socket.socket, "connect", blocked_network), \

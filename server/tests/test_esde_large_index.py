@@ -225,3 +225,51 @@ class LargeIndex(unittest.TestCase):
         with patch.object(esde,"_gamelist",side_effect=AssertionError("cover cannot trigger parse")):
             target.write_bytes(b"changed fixture data")
             self.assertNotEqual(esde.read_library({},"svc")["games"][0]["image_url"],first["image_url"])
+
+    def test_derived_views_reuse_and_bound_effective_days(self):
+        import hashlib
+        listing=self.write("one","".join(
+            f"<game><name>Game {i:03}</name><path>./{i}.zip</path>"
+            f"<playcount>{i%3}</playcount><lastplayed>202612{i%24+1:02}T160000</lastplayed></game>"
+            for i in range(160)))
+        with patch.object(esde,"_daily_date",return_value="2026-12-20") as day:
+            before=esde.read_library({}, "svc1")
+            index=esde._INDEX[self.root]
+            views=index.views
+            expected=sorted(index.games,key=lambda g:(g["playcount"],g["lastplayed"]),reverse=True)[:100]
+            self.assertEqual([g["id"] for g in before["games"]],[g["id"] for g in expected])
+            old_summary=views._summary
+            expected_recent=sorted(index.games,key=lambda g:g["lastplayed"],reverse=True)
+            self.assertEqual([g["id"] for g in esde.catalogue_page({}, "svc1",1,"","",view="recent")["games"]],
+                             [g["id"] for g in expected_recent[:24]])
+            old_recent=views._recent
+            picked=before["daily_pick"]["id"]
+            with patch.object(esde,"nlargest",side_effect=AssertionError("repeat summary sorting")), \
+                 patch.object(esde.hashlib,"sha256",side_effect=AssertionError("repeat daily hashing")):
+                # No metadata change: identical data even with different service and favorites.
+                after=esde.read_library({},"svc2")
+                self.assertEqual(after["daily_pick"]["id"],picked)
+                one=index.games[0]["id"]
+                two=index.games[1]["id"]
+                a=esde.catalogue_page({},"svc1",1,"","",view="favorites",favorites=frozenset({one}))
+                b=esde.catalogue_page({},"svc2",1,"","",view="favorites",favorites=frozenset({two}))
+                self.assertEqual([g["id"] for g in a["games"]],[one])
+                self.assertEqual([g["id"] for g in b["games"]],[two])
+                esde.catalogue_page({},"svc2",2,"","",view="recent")
+                self.assertIs(views._recent,old_recent)
+                self.expire()
+                esde.read_library()
+                self.assertIs(esde._INDEX[self.root].views,views)
+                self.assertIs(views._summary,old_summary)
+            for d in range(21,28):
+                day.return_value=f"2026-12-{d}"
+                answer=esde.read_library()
+                expected=min(index.games,key=lambda g:hashlib.sha256((day.return_value+g["id"]).encode()).digest())
+                self.assertEqual(answer["daily_pick"]["id"],expected["id"])
+                self.assertLessEqual(len(views._daily),4)
+            listing.write_text(listing.read_text().replace("<playcount>0</playcount>","<playcount>99</playcount>",1))
+            self.expire()
+            changed=esde.read_library()
+            self.assertIsNot(esde._INDEX[self.root].views,views)
+            self.assertEqual(changed["games"][0]["playcount"],99)
+            self.assertEqual(changed["counts"]["played"],before["counts"]["played"]+99)

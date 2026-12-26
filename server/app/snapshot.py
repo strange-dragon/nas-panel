@@ -259,9 +259,14 @@ async def snapshot(force: bool = False, *, user: dict[str, Any]) -> dict[str, An
             data = await asyncio.wait_for(runtime.collect_service_data(service, user, refresh=force),
                                           config.PANEL_COLLECTION_BUDGET)
         except TimeoutError:
-            # Let the optional lyrics request finish in its existing bounded
-            # single-flight; return only current authorized partial data.
-            data = runtime.partial_music_snapshot(service, user) or {"state": "unavailable"}
+            # The dashboard's soft wait budget is deliberately shorter than the
+            # runtime's bounded adapter deadline. It must not turn queued or
+            # healthy but still in-flight network collection into a false failure.
+            # Keep the same global caps and let the exact accounted flight finish.
+            partial = runtime.partial_music_snapshot(service, user)
+            pending = adapter in {"jellyfin", "qbittorrent", "aria2"} and coordinator().adapter_pending(
+                str(sid), str(user["id"]), service["revision"], adapter)
+            data = partial or {"state": "pending" if pending else "unavailable"}
         except Exception:
             # A failed service must not break the dashboard or expose upstream error details.
             data = {"state": "unavailable"}

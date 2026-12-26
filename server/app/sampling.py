@@ -72,6 +72,12 @@ class Coordinator:
         task.add_done_callback(done)
         return task
 
+    def adapter_pending(self, service_id: str, user_id: str, revision: int, adapter: str) -> bool:
+        """Only report a live flight for this exact current source and account."""
+        generation = self.generations.get("local-" + adapter, 0)
+        task = self.adapter_jobs.get((service_id, user_id, revision, generation))
+        return task is not None and not task.done()
+
     def invalidate_sample(self, name: str) -> None:
         self.generations[name] = self.generations.get(name, 0) + 1
         self.samples.pop(name, None)

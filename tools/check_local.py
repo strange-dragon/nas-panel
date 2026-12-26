@@ -16,12 +16,14 @@ SOURCE_SETS = {
     "server/tests": {".py"},
     "server/tools": {".py"},
     "web/src": {".ts", ".tsx", ".css"},
-    "web/tests": {".mjs"},
+    "web/tests": {".mjs", ".jsx"},
+    "deploy/enrollment/systemd": {".service", ".timer", ".example"},
     "tools/tests": {".py"},
 }
 STATIC_FILES = (
     "tools/check_local.py", "tools/browser_smoke.mjs",
     "deploy/docker-inventory/collect.py", "deploy/docker-inventory/test_collect.py",
+    "deploy/docker-inventory/host_metrics.py",
     "web/package.json", "web/package-lock.json", "web/index.html",
     "web/tsconfig.json", "web/tsconfig.contracts.json", "web/vite.config.ts",
     "web/postcss.config.js", "web/tailwind.config.js",

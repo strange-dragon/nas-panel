@@ -75,7 +75,7 @@ export function summarizeTransfers(
   const complete = clients.filter(client=>client.statistics_state!=='partial');
   const measured = new Set(complete.map(client => client.id));
   const credentialsMissing = selected.some(source => !measured.has(source.id) && source.data_state === 'credentials_required');
-  if (!mock && !clients.length) return { ...missing, state: 'unavailable', credentialsMissing };
+  if (!mock && !clients.length) return { ...missing, state: selected.every(source => source.data_state === 'pending') ? 'pending' : 'unavailable', credentialsMissing };
 
   const active = complete.length ? complete.reduce((total, client) => total + (activeTransferCount(client) ?? 0), 0) : null;
   const download = complete.length ? complete.reduce((total, client) => total + (client.download_speed != null
