@@ -15,6 +15,7 @@ RUN python -m pip install --no-cache-dir --requirement requirements.txt \
     && useradd --system --uid 10001 --gid 10001 --no-create-home panel \
     && install -d -m 0700 -o panel -g panel /app/server/data
 COPY server/app ./app
+COPY deploy/authelia/configuration.example.yml /app/integrated/configuration.example.yml
 COPY --from=web-build /build/web/dist /app/web/dist
 USER 10001:10001
 EXPOSE 8788

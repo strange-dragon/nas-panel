@@ -3,6 +3,11 @@
 !server/requirements.txt
 !server/app/
 !server/app/**
+!deploy/
+deploy/**
+!deploy/authelia/
+deploy/authelia/**
+!deploy/authelia/configuration.example.yml
 !web/
 !web/package.json
 !web/package-lock.json

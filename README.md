@@ -7,22 +7,148 @@
 - 服务发现、健康检查、账号绑定、布局配置及实时更新
 - OIDC 登录、多用户数据隔离、角色权限及凭据加密
 
-## 安装顺序（首次部署必读）
+## Docker Compose 一体化安装（推荐，全新部署）
 
-NAS Panel 的登录依赖 OIDC 身份提供商，**必须先准备好认证服务，才能正常登录和配置面板**。推荐使用 Authelia + HAProxy：
+一个 Compose 同时启动 NAS Panel、Authelia 和 HAProxy。初始化容器只运行一次，自动生成身份服务配置、OIDC 客户端、签名密钥、会话密钥、凭据加密密钥和管理员密码摘要；不需要单独安装认证服务、下载配置模板或创建 .env。
 
-1. **部署 Authelia**：按 [Authelia 安装指南](deploy/authelia/README.md) 初始化配置，创建管理员账号、用户组与 NAS Panel OIDC 客户端，启动身份服务。
-2. **配置 HAProxy**：为认证服务与 NAS Panel 准备 HTTPS 域名、证书和反向代理路由。认证服务应先能通过 HTTPS 访问；面板路由在面板启动后验证。
-3. **安装 NAS Panel**：复制下方 Compose，填入第 1 步获得的 OIDC 客户端信息和密钥，然后启动面板。
-4. **首次登录**：访问面板 HTTPS 域名，用 Authelia 账号登录，在服务中心关联已有的 NAS 应用。
+开始前准备：
 
-已经有可用的 OIDC 身份提供商和 HTTPS 反向代理的用户，可直接从第 3 步开始，无需重复安装 Authelia 或 HAProxy。
+- Linux Docker Engine、Docker Compose V2；宿主机 443 端口可使用。
+- 两个指向 NAS 的 HTTPS 域名，例如 `auth.example.com`、`panel.example.com`。请使用真实域名，设置可用的内网/公网 DNS。
+- 一份覆盖两个域名的、浏览器及容器信任的 TLS 证书（完整证书链与私钥合并为 `./certs/hosts.pem`；支持通配符证书）。不自动签发证书，也不会关闭 TLS 校验。
+- 首次管理员邮箱和独立强密码（至少 16 字符）。
 
-## Docker Compose 安装（推荐）
+复制 [compose.integrated.yaml](compose.integrated.yaml) 到一个**新目录**并保存为 `compose.yaml`。只改开头两个域名与初始化账号设置；证书按上面的路径放好。
 
-支持 Linux `amd64` / `arm64`，需要 Docker Engine 和 Docker Compose V2。
+```yaml
+# Set the two HTTPS names, initial admin email/password, and mount a PEM
+# containing a certificate chain and private key covering both names.
+x-auth-host: &auth-host "auth.example.com"
+x-panel-host: &panel-host "panel.example.com"
 
-将下面完整配置复制为 `compose.yaml`，**不需要克隆仓库、不需要构建镜像，也不需要另建 .env 文件**。现成文件也可直接下载：[compose.yaml](compose.yaml)。
+services:
+  bootstrap:
+    image: ghcr.io/strange-dragon/nas-panel:latest
+    user: "0:0"
+    command: ["python", "-m", "app.integrated_bootstrap", "init"]
+    restart: "no"
+    healthcheck:
+      disable: true
+    network_mode: none
+    environment:
+      AUTH_HOST: *auth-host
+      PANEL_HOST: *panel-host
+      INITIAL_ADMIN_EMAIL: ""
+      INITIAL_ADMIN_PASSWORD: ""
+    volumes:
+      - integrated-identity:/auth-config
+      - integrated-panel-config:/panel-config
+      - integrated-proxy:/proxy-config
+      - type: bind
+        source: ./certs/hosts.pem
+        target: /input/hosts.pem
+        read_only: true
+        bind:
+          create_host_path: false
+    security_opt:
+      - no-new-privileges:true
+    cap_drop: [ALL]
+    cap_add: [CHOWN, DAC_OVERRIDE, FOWNER]
+
+  authelia:
+    image: authelia/authelia:latest
+    user: "10002:10002"
+    restart: unless-stopped
+    depends_on:
+      bootstrap:
+        condition: service_completed_successfully
+    environment:
+      X_AUTHELIA_CONFIG_FILTERS: template
+    volumes:
+      - integrated-identity:/config
+    security_opt:
+      - no-new-privileges:true
+    cap_drop: [ALL]
+
+  nas-panel:
+    image: ghcr.io/strange-dragon/nas-panel:latest
+    restart: unless-stopped
+    command: ["python", "-m", "app.integrated_bootstrap", "serve"]
+    depends_on:
+      bootstrap:
+        condition: service_completed_successfully
+    volumes:
+      - integrated-panel-data:/app/server/data
+      - integrated-panel-config:/panel-config:ro
+    security_opt:
+      - no-new-privileges:true
+    cap_drop: [ALL]
+
+  haproxy:
+    image: haproxy:3.2-trixie
+    user: "10003:10003"
+    restart: unless-stopped
+    command: ["haproxy", "-W", "-db", "-f", "/proxy/haproxy.cfg"]
+    depends_on:
+      bootstrap:
+        condition: service_completed_successfully
+      authelia:
+        condition: service_started
+      nas-panel:
+        condition: service_started
+    ports:
+      - "443:443"
+    volumes:
+      - integrated-proxy:/proxy:ro
+    networks:
+      default:
+        aliases:
+          - *auth-host
+          - *panel-host
+    sysctls:
+      net.ipv4.ip_unprivileged_port_start: "443"
+    security_opt:
+      - no-new-privileges:true
+    cap_drop: [ALL]
+
+volumes:
+  integrated-identity:
+  integrated-panel-config:
+  integrated-panel-data:
+  integrated-proxy:
+```
+
+```bash
+docker compose up -d
+docker compose ps -a
+```
+
+初始化容器 `bootstrap` 正常完成后应显示退出码 0，其余三个容器保持运行。打开面板域名，通过 Authelia 使用用户名 `admin` 与初始密码登录。初次注册 TOTP 时，默认使用 Authelia 文件通知；如需读取验证码/注册链接，在自己的可信终端执行：
+
+```bash
+docker compose exec -T authelia cat /config/notification.txt
+```
+
+登录后从 Compose 清除 `INITIAL_ADMIN_PASSWORD`，再运行 `docker compose up -d`。已有的账号、数据库和所有密钥不会重新生成。不要公开 Compose 文件或验证码；请备份四个命名卷与证书。
+
+升级：
+
+```bash
+docker compose pull
+docker compose up -d
+```
+
+证书续期：替换 `./certs/hosts.pem` 后执行 `docker compose run --rm --no-deps bootstrap`，再执行 `docker compose restart haproxy`。一旦已经初始化，域名必须与原配置一致；如果需要更换域名或恢复已有身份数据，请先备份并进行专门迁移，不要删除卷重新初始化。
+
+> 一体化安装仅自动部署核心身份服务和门户的原生 OIDC；第三方服务是否支持无感登录仍取决于具体应用与适配方式。现有第三方 SSO 网关配置不会自动迁移或启用。若已有 Authelia/HAProxy，建议使用下面的独立部署，避免重复运行服务或占用 443 端口。
+
+## 独立部署（已有 OIDC / 反向代理）
+
+支持 Linux `amd64` / `arm64`，需要 Docker Engine 和 Docker Compose V2。适用于已经运行 Authelia + HAProxy 或其他兼容 OIDC 身份提供商及 HTTPS 反向代理的用户。
+
+安装顺序：先部署身份服务、创建管理员及 OIDC 客户端，再准备 HTTPS 反向代理，然后安装 NAS Panel。没有现成身份服务且希望分开安装时，参考 [Authelia + HAProxy 指南](deploy/authelia/README.md)。
+
+将下面完整配置复制为 `compose.yaml`，**不需要克隆仓库、不需要构建镜像，也不需要另建 .env 文件**。独立部署的现成文件：[compose.yaml](compose.yaml)。
 
 NAS Panel 使用外部 OIDC 登录。配置已有身份提供商（例如 Authelia）与 HTTPS 反向代理后，填写示例中对应的地址、客户端密钥和管理员组即可。两段随机密钥各生成一次并妥善保存（不要公开包含密钥的 Compose 文件）：
 

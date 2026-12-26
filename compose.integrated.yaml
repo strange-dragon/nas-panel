@@ -1,0 +1,95 @@
+# Set the two HTTPS names, initial admin email/password, and mount a PEM
+# containing a certificate chain and private key covering both names.
+x-auth-host: &auth-host "auth.example.com"
+x-panel-host: &panel-host "panel.example.com"
+
+services:
+  bootstrap:
+    image: ghcr.io/strange-dragon/nas-panel:latest
+    user: "0:0"
+    command: ["python", "-m", "app.integrated_bootstrap", "init"]
+    restart: "no"
+    healthcheck:
+      disable: true
+    network_mode: none
+    environment:
+      AUTH_HOST: *auth-host
+      PANEL_HOST: *panel-host
+      INITIAL_ADMIN_EMAIL: ""
+      INITIAL_ADMIN_PASSWORD: ""
+    volumes:
+      - integrated-identity:/auth-config
+      - integrated-panel-config:/panel-config
+      - integrated-proxy:/proxy-config
+      - type: bind
+        source: ./certs/hosts.pem
+        target: /input/hosts.pem
+        read_only: true
+        bind:
+          create_host_path: false
+    security_opt:
+      - no-new-privileges:true
+    cap_drop: [ALL]
+    cap_add: [CHOWN, DAC_OVERRIDE, FOWNER]
+
+  authelia:
+    image: authelia/authelia:latest
+    user: "10002:10002"
+    restart: unless-stopped
+    depends_on:
+      bootstrap:
+        condition: service_completed_successfully
+    environment:
+      X_AUTHELIA_CONFIG_FILTERS: template
+    volumes:
+      - integrated-identity:/config
+    security_opt:
+      - no-new-privileges:true
+    cap_drop: [ALL]
+
+  nas-panel:
+    image: ghcr.io/strange-dragon/nas-panel:latest
+    restart: unless-stopped
+    command: ["python", "-m", "app.integrated_bootstrap", "serve"]
+    depends_on:
+      bootstrap:
+        condition: service_completed_successfully
+    volumes:
+      - integrated-panel-data:/app/server/data
+      - integrated-panel-config:/panel-config:ro
+    security_opt:
+      - no-new-privileges:true
+    cap_drop: [ALL]
+
+  haproxy:
+    image: haproxy:3.2-trixie
+    user: "10003:10003"
+    restart: unless-stopped
+    command: ["haproxy", "-W", "-db", "-f", "/proxy/haproxy.cfg"]
+    depends_on:
+      bootstrap:
+        condition: service_completed_successfully
+      authelia:
+        condition: service_started
+      nas-panel:
+        condition: service_started
+    ports:
+      - "443:443"
+    volumes:
+      - integrated-proxy:/proxy:ro
+    networks:
+      default:
+        aliases:
+          - *auth-host
+          - *panel-host
+    sysctls:
+      net.ipv4.ip_unprivileged_port_start: "443"
+    security_opt:
+      - no-new-privileges:true
+    cap_drop: [ALL]
+
+volumes:
+  integrated-identity:
+  integrated-panel-config:
+  integrated-panel-data:
+  integrated-proxy:

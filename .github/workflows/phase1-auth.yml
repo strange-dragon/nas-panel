@@ -93,6 +93,9 @@ jobs:
             server/app/auth.py server/app/config.py server/app/integrations/store.py server/app/shared_download_schema.py server/app/health.py \
             deploy/authelia/users_database.example.yml || { rc=$?; [[ $rc == 1 ]] || exit "$rc"; changed=true; }
           echo "changed=$changed" >> "$GITHUB_OUTPUT"
+          integrated_changed=false
+          git diff --quiet "$base" "$GITHUB_SHA" -- compose.integrated.yaml server/app/integrated_bootstrap.py deploy/isolated/smoke_integrated.sh server/requirements.txt server/tests/test_integrated_bootstrap.py || { rc=$?; [[ $rc == 1 ]] || exit "$rc"; integrated_changed=true; }
+          echo "integrated_changed=$integrated_changed" >> "$GITHUB_OUTPUT"
           # Observe host primitives only for changes to the dedicated probe on a trusted main push.
           if git diff --quiet "$base" "$GITHUB_SHA" -- deploy/isolated/compose_host_primitives.py; then
             echo "host_probe=false" >> "$GITHUB_OUTPUT"
@@ -221,6 +224,13 @@ jobs:
         run: |
           echo "Original qBittorrent 5.2.4 native adapter and private HAProxy rules: **$OUTCOME** (not an MFA/production profile result)." >> "$GITHUB_STEP_SUMMARY"
           if [[ "$OUTCOME" != success ]]; then echo '::warning::Native qBittorrent adapter not verified; new image publication blocked.'; fi
+      - name: Verify the all-in-one Compose configuration
+        run: docker compose -f compose.integrated.yaml config --quiet
+      - name: Smoke test the disposable integrated stack
+        if: steps.r09.outputs.changed == 'true' || steps.r09.outputs.integrated_changed == 'true'
+        timeout-minutes: 20
+        run: bash deploy/isolated/smoke_integrated.sh
+
       - name: Smoke test the disposable R09 stack
         if: steps.r09.outputs.changed == 'true'
         timeout-minutes: 20
