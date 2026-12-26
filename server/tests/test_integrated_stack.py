@@ -36,6 +36,11 @@ class StackTest(unittest.TestCase):
         cert=x509.load_pem_x509_certificate((self.data/"tls"/"hosts.pem").read_bytes())
         ca=x509.load_pem_x509_certificate((self.data/"ca.pem").read_bytes())
         cert.verify_directly_issued_by(ca)
+        self.assertEqual(cert.extensions.get_extension_for_class(x509.AuthorityKeyIdentifier).value.key_identifier,
+                         ca.extensions.get_extension_for_class(x509.SubjectKeyIdentifier).value.digest)
+        from cryptography.x509.verification import PolicyBuilder, Store
+        verifier=PolicyBuilder().store(Store([ca])).build_server_verifier(x509.DNSName(HOSTS[0]))
+        self.assertEqual(verifier.verify(cert,[])[-1],ca)
         self.assertTrue(ca.extensions.get_extension_for_class(x509.BasicConstraints).value.ca)
         self.assertEqual((self.data/"ca.pem").stat().st_mode&0o777,0o644)
         self.assertEqual((self.data/"tls"/"ca.key").stat().st_mode&0o777,0o600)

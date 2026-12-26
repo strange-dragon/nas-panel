@@ -126,11 +126,21 @@ def args(*a,**kw):
     return result
 b.webdriver_args=args
 root=Path(sys.argv[1]);profile=root/"browser-home";profile.mkdir(mode=0o700)
+progress=b.SmokeProgress()
 try:
     password=b.private_read(root/"password").strip(); key=b.totp_config(b.private_read(root/"totp"))
+    progress.passed()
+    progress.start("local browser startup")
     with b.browser(profile,sys.argv[2],root/"ca.pem") as driver:
-        b.verify_login(driver,password,key,"admin",fixture_identity=("admin","nas-admins")); b.verify_logout(driver,"admin")
+        progress.passed()
+        b.verify_login(driver,password,key,"admin",progress=progress,fixture_identity=("admin","nas-admins"))
+        progress.start("Panel audit and logout")
+        b.verify_logout(driver,"admin")
+        progress.passed()
+except (b.SmokeError,OSError,ValueError,TypeError,KeyError) as exc:
+    cause=b.public_smoke_cause(exc) if isinstance(exc,b.SmokeError) else "unexpected local result"
+    sys.exit(f"Single-container browser login/logout failed: stage={progress.stage}; last completed={progress.last}; cause={cause}.")
 except Exception:
-    sys.exit("Single-container browser login/logout failed.")
+    sys.exit("Single-container browser login/logout failed: unexpected local failure.")
 print("Single-container actual MFA and OIDC administrator login/logout passed.")
 PY

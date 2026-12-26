@@ -46,6 +46,7 @@ def _ca_certificate(key, now):
             .serial_number(x509.random_serial_number()).not_valid_before(now-dt.timedelta(days=1))
             .not_valid_after(now+dt.timedelta(days=3650))
             .add_extension(x509.BasicConstraints(ca=True, path_length=0), critical=True)
+            .add_extension(x509.SubjectKeyIdentifier.from_public_key(key.public_key()), critical=False)
             .add_extension(x509.KeyUsage(digital_signature=True, content_commitment=False,
                 key_encipherment=False, data_encipherment=False, key_agreement=False,
                 key_cert_sign=True, crl_sign=True, encipher_only=False, decipher_only=False), critical=True)
@@ -58,6 +59,8 @@ def _leaf_certificate(key, ca, ca_key, hosts, now):
             .serial_number(x509.random_serial_number()).not_valid_before(now-dt.timedelta(days=1))
             .not_valid_after(min(now+dt.timedelta(days=365),ca.not_valid_after_utc))
             .add_extension(x509.BasicConstraints(ca=False, path_length=None),critical=True)
+            .add_extension(x509.SubjectKeyIdentifier.from_public_key(key.public_key()),critical=False)
+            .add_extension(x509.AuthorityKeyIdentifier.from_issuer_public_key(ca_key.public_key()),critical=False)
             .add_extension(x509.SubjectAlternativeName([x509.DNSName(h) for h in hosts]), critical=False)
             .add_extension(x509.ExtendedKeyUsage([ExtendedKeyUsageOID.SERVER_AUTH]),critical=False)
             .add_extension(x509.KeyUsage(digital_signature=True, content_commitment=False,
