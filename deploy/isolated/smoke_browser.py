@@ -107,7 +107,7 @@ def webdriver_args(root, proxy, *, business=False, dual=False):
         "acceptInsecureCerts": False,
         "browserName": "chrome",
         "pageLoadStrategy": "eager",
-        "timeouts": {"pageLoad": 40000 if business else 8000, "script": 38000 if business else 4000, "implicit": 0},
+        "timeouts": {"pageLoad": 40000 if business else 20000, "script": 38000 if business else 10000, "implicit": 0},
         "goog:chromeOptions": {"args": [
             "--headless",
             "--remote-debugging-pipe",
@@ -232,7 +232,7 @@ def driver_rejection(response):
 
 class Driver:
     def __init__(self, port, *, business=False):
-        self.timeout = 45 if business else 10
+        self.timeout = 45 if business else 25
         self.base = f"http://127.0.0.1:{port}"
         self.opener = build_opener(ProxyHandler({}), NoRedirects())
         self.session = None
@@ -242,7 +242,7 @@ class Driver:
         body = None if data is None else json.dumps(data).encode()
         try:
             with self.opener.open(Request(self.base + path, body, {"Content-Type": "application/json"},
-                                          method=method), timeout=self.timeout) as response:
+                                          method=method), timeout=max(self.timeout, 45) if path == "/session" else self.timeout) as response:
                 return json.load(response)["value"]
         except HTTPError as exc:
             with exc:

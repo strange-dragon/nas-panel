@@ -211,6 +211,16 @@ class BrowserHarnessTest(unittest.TestCase):
                 driver.go("https://panel.r09.test/api/auth/me")
         self.assertEqual(str(result.exception), "ChromeDriver navigation: command rejected")
 
+    def test_browser_startup_has_bounded_runner_grace(self):
+        driver = smoke.Driver(12345)
+        response = io.BytesIO(b'{"value": {}}')
+        with patch.object(driver.opener, "open", return_value=response) as request:
+            self.assertEqual(driver.request("POST", "/session", {}), {})
+        self.assertEqual(request.call_args.kwargs["timeout"], 45)
+        opts = smoke.webdriver_args(Path("/tmp/r09"), "127.0.0.1:32768")
+        self.assertEqual(opts["timeouts"]["pageLoad"], 20000)
+        self.assertIs(opts["acceptInsecureCerts"], False)
+
     def test_navigation_error_details_are_bounded_and_allowlisted(self):
         for raw, expected in (
             ("net::ERR_CONNECTION_REFUSED private-host", "connection refused"),

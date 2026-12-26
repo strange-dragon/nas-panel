@@ -99,7 +99,7 @@ def source_setup(root,source,project,revision,inputs):
     for img in (EDGE,IDP,NATIVE):
         docker("pull","--platform","linux/amd64",img,timeout=240)
     panel=f"{project}-panel:fixture"
-    docker("build","--label",f"org.opencontainers.image.revision={revision}",
+    docker("build","--target","clear","--label",f"org.opencontainers.image.revision={revision}",
            "-t",panel,"-f",str(source/"deploy/isolated/Dockerfile"),str(source),timeout=900)
     hdir=root/"edge-build";ensure(hdir)
     # Debian package downloads from apt's signed trixie package metadata; pin

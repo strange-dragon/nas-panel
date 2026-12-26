@@ -28,10 +28,6 @@ HEALTHCHECK --interval=15s --timeout=4s --start-period=10s --retries=3 \
     CMD ["python", "-c", "from urllib.request import build_opener, ProxyHandler; build_opener(ProxyHandler({})).open('http://127.0.0.1:8788/api/health', timeout=2).close()"]
 CMD ["python", "-m", "uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8788", "--forwarded-allow-ips", ""]
 
-# Pure Panel only; requires an external OIDC provider and HTTPS proxy.
-FROM panel-runtime AS clear
-LABEL org.opencontainers.image.variant="clear"
-
 # Real single-container integrated edition. Use the official architecture-matched
 # binaries on the same Debian generation as the HAProxy upstream image.
 FROM authelia/authelia:latest AS authelia-binary
@@ -65,3 +61,9 @@ EXPOSE 443
 HEALTHCHECK --interval=15s --timeout=7s --start-period=40s --retries=3 \
     CMD ["python", "-m", "app.integrated_stack", "health"]
 CMD ["python", "-m", "app.integrated_stack", "run"]
+
+# Keep the unqualified internal Dockerfile build compatible with existing
+# Panel-only test fixtures. Public images always build an explicit target.
+# Pure Panel only; requires an external OIDC provider and HTTPS proxy.
+FROM panel-runtime AS clear
+LABEL org.opencontainers.image.variant="clear"
