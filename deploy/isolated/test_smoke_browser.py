@@ -211,6 +211,20 @@ class BrowserHarnessTest(unittest.TestCase):
                 driver.go("https://panel.r09.test/api/auth/me")
         self.assertEqual(str(result.exception), "ChromeDriver navigation: command rejected")
 
+    def test_navigation_error_details_are_bounded_and_allowlisted(self):
+        for raw, expected in (
+            ("net::ERR_CONNECTION_REFUSED private-host", "connection refused"),
+            ("net::ERR_CERT_AUTHORITY_INVALID private-url", "untrusted certificate authority"),
+            ("net::ERR_PRIVATE_SECRET", "network error"),
+            ("private raw context without a net error", "command rejected"),
+        ):
+            data = {"value": {"error": "unknown error", "message": raw}}
+            cause = smoke.driver_rejection(io.BytesIO(json.dumps(data).encode()))
+            self.assertEqual(cause, expected)
+            self.assertEqual(smoke.public_smoke_cause(smoke.SmokeError(
+                "ChromeDriver navigation: " + cause)), "ChromeDriver navigation: " + expected)
+        self.assertEqual(smoke.driver_rejection(io.BytesIO(b"x" * 8193)), "command rejected")
+
     def test_transport_timeouts_unavailable_and_malformed_response(self):
         driver = smoke.Driver(12345)
         for exc, message in (

@@ -182,14 +182,48 @@ _DRIVER_REJECTIONS = {
 }
 
 
+# Fixed Chromium navigation errors, not raw WebDriver messages or URLs.
+_NAVIGATION_REJECTIONS = {
+    "ERR_NAME_NOT_RESOLVED": "name resolution failed",
+    "ERR_CONNECTION_REFUSED": "connection refused",
+    "ERR_CONNECTION_RESET": "connection reset",
+    "ERR_CONNECTION_CLOSED": "connection closed",
+    "ERR_CONNECTION_TIMED_OUT": "connection timed out",
+    "ERR_TIMED_OUT": "navigation timed out",
+    "ERR_ADDRESS_UNREACHABLE": "address unreachable",
+    "ERR_CERT_AUTHORITY_INVALID": "untrusted certificate authority",
+    "ERR_CERT_COMMON_NAME_INVALID": "certificate hostname mismatch",
+    "ERR_CERT_DATE_INVALID": "certificate date invalid",
+    "ERR_CERT_INVALID": "invalid certificate",
+    "ERR_CERT_WEAK_SIGNATURE_ALGORITHM": "weak certificate signature",
+    "ERR_SSL_PROTOCOL_ERROR": "TLS protocol error",
+    "ERR_SSL_VERSION_OR_CIPHER_MISMATCH": "TLS version or cipher mismatch",
+    "ERR_BLOCKED_BY_CLIENT": "navigation blocked by client",
+    "ERR_BLOCKED_BY_ADMINISTRATOR": "navigation blocked by browser policy",
+    "ERR_BLOCKED_BY_LOCAL_NETWORK_ACCESS_CHECKS": "local network policy blocked",
+    "ERR_PROXY_CONNECTION_FAILED": "proxy connection failed",
+    "ERR_TUNNEL_CONNECTION_FAILED": "proxy tunnel failed",
+    "ERR_INTERNET_DISCONNECTED": "network disconnected",
+    "ERR_FAILED": "network request failed",
+    "ERR_ABORTED": "navigation aborted",
+}
+
+
 def driver_rejection(response):
     # Some W3C errors include the current URL, stack and entered values. Read
     # only a bounded reply and map its standardized code to a fixed label.
     try:
         data = response.read(8193)
         if len(data) <= 8192:
-            code = json.loads(data)["value"]["error"]
+            value = json.loads(data)["value"]
+            code = value["error"]
             if isinstance(code, str):
+                if code == "unknown error":
+                    message = value.get("message", "")
+                    if isinstance(message, str):
+                        net_error = re.search(r"\bnet::(ERR_[A-Z0-9_]+)\b", message)
+                        if net_error:
+                            return _NAVIGATION_REJECTIONS.get(net_error[1], "network error")
                 return _DRIVER_REJECTIONS.get(code, "command rejected")
     except (OSError, HTTPException, ValueError, TypeError, KeyError):
         pass
@@ -596,7 +630,8 @@ _SAFE_SMOKE_CAUSES = frozenset({
         "navigation", "button click", "text entry", "element selection", "command",
     )
     for cause in (
-        *_DRIVER_REJECTIONS.values(), "command rejected", "transport timeout",
+        *_DRIVER_REJECTIONS.values(), *_NAVIGATION_REJECTIONS.values(), "network error",
+        "command rejected", "transport timeout",
         "transport unavailable", "unexpected transport response",
     )
 )
