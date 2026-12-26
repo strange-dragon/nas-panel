@@ -7,6 +7,17 @@
 - 服务发现、健康检查、账号绑定、布局配置及实时更新
 - OIDC 登录、多用户数据隔离、角色权限及凭据加密
 
+## 安装顺序（首次部署必读）
+
+NAS Panel 的登录依赖 OIDC 身份提供商，**必须先准备好认证服务，才能正常登录和配置面板**。推荐使用 Authelia + HAProxy：
+
+1. **部署 Authelia**：按 [Authelia 安装指南](deploy/authelia/README.md) 初始化配置，创建管理员账号、用户组与 NAS Panel OIDC 客户端，启动身份服务。
+2. **配置 HAProxy**：为认证服务与 NAS Panel 准备 HTTPS 域名、证书和反向代理路由。认证服务应先能通过 HTTPS 访问；面板路由在面板启动后验证。
+3. **安装 NAS Panel**：复制下方 Compose，填入第 1 步获得的 OIDC 客户端信息和密钥，然后启动面板。
+4. **首次登录**：访问面板 HTTPS 域名，用 Authelia 账号登录，在服务中心关联已有的 NAS 应用。
+
+已经有可用的 OIDC 身份提供商和 HTTPS 反向代理的用户，可直接从第 3 步开始，无需重复安装 Authelia 或 HAProxy。
+
 ## Docker Compose 安装（推荐）
 
 支持 Linux `amd64` / `arm64`，需要 Docker Engine 和 Docker Compose V2。
