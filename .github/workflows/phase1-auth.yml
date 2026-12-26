@@ -86,6 +86,7 @@ jobs:
           changed=false
           git diff --quiet "$base" "$GITHUB_SHA" -- \
             deploy/isolated/Dockerfile deploy/isolated/Dockerfile.dockerignore \
+            compose.yaml compose.integrated.yaml .github/workflows/docker-publish.yml \
             deploy/isolated/compose.yml deploy/isolated/compose.smoke.yml \
             deploy/isolated/haproxy.cfg deploy/isolated/smoke.sh deploy/isolated/smoke_user.py \
             deploy/isolated/smoke_browser.py deploy/isolated/test_smoke_browser.py \
@@ -236,7 +237,7 @@ jobs:
         timeout-minutes: 20
         run: |
           python3 -m unittest discover -s deploy/isolated -p test_smoke_browser.py -v
-          bash deploy/isolated/smoke.sh --browser-login
+          R09_VERIFY_CLEAR_MIGRATION=1 bash deploy/isolated/smoke.sh --browser-login
 
   dual-closed:
     runs-on: ubuntu-latest

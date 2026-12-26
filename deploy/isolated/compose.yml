@@ -37,11 +37,12 @@ services:
 
   panel:
     restart: unless-stopped
-    image: ${PANEL_IMAGE:-ghcr.io/strange-dragon/nas-panel:latest}
+    image: ${PANEL_IMAGE:-ghcr.io/strange-dragon/nas-panel:clear-latest}
     pull_policy: ${PANEL_PULL_POLICY:-missing}
     build:
       context: ../..
       dockerfile: deploy/isolated/Dockerfile
+      target: clear
     env_file:
       - ./local/authelia/panel-oidc.env
     environment:

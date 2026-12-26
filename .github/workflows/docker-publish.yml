@@ -1,4 +1,4 @@
-name: Publish NAS Panel image
+name: Publish NAS Panel image variants
 
 on:
   push:
@@ -68,15 +68,45 @@ jobs:
             type=sha,format=short,prefix=sha-
             type=ref,event=tag
 
-      - name: Build and publish
+      - name: Build and publish integrated image
         if: steps.revision.outputs.current == 'true'
         uses: docker/build-push-action@v6
         with:
           context: .
           file: deploy/isolated/Dockerfile
+          target: integrated
           platforms: linux/amd64,linux/arm64
           push: true
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
+
+      - name: Compute clear image metadata
+        if: steps.revision.outputs.current == 'true'
+        id: clear_meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ghcr.io/${{ github.repository }}
+          flavor: |
+            latest=false
+          tags: |
+            type=raw,value=clear-latest,enable=${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+            type=sha,format=short,prefix=clear-sha-
+            type=ref,event=tag,prefix=clear-
+
+      - name: Build and publish clear image
+        if: steps.revision.outputs.current == 'true'
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: deploy/isolated/Dockerfile
+          target: clear
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: ${{ steps.clear_meta.outputs.tags }}
+          labels: ${{ steps.clear_meta.outputs.labels }}
+          cache-from: |
+            type=gha
+            type=gha,scope=nas-panel-clear
+          cache-to: type=gha,mode=max,scope=nas-panel-clear

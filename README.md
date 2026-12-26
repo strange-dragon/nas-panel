@@ -7,7 +7,16 @@
 - 服务发现、健康检查、账号绑定、布局配置及实时更新
 - OIDC 登录、多用户数据隔离、角色权限及凭据加密
 
-## Docker Compose 一体化安装（推荐，全新部署）
+## 镜像版本
+
+| 镜像 | 适用场景 |
+|---|---|
+| `ghcr.io/strange-dragon/nas-panel:latest` | **整合版（推荐）**：使用一体化 Compose，自动部署 NAS Panel、Authelia、HAProxy |
+| `ghcr.io/strange-dragon/nas-panel:clear-latest` | **纯净版**：仅 NAS Panel，没有一体化初始化组件，接入已有认证服务和反向代理 |
+
+两种镜像均支持 Linux amd64 / arm64。整合版仍通过 Compose 分别运行 Authelia 和 HAProxy 官方镜像，并不把三个常驻进程放在同一容器里。
+
+## 整合版安装（推荐）
 
 一个 Compose 同时启动 NAS Panel、Authelia 和 HAProxy。初始化容器只运行一次，自动生成身份服务配置、OIDC 客户端、签名密钥、会话密钥、凭据加密密钥和管理员密码摘要；不需要单独安装认证服务、下载配置模板或创建 .env。
 
@@ -18,7 +27,7 @@
 - 一份覆盖两个域名的、浏览器及容器信任的 TLS 证书（完整证书链与私钥合并为 `./certs/hosts.pem`；支持通配符证书）。不自动签发证书，也不会关闭 TLS 校验。
 - 首次管理员邮箱和独立强密码（至少 16 字符）。
 
-复制 [compose.integrated.yaml](compose.integrated.yaml) 到一个**新目录**并保存为 `compose.yaml`。只改开头两个域名与初始化账号设置；证书按上面的路径放好。
+将 [compose.integrated.yaml](compose.integrated.yaml) 复制到独立的 Compose 项目目录并保存为 `compose.yaml`。只改开头两个域名与初始化账号设置；证书按上面的路径放好。
 
 ```yaml
 # Set the two HTTPS names, initial admin email/password, and mount a PEM
@@ -39,7 +48,7 @@ services:
       AUTH_HOST: *auth-host
       PANEL_HOST: *panel-host
       INITIAL_ADMIN_EMAIL: ""
-      INITIAL_ADMIN_PASSWORD: ""
+      INITIAL_ADMIN_PASSWORD: ""  # Compose: use $$ for each literal $ in the password
     volumes:
       - integrated-identity:/auth-config
       - integrated-panel-config:/panel-config
@@ -123,7 +132,7 @@ docker compose up -d
 docker compose ps -a
 ```
 
-初始化容器 `bootstrap` 正常完成后应显示退出码 0，其余三个容器保持运行。打开面板域名，通过 Authelia 使用用户名 `admin` 与初始密码登录。初次注册 TOTP 时，默认使用 Authelia 文件通知；如需读取验证码/注册链接，在自己的可信终端执行：
+初始化容器 `bootstrap` 正常完成后应显示退出码 0，其余三个容器保持运行。打开面板域名，通过 Authelia 使用用户名 `admin` 与初始密码登录。密码中的每个字面 `$` 在 Compose 中须写为 `$$`，避免被 Compose 当成变量；实际登录密码仍是原值。初次注册 TOTP 时，默认使用 Authelia 文件通知；如需读取验证码/注册链接，在自己的可信终端执行：
 
 ```bash
 docker compose exec -T authelia cat /config/notification.txt
@@ -140,15 +149,23 @@ docker compose up -d
 
 证书续期：替换 `./certs/hosts.pem` 后执行 `docker compose run --rm --no-deps bootstrap`，再执行 `docker compose restart haproxy`。一旦已经初始化，域名必须与原配置一致；如果需要更换域名或恢复已有身份数据，请先备份并进行专门迁移，不要删除卷重新初始化。
 
+### 仅内网 / 后续对外访问
+
+仅局域网使用时不需要开放任何公网端口。选择两个稳定的 HTTPS 主机名，在路由器、本地 DNS 或受管客户端 hosts 中将它们解析到 NAS 的局域网地址；不必将它们公开解析至公网。Authelia 的安全会话需要 HTTPS，不支持把裸内网 IP 的普通 HTTP 地址当作登录入口。推荐使用自己已有域名的子域名（可用 DNS-01 申请证书，不需要开放 HTTP/HTTPS 公网入站端口）。
+
+也可采用可信私有 CA：证书必须覆盖两个主机名，客户端浏览器应信任该 CA。Panel 容器也必须信任它，否则不能访问 OIDC Discovery。将包含系统公共根证书和私有 CA 公钥的 CA bundle 保存为 `./certs/ca-bundle.pem`（只包含证书，不包含私钥），在原 Compose 的 `nas-panel` 服务中加入 `environment: { SSL_CERT_FILE: /etc/nas-panel/ca-bundle.pem }`，并在该服务已有的 `volumes` 列表末尾添加 `- ./certs/ca-bundle.pem:/etc/nas-panel/ca-bundle.pem:ro`，保持原有数据卷不变。不要通过关闭 TLS 验证处理证书错误。
+
+后续如要使用已有 Nginx 对外反向代理，保持原来的 `https://auth.域名` 和 `https://panel.域名`，通过 split DNS 使内网直连、外网走 Nginx；两个域名均须可访问并转发至一体化 HAProxy，保留原 Host、TLS SNI 并验证上游证书，支持 WebSocket。若 Nginx 与 HAProxy 在同一台主机，可将 HAProxy 的宿主机映射改为 `127.0.0.1:8443:443`，由宿主机 Nginx 统一监听 443 并代理两个域名；面板和认证的正式 URL 仍是 HTTPS 默认端口。无需重新生成账号或密钥。
+
 > 一体化安装仅自动部署核心身份服务和门户的原生 OIDC；第三方服务是否支持无感登录仍取决于具体应用与适配方式。现有第三方 SSO 网关配置不会自动迁移或启用。若已有 Authelia/HAProxy，建议使用下面的独立部署，避免重复运行服务或占用 443 端口。
 
-## 独立部署（已有 OIDC / 反向代理）
+## 纯净版安装（已有 OIDC / 反向代理）
 
 支持 Linux `amd64` / `arm64`，需要 Docker Engine 和 Docker Compose V2。适用于已经运行 Authelia + HAProxy 或其他兼容 OIDC 身份提供商及 HTTPS 反向代理的用户。
 
 安装顺序：先部署身份服务、创建管理员及 OIDC 客户端，再准备 HTTPS 反向代理，然后安装 NAS Panel。没有现成身份服务且希望分开安装时，参考 [Authelia + HAProxy 指南](deploy/authelia/README.md)。
 
-将下面完整配置复制为 `compose.yaml`，**不需要克隆仓库、不需要构建镜像，也不需要另建 .env 文件**。独立部署的现成文件：[compose.yaml](compose.yaml)。
+将下面完整配置复制为 `compose.yaml`，**不需要克隆仓库、不需要构建镜像，也不需要另建 .env 文件**。独立部署的现成文件：[compose.yaml](compose.yaml)。已有的独立部署只需将原来的镜像标签由 `latest` 改为 `clear-latest`，保留 Compose 项目名、数据卷、OIDC 配置以及原有会话和凭据加密密钥，再执行更新命令。已使用一体化部署的用户继续使用 `latest`，不要直接用纯净版替换其初始化容器。
 
 NAS Panel 使用外部 OIDC 登录。配置已有身份提供商（例如 Authelia）与 HTTPS 反向代理后，填写示例中对应的地址、客户端密钥和管理员组即可。两段随机密钥各生成一次并妥善保存（不要公开包含密钥的 Compose 文件）：
 
@@ -160,7 +177,7 @@ openssl rand -hex 32
 ```yaml
 services:
   nas-panel:
-    image: ghcr.io/strange-dragon/nas-panel:latest
+    image: ghcr.io/strange-dragon/nas-panel:clear-latest
     restart: unless-stopped
     ports:
       - "8788:8788"

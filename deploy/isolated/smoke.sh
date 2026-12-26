@@ -130,6 +130,24 @@ for service in ("panel", "authelia", "proxy"):
   fi
 }
 started=1
+migration_sid=''
+if [[ "${R09_VERIFY_CLEAR_MIGRATION:-0}" == 1 ]]; then
+  # Seed only the disposable named volume using the prior published Panel image.
+  # The new clear build then reuses this exact data volume and OIDC env.
+  legacy=ghcr.io/strange-dragon/nas-panel:sha-c48407a
+  docker pull "$legacy" >/dev/null
+  [[ "$(docker image inspect "$legacy" --format '{{index .Config.Labels "org.opencontainers.image.revision"}}')" == c48407ab654894f8aaa543521c015a762fc5cf11 ]]
+  migration_sid="$(PANEL_IMAGE="$legacy" PANEL_PULL_POLICY=never "${compose[@]}" run --rm --no-deps -T panel python -c '
+from app import auth
+from app.integrations import store
+auth.initialize_store()
+store.initialize_store()
+s=store.create_service({"adapter_id":"jellyfin","name":"Clear migration fixture","base_url":"https://fixture.invalid","visibility":"admin","credential_mode":"per-user"},"migration-fixture")
+assert store.save_credentials(s["id"],"migration-fixture",{"token":"synthetic-migration-token"},"migration-fixture")
+print(s["id"])
+')"
+  [[ "$migration_sid" =~ ^[a-zA-Z0-9_-]{1,128}$ ]]
+fi
 if ! "${compose[@]}" up -d --build; then
   report_services
   exit 1
@@ -210,6 +228,20 @@ then
   exit 1
 fi
 echo 'R09 smoke passed: Panel readiness, trusted TLS routing, OIDC discovery and login redirect.'
+# The standalone build must not contain the dedicated Compose bootstrap.
+"${compose[@]}" exec -T panel python -c 'from pathlib import Path; assert not Path("/app/server/app/integrated_bootstrap.py").exists(); assert not Path("/app/integrated/configuration.example.yml").exists()'
+echo 'Clear image contains no integrated initializer or Authelia template.'
+if [[ -n "$migration_sid" ]]; then
+  "${compose[@]}" exec -T panel python -c '
+import sys
+from app.integrations import store
+s=store.get_service(sys.argv[1])
+assert s and s["name"]=="Clear migration fixture"
+assert store.load_credentials(sys.argv[1],"migration-fixture")=={"token":"synthetic-migration-token"}
+assert store.load_credentials(sys.argv[1],"another-fixture-user")=={}
+' "$migration_sid"
+  echo 'Clear image retained the prior service and per-user encrypted credential with unchanged data and keys.'
+fi
 if (( browser_login )); then
   # Enroll the two disposable accounts with the provider's native CLI. Each
   # browser still has to present its own TOTP. Keep provisioning output private.

@@ -16,7 +16,7 @@ services:
       AUTH_HOST: *auth-host
       PANEL_HOST: *panel-host
       INITIAL_ADMIN_EMAIL: ""
-      INITIAL_ADMIN_PASSWORD: ""
+      INITIAL_ADMIN_PASSWORD: ""  # Compose: use $$ for each literal $ in the password
     volumes:
       - integrated-identity:/auth-config
       - integrated-panel-config:/panel-config

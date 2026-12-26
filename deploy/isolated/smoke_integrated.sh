@@ -33,7 +33,7 @@ printf 'subjectAltName=DNS:auth.r09.test,DNS:panel.r09.test\nextendedKeyUsage=se
 openssl x509 -req -in "$tmp/tls.csr" -CA "$tmp/ca.pem" -CAkey "$tmp/ca.key" -CAcreateserial -days 1 -extfile "$tmp/tls.ext" -out "$tmp/tls.crt" >/dev/null 2>&1
 cat "$tmp/tls.crt" "$tmp/ca.pem" "$tmp/tls.key" >"$tmp/certs/hosts.pem"
 chmod 644 "$tmp/ca.pem"
-openssl rand -hex 24 >"$tmp/password"
+{ openssl rand -hex 24 | tr -d '\n'; printf '$Fixture-X\n'; } >"$tmp/password"
 # Use the exact production Compose with only disposable input, image build and
 # loopback publication overrides. Never use .env or a real deployment.
 sed 's/auth\.example\.com/auth.r09.test/g;s/panel\.example\.com/panel.r09.test/g' "$repo/compose.integrated.yaml" >"$tmp/compose.yaml"
@@ -52,13 +52,14 @@ f"    image: {image}",
 "    pull_policy: never",
 "    environment:",
 "      INITIAL_ADMIN_EMAIL: admin@example.invalid",
-f"      INITIAL_ADMIN_PASSWORD: {json.dumps(password)}",
+f"      INITIAL_ADMIN_PASSWORD: {json.dumps(password.replace(chr(36),chr(36)*2))}",
 "  nas-panel:",
 f"    image: {image}",
 "    pull_policy: never",
 "    build:",
 f"      context: {json.dumps(repo)}",
 "      dockerfile: deploy/isolated/Dockerfile",
+"      target: integrated",
 "    environment:",
 "      SSL_CERT_FILE: /fixture/ca.pem",
 "      WEATHER_ENABLE: '0'",
