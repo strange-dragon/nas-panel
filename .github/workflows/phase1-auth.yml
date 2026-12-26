@@ -95,7 +95,7 @@ jobs:
             deploy/authelia/users_database.example.yml || { rc=$?; [[ $rc == 1 ]] || exit "$rc"; changed=true; }
           echo "changed=$changed" >> "$GITHUB_OUTPUT"
           integrated_changed=false
-          git diff --quiet "$base" "$GITHUB_SHA" -- compose.integrated.yaml server/app/integrated_bootstrap.py deploy/isolated/smoke_integrated.sh server/requirements.txt server/tests/test_integrated_bootstrap.py || { rc=$?; [[ $rc == 1 ]] || exit "$rc"; integrated_changed=true; }
+          git diff --quiet "$base" "$GITHUB_SHA" -- compose.integrated.yaml server/app/integrated_bootstrap.py server/app/integrated_stack.py deploy/isolated/smoke_integrated.sh server/requirements.txt server/tests/test_integrated_bootstrap.py server/tests/test_integrated_stack.py || { rc=$?; [[ $rc == 1 ]] || exit "$rc"; integrated_changed=true; }
           echo "integrated_changed=$integrated_changed" >> "$GITHUB_OUTPUT"
           # Observe host primitives only for changes to the dedicated probe on a trusted main push.
           if git diff --quiet "$base" "$GITHUB_SHA" -- deploy/isolated/compose_host_primitives.py; then

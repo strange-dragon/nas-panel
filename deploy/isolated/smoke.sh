@@ -229,7 +229,7 @@ then
 fi
 echo 'R09 smoke passed: Panel readiness, trusted TLS routing, OIDC discovery and login redirect.'
 # The standalone build must not contain the dedicated Compose bootstrap.
-"${compose[@]}" exec -T panel python -c 'from pathlib import Path; assert not Path("/app/server/app/integrated_bootstrap.py").exists(); assert not Path("/app/integrated/configuration.example.yml").exists()'
+"${compose[@]}" exec -T panel python -c 'from pathlib import Path; assert not Path("/app/server/app/integrated_bootstrap.py").exists(); assert not Path("/app/server/app/integrated_stack.py").exists(); assert not Path("/app/integrated/configuration.example.yml").exists()'
 echo 'Clear image contains no integrated initializer or Authelia template.'
 if [[ -n "$migration_sid" ]]; then
   "${compose[@]}" exec -T panel python -c '

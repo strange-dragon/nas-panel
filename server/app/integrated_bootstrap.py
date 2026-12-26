@@ -116,10 +116,10 @@ def _write(path: Path, content: str | bytes, uid: int) -> None:
         Path(name).unlink(missing_ok=True)
 
 
-def proxy_config(auth_host: str, panel_host: str) -> str:
+def proxy_config(auth_host: str, panel_host: str, *, combined: bool = False, pem_path: str = "/proxy/hosts.pem") -> str:
     # Reuse the proven isolated OIDC-only routing shape. Unknown Host is denied,
     # there is no default backend, and incoming identity headers are discarded.
-    return f"""global
+    configuration = f"""global
     log stdout format raw local0
 defaults
     log global
@@ -132,7 +132,7 @@ resolvers docker
     nameserver docker_dns 127.0.0.11:53
     hold valid 10s
 frontend https
-    bind :443 ssl crt /proxy/hosts.pem ssl-min-ver TLSv1.2
+    bind :443 ssl crt {pem_path} ssl-min-ver TLSv1.2
     acl host_auth hdr(host) -i {auth_host} {auth_host}:443
     acl host_panel hdr(host) -i {panel_host} {panel_host}:443
     http-request deny unless host_auth or host_panel
@@ -153,10 +153,15 @@ backend identity
 backend panel
     server nas-panel nas-panel:8788 resolvers docker init-addr libc,none check
 """
+    if combined:
+        configuration = configuration.replace("resolvers docker\n    nameserver docker_dns 127.0.0.11:53\n    hold valid 10s\n", "")
+        configuration = configuration.replace("authelia:9091 resolvers docker init-addr libc,none", "127.0.0.1:9091")
+        configuration = configuration.replace("nas-panel:8788 resolvers docker init-addr libc,none", "127.0.0.1:8788")
+    return configuration
 
 
 def initialize(auth: Path, panel: Path, proxy: Path, cert: Path, template: Path,
-               auth_host: str, panel_host: str, password: str, email: str) -> bool:
+               auth_host: str, panel_host: str, password: str, email: str, *, combined: bool = False) -> bool:
     auth_host, panel_host = domain(auth_host), domain(panel_host)
     if auth_host == panel_host:
         raise SetupError("The two HTTPS hostnames must be distinct.")
@@ -166,6 +171,8 @@ def initialize(auth: Path, panel: Path, proxy: Path, cert: Path, template: Path,
             raise SetupError("Dedicated Docker volumes are required.")
     marker = panel / STATE
     expected = {"version": 1, "auth_host": auth_host, "panel_host": panel_host}
+    if combined:
+        expected["combined"] = True
     if marker.is_symlink():
         raise SetupError("Invalid initialization marker.")
     if marker.exists():
@@ -185,6 +192,8 @@ def initialize(auth: Path, panel: Path, proxy: Path, cert: Path, template: Path,
     if not re.fullmatch(r"[^\s@]+@[^\s@]+\.[^\s@]+", email) or len(email) > 254:
         raise SetupError("Set a valid initial administrator email address.")
     text = template.read_text().replace("auth.example.com", auth_host).replace("panel.example.com", panel_host)
+    if combined:
+        text = text.replace("tcp://:9091/", "tcp://127.0.0.1:9091/").replace("/config/", str(auth) + "/")
     key = rsa.generate_private_key(public_exponent=65537, key_size=3072)
     client_secret = secrets.token_hex(36)
     admin_digest = _password_digest(password)
@@ -216,7 +225,8 @@ def initialize(auth: Path, panel: Path, proxy: Path, cert: Path, template: Path,
         "OIDC_ALLOWED_ALGORITHMS": "RS256",
         "AUTHELIA_COOKIE_DOMAIN": auth_host,
     }) + "\n", PANEL_UID)
-    _write(proxy / "haproxy.cfg", proxy_config(auth_host, panel_host), PROXY_UID)
+    _write(proxy / "haproxy.cfg", proxy_config(auth_host, panel_host, combined=combined,
+           pem_path=str(proxy / "hosts.pem") if combined else "/proxy/hosts.pem"), PROXY_UID)
     _write(proxy / "hosts.pem", pem, PROXY_UID)
     _write(marker, json.dumps(expected), PANEL_UID)
     return True

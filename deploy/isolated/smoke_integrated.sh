@@ -1,14 +1,14 @@
 #!/usr/bin/env bash
-# Only an authorized disposable local Docker runner. No real NAS inputs.
+# Disposable local Docker runner only; never uses a real household deployment.
 set -Eeuo pipefail
 umask 077
-[[ "$(id -u)" != 0 && -z ${DOCKER_HOST:-} ]] || { echo 'Disposable unprivileged local Docker runner required.' >&2; exit 1; }
+[[ "$(id -u)" != 0 && -z ${DOCKER_HOST:-} ]] || { echo 'Disposable local Docker runner required.' >&2; exit 1; }
 docker context inspect --format '{{.Endpoints.docker.Host}}' "$(docker context show)" | grep -Eq '^unix:///'
 version="$(docker version --format '{{.Server.Version}}')"
 [[ "$version" =~ ^([0-9]+)\. ]] && (( BASH_REMATCH[1] >= 28 )) || { echo 'Docker Engine 28+ required for loopback isolation.' >&2; exit 1; }
 repo="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 tmp="$(mktemp -d)"
-project="naspintegrated-$(basename "$tmp" | tr '[:upper:]' '[:lower:]' | tr -cd 'a-z0-9')"
+project="nasp-single-$(basename "$tmp" | tr '[:upper:]' '[:lower:]' | tr -cd 'a-z0-9')"
 compose=(docker compose -p "$project" -f "$tmp/compose.yaml" -f "$tmp/override.yaml")
 started=0
 cleanup() {
@@ -26,100 +26,111 @@ trap 'exit 130' INT
 trap 'exit 143' TERM
 unset COMPOSE_FILE COMPOSE_PROJECT_NAME COMPOSE_ENV_FILES COMPOSE_PROFILES
 export COMPOSE_DISABLE_ENV_FILE=1
-mkdir "$tmp/certs"
-openssl req -x509 -newkey rsa:2048 -nodes -days 2 -subj '/CN=Integrated test CA' -keyout "$tmp/ca.key" -out "$tmp/ca.pem" >/dev/null 2>&1
-openssl req -newkey rsa:2048 -nodes -subj '/CN=panel.r09.test' -keyout "$tmp/tls.key" -out "$tmp/tls.csr" >/dev/null 2>&1
-printf 'subjectAltName=DNS:auth.r09.test,DNS:panel.r09.test\nextendedKeyUsage=serverAuth\n' > "$tmp/tls.ext"
-openssl x509 -req -in "$tmp/tls.csr" -CA "$tmp/ca.pem" -CAkey "$tmp/ca.key" -CAcreateserial -days 1 -extfile "$tmp/tls.ext" -out "$tmp/tls.crt" >/dev/null 2>&1
-cat "$tmp/tls.crt" "$tmp/ca.pem" "$tmp/tls.key" >"$tmp/certs/hosts.pem"
-chmod 644 "$tmp/ca.pem"
 { openssl rand -hex 24 | tr -d '\n'; printf '$Fixture-X\n'; } >"$tmp/password"
-# Use the exact production Compose with only disposable input, image build and
-# loopback publication overrides. Never use .env or a real deployment.
-sed 's/auth\.example\.com/auth.r09.test/g;s/panel\.example\.com/panel.r09.test/g' "$repo/compose.integrated.yaml" >"$tmp/compose.yaml"
+# Exact production recipe, with only a disposable image, volume, admin input,
+# and loopback host port override; generated private CA is the real default.
+cp "$repo/compose.integrated.yaml" "$tmp/compose.yaml"
 python3 - "$tmp" "$repo" "$project" <<'PY'
 import json,sys
 from pathlib import Path
 path,repo,project=sys.argv[1:]
-p=Path(path)
-image=f"{project}:local"
-password=(p/"password").read_text().strip()
-# JSON is valid YAML except the Compose-specific !override port tag.
+p=Path(path); password=(p/"password").read_text().strip()
 lines=[
-"services:",
-"  bootstrap:",
-f"    image: {image}",
-"    pull_policy: never",
-"    environment:",
-"      INITIAL_ADMIN_EMAIL: admin@example.invalid",
+"services:", "  nas-panel:", f"    image: {project}:local", "    pull_policy: never",
+"    build:", f"      context: {json.dumps(repo)}", "      dockerfile: deploy/isolated/Dockerfile", "      target: integrated",
+"    environment:", "      INITIAL_ADMIN_EMAIL: admin@example.invalid",
 f"      INITIAL_ADMIN_PASSWORD: {json.dumps(password.replace(chr(36),chr(36)*2))}",
-"  nas-panel:",
-f"    image: {image}",
-"    pull_policy: never",
-"    build:",
-f"      context: {json.dumps(repo)}",
-"      dockerfile: deploy/isolated/Dockerfile",
-"      target: integrated",
-"    environment:",
-"      SSL_CERT_FILE: /fixture/ca.pem",
-"      WEATHER_ENABLE: '0'",
-"      UPDATES_ENABLE: '0'",
-"    volumes:",
-f"      - {json.dumps(str(p/'ca.pem')+':/fixture/ca.pem:ro')}",
-"  haproxy:",
-"    ports: !override",
-'      - "127.0.0.1::443"',
+"      WEATHER_ENABLE: '0'", "      UPDATES_ENABLE: '0'",
+"    volumes: !override", "      - fixture-data:/data",
+"    ports: !override", '      - "127.0.0.1::443"',
+"volumes:", "  fixture-data:",
 ]
 (p/"override.yaml").write_text("\n".join(lines)+"\n")
 PY
 "${compose[@]}" config --quiet
 started=1
-"${compose[@]}" build nas-panel
-"${compose[@]}" up -d --no-build
-proxy_addr="$("${compose[@]}" port haproxy 443)"
+"${compose[@]}" up -d --build
+proxy_addr="$("${compose[@]}" port nas-panel 443)"
 [[ "$proxy_addr" =~ ^127\.0\.0\.1:([1-9][0-9]{3,4})$ ]] && (( BASH_REMATCH[1] >= 1024 && BASH_REMATCH[1] <= 65535 ))
-tls=(curl --silent --show-error --fail --noproxy '*' --cacert "$tmp/ca.pem" --max-time 5
-     --connect-to "panel.r09.test:443:$proxy_addr" --connect-to "auth.r09.test:443:$proxy_addr")
-ready=0
-for ((i=0;i<60;i++)); do
-  if "${tls[@]}" https://panel.r09.test/api/ready >"$tmp/ready.json" 2>/dev/null &&
-     "${tls[@]}" https://auth.r09.test/.well-known/openid-configuration >"$tmp/discovery.json" 2>/dev/null; then ready=1; break; fi
-  sleep 2
-done
-if (( !ready )); then
+wait_ready() {
+  for ((i=0;i<60;i++)); do
+    if "${compose[@]}" exec -T nas-panel python -m app.integrated_stack health >/dev/null 2>&1; then return 0; fi
+    sleep 2
+  done
   "${compose[@]}" ps --all
-  echo 'Integrated stack did not become ready.' >&2
-  exit 1
-fi
+  echo 'Single-container readiness failed.' >&2; return 1
+}
+wait_ready
+"${compose[@]}" exec -T nas-panel cat /data/ca.pem >"$tmp/ca.pem"
+chmod 644 "$tmp/ca.pem"
+tls=(curl --silent --show-error --fail --noproxy '*' --cacert "$tmp/ca.pem" --max-time 5
+     --connect-to "panel.home.arpa:443:$proxy_addr" --connect-to "auth.home.arpa:443:$proxy_addr")
+"${tls[@]}" https://panel.home.arpa/api/ready >"$tmp/ready.json"
+"${tls[@]}" https://auth.home.arpa/.well-known/openid-configuration >"$tmp/discovery.json"
 python3 - "$tmp" <<'PY'
 import json,sys
 from pathlib import Path
-p=Path(sys.argv[1])
-assert json.loads((p/"ready.json").read_text())=={"ok":True}
-assert json.loads((p/"discovery.json").read_text())["issuer"]=="https://auth.r09.test"
+p=Path(sys.argv[1]);assert json.loads((p/"ready.json").read_text())=={"ok":True}
+assert json.loads((p/"discovery.json").read_text())["issuer"]=="https://auth.home.arpa"
 PY
-"${compose[@]}" exec -T authelia authelia config validate --config /config/configuration.yml
-# Re-run the actual bootstrap while consumers exist. Do not print secret hashes.
-state_before="$("${compose[@]}" exec -T nas-panel python -c 'import hashlib;print(hashlib.sha256(open("/panel-config/panel.json","rb").read()).hexdigest())')"
-"${compose[@]}" run --rm --no-deps bootstrap
-state_after="$("${compose[@]}" exec -T nas-panel python -c 'import hashlib;print(hashlib.sha256(open("/panel-config/panel.json","rb").read()).hexdigest())')"
-[[ "$state_before" == "$state_after" ]]
-echo 'Integrated first start, HTTPS routing, OIDC discovery and restart identity retention passed.'
-# Actual native Authelia password + TOTP -> Panel administrator callback.
-"${compose[@]}" exec -T authelia authelia storage user totp generate admin --config /config/configuration.yml >"$tmp/totp" 2>/dev/null
+[[ "$("${compose[@]}" ps --status running -q | wc -l)" == 1 ]]
+"${compose[@]}" exec -T nas-panel python -c '
+import psutil
+from pathlib import Path
+children=psutil.Process(1).children()
+assert {p.uids().effective for p in children}=={10001,10002,10003}
+for p in children:
+ text=Path(f"/proc/{p.pid}/status").read_text()
+ assert "CapEff:\t0000000000000000" in text and "NoNewPrivs:\t1" in text
+'
+"${compose[@]}" exec -T -u 10001:10001 nas-panel python -c '
+import os
+assert os.access("/data/panel-config/panel.json",os.R_OK)
+assert not os.access("/data/identity/secrets/oidc_private_key.pem",os.R_OK)
+assert not os.access("/data/tls/ca.key",os.R_OK)
+assert not os.access("/data/proxy/hosts.pem",os.R_OK)
+'
+"${compose[@]}" exec -T -u 10002:10002 nas-panel python -c '
+import os
+assert os.access("/data/identity/secrets/oidc_private_key.pem",os.R_OK)
+assert not os.access("/data/panel-config/panel.json",os.R_OK)
+assert not os.access("/data/tls/ca.key",os.R_OK)
+'
+"${compose[@]}" exec -T -u 10003:10003 nas-panel python -c '
+import os
+assert os.access("/data/proxy/hosts.pem",os.R_OK)
+assert not os.access("/data/panel-config/panel.json",os.R_OK)
+assert not os.access("/data/identity/secrets/oidc_private_key.pem",os.R_OK)
+'
+state_hash() {
+  "${compose[@]}" exec -T nas-panel python -c 'import hashlib; from pathlib import Path; print(hashlib.sha256(Path("/data/panel-config/panel.json").read_bytes()+Path("/data/ca.pem").read_bytes()).hexdigest())'
+}
+before="$(state_hash)"
+"${compose[@]}" restart nas-panel
+wait_ready
+[[ "$before" == "$(state_hash)" ]]
+echo 'One container, three unprivileged service identities, local trusted TLS, restart identity preservation passed.'
+"${compose[@]}" exec -T -u 10002:10002 -e X_AUTHELIA_CONFIG_FILTERS=template nas-panel   /usr/local/bin/authelia storage user totp generate admin --config /data/identity/configuration.yml >"$tmp/totp" 2>/dev/null
 PYTHONPATH="$repo/deploy/isolated" timeout --kill-after=18 150 python3 - "$tmp" "$proxy_addr" <<'PY'
 from pathlib import Path
 import sys
-from smoke_browser import browser, private_read, totp_config, verify_login, verify_logout
-root=Path(sys.argv[1])
-profile=root/"browser-home";profile.mkdir(mode=0o700)
+import smoke_browser as b
+# Exercise the actual default private DNS names, not the older external fixture names.
+b.AUTH="https://auth.home.arpa"; b.PANEL="https://panel.home.arpa"
+b.ME=b.PANEL+"/api/auth/me"; b.READY=b.PANEL+"/api/ready"
+b.DISCOVERY=b.AUTH+"/.well-known/openid-configuration"; b.FLOW=b.PANEL+"/api/auth/login?next=/api/auth/me"
+original=b.webdriver_args
+def args(*a,**kw):
+    result=original(*a,**kw)
+    result["goog:chromeOptions"]["args"]=[v.replace("auth.r09.test","auth.home.arpa").replace("panel.r09.test","panel.home.arpa") for v in result["goog:chromeOptions"]["args"]]
+    return result
+b.webdriver_args=args
+root=Path(sys.argv[1]);profile=root/"browser-home";profile.mkdir(mode=0o700)
 try:
-    password=private_read(root/"password").strip()
-    key=totp_config(private_read(root/"totp"))
-    with browser(profile,sys.argv[2],root/"ca.pem") as driver:
-        verify_login(driver,password,key,"admin",fixture_identity=("admin","nas-admins"))
-        verify_logout(driver,"admin")
+    password=b.private_read(root/"password").strip(); key=b.totp_config(b.private_read(root/"totp"))
+    with b.browser(profile,sys.argv[2],root/"ca.pem") as driver:
+        b.verify_login(driver,password,key,"admin",fixture_identity=("admin","nas-admins")); b.verify_logout(driver,"admin")
 except Exception:
-    sys.exit("Integrated browser login/logout failed.")
-print("Integrated actual MFA and OIDC administrator login/logout passed.")
+    sys.exit("Single-container browser login/logout failed.")
+print("Single-container actual MFA and OIDC administrator login/logout passed.")
 PY

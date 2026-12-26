@@ -10,7 +10,7 @@ RUN npm run build
 FROM python:3.12-slim-bookworm AS panel-source
 WORKDIR /source
 COPY server/app ./app
-RUN rm ./app/integrated_bootstrap.py
+RUN rm ./app/integrated_bootstrap.py ./app/integrated_stack.py
 
 FROM python:3.12-slim-bookworm AS panel-runtime
 ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1
@@ -32,9 +32,36 @@ CMD ["python", "-m", "uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "
 FROM panel-runtime AS clear
 LABEL org.opencontainers.image.variant="clear"
 
-# The integrated image contains Panel and the one-shot stack initializer.
-# Compose continues to run the official Authelia and HAProxy images separately.
-FROM panel-runtime AS integrated
-COPY server/app/integrated_bootstrap.py ./app/integrated_bootstrap.py
+# Real single-container integrated edition. Use the official architecture-matched
+# binaries on the same Debian generation as the HAProxy upstream image.
+FROM authelia/authelia:latest AS authelia-binary
+FROM haproxy:3.2-trixie AS haproxy-binary
+FROM python:3.12-slim-trixie AS integrated
+ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1
+WORKDIR /app/server
+COPY server/requirements.txt ./
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends libssl3t64 liblua5.4-0 libpcre2-8-0 libcrypt1 \
+    && rm -rf /var/lib/apt/lists/* \
+    && python -m pip install --no-cache-dir --requirement requirements.txt \
+    && groupadd --system --gid 10001 panel \
+    && useradd --system --uid 10001 --gid 10001 --no-create-home panel \
+    && groupadd --system --gid 10002 identity \
+    && useradd --system --uid 10002 --gid 10002 --no-create-home identity \
+    && groupadd --system --gid 10003 gateway \
+    && useradd --system --uid 10003 --gid 10003 --no-create-home gateway \
+    && mkdir /data && ln -s /data/panel /app/server/data
+COPY --from=panel-source /source/app ./app
+COPY server/app/integrated_bootstrap.py server/app/integrated_stack.py ./app/
+COPY --from=web-build /build/web/dist /app/web/dist
 COPY deploy/authelia/configuration.example.yml /app/integrated/configuration.example.yml
+COPY --from=authelia-binary /app/authelia /usr/local/bin/authelia
+COPY --from=authelia-binary /app/LICENSE /usr/share/doc/authelia/LICENSE
+COPY --from=haproxy-binary /usr/local/sbin/haproxy /usr/local/sbin/haproxy
+RUN /usr/local/bin/authelia --version && /usr/local/sbin/haproxy -v
 LABEL org.opencontainers.image.variant="integrated"
+USER 0:0
+EXPOSE 443
+HEALTHCHECK --interval=15s --timeout=7s --start-period=40s --retries=3 \
+    CMD ["python", "-m", "app.integrated_stack", "health"]
+CMD ["python", "-m", "app.integrated_stack", "run"]
