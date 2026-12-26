@@ -51,7 +51,7 @@ export function safeWidgetDefinitions(value: unknown): WidgetDefinition[] {
 type ComposeProject = { name: string; running: number; total: number };
 export interface ServiceSummary {
   state: string; scope?: string; now_state?: string; albums_state?: string;
-  queue_state?: string; lyrics_state?: string;
+  queue_state?: string; lyrics_state?: string; lyrics_total?:number; lyrics_ref?:string;
   games?: SummaryRow[]; media?: SummaryRow[]; recent_albums?: SummaryRow[];
   recent?: SummaryRow[]; now?: SummaryRow[]; queue?: SummaryRow[]; lyrics?: SummaryRow[]; containers?: SummaryRow[];
   continue?: SummaryRow;
@@ -129,6 +129,8 @@ export async function getServiceSummary(
   return {
     state: currentState, scope: text(data.scope), now_state: text(data.now_state), albums_state: text(data.albums_state),
     queue_state: text(data.queue_state), lyrics_state: text(data.lyrics_state),
+    ...(data.lyrics_state==='ready'&&integer(data.lyrics_total)&&data.lyrics_total<=100000 ?
+      {lyrics_total:data.lyrics_total,...(typeof data.lyrics_ref==='string'&&/^[a-f0-9]{64}$/.test(data.lyrics_ref)?{lyrics_ref:data.lyrics_ref}:{})}:{}),
     games: rows(data.games), media: rows(data.media), recent_albums: rows(data.recent_albums),
     recent: rows(data.recent), now: rows(data.now), queue: rows(data.queue), lyrics: rows(data.lyrics), containers: rows(data.containers),
     continue: data.continue == null ? undefined : row(data.continue),

@@ -1,5 +1,5 @@
 import React, {useContext, useEffect, useRef, useState} from 'react';
-import {fetchJson} from './service-api';
+import {fetchJson, object} from './service-api';
 import {LiveOwnerContext} from './store';
 import {currentLyric, playbackPosition, type PlaybackTiming} from './music-panel';
 
@@ -28,8 +28,37 @@ export function TrackProgress({timing,playing}: {timing?:PlaybackTiming; playing
 }
 
 type Line = { text:string; translation?:string; startMs?:number };
-export function LiveLyrics({lines, timing, playing}: {lines:Line[]; timing?:PlaybackTiming; playing:boolean}) {
-  const p = usePosition(timing, playing), at = currentLyric(lines,p);
+type LyricsSource = {id:string; revision?:number; ref?:string; total?:number};
+type LyricsScope = {id:string; owner:string; revision:number; ref:string; total:number};
+type LyricsProps = {lines:Line[]; timing?:PlaybackTiming; playing:boolean; continuation?:LyricsSource; timestamps?:boolean};
+const LYRIC_PAGE=300;
+const lyricKey=(v:unknown):v is string=>typeof v==='string'&&/^[a-f0-9]{64}$/.test(v);
+function lyricPage(raw:unknown,scope:LyricsScope,offset:number):Line[]{
+  if(!object(raw)||raw.state!=='ready'||raw.lyrics_ref!==scope.ref||raw.lyrics_total!==scope.total||raw.offset!==offset||
+     !Array.isArray(raw.lyrics)||raw.lyrics.length!==Math.min(LYRIC_PAGE,scope.total-offset)||
+     raw.next_offset!==(offset+raw.lyrics.length<scope.total?offset+raw.lyrics.length:null)||
+     !raw.lyrics.every(l=>object(l)&&typeof l.text==='string'&&l.text.length>0&&l.text.length<=2000&&
+       (l.translation===undefined||typeof l.translation==='string'&&l.translation.length<=2000)&&
+       (l.startMs===undefined||typeof l.startMs==='number'&&Number.isSafeInteger(l.startMs)&&l.startMs>=0&&l.startMs<=86400000)))
+    throw Error('当前曲目或歌词来源已变化，请等待刷新。');
+  return raw.lyrics as Line[];
+}
+export function LiveLyrics(props:LyricsProps) {
+  const owner=useContext(LiveOwnerContext),c=props.continuation;
+  const scope=owner&&c&&c.id&&Number.isSafeInteger(c.revision)&&lyricKey(c.ref)&&
+      Number.isSafeInteger(c.total)&&c.total!>props.lines.length&&c.total!<=100000?
+      {id:c.id,owner,revision:c.revision!,ref:c.ref,total:c.total!}:undefined;
+  // A delayed response for a previous song/owner/service can never render in a
+  // newly selected document, including during effect cleanup.
+  return <LyricsView key={JSON.stringify(scope?[scope.owner,scope.id,scope.revision,scope.ref]:[owner,c?.id,c?.revision])} {...props} scope={scope}/>;
+}
+function LyricsView({lines, timing, playing, continuation, timestamps, scope}:LyricsProps&{scope?:LyricsScope}) {
+  const [page,setPage]=useState<{offset:number;lines:Line[]}|null>(null);
+  const [busy,setBusy]=useState(false),[error,setError]=useState('');
+  const request=useRef<AbortController|null>(null);
+  useEffect(()=>()=>request.current?.abort(),[]);
+  const offset=page?.offset??0, displayed=page?.lines??lines;
+  const p = usePosition(timing, playing), at = currentLyric(displayed,p);
   const [follow,setFollow] = useState(true);
   const viewport = useRef<HTMLDivElement>(null);
   useEffect(() => {
@@ -37,14 +66,40 @@ export function LiveLyrics({lines, timing, playing}: {lines:Line[]; timing?:Play
     if (!vp || !item || !follow) return;
     const diff = item.getBoundingClientRect().top - vp.getBoundingClientRect().top;
     if (diff < 0 || diff + item.offsetHeight > vp.clientHeight) vp.scrollTop += diff - vp.clientHeight/3;
-  },[at, follow, lines]);
-  return <div>{timing && lines.some(l => l.startMs !== undefined) && <button type="button" aria-pressed={follow}
+  },[at, follow, displayed]);
+  useEffect(()=>{if(viewport.current)viewport.current.scrollTop=0;},[offset]);
+  const move=async(n:number)=>{
+    if(!scope||request.current||n<0||n>=scope.total)return;
+    setError('');
+    if(n===0){setPage(null);return;}
+    const c=new AbortController();request.current=c;setBusy(true);
+    try{
+      const params=new URLSearchParams({shelf:'lyrics',offset:String(n),detail_ref:scope.ref});
+      const raw=await fetchJson('/api/services/'+encodeURIComponent(scope.id)+'/music-library?'+params,{
+        signal:c.signal,headers:{'X-NAS-User-ID':scope.owner,'X-NAS-Service-Revision':String(scope.revision)}});
+      if(c.signal.aborted)return;
+      const more=lyricPage(raw,scope,n);
+      setPage({offset:n,lines:more});
+    }catch(e){
+      if(!c.signal.aborted){setPage(null);setError('无法确认后续歌词；曲目可能已变更，请刷新后重新读取。');}
+    }finally{if(request.current===c)request.current=null;if(!c.signal.aborted)setBusy(false);}
+  };
+  return <div>{timing && displayed.some(l => l.startMs !== undefined) && <button type="button" aria-pressed={follow}
     className="focus-ring mb-2 text-xs text-accent" onClick={() => setFollow(!follow)}>{follow ? '关闭歌词跟随' : '跟随当前歌词'}</button>}
+    {scope&&<nav aria-label="歌词翻页" className="mb-2 flex flex-wrap items-center gap-3 text-xs">
+      <button type="button" disabled={busy||offset===0} onClick={()=>void move(Math.max(0,offset-LYRIC_PAGE))}>上一页歌词</button>
+      <span>{offset+1}–{offset+displayed.length} / {scope.total} 行</span>
+      <button type="button" disabled={busy||offset+displayed.length>=scope.total} onClick={()=>void move(offset+displayed.length)}>下一页歌词</button>
+      <span className="text-slate-400">跟随本页时间</span>
+    </nav>}
+    {!scope&&typeof continuation?.total==='number'&&continuation.total>lines.length&&<p className="text-xs text-slate-400">当前预览 {lines.length}/{continuation.total} 行，完整歌词可在音乐服务查看。</p>}
+    {busy&&<p role="status" className="text-xs">正在读取后续歌词…</p>}{error&&<p role="status" className="text-xs">{error}</p>}
     <div ref={viewport} onWheel={() => setFollow(false)} onTouchMove={() => setFollow(false)}
       className="max-h-56 space-y-2 overflow-auto scroll-thin" tabIndex={0} aria-label="歌词">
-      {lines.map((line,i) => <div key={i} aria-current={i===at ? 'true' : undefined}
-        className={i===at ? 'text-sm font-semibold text-accent' : 'text-xs text-slate-400'}><p>{line.text}</p>
-        {line.translation && <p className="text-xs">{line.translation}</p>}</div>)}</div></div>;
+      {displayed.map((line,i) => <div key={offset+i} aria-current={i===at ? 'true' : undefined}
+        className={i===at ? 'text-sm font-semibold text-accent' : 'text-xs text-slate-400'}>
+        <p className={timestamps?"whitespace-pre-wrap":undefined}>{timestamps&&line.startMs!==undefined&&<span className="mr-2 text-[10px] tabular-nums text-slate-500">{clock(line.startMs/1000)}</span>}{line.text}</p>
+        {line.translation && <p className="whitespace-pre-wrap text-xs">{line.translation}</p>}</div>)}</div></div>;
 }
 
 const shelves = {recent:'最近播放', tracks:'曲库歌曲', albums:'曲库专辑', playlists:'歌单'} as const;
@@ -53,7 +108,7 @@ type Page = {source:string; items:{title:string; artist:string; detail_ref?:stri
 const DETAIL_PAGE_SIZE=50;
 function parsePage(v:any, detail=false): Page {
   if (v?.state !== 'ready') throw new Error(v?.state === 'credentials_required' ? '请先配置个人凭据。'
-    : v?.state === 'invalid_credentials' ? '个人凭据无效。' : '当前来源不支持此列表，或 webMusic 播放页面不在线。');
+    : v?.state === 'invalid_credentials' ? '个人凭据无效。' : '当前来源不支持此列表，或 webMusic 播放页面不在线；内容过长时可到原音乐服务查看。');
   if (typeof v.source !== 'string' || !v.source || v.source.length>120 || !Array.isArray(v.items)
       || v.items.length>(detail?200:100) || (detail && v.next_offset!==null) || !v.items.every((x:any) => x && typeof x.title==='string' && x.title.length<=160
       && typeof x.artist==='string' && x.artist.length<=120 && (x.detail_ref === undefined ||
@@ -73,14 +128,14 @@ function LibraryView({id, owner, revision, initialShelf}: {id:string;owner:strin
   useEffect(() => {
     if (!query) return;
     const abort = new AbortController();
-    const params = new URLSearchParams({shelf:query.shelf,offset:String(query.offset),source:query.source});
+    const params = new URLSearchParams({shelf:query.shelf,offset:String(query.detail?0:query.offset),source:query.source});
     if (query.detail) params.set('detail_ref',query.detail.ref);
     const headers:Record<string,string> = {'X-NAS-User-ID':owner};
     if (Number.isSafeInteger(revision)) headers['X-NAS-Service-Revision'] = String(revision);
     void fetchJson('/api/services/'+encodeURIComponent(id)+'/music-library?'+params, {
       signal:abort.signal,headers
     }).then(v=>parsePage(v,!!query.detail)).then(p=>{
-        if (query.source && p.source !== query.source) throw new Error('来源已变更，请重新打开列表。');
+        if ((query.source && p.source !== query.source)||(!query.detail&&p.next_offset!==null&&p.next_offset<=query.offset)) throw new Error('来源或翻页位置已变更，请重新打开列表。');
         if (!abort.signal.aborted) setResult({query,page:p});
       })
       .catch(e=>{ if (!abort.signal.aborted) setResult({query,error:e instanceof Error ? e.message : '读取失败'}); });

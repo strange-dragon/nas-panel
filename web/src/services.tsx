@@ -1,3 +1,4 @@
+import {LiveLyrics} from './live-music';
 import { SsoEnrollment } from './sso-enrollment';
 import {SharedDownloadObservation} from './shared-download-observation';
 import {BrowserBindingManagement} from './browser-bridge-panel';
@@ -150,8 +151,8 @@ const healthTone = (value: string) => ({
 }[value] || 'border-slate-700 bg-slate-800/70 text-slate-400');
 
 
-type ManifestWidgetRendererProps = { instanceId: string; widgets: string[]; definitions?: WidgetDefinition[]; data: ServiceSummary; };
-export const ManifestWidgetRenderer = ({ instanceId, widgets, definitions, data }: ManifestWidgetRendererProps) => {
+type ManifestWidgetRendererProps = { instanceId: string; revision?:number; widgets: string[]; definitions?: WidgetDefinition[]; data: ServiceSummary; };
+export const ManifestWidgetRenderer = ({ instanceId, revision, widgets, definitions, data }: ManifestWidgetRendererProps) => {
   // Prefer the server's versioned schema, but keep the legacy list as a compatibility fallback.
   // safeWidgetDefinitions rejects unknown renderer IDs, so the server cannot execute or select client code.
   const declared = safeWidgetDefinitions(definitions);
@@ -229,25 +230,12 @@ export const ManifestWidgetRenderer = ({ instanceId, widgets, definitions, data 
   const renderLyrics = () => {
     if (data.lyrics_state !== 'ready' || !Array.isArray(data.lyrics)) return null;
     if (!data.lyrics.length) return <p className="text-xs text-slate-400">当前曲目没有歌词。</p>;
-    const formatTime = (ms?: number) => {
-      if (ms === undefined || !Number.isFinite(ms) || ms < 0) return '';
-      const total = Math.floor(ms / 1000);
-      return Math.floor(total / 60) + ':' + String(total % 60).padStart(2, '0');
-    };
+    const lines = data.lyrics.flatMap(line => typeof line.text==='string'&&line.text ?
+      [{text:line.text,translation:line.translation,startMs:line.startMs}]:[]);
     return (
       <section className="space-y-2">
         <h3 className="text-[11px] font-medium text-slate-400">歌词</h3>
-        <div className="max-h-80 space-y-2 overflow-auto rounded-lg border border-slate-800 bg-slate-950/30 p-3">
-          {data.lyrics.slice(0, 200).map((line, index) => (
-            <div key={String(line.startMs ?? index) + '-' + index}>
-              <div className="flex gap-2 text-[12px] text-slate-200">
-                {line.startMs !== undefined && <span className="shrink-0 text-[10px] tabular-nums text-slate-500">{formatTime(line.startMs)}</span>}
-                <span className="whitespace-pre-wrap">{line.text || '—'}</span>
-              </div>
-              {line.translation && <div className="mt-1 whitespace-pre-wrap text-[11px] text-slate-500">{line.translation}</div>}
-            </div>
-          ))}
-        </div>
+        <LiveLyrics lines={lines} playing={false} timestamps continuation={{id:instanceId,revision,ref:data.lyrics_ref,total:data.lyrics_total}}/>
       </section>
     );
   };
@@ -1201,7 +1189,7 @@ const ServiceCenterAccount = ({ user, registrationRequested, onRegistrationOpene
                   </div>
                   <ServiceDiagnosticHint state={serviceData.state} mode={detailsService.credential_mode} isAdmin={isAdmin} />
                   {isAdmin && <AuthStrategyHint adapter={detailsService.adapter_id} version={serviceData.server?.version} confirmedProduct={serviceData.server?.product}/>}
-                  <ManifestWidgetRenderer instanceId={detailsService.id} widgets={integrationMap.get(detailsService.adapter_id)?.default_widgets || []} definitions={integrationMap.get(detailsService.adapter_id)?.widget_definitions} data={serviceData} />
+                  <ManifestWidgetRenderer instanceId={detailsService.id} revision={detailsService.revision} widgets={integrationMap.get(detailsService.adapter_id)?.default_widgets || []} definitions={integrationMap.get(detailsService.adapter_id)?.widget_definitions} data={serviceData} />
                   {isAdmin && !['docker', 'es-de', 'aria2', 'dockcg', 'metax','ziwei'].includes(detailsService.adapter_id) && (
                     <section className="space-y-3 rounded-xl border border-slate-800 bg-slate-950/40 p-3">
                       <div className="flex flex-wrap items-center gap-2">

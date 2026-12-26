@@ -34,6 +34,8 @@ export type MusicPanelInstance = {
   queue: MusicPanelRow[];
   queue_total?: number;
   lyrics_state: string;
+  lyrics_total?: number;
+  lyrics_ref?: string;
   lyrics: MusicPanelRow[];
   albums_state: string;
   albums: MusicPanelRow[];
@@ -160,6 +162,9 @@ function instance(value: unknown): MusicPanelInstance | null {
     ...(nonNegativeInteger(value.queue_total) !== undefined ? {queue_total: value.queue_total as number} : {}),
     lyrics_state: lyricsState,
     lyrics: rows(value.lyrics, lyricsState),
+    ...(lyricsState === 'ready' && nonNegativeInteger(value.lyrics_total) !== undefined && (value.lyrics_total as number) <= 100000
+      ? {lyrics_total:value.lyrics_total as number,
+         ...(typeof value.lyrics_ref==='string'&&/^[a-f0-9]{64}$/.test(value.lyrics_ref)?{lyrics_ref:value.lyrics_ref}:{})} : {}),
     albums_state: albumsState,
     // OpenSubsonic validates each album independently and marks a mixed result partial.
     albums: rows(value.albums, albumsState, true),

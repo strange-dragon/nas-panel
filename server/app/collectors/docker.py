@@ -6,6 +6,7 @@ import ipaddress
 import json
 import re
 import time
+from concurrent.futures import ThreadPoolExecutor
 from urllib.parse import urlsplit
 import httpx
 from .. import config, runtime_settings
@@ -17,6 +18,8 @@ MAX_LISTING_BYTES = 4 * MB
 MAX_STATS_BYTES = 256 * 1024
 MAX_CONTAINERS = 200
 STATS_CONTAINERS = 24
+STATS_BATCH = 8
+STATS_WINDOW = 15
 
 def _snapshot_file() -> str:
     """Return the effective snapshot path without ever enabling the Socket."""
@@ -121,42 +124,33 @@ def read_docker_result(*, full: bool = False) -> dict[str, Any]:
             truncated = len(listing) > MAX_CONTAINERS
             listing = listing[:MAX_CONTAINERS]
             summary = _compose_summary(listing)
-            for index, container in enumerate(listing if full else listing[:STATS_CONTAINERS]):
-                container_id = str(container.get("Id") or "")[:12]
-                names = container.get("Names") or [""]
-                name = str(names[0]).lstrip("/") if names else ""
-                ports = container.get("Ports") or []
-                port = None
-                if ports:
-                    port = ports[0].get("PublicPort") or ports[0].get("PrivatePort")
-                cpu = mem = None
-                if container.get("State") == "running" and index < STATS_CONTAINERS:
-                    remaining = deadline - time.monotonic()
-                    if remaining > 0.05:
-                        stats = _bounded_json(
-                            client, f"http://docker/containers/{container_id}/stats",
-                            params={"stream": "false", "one-shot": "true"},
-                            timeout=max(0.05, remaining), limit=MAX_STATS_BYTES, deadline=deadline,
-                        )
-                    else:
-                        stats = None
-                    if isinstance(stats, dict):
-                        try:
-                            cpu_stats = stats.get("cpu_stats") or {}
-                            previous = stats.get("precpu_stats") or {}
-                            cpu_delta = ((cpu_stats.get("cpu_usage") or {}).get("total_usage", 0)
-                                         - (previous.get("cpu_usage") or {}).get("total_usage", 0))
-                            system_delta = cpu_stats.get("system_cpu_usage", 0) - previous.get("system_cpu_usage", 0)
-                            cores = cpu_stats.get("online_cpus") or len((cpu_stats.get("cpu_usage") or {}).get("percpu_usage") or []) or 1
-                            if system_delta > 0 and cpu_delta > 0:
-                                cpu = round(cpu_delta / system_delta * cores * 100, 1)
-                            memory_usage = (stats.get("memory_stats") or {}).get("usage")
-                            if memory_usage:
-                                mem = round(memory_usage / MB)
-                        except (ValueError, TypeError, OverflowError):
-                            pass
-                rows.append({"id": container_id, "name": name, "port": port, "cpu": cpu, "mem": mem,
-                             "state": "running" if container.get("State") == "running" else "stopped"})
+            # Docker Engine must supply two real samples. A one-shot can
+            # omit the prior counter, and a missing baseline is not zero.
+            projected=listing if full else listing[:STATS_CONTAINERS]
+            eligible=[c.get("Id") for c in projected if c.get("State")=="running"]
+            chosen=docker_hints.stats_batch(eligible,int(time.time()//STATS_WINDOW),STATS_BATCH)
+            def sample(cid):
+                remaining=deadline-time.monotonic()
+                if remaining<=.05:
+                    return cid,(None,None)
+                stats=_bounded_json(client,f"http://docker/containers/{cid}/stats",
+                    params={"stream":"false","one-shot":"false"},
+                    timeout=remaining,limit=MAX_STATS_BYTES,deadline=deadline)
+                return cid,docker_hints.resource_metrics(stats)
+            metrics={}
+            if chosen:
+                with ThreadPoolExecutor(max_workers=STATS_BATCH) as pool:
+                    metrics=dict(pool.map(sample,chosen))
+            for container in projected:
+                cid=container.get("Id")
+                names=container.get("Names") or [""]
+                name=str(names[0]).lstrip("/") if names else ""
+                mapped=[{"host_port":p.get("PublicPort"),"container_port":p.get("PrivatePort"),"protocol":p.get("Type")}
+                        for p in (container.get("Ports") or []) if isinstance(p,dict)]
+                port=docker_hints.display_port(mapped,docker_hints.infer_hint(container))
+                cpu,mem=metrics.get(cid,(None,None))
+                rows.append({"id":str(cid or "")[:12],"name":name,"port":port,"cpu":cpu,"mem":mem,
+                             "state":"running" if container.get("State")=="running" else "stopped"})
     except (httpx.HTTPError, ValueError, TypeError, OSError):
         return {"state": "unreachable", "containers": []}
     result = {"state": "partial" if truncated else "healthy", "containers": rows}

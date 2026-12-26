@@ -59,6 +59,7 @@ class _Index:
     watch: MetadataWatch
     fallback_checked: float
     fallback_cursor: int
+    art: _ArtworkIndex
 
 
 _INDEX: dict[Path, _Index] = {}
@@ -68,6 +69,7 @@ _INDEX_TTL = 900.0
 _FALLBACK_INTERVAL = 20.0
 _FALLBACK_BATCH = 16
 _ART_TTL = 1800.0
+_ART_FALLBACK = 300.0
 
 
 def _roots(settings: dict[str, Any] | None = None) -> tuple[Path, Path]:
@@ -100,6 +102,8 @@ def _image_path(root: Path, gamelist_dir: Path, raw: str) -> Path | None:
     candidates = [candidate] if candidate.is_absolute() else [gamelist_dir / candidate, root / candidate]
     for item in candidates:
         try:
+            if not Path(os.path.normpath(item)).is_relative_to(root):
+                continue
             resolved = item.resolve(strict=True)
             if (resolved.is_relative_to(root) and resolved.is_file()
                     and resolved.suffix.lower() in _ALLOWED_IMAGE_TYPES
@@ -278,19 +282,115 @@ def _iter_games(library: Path, xml_path: Path, signature, scan: _Scan, remaining
     return rows, seen, True
 
 
+class _ArtworkIndex:
+    """Only known visible cover directories, demand-driven notifications.
+
+    Separate watch budget/lock from gamelists: artwork changes never rescan
+    ROMs or reparse all XML. Missing paths monitor the nearest safe parent.
+    """
+    def __init__(self, library):
+        self.library=library
+        self.watch=MetadataWatch(library)
+        self.token=object()
+        self.generation=0
+        self.lock=Lock()
+        self.rules=set()
+        self.parents=set()
+
+    def reconcile(self):
+        full,dirty=self.watch.changed()
+        if full or dirty:
+            self.generation+=1
+            self.parents.clear()
+        if full:
+            self.watch.close()
+            self.watch=MetadataWatch(self.library)
+            self.rules.clear()
+
+    def _rule(self,directory,name):
+        rule=(directory,name)
+        if rule not in self.rules and self.watch.available:
+            self.watch.add(directory,name,self.library)
+            if self.watch.available:self.rules.add(rule)
+
+    def parent(self,path):
+        # Watch only directory components inside the approved mounted
+        # library. No recursive walk, no opening files to subscribe.
+        if not self.watch.available:return
+        path=Path(os.path.normpath(path))
+        if not path.is_relative_to(self.library) or path in self.parents:return
+        if len(self.parents)>=1026:
+            self.watch.close()
+            self.parents.clear()
+            return
+        self.parents.add(path)
+        parts=path.relative_to(self.library).parts
+        if len(parts)>32:return
+        parent=self.library
+        for part in parts:
+            self._rule(parent,part)
+            try:
+                resolved=(parent/part).resolve(strict=True)
+            except (OSError,RuntimeError):
+                return
+            if not resolved.is_relative_to(self.library) or not resolved.is_dir():return
+            parent=resolved
+        self._rule(parent,None)
+
+    def track(self,game):
+        library=game["_library"];gamdir=game["_list"].parent
+        raw=str(game["_image_raw"] or "").strip()
+        if raw and len(raw)<=4096 and "\x00" not in raw and not raw.startswith("~"):
+            candidate=Path(raw)
+            for path in ([candidate] if candidate.is_absolute() else [gamdir/candidate,library/candidate]):
+                self.parent(path.parent)
+        rom=Path(game["_rom"])
+        if game["_rom"] and "\x00" not in game["_rom"] and not rom.is_absolute() and ".." not in rom.parts:
+            self.parent(library/"downloaded_media"/gamdir.name/"covers"/rom.parent)
+
+    def read(self,game,*,force=False):
+        with self.lock:
+            self.reconcile()
+            now=time.monotonic()
+            old=game.get("_art_cache")
+            ttl=_ART_TTL if self.watch.available else _ART_FALLBACK
+            if not force and old and old[0] is self.token and old[1]==self.generation and now-old[2]<ttl:
+                return old[3],old[4]
+            self.track(game)
+            library,system=game["_library"],game["_list"].parent
+            image=_image_path(library,system,game["_image_raw"])
+            if image is None:
+                image=_default_cover(_default_cover_root(library,system.name),game["_rom"])
+            version=None
+            if image is not None:
+                # A contained symlink can resolve outside its own parent.
+                # Subscribe to the actual cover destination as well.
+                self.parent(image.parent)
+                try:
+                    info=image.stat()
+                    if not stat.S_ISREG(info.st_mode) or info.st_size>_MAX_IMAGE_BYTES:
+                        image=None
+                    else:
+                        # Only opaque changing metadata, not a path or raw inode.
+                        version=hashlib.sha256(repr((game["id"],info.st_dev,info.st_ino,info.st_size,
+                                                     info.st_mtime_ns,info.st_ctime_ns)).encode()).hexdigest()[:20]
+                except OSError:
+                    image=None
+            game["_art_cache"]=(self.token,self.generation,now,image,version)
+            return image,version
+
+
+def _artwork(game,*,force=False):
+    library=game["_library"]
+    with _INDEX_LOCK:
+        index=_INDEX.get(library)
+        watcher=index.art if index is not None else _ArtworkIndex(library)
+    return watcher.read(game,force=force)
+
+
 def _visible_artwork(game):
-    # Resolve artwork for the visible rows, not every game in the library.
-    # The media-serving path still checks the opened file inside this instance.
-    now = time.monotonic()
-    old = game.get("_art_cache")
-    if old and now - old[0] < _ART_TTL:
-        return old[1]
-    library, system_dir = game["_library"], game["_list"].parent
-    image = _image_path(library, system_dir, game["_image_raw"])
-    if image is None:
-        image = _default_cover(_default_cover_root(library, system_dir.name), game["_rom"])
-    game["_art_cache"] = (now, image)
-    return image
+    return _artwork(game)[0]
+
 
 
 def _lists(library, scan, watch):
@@ -439,7 +539,7 @@ def _game_index(library: Path, *, verify: str | None = None) -> tuple[list[dict]
                 _INDEX.pop(next(iter(_INDEX)))
             _INDEX[library] = _Index(time.monotonic() if full else previous.checked,
                                     systems, games, by_id, scan.incomplete, paths, watch,
-                                    fallback_checked, fallback_cursor)
+                                    fallback_checked, fallback_cursor, previous.art if previous else _ArtworkIndex(library))
         return games, by_id, scan.incomplete
 
 
@@ -461,9 +561,11 @@ def _daily_date(settings: dict[str, Any] | None = None) -> str:
 def _public_game(game, service_id):
     item = {key: game[key] for key in ("id", "title", "system", "playcount", "rating", "lastplayed")}
     item["desc"] = f'{item["system"]} · 已游玩 {item["playcount"]} 次'
-    item["has_image"] = _visible_artwork(game) is not None
+    image,version=_artwork(game)
+    item["has_image"] = image is not None
     if item["has_image"] and service_id:
-        item["image_url"] = f"/api/services/{service_id}/media/{item['id']}"
+        item["image_revision"]=version
+        item["image_url"] = f"/api/services/{service_id}/media/{item['id']}?v={version}"
     return item
 
 _CATALOG_PAGE_SIZE = 24
@@ -553,7 +655,7 @@ def find_game_image(game_id: str, settings: dict[str, Any] | None = None) -> Pat
     _, library = _roots(settings)
     _, indexed, _ = _game_index(library)
     game = indexed.get(game_id)
-    return _visible_artwork(game) if game else None
+    return _artwork(game,force=True)[0] if game else None
 
 
 def read_game_image(path: Path, settings: dict[str, Any]) -> bytes:

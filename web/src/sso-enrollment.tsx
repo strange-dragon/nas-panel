@@ -40,7 +40,7 @@ export function validEnrollment(v:unknown):v is View {
       (r.service_available===true&&validAppObservation(r.application_observation)))&&(!Object.prototype.hasOwnProperty.call(r,'service_match')||
         ((r.service_match==='matched'||r.service_match==='missing'||r.service_match==='review_required')&&(r.service_match==='matched')===r.service_available))&&(!Object.prototype.hasOwnProperty.call(r,'allow_reenroll')||typeof r.allow_reenroll==='boolean')&&validLast(r.last_proposal)&&(!Object.prototype.hasOwnProperty.call(r,'auto_apply')||key(automatic,r.auto_apply)))&&
     new Set(v.items.map(r=>r.candidate_id)).size===v.items.length&&
-    (!Object.prototype.hasOwnProperty.call(v,'maintenance_scope')||v.items.every(r=>key(automatic,r.auto_apply)));
+    (!Object.prototype.hasOwnProperty.call(v,'maintenance_scope')||(v.items.every(r=>key(automatic,r.auto_apply))&&new Set(v.items.map(r=>r.adapter_id)).size===2));
 }
 const button='focus-ring rounded-lg border border-slate-700 px-3 py-2 text-xs disabled:opacity-50';
 const headers=(id:string)=>({'X-NAS-User-ID':id});
@@ -63,6 +63,27 @@ export function SsoEnrollment({userId,open,onToggle,onRegistryChanged}:Enrollmen
 }
 export function GlobalMaintenanceNotice({scope}:{scope?:View['maintenance_scope']}){
   return scope==='all_managed_routes'?<p role="note">这两项服务共用网关。接入、更改授权组或退役会短暂关闭全部受管入口，并换发运行授权；不会清除已有的个人账号绑定，退役也不会停止或删除应用。任一应用停止或共享网关未通过续期核验时，两项受管入口都可能失去授权；这不等于两个应用都已停止。</p>:null;
+}
+// Shared gate impact is a read-only summary of the last validated projection.
+// Application probes cannot authorize a route or diagnose the cause of a
+// shared proof failure. In particular, a recent healthy probe is not proof
+// that the application is still up or that automatic login is safe.
+export function SharedRuntimeNotice({view}:{view:View|null}){
+  if(view?.mode!=='stage_only'||view.maintenance_scope!=='all_managed_routes')return null;
+  const staged=view.items.filter(r=>r.state==='staged');
+  const unconfirmed=staged.filter(r=>r.active!=='active'||r.auto_apply!=='applied');
+  if(!unconfirmed.length)return null;
+  const name=(r:Row)=>r.adapter_id==='webmusic'?'webMusic':'qBittorrent';
+  const confirmed=staged.length-unconfirmed.length;
+  const applying=view.items.some(r=>r.auto_apply==='applying');
+  return <aside role={applying?'status':'alert'} className="space-y-1 rounded-lg border border-slate-700 p-3">
+    <p className="font-semibold">共享网关：{applying?'正在维护，运行授权待确认':'已暂存受管入口的运行授权待核对'}</p>
+    <p>已确认运行授权 {confirmed}/{staged.length}；以下为应用探测与授权的独立记录。</p>
+    <ul className="list-disc pl-5">
+      {view.items.map(r=><li key={r.candidate_id}>{name(r)}：{r.state!=='staged'?desired[r.state]:unconfirmed.includes(r)?'运行授权未确认':'当前有匹配的运行授权'}；应用探测：{r.application_observation?appObservation[r.application_observation.state]+'（'+freshness[r.application_observation.freshness]+'）':'无可靠记录'}</li>)}
+    </ul>
+    <p>即使某项应用最近探测通过，共享运行证明未确认时也不能据此恢复自动登录。当前页面无法确定故障根因，请核对宿主状态。</p>
+  </aside>;
 }
 // The projection describes authorization, not Docker health. Keep this handoff
 // local: no new host request, URL, group, username, credentials or raw error.
@@ -143,6 +164,7 @@ function EnrollmentList({userId,open,onRegistryChanged}:Pick<EnrollmentProps,'us
   return <div className="mt-3 space-y-3">
     <p>Docker 发现和添加服务只会创建面板入口，不会授予自动登录。请在以下宿主已审核的候选中选择实例；webMusic 使用个人绑定，qBittorrent 的受管入口仅供管理员使用。未列出的服务保留原有登录方式。</p>
     <GlobalMaintenanceNotice scope={v?.maintenance_scope}/>
+    <SharedRuntimeNotice view={v}/>
     {msg&&<p role="status">{msg}</p>}
     {v?.mode==='stage_only'&&!v.delivery_available&&<p role="alert">宿主投递目录未就绪，本页只读。</p>}
     {failed?<p role="alert">未能读取宿主目录或当前账号无权访问。不能判断是否生效。</p>:

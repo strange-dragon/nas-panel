@@ -9,7 +9,7 @@ import re
 import stat
 from typing import Any
 
-from .docker_hints import valid_hint
+from .docker_hints import valid_hint, display_port
 
 MAX_BYTES = 4 * 1024 * 1024
 NAME = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9_.-]{0,127}")
@@ -119,7 +119,7 @@ def summary(path: str, *, full: bool = False) -> dict:
     rows = doc["containers"]
     result = {"state": "partial" if doc["truncated"] else "healthy", "scope": "snapshot", "containers": [
         {"id": r["name"], "name": r["name"], "state": r["state"], "cpu": r.get("cpu"), "mem": r.get("mem"),
-         "port": r["ports"][0]["host_port"] if r["ports"] else None} for r in (rows if full else rows[:24])]}
+         "port": display_port(r["ports"],r.get("hint"))} for r in (rows if full else rows[:24])]}
     if len(rows) > 24:
         result["stopped"] = [{"id": row["name"], "name": row["name"], "state": "stopped"}
                              for row in rows if row["state"] == "stopped"]

@@ -15,7 +15,7 @@ import time
 from pathlib import Path
 
 OUT = Path("/run/nas-panel-inventory/host-metrics.json")
-LOCAL_FS = {"ext2", "ext3", "ext4", "xfs", "btrfs"}
+LOCAL_FS = {"ext2", "ext3", "ext4", "xfs", "btrfs", "ntfs3"}
 
 
 def read_text(path, limit=256 * 1024):
@@ -170,7 +170,7 @@ def identify(row, path, boot):
         # Modern ext2/3 generally use the ext4 driver; only rely on the live
         # filesystem object if it really exists in sysfs.
         driver="ext4" if row[2].startswith("ext") else row[2]
-        fsroot=Path("/sys/fs")/driver/node.name
+        fsroot=(Path("/proc/fs/ntfs3")/node.name if row[2]=="ntfs3" else Path("/sys/fs")/driver/node.name)
     fs_key=("btrfs:"+fsroot.name) if row[2]=="btrfs" else dev
     identity=None
     try:
@@ -299,9 +299,13 @@ def disks(config, raw, *, now, cache=None, feed=None, manual=(), identities_out=
         if identities_out is not None and key: identities_out[label]=key
         power,power_at=power_evidence(feed,key,now)
         item.update(power=power,power_at=power_at)
-        # Never infer ATA spindle state from runtime_status, diskstats, or
-        # absence of I/O. An outside trusted observation MAY be shown, but
-        # is never permission for unattended statvfs on a rotational disk.
+        # NTFS3's in-kernel statfs reads already-maintained bitmap counts
+        # (not a data/bitmap scan). Only the exact mounted filesystem root
+        # is eligible; no bind subdirectory, legacy ntfs/FUSE or traversal
+        # underneath a spinning/unknown ancestor. Never infer ATA power.
+        # https://github.com/torvalds/linux/blob/master/fs/ntfs3/super.c
+        # https://github.com/torvalds/linux/blob/master/fs/ntfs3/ntfs_fs.h
+        cached_ntfs3 = row[2]=="ntfs3" and row[4]=="/" and device.identity is not None
         is_manual=label in manual
         safe=True
         for ancestor in (Path(path),*Path(path).parents):
@@ -310,10 +314,10 @@ def disks(config, raw, *, now, cache=None, feed=None, manual=(), identities_out=
             entry=mounts[name]
             if entry and entry[2] in ("tmpfs","ramfs"): continue
             parent=get(name)
-            if parent is None or not is_manual and parent.media!="ssd":
+            if parent is None or (not is_manual and parent.media!="ssd" and not (name==path and cached_ntfs3)):
                 safe=False
                 break
-        measured=optional(lambda:volume(path,row[0],mounts)) if safe and (is_manual or device.media=="ssd") else None
+        measured=optional(lambda:volume(path,row[0],mounts)) if safe and (is_manual or device.media=="ssd" or cached_ntfs3) else None
         # Re-read identities after manual sampling: hotplug/remount cannot
         # attach measurements to a replaced disk.
         if valid_bytes(measured):
@@ -336,7 +340,7 @@ def disks(config, raw, *, now, cache=None, feed=None, manual=(), identities_out=
                         reason="measured" if fresh else "prior_sample")
             if key: new[key]={"identity":key,"at":at,"counts":counts}
         else:
-            item["reason"]="read_failed" if safe and (is_manual or device.media=="ssd") else "power_safe_skip"
+            item["reason"]="read_failed" if safe and (is_manual or device.media=="ssd" or cached_ntfs3) else "power_safe_skip"
     return result,new
 
 
@@ -415,7 +419,7 @@ def publish(doc, path=OUT, *, mode=0o640):
 
 
 def main():
-    parser=argparse.ArgumentParser(description="Host-only metrics exporter, no automated HDD reads")
+    parser=argparse.ArgumentParser(description="Host-only metrics exporter, default no HDD device probes")
     parser.add_argument("--timer",action="store_true",help="Run only when explicitly enabled by the existing systemd unit")
     parser.add_argument("--sample-volume",action="append",default=[])
     parser.add_argument("--allow-spinup",action="store_true",help="Explicit one-time capacity sample may wake the selected drive and ancestor mounts")

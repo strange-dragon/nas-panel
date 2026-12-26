@@ -14,7 +14,7 @@ test('live music panel contract keeps ready current, queue and lyrics data', asy
       now: { title: 'Current', artist: 'Artist', private_token: 'drop-me' },
       queue_state: 'ready',
       queue: [{ title: 'Current', current: true, duration: 180, private_token: 'drop-me' }],
-      lyrics_state: 'ready',
+      lyrics_state: 'ready', lyrics_total:625, lyrics_ref:'a'.repeat(64),
       lyrics: [{ text: '第一句', translation: 'First line', startMs: 1000, secret: 'drop-me' }],
       albums_state: 'ready',
       albums: [{ id: 'album-1', title: 'Album', img: 'https://img.example/album.jpg' }],
@@ -28,6 +28,8 @@ test('live music panel contract keeps ready current, queue and lyrics data', asy
   assert.equal(instance.queue[0].duration, 180);
   assert.equal(instance.lyrics[0].translation, 'First line');
   assert.equal(instance.lyrics[0].startMs, 1000);
+  assert.equal(instance.lyrics_total,625);
+  assert.equal(instance.lyrics_ref,'a'.repeat(64));
   assert.equal(instance.albums[0].img, 'https://img.example/album.jpg');
   assert(!JSON.stringify(data).includes('drop-me'));
 });

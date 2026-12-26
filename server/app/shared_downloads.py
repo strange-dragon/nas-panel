@@ -143,7 +143,7 @@ def shared_events(user, visible, now, limit):
         if allowed.get(r["service_id"])!=r["revision"]:continue
         if not store.can_access({"adapter_id":r["adapter_id"],"visibility":r["visibility"],"allowed_groups":json.loads(r["allowed_groups_json"])},user):continue
         result.append((r["at"],{"id":"shared-completion-"+r["id"],"tone":"ok","title":r["name"]+" 下载完成",
-                "time":time.strftime("%m-%d %H:%M",time.localtime(r["at"])),
+                "time":time.strftime("%m-%d %H:%M",time.localtime(r["at"])), "at":r["at"],
                 "meta":"共享实例中有任务从未完成转为完成；不代表某个家庭成员的操作。"}))
         if len(result)>=limit:break
     return result

@@ -255,7 +255,7 @@ _DATA_FIELDS = {
     "jellyfin": ["state", "server", "account_state", "account", "library", "recent", "continue", "last_completed", "played_state"],
     "qbittorrent": ["state", "server", "counts", "recent"],
     "aria2": ["state", "server", "counts", "recent", "scope"],
-    "webmusic": ["state", "account_state", "now_state", "counts", "now", "queue_state", "queue", "lyrics_state", "lyrics"],
+    "webmusic": ["state", "account_state", "now_state", "counts", "now", "queue_state", "queue", "lyrics_state", "lyrics", "lyrics_total", "lyrics_ref"],
     "opensubsonic": ["state", "counts", "now", "recent_albums", "albums_state", "server"],
     "dockcg": ["state", "status_code", "scope"],
     "metax": ["state", "status_code", "scope", "server"],
@@ -309,7 +309,7 @@ _WIDGET_SCHEMAS: dict[str, dict[str, Any]] = {
     },
     "now-playing": {
         "renderer": "status",
-        "data_fields": ["now", "now_state", "queue", "queue_state", "lyrics", "lyrics_state"],
+        "data_fields": ["now", "now_state", "queue", "queue_state", "lyrics", "lyrics_state", "lyrics_total", "lyrics_ref"],
         "allowed_sizes": ["2x1", "4x2"],
         "refresh_policy": "service",
         "states": ["loading", "ready", "empty", "stale", "unauthorized", "credential_required", "error"],

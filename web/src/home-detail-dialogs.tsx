@@ -106,6 +106,7 @@ function DockerDialog({rows, partial, close, refresh}: {rows: DockerRow[]; parti
 type Alert = {id: string; key?: string; title: string; tone?: string};
 function advice(alert: Alert) {
   if (alert.key === '存储') return '在 NAS 或原有存储管理工具中检查空间占用；先确认文件与备份，面板不会直接删除文件。';
+  if (alert.key === '容器采集') return '检查 Docker 清单采集器、只读快照路径和连接新鲜度；未核实全部容器前不要将空列表当成运行正常。';
   if (alert.key === '容器') return '打开已关联的容器管理工具或服务中心，检查原容器状态、日志与配置；面板不会自动重启容器。';
   if (alert.key === '系统') return '此提示来自面板运行环境的本地软件包索引，不能代表其他 NAS 主机。请在对应系统管理器确认索引和升级计划；面板不会自动升级。';
   return '请根据当前告警核对对应服务。面板不会执行未经确认的修改。';
@@ -114,7 +115,7 @@ export function AlertDetailsCard({sample, services, updates, editing = false}: {
   const [opened, setOpened] = useState<string | null>(null);
   useEffect(() => { if (editing || !Array.isArray(sample) || !sample.length || (opened && opened !== '__all__' && !sample.some(a=>a.id===opened))) setOpened(null); }, [editing, sample, opened]);
   if (!Array.isArray(sample)) return <div className="px-5 pb-5"><Empty title="等待告警数据" desc="数据未加载，不能确认是否存在待处理项。" hint={null}/></div>;
-  if (!sample.length) return <div className="px-5 pb-5 py-3 text-sm text-emerald-400">没有待处理项</div>;
+  if (!sample.length) return <div className="px-5 pb-5 py-3 text-sm text-emerald-400">当前已核实项目没有待处理项</div>;
   const detail = sample.find(a=>a.id===opened);
   const all = opened==='__all__';
   const manager = dockcgEntry(services ?? []);
@@ -127,7 +128,7 @@ export function AlertDetailsCard({sample, services, updates, editing = false}: {
     {!editing && (all||detail) && <Dialog title={all?'全部待处理事项':'待处理事项'} close={()=>setOpened(null)}>
       <ul className="space-y-3">{(all?sample:detail?[detail]:[]).map(a=><li key={a.id} className="rounded-xl bg-slate-800/60 p-3">
         <p className="text-slate-100">{a.title}</p><p className="mt-2 text-xs text-slate-400">{advice(a)}</p>
-        {a.key==='容器' && <a className="focus-ring mt-2 inline-block text-accent" href={manager?.href || '#services'}
+        {(a.key==='容器' || a.key==='容器采集') && <a className="focus-ring mt-2 inline-block text-accent" href={manager?.href || '#services'}
           target={manager?.external ? '_blank' : undefined} rel={manager?.external?'noopener noreferrer':undefined}
           onClick={()=>{if(!manager?.external)setOpened(null)}}>{manager?.label || '打开服务中心'}</a>}
         {a.key==='系统' && Array.isArray(updates?.sample) && <ul className="mt-2 text-xs text-slate-300">

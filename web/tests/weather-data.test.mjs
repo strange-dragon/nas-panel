@@ -63,3 +63,13 @@ test('empty weather data remains unavailable and current-only payload has no emp
   assert.match(html, />-1°</);
   assert.doesNotMatch(html, /未来一周/);
 });
+
+test('server UTC observation is shown in the browser local time', () => {
+  const prior=process.env.TZ;
+  try {
+    process.env.TZ='Asia/Shanghai';
+    const html=render({temp:12,updated:'12:30',updated_at:Date.parse('2026-12-26T12:30:00Z')/1000});
+    assert.match(html,/更新于 20:30/);
+    assert.doesNotMatch(html,/更新于 12:30/);
+  } finally {if(prior===undefined)delete process.env.TZ;else process.env.TZ=prior;}
+});

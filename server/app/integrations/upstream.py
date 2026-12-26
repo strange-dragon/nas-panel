@@ -15,6 +15,10 @@ from ..sampling import Busy, coordinator
 from .detector import normalize_service_url, _resolve_and_check, _blocked_ip
 
 
+class UpstreamResponseTooLarge(httpx.RequestError):
+    """The configured response byte ceiling was exceeded."""
+
+
 class PinnedTransport(httpx.AsyncBaseTransport):
     def __init__(self, origin: httpx.URL, address: str, *, limit: int,
                  alternate: str | None = None, deadline: float = 12, inner=None):
@@ -105,11 +109,11 @@ class PinnedTransport(httpx.AsyncBaseTransport):
                     raise httpx.RequestError("compressed upstream response refused", request=request)
                 declared = response.headers.get("content-length", "")
                 if declared.isdigit() and int(declared) > self.limit:
-                    raise httpx.RequestError("upstream response too large", request=request)
+                    raise UpstreamResponseTooLarge("upstream response too large", request=request)
                 body = bytearray()
                 async for chunk in response.aiter_raw():
                     if len(body) + len(chunk) > self.limit:
-                        raise httpx.RequestError("upstream response too large", request=request)
+                        raise UpstreamResponseTooLarge("upstream response too large", request=request)
                     body.extend(chunk)
                 return httpx.Response(response.status_code, headers=response.headers,
                                       stream=httpx.ByteStream(bytes(body)), extensions=response.extensions)

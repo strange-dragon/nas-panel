@@ -6,7 +6,7 @@ import {createServer} from 'vite';
 
 test('service center: independent desired and running states; uncertain/mismatched/rejected and admin-only behavior', async t=>{
   const s=await createServer({server:{middlewareMode:true,hmr:false},appType:'custom'});t.after(()=>s.close());
-  const {EnrollmentRow,validEnrollment,GlobalMaintenanceNotice}=await s.ssrLoadModule('/src/sso-enrollment.tsx');
+  const {EnrollmentRow,validEnrollment,GlobalMaintenanceNotice,SharedRuntimeNotice}=await s.ssrLoadModule('/src/sso-enrollment.tsx');
   const {ServiceCenter}=await s.ssrLoadModule('/src/services.tsx');
   for(const role of ['member','admin']){
     const html=render(React.createElement(ServiceCenter,{user:{id:'123',username:'user',role,groups:[]}}));
@@ -60,6 +60,22 @@ test('service center: independent desired and running states; uncertain/mismatch
   assert.match(notice,/退役也不会停止或删除应用/);
   assert.equal(render(React.createElement(GlobalMaintenanceNotice,{})),'');
   assert.match(notice,/两项受管入口都可能失去授权/);
+  assert.equal(validEnrollment({...dual,items:[dual.items[0],{...dual.items[1],adapter_id:'webmusic'}]}),false);
+  const summary=items=>render(React.createElement(SharedRuntimeNotice,{view:{...dual,items}}));
+  const blockedRows=[{...dual.items[0],auto_apply:'blocked',active:'unknown',application_observation:{state:'healthy',freshness:'recent'}},
+    {...dual.items[1],auto_apply:'blocked',active:'unknown',application_observation:{state:'unhealthy',freshness:'historical'}}];
+  const status=summary(blockedRows);
+  assert.match(status,/role="alert"/);
+  assert.match(status,/已确认运行授权 0\/2/);
+  assert.match(status,/webMusic：运行授权未确认；应用探测：探测通过（最近 2 分钟内）/);
+  assert.match(status,/qBittorrent：运行授权未确认；应用探测：探测未通过（历史记录（超过 2 分钟））/);
+  assert.match(status,/不能据此恢复自动登录/);
+  assert.doesNotMatch(status,/<button|<a |<form/);
+  assert.equal(summary(dual.items.map(row=>({...row,auto_apply:'applied',active:'active'}))),'');
+  assert.equal(summary(dual.items.map(row=>({...row,state:'retired',auto_apply:'retired_closed'}))),'');
+  assert.match(summary(dual.items),/role="status"/);
+  assert.equal(render(React.createElement(SharedRuntimeNotice,{view:{...dual,maintenance_scope:undefined}})),'');
+
   const detail=(over,props={})=>render(React.createElement(EnrollmentRow,{row:{...r,...over},userId:'123',
     delivery:true,done:()=>{},globalMaintenance:true,...props})).match(/<details[^>]*>[\s\S]*?<\/details>/)?.[0]??'';
   const observation={state:'healthy',freshness:'recent'};

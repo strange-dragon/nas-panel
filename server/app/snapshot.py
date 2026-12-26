@@ -20,7 +20,7 @@ from .integrations import store, runtime, registry
 # Keep dashboard transfer history useful without exposing unbounded upstream lists.
 _MAX_TRANSFER_ROWS = 8
 
-def _build_alerts(pools: list[dict], docker: list[dict], updates: dict | None = None) -> list[dict]:
+def _build_alerts(pools: list[dict], docker: list[dict], updates: dict | None = None, *, docker_sources: list[dict] | None = None) -> list[dict]:
     """告警只写「要人做什么」，由数据派生，不手写。"""
     out: list[dict] = []
     for p in pools:
@@ -44,6 +44,20 @@ def _build_alerts(pools: list[dict], docker: list[dict], updates: dict | None = 
                 "id": f"ct-{d['id']}", "tone": "warn", "key": "容器",
                 "title": f"{d.get('name', d['id'])} 不在运行状态", "act": "看日志",
             })
+    # An authorized configured source that could not be fully observed is
+    # not proof of no stopped containers. Preserve verified stopped rows,
+    # and explicitly show the gap rather than a misleading green empty card.
+    coverage=[]
+    for source in docker_sources or []:
+        status=source.get("data_state")
+        if status in ("healthy","empty"):
+            continue
+        reason={"partial":"容器清单不完整","stale":"容器清单已过期",
+                "disabled":"容器状态采集未启用"}.get(status,"容器状态暂无法核实")
+        coverage.append({"id":f"docker-source-{source['id']}","tone":"warn","key":"容器采集",
+                    "title":f"{source['name']}：{reason}，无法确认全部容器状态","act":"检查采集"})
+    # Coverage gaps must remain near the top of the small home preview.
+    out=coverage+out
     if updates and updates.get("index_status") == "stale":
         out.append({"id": "sys-updates", "tone": "warn", "key": "系统",
                     "title": "面板环境的本地软件包索引已过期或时间异常，无法判断更新", "act": "检查索引"})
@@ -356,6 +370,9 @@ async def snapshot(force: bool = False, *, user: dict[str, Any]) -> dict[str, An
                                        and 0 <= data["counts"]["queue_length"] <= 1_000_000 else {}),
                                     "lyrics_state": lyrics_state,
                                     "lyrics": lyrics,
+                                    **({"lyrics_total": data["lyrics_total"], "lyrics_ref": data.get("lyrics_ref")}
+                                       if lyrics_state == "ready" and type(data.get("lyrics_total")) is int
+                                       and len(lyrics) <= data["lyrics_total"] <= 100000 else {}),
                                     "albums_state": data.get("albums_state") if supports_albums else "manifest_only",
                                     "albums": [{**album, "id": f"{sid}:{i}"}
                                                for i, album in enumerate(albums)]})
@@ -379,14 +396,17 @@ async def snapshot(force: bool = False, *, user: dict[str, Any]) -> dict[str, An
             continue
         # ES-DE can still provide a usable partial library when one gamelist is malformed.
         # Keep those bounded rows visible and let the UI show its partial-data notice.
-        if data.get("state") != "healthy" and not (adapter in {"es-de","aria2"} and data.get("state") == "partial"):
+        if data.get("state") != "healthy" and not (adapter in {"es-de","aria2","qbittorrent"} and data.get("state") == "partial"):
             continue
         if adapter in {"qbittorrent", "aria2"}:
-            if adapter == "aria2":
-                transfer = ({"active_count":None,"download_speed":None,"statistics_state":"partial"}
-                            if data.get("state") == "partial" else
-                            {"active_count": (data.get("counts") or {}).get("downloading"),
-                             "download_speed": (data.get("server") or {}).get("download_speed")})
+            if data.get("state") == "partial":
+                transfer = {"active_count":None,"download_speed":None,"statistics_state":"partial"}
+            elif adapter == "aria2":
+                counts = data.get("counts") or {}
+                parts = [counts.get(k) for k in ("downloading","waiting","stopped")]
+                transfer = {"active_count": counts.get("downloading"),
+                            "total_count": sum(parts) if all(type(n) is int and n >= 0 for n in parts) else None,
+                            "download_speed": (data.get("server") or {}).get("download_speed")}
             else:
                 visible = data.get("visible_transfer") or {}
                 transfer = {"total_count": (data.get("counts") or {}).get("visible_torrents"),
@@ -404,7 +424,7 @@ async def snapshot(force: bool = False, *, user: dict[str, Any]) -> dict[str, An
     result.update({
         "docker": docker, "transfers": {"clients": clients},
         "activity": store.collection_activity(user, visible_services=authorized_activity_entries),
-        "alerts": _build_alerts(pools, stopped, result["updates"]),
+        "alerts": _build_alerts(pools, stopped, result["updates"], docker_sources=[s for s in services if s["adapter_id"]=="docker"]),
         "media": {"instances": media_instances} if media_instances else None,
         "games": {"library": games[:100], "instances": game_instances},
         "music": {"instances": music_instances} if music_instances else None,

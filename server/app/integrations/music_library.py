@@ -7,12 +7,15 @@ import json
 import re
 
 from .. import config
-from .owned_services import RpcError, _result, _tool_result
+from .owned_services import (RpcError, _result, _tool_result, _resource_body,
+                             _track_ref, _lyrics_summary, _lyrics_key,
+                             _NOW, _MAX_LYRICS_ROWS)
 
 _PAGE = 100
+_MAX_PLAYLISTS = 10000
 # Upstream get_playlist accepts at most 200, and offers no offset.
 _DETAIL_LIMIT = 200
-SHELVES = {"tracks", "albums", "recent", "playlists"}
+SHELVES = {"tracks", "albums", "recent", "playlists", "lyrics"}
 def valid_source(value):
     return isinstance(value, str) and len(value) <= 120 and value.strip() == value and all(c.isprintable() for c in value)
 
@@ -41,7 +44,7 @@ def _track(row):
 async def _detail(call, rows, source, ref, scope):
     # Re-resolve the opaque reference against this account's current, bounded list.
     # No persistent mapping, upstream URL, raw identifier or caller-chosen tool.
-    matches = [row["id"] for row in rows[:_PAGE] if (key := _playlist_ref(scope, source, row))
+    matches = [row["id"] for row in rows[:_MAX_PLAYLISTS] if (key := _playlist_ref(scope, source, row))
                and hmac.compare_digest(key, ref)]
     if len(matches) != 1:
         raise RpcError("unavailable")
@@ -59,10 +62,38 @@ async def _detail(call, rows, source, ref, scope):
             "limited": detail["trackCount"] > len(items)}
 
 
+async def _lyrics_page(call, offset, key, scope):
+    async def current():
+        raw = _result(await call("resources/read", {"uri": _NOW}), "resources/read")
+        now = _resource_body(raw, _NOW)
+        return _track_ref(now.get("track")) if now.get("hasQueue") is True else None
+
+    ref = await current()
+    if ref is None:
+        raise RpcError("unavailable")
+    payload = _result(await call("tools/call", {"name": "get_lyrics",
+                      "arguments": {"format": "lines", "source": ref[0], "id": ref[1]}}), "tools/call")
+    rows = _lyrics_summary(payload, ref)
+    current_key = _lyrics_key(scope, ref, rows)
+    if (not current_key or not hmac.compare_digest(key, current_key)
+            or offset >= len(rows) or await current() != ref):
+        raise RpcError("unavailable")
+    page = rows[offset:offset + _MAX_LYRICS_ROWS]
+    next_offset = offset + len(page)
+    return {"lyrics_ref": current_key, "lyrics_total": len(rows), "offset": offset, "lyrics": page,
+            "next_offset": next_offset if next_offset < len(rows) else None}
+
+
 async def read_page(call, shelf: str, offset: int, source: str, detail_ref: str = "", *, scope=None) -> dict:
-    if (shelf not in SHELVES or type(offset) is not int or not 0 <= offset <= 10000 or
-            (offset and (shelf not in {"tracks", "albums"} or not source)) or not valid_source(source) or
-            (detail_ref and (shelf != "playlists" or not source or not valid_ref(detail_ref) or not scope))):
+    if (shelf not in SHELVES or type(offset) is not int or not 0 <= offset <= (100000 if shelf == "lyrics" else 10000)
+            or not valid_source(source)):
+        raise ValueError("invalid library query")
+    if shelf == "lyrics":
+        if source or not valid_ref(detail_ref) or not scope:
+            raise ValueError("invalid lyrics query")
+        return await _lyrics_page(call, offset, detail_ref, scope)
+    if ((offset and (shelf not in {"tracks", "albums", "playlists"} or not source))
+            or (detail_ref and (shelf != "playlists" or offset or not source or not valid_ref(detail_ref) or not scope))):
         raise ValueError("invalid library query")
     args = {"source": source} if source else {}
     if shelf == "recent":
@@ -88,7 +119,13 @@ async def read_page(call, shelf: str, offset: int, source: str, detail_ref: str 
         return await _detail(call, rows, actual, detail_ref, scope)
     items = []
     title_key = "title" if key == "tracks" else "name"
-    for r in rows[:_PAGE]:
+    if shelf == "playlists":
+        # Upstream returns the whole list without an offset parameter. Slice
+        # only the requested bounded window from the live account's response.
+        page_rows = rows[offset:min(offset + _PAGE, _MAX_PLAYLISTS)]
+    else:
+        page_rows = rows[:_PAGE]
+    for r in page_rows:
         if not isinstance(r, dict):
             continue
         title, artist = r.get(title_key), r.get("artist")
@@ -97,10 +134,15 @@ async def read_page(call, shelf: str, offset: int, source: str, detail_ref: str 
             if shelf == "playlists" and (ref := _playlist_ref(scope, actual, r)):
                 item["detail_ref"] = ref
             items.append(item)
-    count = min(len(rows), _PAGE)
+    count = len(page_rows)
     # The bridge caps each projection at limit; a completely full result may have more
     # even if the provider returned more=false for a larger internal page.
     more = paged and count > 0 and (raw["more"] or count == _PAGE)
+    if shelf == "playlists":
+        next_offset = offset + count
+        return {"source": actual, "items": items,
+                "next_offset": next_offset if count and next_offset < min(len(rows), _MAX_PLAYLISTS) else None,
+                "limited": len(rows) > _MAX_PLAYLISTS}
     return {"source": actual, "items": items,
             "next_offset": offset + count if more and offset + count <= 10000 else None,
             "limited": bool((more and offset + count > 10000) or (not paged and len(rows) >= _PAGE))}

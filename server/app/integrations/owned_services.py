@@ -9,6 +9,7 @@ import asyncio
 import base64
 from collections import OrderedDict
 from hashlib import sha256
+import hmac
 import json
 import math
 import re
@@ -17,7 +18,8 @@ from typing import Any, Callable
 
 import httpx
 
-from .download_sample import WindowSample
+from .. import config
+from .download_sample import WindowSample, progress_percent
 from .upstream import credentials_blocked, upstream_client
 
 _TIMEOUT = httpx.Timeout(5.0, connect=3.0)
@@ -71,7 +73,7 @@ def _task(row: dict) -> dict:
     # Never reveal directories or download URLs (including URI authentication).
     name = re.split(r"[/\\]", name)[-1][:120] if name else "下载任务"
     return {"id": gid, "name": name or "下载任务", "status": status,
-            "progress": round(min(100, done * 100 / total)) if total else 0,
+            "progress": progress_percent(done / total) if total else 0,
             "speed": round(_int(row.get("downloadSpeed")) / (1024 * 1024), 2),
             "size": f"{total / 1e9:.1f} GB", "active": status == "active"}
 
@@ -278,7 +280,7 @@ _MCP_VERSION = "2025-03-26"
 _NOW = "ypm://now-playing"
 _QUEUE = "ypm://queue"
 _MAX_QUEUE_ROWS = 50
-_MAX_LYRICS_ROWS = 300
+_MAX_LYRICS_ROWS = 300  # Preview / explicit continuation page, not document limit.
 
 
 def _resource_body(resource: Any, uri: str) -> dict:
@@ -443,7 +445,10 @@ def _lyrics_summary(payload: Any, expected: tuple[str, str]) -> list[dict]:
     if not isinstance(lines, list):
         raise RpcError("unhealthy")
     rows = []
-    for line in lines[:_MAX_LYRICS_ROWS]:
+    # The pinned MCP transport already bounds the entire document to 512 KiB.
+    # Project all valid rows once; the snapshot still contains only a small
+    # preview and an opaque continuation key, never the entire long document.
+    for line in lines:
         if not isinstance(line, dict):
             continue
         text = _text(line.get("text"), 1_000).strip()
@@ -458,6 +463,17 @@ def _lyrics_summary(payload: Any, expected: tuple[str, str]) -> list[dict]:
             row["startMs"] = start
         rows.append(row)
     return rows
+
+
+def _lyrics_key(scope, ref, rows):
+    if not scope or not config.SESSION_SECRET:
+        return None
+    # Bind every requested page to the same current song, exact sanitized
+    # document, per-user credentials/service revision. No raw track IDs leave
+    # the server and an old page selector cannot request another song.
+    document = sha256(json.dumps(rows, ensure_ascii=True, separators=(",", ":")).encode()).hexdigest()
+    msg = json.dumps(["mcp-current-lyrics-v1", *scope, ref, document], separators=(",", ":")).encode()
+    return hmac.new(config.SESSION_SECRET.encode(), msg, sha256).hexdigest()
 
 
 async def webmusic_data(service: dict, credentials: dict, *, verify_only: bool = False,
@@ -554,7 +570,13 @@ async def webmusic_data(service: dict, credentials: dict, *, verify_only: bool =
                             lyrics_payload = _result(await call("tools/call", {
                                 "name": "get_lyrics", "arguments": {
                                     "format": "lines", "source": ref[0], "id": ref[1]}}), "tools/call")
-                            result.update(lyrics=_lyrics_summary(lyrics_payload, ref), lyrics_state="ready")
+                            lyrics = _lyrics_summary(lyrics_payload, ref)
+                            result.update(lyrics=lyrics[:_MAX_LYRICS_ROWS], lyrics_total=len(lyrics), lyrics_state="ready")
+                            if len(lyrics) > _MAX_LYRICS_ROWS and user_id:
+                                scope = (user_id, service.get("id"), service.get("revision"))
+                                key = _lyrics_key(scope, ref, lyrics)
+                                if key:
+                                    result["lyrics_ref"] = key
                         except (RpcError, ValueError, TypeError, AttributeError, KeyError, httpx.HTTPError):
                             result["lyrics_state"] = "unavailable"
                 return result

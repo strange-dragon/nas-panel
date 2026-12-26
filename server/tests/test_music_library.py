@@ -31,8 +31,128 @@ class MusicLibraryTests(IsolatedAsyncioTestCase):
         for shelf, tool, key, name in (("recent","get_recent_played","tracks","title"),("playlists","list_playlists","playlists","name")):
             call=AsyncMock(return_value=self.response({"source":"p",key:[{name:"One","token":"hidden"}]*101}))
             out=await library.read_page(call,shelf,0,""); self.assertEqual(len(out["items"]),100)
-            self.assertTrue(out["limited"]); self.assertNotIn("hidden",repr(out))
-            self.assertEqual(call.await_args.args[1]["name"],tool); self.assertIsNone(out["next_offset"])
+            self.assertEqual(out["limited"],shelf=="recent"); self.assertNotIn("hidden",repr(out))
+            self.assertEqual(call.await_args.args[1]["name"],tool)
+            self.assertEqual(out["next_offset"],None if shelf=="recent" else 100)
+
+    async def test_playlist_list_has_all_pages_and_late_detail_matches_current_membership(self):
+        scope=("alice","music",7)
+        rows=[{"id":"private-"+str(i),"name":"Synthetic playlist "+str(i)} for i in range(237)]
+        detail={"source":"local","id":"private-236","trackCount":1,"tracks":[{"title":"Synthetic test song"}]}
+        async def call(_method,params):
+            if params["name"]=="get_playlist":
+                self.assertEqual(params["arguments"],{"source":"local","id":"private-236","limit":200})
+                return self.response(detail)
+            self.assertEqual(params["name"],"list_playlists")
+            self.assertIn(params["arguments"],({},{"source":"local"}))
+            return self.response({"source":"local","playlists":rows})
+        with patch.object(routes.config,"SESSION_SECRET",new="test-secret"):
+            first=await library.read_page(call,"playlists",0,"",scope=scope)
+            second=await library.read_page(call,"playlists",first["next_offset"],"local",scope=scope)
+            third=await library.read_page(call,"playlists",second["next_offset"],"local",scope=scope)
+            self.assertEqual((len(first["items"]),len(second["items"]),len(third["items"])),(100,100,37))
+            self.assertIsNone(third["next_offset"]);self.assertFalse(third["limited"])
+            self.assertEqual(third["items"][-1]["title"],"Synthetic playlist 236")
+            ref=third["items"][-1]["detail_ref"]
+            self.assertNotIn("private-236",repr(third))
+            out=await library.read_page(call,"playlists",0,"local",ref,scope=scope)
+            self.assertEqual(out["items"],[{"title":"Synthetic test song","artist":""}])
+            with self.assertRaises(owned.RpcError):await library.read_page(call,"playlists",0,"local",ref,scope=("bob","music",7))
+            rows.pop()
+            with self.assertRaises(owned.RpcError):await library.read_page(call,"playlists",0,"local",ref,scope=scope)
+
+    async def test_long_lyrics_read_pages_are_bound_to_current_document_and_account(self):
+        scope=("alice","music",7)
+        ref=("local","private-track")
+        doc={"source":ref[0],"id":ref[1],"lines":[{"text":"Synthetic line "+str(i),"startMs":i*10,
+                "translation":"Synthetic translation","private":"must-not-leak"} for i in range(625)]}
+        calls=[];active=[ref[1]];change_on_lyrics=[False]
+        async def call(method,params):
+            calls.append((method,params))
+            if method=="resources/read":
+                self.assertEqual(params,{"uri":owned._NOW})
+                now={"hasQueue":True,"track":{"source":"local","id":active[0]}}
+                return httpx.Response(200,json={"jsonrpc":"2.0","id":"resources/read","result":{
+                    "contents":[{"uri":owned._NOW,"mimeType":"application/json","text":json.dumps(now)}]}})
+            self.assertEqual(params,{"name":"get_lyrics","arguments":{"format":"lines","source":"local","id":active[0]}})
+            if change_on_lyrics[0]:active[0]="other-track"
+            return self.response(doc)
+        with patch.object(routes.config,"SESSION_SECRET",new="test-secret"):
+            rows=owned._lyrics_summary({"content":[{"type":"text","text":json.dumps(doc)}]},ref)
+            self.assertEqual(len(rows),625)
+            key=owned._lyrics_key(scope,ref,rows)
+            second=await library.read_page(call,"lyrics",300,"",key,scope=scope)
+            third=await library.read_page(call,"lyrics",600,"",key,scope=scope)
+            self.assertEqual((second["lyrics_total"],len(second["lyrics"]),second["next_offset"]),(625,300,600))
+            self.assertEqual((len(third["lyrics"]),third["next_offset"],third["lyrics"][-1]["text"]),(25,None,"Synthetic line 624"))
+            self.assertNotIn("private-track",repr(second));self.assertNotIn("must-not-leak",repr(second))
+            with self.assertRaises(owned.RpcError):await library.read_page(call,"lyrics",300,"",key,scope=("bob","music",7))
+            with self.assertRaises(owned.RpcError):await library.read_page(call,"lyrics",300,"",key,scope=("alice","music",8))
+            doc["lines"][600]["text"]="changed"
+            with self.assertRaises(owned.RpcError):await library.read_page(call,"lyrics",300,"",key,scope=scope)
+            doc["lines"][600]["text"]="Synthetic line 600";change_on_lyrics[0]=True
+            with self.assertRaises(owned.RpcError):await library.read_page(call,"lyrics",300,"",key,scope=scope)
+
+    async def test_lyrics_preview_and_continuation_real_asgi_route(self):
+        from contextlib import ExitStack
+        from app import main
+        from app.rate_limit import SlidingWindowLimiter
+        user={"id":"alice","role":"member"}
+        service={"id":"music","name":"Music","base_url":"https://music.invalid","adapter_id":"webmusic","revision":7,"credential_mode":"per-user"}
+        track={"source":"local","id":"private-track","title":"Synthetic metadata"}
+        lines=[{"text":"Synthetic metadata row "+str(i),"startMs":i*10} for i in range(625)]
+        calls=[]
+        def upstream(req):
+            self.assertEqual(req.headers["authorization"],"Bearer fixture")
+            if req.method=="DELETE":return httpx.Response(200)
+            rpc=json.loads(req.content);method=rpc["method"];calls.append(method)
+            if method=="initialize":
+                return httpx.Response(200,headers={"Mcp-Session-Id":"fake"},json={"jsonrpc":"2.0","id":"initialize",
+                    "result":{"protocolVersion":"2025-03-26","serverInfo":{"name":"webMusic","version":"1-web"}}})
+            if method=="notifications/initialized":return httpx.Response(202)
+            if method=="resources/read":
+                uri=rpc["params"]["uri"]
+                value={"hasQueue":True,"playing":False,"queueLength":1,"track":track} if uri==owned._NOW else {
+                    "total":1,"tracks":[{**track,"current":True}]}
+                return httpx.Response(200,json={"jsonrpc":"2.0","id":method,"result":{
+                    "contents":[{"uri":uri,"mimeType":"application/json","text":json.dumps(value)}]}})
+            self.assertEqual(rpc["params"],{"name":"get_lyrics","arguments":{"format":"lines","source":"local","id":track["id"]}})
+            return self.response({"source":"local","id":track["id"],"lines":lines})
+        async def client(base,**kw):
+            self.assertEqual(base,service["base_url"]);self.assertTrue(kw["credentials"])
+            return httpx.AsyncClient(transport=httpx.MockTransport(upstream))
+        with ExitStack() as mocks:
+            def mock(obj,name,**kwargs):return mocks.enter_context(patch.object(obj,name,**kwargs))
+            mock(routes.config,"SESSION_SECRET",new="fixture-secret"*4)
+            mock(routes.auth,"is_configured",return_value=True)
+            mock(routes.auth,"session_user",side_effect=lambda cookie:dict(user) if cookie=="session" else None)
+            mock(routes.service_store,"get_service",return_value=service)
+            mock(routes.service_store,"can_access",return_value=True)
+            mock(routes.service_store,"load_credentials",return_value={"token":"fixture"})
+            mock(owned,"upstream_client",new=client)
+            mock(main,"_REQUEST_LIMITER",new=SlidingWindowLimiter())
+            preview=await owned.webmusic_data(service,{"token":"fixture"},user_id=user["id"])
+            self.assertEqual((len(preview["lyrics"]),preview["lyrics_total"],preview["lyrics_state"]),(300,625,"ready"))
+            self.assertNotIn("private-track",repr(preview))
+            query={"shelf":"lyrics","offset":"600","detail_ref":preview["lyrics_ref"]}
+            async with httpx.AsyncClient(base_url="https://panel.test",transport=httpx.ASGITransport(app=main.app),
+                    cookies={routes.auth.SESSION_COOKIE:"session"}) as panel:
+                async def get(q=query,revision="7"):
+                    return await panel.get("/api/services/music/music-library",params=q,headers={
+                        "X-NAS-User-ID":user["id"],"X-NAS-Service-Revision":revision})
+                res=await get()
+                self.assertEqual(res.status_code,200)
+                self.assertEqual((res.json()["lyrics_total"],len(res.json()["lyrics"])),(625,25))
+                self.assertEqual(res.json()["lyrics"][-1]["text"],"Synthetic metadata row 624")
+                self.assertNotIn("private-track",res.text)
+                before=len(calls)
+                self.assertEqual((await get({**query,"source":"local"})).status_code,400)
+                self.assertEqual((await get({**query,"detail_ref":"private-track"})).status_code,400)
+                self.assertEqual((await get(revision="8")).status_code,409)
+                self.assertEqual(len(calls),before)
+                user["id"]="bob";self.assertEqual((await get()).json(),{"state":"unavailable"})
+                user["id"]="alice";track["id"]="different"
+                self.assertEqual((await get()).json(),{"state":"unavailable"})
 
     def test_timing_reports_seconds_but_omits_invalid_numbers(self):
         for pos, dur, valid in ((12.75,60,True),(0,60,True),(61,60,False),(True,60,False),(0,0,False)):

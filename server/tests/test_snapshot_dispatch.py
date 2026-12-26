@@ -103,7 +103,7 @@ class SnapshotDispatchTests(IsolatedAsyncioTestCase):
             "now": [{"title": "Current", "artist": "Artist", "album": "Album", "playing": True}],
             "queue_state": "ready", "counts": {"queue_length": 60},
             "queue": [{"title": "Current", "artist": "Artist", "current": True, "duration": 180}],
-            "lyrics_state": "ready",
+            "lyrics_state": "ready", "lyrics_total":625, "lyrics_ref":"a"*64,
             "lyrics": [{"text": "第一句", "translation": "First line", "startMs": 0}],
         }
 
@@ -128,6 +128,8 @@ class SnapshotDispatchTests(IsolatedAsyncioTestCase):
             self.assertEqual(instance["queue"][0]["title"], "Current")
             self.assertEqual(instance["lyrics_state"], "ready")
             self.assertEqual(instance["lyrics"][0]["text"], "第一句")
+            self.assertEqual(instance["lyrics_total"],625)
+            self.assertEqual(instance["lyrics_ref"],"a"*64)
 
             # A failed optional bridge must not leave the previous payload looking live.
             # Keep the same patched store/runtime fixture for this second dispatch.
@@ -139,6 +141,8 @@ class SnapshotDispatchTests(IsolatedAsyncioTestCase):
             self.assertEqual(degraded_instance["queue"], [])
             self.assertEqual(degraded_instance["lyrics_state"], "error")
             self.assertEqual(degraded_instance["lyrics"], [])
+            self.assertNotIn("lyrics_ref",degraded_instance)
+            self.assertNotIn("lyrics_total",degraded_instance)
 
             # A stale current-track list is hidden when its state is no longer ready.
             collected.update(now_state="unavailable", now=[{"title": "stale"}])

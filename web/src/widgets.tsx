@@ -204,7 +204,7 @@ export function WeatherCard({ raw, source }: { raw: unknown; source?: PanelSourc
               <span className="text-[34px] font-semibold leading-none tracking-tight text-slate-100">{formatWeatherMetric(w.temp, '°')}</span>
               <span className="text-[13px] text-slate-300">{w.cond ?? '—'}</span>
             </div>
-            {w.updated && <div className="nas-only-md mt-2 truncate font-mono text-[10px] text-slate-600">更新于 {w.updated}</div>}
+            {(w.updated_at != null || w.updated) && <div className="nas-only-md mt-2 truncate font-mono text-[10px] text-slate-600">更新于 {w.updated_at != null ? new Date(w.updated_at*1000).toLocaleTimeString("zh-CN", {hour:"2-digit",minute:"2-digit",hour12:false}) : w.updated}</div>}
           </div>
           <Icon name="cloud" className="h-10 w-10 shrink-0 text-accent/55" strokeWidth={1.4} />
         </div>
@@ -590,7 +590,7 @@ export const ActivityCard = ({ list }) => {
           <div className="min-w-0 flex-1">
             <div className="truncate text-[13px] text-slate-200">{a.title}</div>
             <div className="mt-0.5 flex items-center gap-2 font-mono text-[10px] text-slate-500">
-              <span>{a.time}</span>
+              <span>{typeof a.at === "number" && Number.isFinite(a.at) && a.at>=0 && a.at<=4102444800 ? new Date(a.at*1000).toLocaleString("zh-CN", {month:"2-digit",day:"2-digit",hour:"2-digit",minute:"2-digit",hour12:false}) : a.time}</span>
               {a.meta && <span className="truncate">{a.meta}</span>}
             </div>
           </div>
@@ -689,7 +689,7 @@ function TransferHistory({ client }) {
       <div className="flex items-baseline justify-between gap-2">
         <span className="min-w-0 truncate text-[12px] text-slate-300" title={task.name}>{task.name}</span>
         <span className="flex shrink-0 items-center gap-2 font-mono text-[10px] text-slate-500">
-          {label && <span>{label}</span>}<span>{Math.round(task.progress)}%</span>
+          {label && <span>{label}</span>}<span>{task.progress}%</span>
         </span>
       </div>
       <Bar value={task.progress} tone={client.tone === 'ok' ? 'ok' : 'info'} className="mt-2 h-1" />
@@ -704,7 +704,7 @@ function TransferHistory({ client }) {
     <ul>{renderRow(rows[0])}</ul>
     {rows.length > 1 && <details className="group/history mt-2">
       <summary className="focus-ring cursor-pointer rounded py-1 text-xs text-accent">
-        <span className="group-open/history:hidden">{client.total_count > rows.length ? '展开 ' + rows.length + ' 条（共 ' + client.total_count + ' 条）' : '查看全部 ' + rows.length + ' 条'}</span>
+        <span className="group-open/history:hidden">{client.statistics_state === 'partial' ? '展开已采集 ' + rows.length + ' 条' : client.total_count > rows.length ? '展开 ' + rows.length + ' 条（共 ' + client.total_count + ' 条）' : '查看全部 ' + rows.length + ' 条'}</span>
         <span className="hidden group-open/history:inline">收起列表</span>
       </summary>
       <ul className="space-y-4 py-2">{rows.slice(1).map(renderRow)}</ul>
@@ -738,7 +738,7 @@ export function TransferCard({ sample, services, mock = false, pin = '' }) {
       {/* 标题归 GroupHead，这里只放派生出来的汇总，避免同屏出现两次「下载入库」 */}
       <div className="mb-4 flex flex-wrap items-center justify-end gap-x-3 gap-y-1 font-mono text-[11px] text-slate-500">
         {state === 'partial' && <span className="text-amber-300">部分下载数据暂不可用</span>}
-        <span>{active===null?'活动任务数暂缺':(state === 'partial' ? '已采集 ' : '')+active+' 进行中'}{hasRows ? ` · ${clients.reduce((n, c) => n + Math.max(c.items.length, c.total_count ?? 0), 0)} 条记录` : ''}</span>
+        <span>{active===null?'活动任务数暂缺':(state === 'partial' ? '已采集 ' : '')+active+' 进行中'}{hasRows ? ` · ${clients.some(c => c.statistics_state === 'partial') ? '至少 ' : ''}${clients.reduce((n, c) => n + Math.max(c.items.length, c.total_count ?? 0), 0)} 条记录` : ''}</span>
         {download !== null && <span>↓ {fmtSpeed(download)}</span>}
       </div>
       <div className={`nas-split grid min-h-0 flex-1 auto-rows-max grid-cols-1 gap-5 overflow-y-auto overscroll-contain scroll-thin ${clients.length > 1 ? "sm:grid-cols-2 sm:gap-0 sm:divide-x sm:divide-slate-800/70" : ""}`}>
@@ -1203,7 +1203,7 @@ export const MusicQueueView = ({ data: d, tab, onTabChange, live }: {
         </div>
         <span className="ml-auto font-mono text-[10px] text-slate-500">
           {!ready ? sectionState === 'manifest_only' ? '不支持' : '不可用'
-            : tab === 'queue' ? (typeof d?.queue_total === 'number' && d.queue_total > songs.length ? `${songs.length}/${d.queue_total} 首（当前预览）` : `${songs.length} 首`) : `${lyrics.length} 行`}
+            : tab === 'queue' ? (typeof d?.queue_total === 'number' && d.queue_total > songs.length ? `${songs.length}/${d.queue_total} 首（当前预览）` : `${songs.length} 首`) : `${d?.lyrics_total??lyrics.length} 行`}
         </span>
       </div>
 
@@ -1242,7 +1242,8 @@ export const MusicQueueView = ({ data: d, tab, onTabChange, live }: {
             </div>
           )
         ) : live && lyrics.length ? (
-          <LiveLyrics lines={lyrics} timing={d?.now?.timing} playing={d?.now?.playing===true}/>
+          <LiveLyrics lines={lyrics} timing={d?.now?.timing} playing={d?.now?.playing===true}
+            continuation={{id:d?.id,revision:d?.revision,ref:d?.lyrics_ref,total:d?.lyrics_total}}/>
         ) : lyrics.length ? (
           <div className="space-y-2 px-1">
             {lyrics.map((line, i) => {

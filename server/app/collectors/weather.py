@@ -101,6 +101,7 @@ def read_weather() -> dict[str, Any] | None:
         "low": round(lo_arr[0]) if lo_arr and lo_arr[0] is not None else (forecast[0]["lo"] if forecast else None),
         "humidity": round(cur.get("relative_humidity_2m", 0)) if cur.get("relative_humidity_2m") is not None else None,
         "aqi": aqi,
-        "updated": time.strftime("%H:%M"),
+        "updated": time.strftime("%H:%M"),  # compatibility with older clients
+        "updated_at": int(time.time()),
         "forecast": forecast,
     }

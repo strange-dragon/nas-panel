@@ -129,9 +129,17 @@ class CollectorTest(unittest.TestCase):
         raw={'cpu_stats':{'cpu_usage':{'total_usage':120},'system_cpu_usage':1100,'online_cpus':4},
              'precpu_stats':{'cpu_usage':{'total_usage':100},'system_cpu_usage':1000},'memory_stats':{'usage':25*1024*1024},'secrets':'never-export'}
         self.assertEqual(collect.resource_metrics(raw),(80.0,25))
+        with tempfile.TemporaryDirectory() as tmp:
+            requests=[]
+            with fixture_engine(Path(tmp),json.dumps(raw).encode(),requests) as path:
+                self.assertEqual(collect.read_stats('f'*64,1.7,path),raw)
+            self.assertIn(b'one-shot=false',requests[0])
+        self.assertIsNone(collect.resource_metrics(raw|{'precpu_stats':{}})[0])
+        raw0=raw|{'precpu_stats':{'cpu_usage':{'total_usage':120},'system_cpu_usage':1000}}
+        self.assertEqual(collect.resource_metrics(raw0),(0.0,25))
         self.assertEqual(collect.resource_metrics({'memory_stats':{'usage':0}}),(None,0))
         rows=[row(f'container{i}',Id=f'{i:064x}') for i in range(12)]
-        with patch.object(collect,'read_stats',return_value=raw) as read:
+        with patch.object(collect,'read_stats',return_value=raw) as read, patch.object(collect.time,'time',return_value=0):
             values=collect.collect_metrics(rows,collect.time.monotonic()+5)
         self.assertEqual(read.call_count,8);self.assertEqual(len(values),8)
         sample=collect.make_snapshot(rows,NOW,values)
@@ -139,6 +147,20 @@ class CollectorTest(unittest.TestCase):
         self.assertEqual(sample['containers'][0]['cpu'],80.0)
         self.assertNotIn('never-export',json.dumps(sample));self.assertNotIn('total_usage',json.dumps(sample))
         self.assertIsNone(next(r for r in sample['containers'] if r['name']=='container11')['cpu'])
+
+
+    def test_rotation_is_stable_and_covers_every_eligible_running_row(self):
+        rows=[row(f"app{i}",Id=f"{i:064x}") for i in range(19)]
+        rows+=[row("stopped",Id="e"*64,State="exited"),row("invalid",Id="bad")]
+        seen=set()
+        for window in range(3):
+            with patch.object(collect.time,"time",return_value=60*window), \
+                 patch.object(collect,"read_stats",return_value={}) as read:
+                result=collect.collect_metrics(list(reversed(rows)),collect.time.monotonic()+5)
+            self.assertLessEqual(read.call_count,8)
+            self.assertFalse(set(result)&seen)
+            seen.update(result)
+        self.assertEqual(seen,{f"app{i}" for i in range(19)})
 
 
 if __name__ == "__main__":

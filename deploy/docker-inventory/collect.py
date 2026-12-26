@@ -12,7 +12,7 @@ import subprocess
 import sys
 import tempfile
 import time
-import math
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 
 # The installed helper sits beside collect.py. In a source checkout use the
@@ -22,6 +22,8 @@ if not helper.is_file() and tuple(helper.parent.parts[-2:]) == ("deploy", "docke
     helper = helper.parents[2] / "server/app/collectors/docker_hints.py"
 _rules = runpy.run_path(str(helper))
 infer_hint, valid_hint = _rules["infer_hint"], _rules["valid_hint"]
+resource_metrics = _rules["resource_metrics"]
+stats_batch = _rules["stats_batch"]
 
 DIRECTORY = Path("/run/nas-panel-inventory")
 SOCKET = "/run/docker.sock"
@@ -76,6 +78,7 @@ def binding(value):
 
 STATS_LIMIT = 256 * 1024
 STATS_COUNT = 8
+STATS_WINDOW = 60
 CONTAINER_ID = re.compile(r"[a-f0-9]{64}", re.ASCII)
 
 
@@ -84,7 +87,7 @@ def read_stats(container_id, timeout, path=SOCKET):
         return None
     connection = LocalEngine(path, timeout=timeout)
     try:
-        connection.request("GET", f"/containers/{container_id}/stats?stream=false&one-shot=true", headers={"Connection": "close"})
+        connection.request("GET", f"/containers/{container_id}/stats?stream=false&one-shot=false", headers={"Connection": "close"})
         reply = connection.getresponse()
         if reply.status != 200 or (reply.length is not None and reply.length > STATS_LIMIT):
             return None
@@ -98,50 +101,33 @@ def read_stats(container_id, timeout, path=SOCKET):
         connection.close()
 
 
-def resource_metrics(stats):
-    """Only export validated CPU percentage and RAM MiB, never raw engine statistics."""
-    cpu = mem = None
-    if not isinstance(stats, dict):
-        return cpu, mem
-    try:
-        current = stats.get("cpu_stats") or {}
-        previous = stats.get("precpu_stats") or {}
-        cur = current["cpu_usage"]["total_usage"]
-        pre = previous["cpu_usage"]["total_usage"]
-        sys_cur, sys_pre = current["system_cpu_usage"], previous["system_cpu_usage"]
-        cores = current.get("online_cpus") or len(current["cpu_usage"].get("percpu_usage") or [])
-        if all(type(n) is int for n in (cur,pre,sys_cur,sys_pre,cores)) and 0 <= pre <= cur and 0 < sys_pre < sys_cur and 1 <= cores <= 1024:
-            value = (cur-pre)/(sys_cur-sys_pre)*cores*100
-            if math.isfinite(value) and 0 <= value <= cores*100:
-                cpu=round(value,1)
-    except (KeyError, AttributeError, TypeError, ValueError, OverflowError):
-        pass
-    try:
-        usage = (stats.get("memory_stats") or {}).get("usage")
-        if type(usage) is int and 0 <= usage <= 2**53:
-            mem = round(usage / (1024*1024))
-    except (AttributeError, TypeError, OverflowError):
-        pass
-    return cpu, mem
-
-
 def collect_metrics(rows, deadline):
-    result = {}
-    # Cap total extra work; a slow daemon must not block the base inventory or wake it.
+    # Two-cycle Engine stats takes about one second. Up to eight independent
+    # bounded requests share a single deadline; no daemon/collector history
+    # or persistent counters are needed, and missing baselines stay unknown.
+    eligible = {}
+    used_names = set()
     for row in rows[:200]:
-        if len(result) >= STATS_COUNT or time.monotonic() >= deadline:
+        if time.monotonic() >= deadline:
             break
         if not isinstance(row, dict) or row.get("State") != "running" or not isinstance(row.get("Names"), list):
             continue
         cname = next((n for n in (name(v.removeprefix("/")) for v in row["Names"] if isinstance(v,str)) if n), None)
         cid = row.get("Id")
-        if not cname or not isinstance(cid, str) or not CONTAINER_ID.fullmatch(cid) or cname in result:
-            continue
-        remaining = deadline - time.monotonic()
-        if remaining <= .05:
-            break
-        result[cname] = resource_metrics(read_stats(cid, min(.35, remaining)))
-    return result
+        if cname and isinstance(cid, str) and CONTAINER_ID.fullmatch(cid) and cname not in used_names and cid not in eligible:
+            eligible[cid] = cname
+            used_names.add(cname)
+    selected=stats_batch(eligible,int(time.time()//STATS_WINDOW),STATS_COUNT)
+    chosen=[(eligible[cid],cid) for cid in selected]
+    def sample(pair):
+        cname,cid=pair
+        remaining=deadline-time.monotonic()
+        return cname,resource_metrics(read_stats(cid,min(1.7,remaining))) if remaining>.05 else (None,None)
+    if not chosen:
+        return {}
+    with ThreadPoolExecutor(max_workers=STATS_COUNT) as workers:
+        return dict(workers.map(sample,chosen))
+
 
 
 def make_snapshot(rows, sampled_at, metrics=None):

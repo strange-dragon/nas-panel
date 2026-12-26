@@ -6,6 +6,7 @@ import base64
 import heapq
 import json
 import hashlib
+import hmac
 import re
 import math
 import secrets
@@ -23,7 +24,8 @@ from . import detector
 from . import registry, store, subsonic_covers
 from .plugin_registry import RuntimeAdapterRegistry
 from .jellyfin_auth import media_headers
-from .upstream import credentials_blocked, upstream_client
+from .upstream import UpstreamResponseTooLarge, credentials_blocked, upstream_client
+from .download_sample import WindowSample, progress_percent
 from .owned_services import aria2_data, webmusic_data
 
 _TIMEOUT = httpx.Timeout(5.0, connect=3.0)
@@ -304,13 +306,93 @@ def _qbit_summary(state: dict[str, Any], torrents: list[dict[str, Any]]) -> dict
                              "download_speed": sum(max(0, int(t.get("dlspeed") or 0)) for t in active)},
         "recent": [
             {"name": str(t.get("name") or "")[:120], "status": str(t.get("state") or "")[:32],
-             "progress": round(float(t.get("progress") or 0) * 100),
+             "progress": progress_percent(float(t.get("progress") or 0)),
              "speed": round(float(t.get("dlspeed") or 0) / (1024 * 1024), 2),
              "size": f"{float(t.get('size') or 0) / 1e9:.1f} GB",
              "active": t.get("state") in _QBIT_ACTIVE}
             for t in recent
         ],
     }
+
+
+# Scope by service, credential revision and an in-process digest of credentials.
+# A bounded marker avoids repeatedly requesting an oversized sync body; it is
+# only a routing hint and every page is still freshly authenticated.
+_QBIT_PAGED: OrderedDict[tuple, float] = OrderedDict()
+_QBIT_PAGED_TTL = 300
+_QBIT_SCOPE_SECRET = secrets.token_bytes(32)
+_QBIT_PAGE = 512
+_QBIT_PAGE_LIMIT = 32
+_QBIT_PAGE_BUDGET = 5.0
+
+def _qbit_paged_key(service, user_id, credentials):
+    # Explicit verification may operate on an unsaved draft. It still starts
+    # with full sync and may fall back, but cannot share a saved-service hint.
+    if not isinstance(service.get("id"), str) or not service["id"] or type(service.get("revision")) is not int:
+        return None
+    digest = hmac.digest(_QBIT_SCOPE_SECRET, json.dumps(credentials, sort_keys=True).encode(), "sha256")
+    return (service["id"], user_id, service["revision"], _base(service), digest)
+
+def _qbit_mark_paged(key):
+    if key is None:
+        return
+    _QBIT_PAGED[key] = time.monotonic()
+    _QBIT_PAGED.move_to_end(key)
+    while len(_QBIT_PAGED) > 64:
+        _QBIT_PAGED.popitem(last=False)
+
+async def _qbit_pages(client, base, headers, read_guard):
+    # qB API pages are not a transaction; stable hash order and uniqueness
+    # are required. A short final page, not a preview count, ends the pass.
+    # Concurrent mutations may still affect a sampled total, as with any
+    # multi-request collector. No cached row is counted as live.
+    torrents = {}
+    offset = 0
+    limit = _QBIT_PAGE
+    complete = False
+    try:
+        async with asyncio.timeout(_QBIT_PAGE_BUDGET):
+            for _ in range(_QBIT_PAGE_LIMIT):
+                if read_guard: read_guard()
+                try:
+                    response = await client.get(base + "/api/v2/torrents/info", headers=headers, params={
+                        "offset":offset, "limit":limit, "sort":"hash", "reverse":"false", "filter":"all"})
+                except UpstreamResponseTooLarge:
+                    if limit <= 16:
+                        break
+                    limit //= 2
+                    continue
+                if response.status_code in (401,403):
+                    return None, False, "invalid_credentials"
+                if response.status_code != 200:
+                    break
+                rows = response.json()
+                if not isinstance(rows,list) or len(rows)>limit:
+                    break
+                # Validate the whole page before merging. Duplicate identities
+                # or an upstream ignoring offset cannot manufacture a count.
+                new = {}
+                for row in rows:
+                    if not isinstance(row,dict) or not isinstance(row.get("state"),str):
+                        break
+                    tid = row.get("hash")
+                    if not isinstance(tid,str) or not re.fullmatch(r"[a-fA-F0-9]{40,64}",tid):
+                        break
+                    tid=tid.lower()
+                    if tid in torrents or tid in new:
+                        break
+                    new[tid] = {k: row.get(k) for k in ("name","state","progress","dlspeed","size","added_on")}
+                else:
+                    torrents.update(new)
+                    offset += len(rows)
+                    if len(rows)<limit:
+                        complete=True
+                        break
+                    continue
+                break
+    except (httpx.HTTPError,ValueError,TypeError,TimeoutError):
+        pass
+    return torrents, complete, None
 
 
 async def _qbittorrent(service: dict[str, Any], user_id: str, credentials: dict[str, str] | None = None, *, activity_sample: bool = False, probe_version: bool = False, read_guard=None) -> dict[str, Any]:
@@ -334,21 +416,59 @@ async def _qbittorrent(service: dict[str, Any], user_id: str, credentials: dict[
             )
             if not _qbit_login_succeeded(login.status_code, login.text):
                 return {"adapter": "qbittorrent", "state": "invalid_credentials", "status_code": login.status_code}
-            if read_guard: read_guard()
-            response = await client.get(base + "/api/v2/sync/maindata", headers=headers)
-            if response.status_code != 200:
-                return {"adapter": "qbittorrent", "state": "unhealthy", "status_code": response.status_code}
-            payload = response.json()
-            # A fresh sync (default rid=0) must be a full response; an omitted
-            # torrents map in a full response represents a genuinely empty list.
-            if not isinstance(payload, dict) or payload.get("full_update") is not True:
-                return {"adapter": "qbittorrent", "state": "unhealthy"}
-            torrents = payload.get("torrents", {})
-            state = payload.get("server_state", {})
-            if not isinstance(torrents, dict) or not isinstance(state, dict) or any(
-                    not isinstance(row, dict) or not isinstance(row.get("state"), str) for row in torrents.values()):
-                return {"adapter": "qbittorrent", "state": "unhealthy"}
+            key = _qbit_paged_key(service,user_id,credentials)
+            paged = key is not None and time.monotonic() - _QBIT_PAGED.get(key, -1e9) < _QBIT_PAGED_TTL
+            complete = True
+            if not paged:
+                if read_guard: read_guard()
+                try:
+                    response = await client.get(base + "/api/v2/sync/maindata", headers=headers)
+                except UpstreamResponseTooLarge:
+                    _qbit_mark_paged(key)
+                    paged = True
+                else:
+                    if response.status_code != 200:
+                        return {"adapter": "qbittorrent", "state": "unhealthy", "status_code": response.status_code}
+                    payload = response.json()
+                    # A fresh sync (default rid=0) must be a full response; an omitted
+                    # torrents map in a full response represents a genuinely empty list.
+                    if not isinstance(payload, dict) or payload.get("full_update") is not True:
+                        return {"adapter": "qbittorrent", "state": "unhealthy"}
+                    torrents = payload.get("torrents", {})
+                    state = payload.get("server_state", {})
+                    if not isinstance(torrents, dict) or not isinstance(state, dict) or any(
+                            not isinstance(row, dict) or not isinstance(row.get("state"), str) for row in torrents.values()):
+                        return {"adapter": "qbittorrent", "state": "unhealthy"}
+            if paged:
+                torrents, complete, error = await _qbit_pages(client,base,headers,read_guard)
+                if error: return {"adapter":"qbittorrent","state":error}
+                if not torrents and not complete: return {"adapter":"qbittorrent","state":"unavailable"}
+                # The paginated catalogue provides sampled visible transfer
+                # metrics, not server-wide free space. Transfer/info is an
+                # independent bounded statistic; retain only fields provided.
+                state = {}
+                try:
+                    if read_guard: read_guard()
+                    async with asyncio.timeout(1):
+                        stats = await client.get(base + "/api/v2/transfer/info", headers=headers)
+                    if stats.status_code in (401,403):
+                        return {"adapter":"qbittorrent","state":"invalid_credentials"}
+                    raw = stats.json() if stats.status_code == 200 else None
+                    if isinstance(raw,dict):
+                        state = {k:raw[k] for k in ("dl_info_speed","up_info_speed")
+                                 if type(raw.get(k)) is int and raw[k]>=0}
+                except (httpx.HTTPError,ValueError,TypeError,TimeoutError):
+                    pass
             summary = _qbit_summary(state, list(torrents.values()))
+            if paged:
+                summary["server"] = {name: state[k] for name,k in
+                    (("download_speed","dl_info_speed"),("upload_speed","up_info_speed")) if k in state}
+                summary["sample_mode"] = "paginated"
+            if not complete:
+                summary["state"] = "partial"
+                summary["statistics_state"] = "partial"
+                summary.pop("counts", None)
+                summary.pop("visible_transfer", None)
             if probe_version:
                 # Explicit credential validation only, not every dashboard poll.
                 try:
@@ -360,7 +480,7 @@ async def _qbittorrent(service: dict[str, Any], user_id: str, credentials: dict[
                 except (httpx.HTTPError,TimeoutError,ValueError):
                     pass
             if activity_sample:
-                observed = {}
+                observed = WindowSample(partial=not complete, forgotten=set())
                 for torrent_id, row in torrents.items():
                     if not isinstance(torrent_id, str) or not re.fullmatch(r"[0-9a-fA-F]{40,64}", torrent_id):
                         continue
@@ -674,7 +794,7 @@ async def collect_service_data(service: dict[str, Any], user: dict[str, Any], re
                 # also report the same completion. Clear pre-grant personal baselines.
                 if service.get("credential_mode") == "shared" and active(service_id, service.get("download_revision",service.get("config_revision",revision))):
                     sample = None
-                store.record_download_observation(service_id, activity_revision, user_id, sample if result.get("state") == "healthy" or (service["adapter_id"]=="aria2" and result.get("state")=="partial") else None)
+                store.record_download_observation(service_id, activity_revision, user_id, sample if result.get("state") == "healthy" or (service["adapter_id"] in {"aria2","qbittorrent"} and result.get("state")=="partial") else None)
             if service["adapter_id"] in {"jellyfin", "webmusic", "es-de"}:
                 sample = result.pop("_media_observation", None)
                 if service["adapter_id"] == "es-de" and result.get("state") == "healthy":

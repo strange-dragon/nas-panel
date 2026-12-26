@@ -276,6 +276,7 @@ class BackgroundImportScan(ImportScan):
                 preserve=True
             else:
                 self.drops.append((key,*hint))
+                self.source_changed.add(ref)
                 preserve=False
         else:
             preserve=False
@@ -301,22 +302,36 @@ class BackgroundImportScan(ImportScan):
         try:
             async def pages(offsets):
                 return await visible_pages(media,credentials,offsets,self.check,stop_at_end=True)
+            # Retain bounded download fingerprints across catalogue steps.
+            # A matching page can expire before this same task is selected
+            # again; join against pending work on *every* new page instead.
+            for ref,(key,groups,preserve,hint,total) in self.files.items():
+                if ref in self.source_changed or preserve:
+                    media_index.forget_task(index,ref)
+                for f,size,paths in groups:
+                    if paths:
+                        media_index.remember(index,(ref,f),(key,size,paths,preserve,hint,total))
+                    else:
+                        index.pending.pop((ref,f),None)
             await media_index.refresh(self.scope,index,pages,self.fingerprint,self.check,page_size=MAX_ITEMS)
             upserts=[]
-            for ref,(key,groups,preserve,hint,total) in self.files.items():
-                for f,size,paths in groups:
-                    match=media_index.candidate(index,paths)
-                    if not match:continue
-                    lib,fingerprint,count=match
-                    # Only a lookup location; never render from this index.
-                    witness=paths[fingerprint]
-                    if not preserve or hint[:3]!=(witness,f,lib) or hint[3]<int(time.time())-3600:
-                        upserts.append((key,witness,f,lib))
-                    _progress[ref]={"file_start":f,"file_count":size,"files_total":total,
-                                    "library_start":lib,"library_count":count}
-                    _progress.move_to_end(ref)
-                    while len(_progress)>_CAPACITY:_progress.popitem(last=False)
-                    break
+            found=set()
+            for (ref,f),(_,batch) in list(index.pending.items()):
+                if ref in found:continue
+                key,size,paths,preserve,hint,total=batch
+                match=media_index.candidate(index,paths)
+                if not match:continue
+                lib,fingerprint,count=match
+                # Only a lookup location; never render from this index.
+                witness=paths[fingerprint]
+                if not preserve or hint[:3]!=(witness,f,lib) or hint[3]<int(time.time())-3600:
+                    upserts.append((key,witness,f,lib))
+                _progress[ref]={"file_start":f,"file_count":size,"files_total":total,
+                                "library_start":lib,"library_count":count}
+                _progress.move_to_end(ref)
+                while len(_progress)>_CAPACITY:_progress.popitem(last=False)
+                found.add(ref)
+                media_index.forget_task(index,ref)
             self.check()
             import_hints.save(upserts,self.drops)
         except AccessChanged:

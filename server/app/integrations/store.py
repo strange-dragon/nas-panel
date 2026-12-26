@@ -569,7 +569,7 @@ def collection_activity(user: dict[str, Any], *, limit: int = 8,
         except (TypeError, ValueError, OverflowError):
             shown_time = "刚刚"
         result.append((stamp, {"id": event["id"], "tone": tone, "title": title,
-                       "time": shown_time, "meta": meta}))
+                       "time": shown_time, "at": stamp, "meta": meta}))
         if len(result) >= limit:
             break
     from ..shared_downloads import shared_events

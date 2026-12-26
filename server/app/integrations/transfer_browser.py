@@ -7,6 +7,7 @@ import re
 import httpx
 
 from . import media_import
+from .download_sample import progress_percent
 from .owned_services import RpcError, _result, _task
 from .runtime import _qbit_login_succeeded
 from .upstream import credentials_blocked, upstream_client
@@ -96,7 +97,7 @@ async def _qpage(client, base, credentials, kind, offset, mapping=None, scan=Non
             except (httpx.HTTPError, ValueError, TypeError, TimeoutError):
                 pass
         items.append({"name": _name(t.get("name")), "status": st[:32],
-                      "progress": round(p * 100), "speed": round(_number(t.get("dlspeed"), 2**63) / 1048576, 2),
+                      "progress": progress_percent(p), "speed": round(_number(t.get("dlspeed"), 2**63) / 1048576, 2),
                       "size": f"{_number(t.get('size'), 2**63) / 1e9:.1f} GB"})
     return {"items": items, "next": f"q:{offset + PAGE}" if len(rows) > PAGE else None}
 

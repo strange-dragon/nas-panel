@@ -9,7 +9,7 @@ import {join} from 'node:path';
 import {createServer} from 'vite';
 
 const chrome=[process.env.NAS_TEST_CHROME,'/usr/bin/google-chrome','/usr/bin/chromium','/usr/bin/chromium-browser'].find(p=>p&&existsSync(p));
-test('playlist read-only drilldown handles limited, empty, missing and stale detail', {skip:!chrome,timeout:100000},async t=>{
+test('playlist catalogue and lyrics continuation: late pages, limits, owner/song changes and stale responses', {skip:!chrome,timeout:100000},async t=>{
  const temp=await mkdtemp(join(tmpdir(),'nas-playlist-')); let browser,exited,vite,finish,timer;
  const done=new Promise(resolve=>finish=resolve);
  t.after(async()=>{clearTimeout(timer);browser?.kill();if(exited)await exited;await vite?.close();await rm(temp,{force:true,recursive:true,maxRetries:8,retryDelay:100});});

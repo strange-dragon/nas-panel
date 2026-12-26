@@ -51,3 +51,13 @@ test('explicit sample entries still render in supplied order with the original r
   for (const row of rows.slice(ACT_ROWS)) assert.ok(!html.includes(row.title));
   assert.doesNotMatch(html, /暂无活动记录/);
 });
+
+test('event timestamp follows browser timezone, including local day rollover', () => {
+  const prior=process.env.TZ;
+  try {
+    process.env.TZ='Asia/Shanghai';
+    const html=renderToStaticMarkup(React.createElement(ActivityCard,{list:[{id:'local',title:'Fixture',tone:'ok',time:'12-26 22:30',at:Date.parse('2026-12-26T22:30:00Z')/1000}]}));
+    assert.match(html,/12\/27 06:30/);
+    assert.doesNotMatch(html,/12-26 22:30/);
+  } finally {if(prior===undefined)delete process.env.TZ;else process.env.TZ=prior;}
+});

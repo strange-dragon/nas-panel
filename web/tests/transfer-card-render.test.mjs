@@ -139,3 +139,16 @@ test('narrow-browser disclosure reveals the last status, scrolls into view, and 
   const observed = stdout.match(/<body[^>]*data-result="([^"]*)"/)?.[1];
   assert.equal(observed, 'pass');
 });
+
+test('large Aria2 overview labels known total and displays 99.6% without premature completion', () => {
+ const row=client('a', Array.from({length:8},()=>['active',99.6]));
+ const html=render([{...row, active_count:12, total_count:112, download_speed:1024}], [sources[1]]);
+ assert.match(html,/12 进行中 · 112 条记录/);
+ assert.match(html,/展开 8 条（共 112 条）/);
+ assert.match(html,/99\.6%/);
+ assert.doesNotMatch(html,/>100%<|查看全部 8 条/);
+ const partial=render([{...row,statistics_state:'partial',active_count:null,total_count:null}], [sources[1]]);
+ assert.match(partial,/至少 8 条记录/);
+ assert.match(partial,/展开已采集 8 条/);
+ assert.doesNotMatch(partial,/查看全部 8 条/);
+});

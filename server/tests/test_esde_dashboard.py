@@ -69,7 +69,7 @@ class EsdeDashboardTests(IsolatedAsyncioTestCase):
         played, uncovered = instance["library"]
         self.assertEqual((played["title"], played["played"], played["platform"]), ("Played Game", 7, "snes"))
         game_id = played["id"].removeprefix("esde:")
-        self.assertEqual(played["img"], f"/api/services/esde/media/{game_id}")
+        self.assertRegex(played["img"], f"^/api/services/esde/media/{game_id}\\?v=[0-9a-f]{{20}}$")
         self.assertEqual(esde.find_game_image(game_id), self.cover.resolve())
         self.assertEqual(esde.read_game_image(self.cover, {}), PNG)
         self.assertEqual(instance["hero"], played)

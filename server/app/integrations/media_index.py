@@ -15,11 +15,15 @@ SCOPES = 32
 TTL = 900                      # absolute age of each page, not sliding on reuse
 REFRESH_AFTER = 300            # revisit the catalogue after a completed pass
 PAGES_PER_STEP = 4
+PENDING_LIMIT = 256          # 32 fingerprints per batch; bounded per scope
+GLOBAL_PENDING = 512
+PENDING_TTL = 7200           # independent of the much shorter catalogue page TTL
 
 
 @dataclass
 class Scope:
     pages: OrderedDict = field(default_factory=OrderedDict)
+    pending: OrderedDict = field(default_factory=OrderedDict)
     next_offset: int = 0
     finished: float | None = None
     busy: bool = False
@@ -41,6 +45,9 @@ def prune(now):
         for offset, (stamp, _, _) in list(index.pages.items()):
             if now-stamp >= TTL or now < stamp:
                 index.pages.pop(offset)
+        for key, (stamp, _) in list(index.pending.items()):
+            if now-stamp >= PENDING_TTL or now < stamp:
+                index.pending.pop(key)
         # Keep unfinished cursor positions for bounded, fair traversal.
     while len(_indices)>SCOPES:
         victim = next((k for k,v in _indices.items() if not v.busy),None)
@@ -51,6 +58,25 @@ def prune(now):
         # all scopes are busy. Losing a page can only delay finding a hint.
         victim = next(v for v in _indices.values() if v.pages)
         victim.pages.popitem(last=False)
+    while sum(len(v.pending) for v in _indices.values()) > GLOBAL_PENDING:
+        victim = next(v for v in _indices.values() if v.pending)
+        victim.pending.popitem(last=False)
+
+
+def remember(index, key, batch):
+    # Only keyed fingerprints and opaque task/batch metadata. A pending batch
+    # never authorizes a result, nor supplies a media path to the foreground.
+    index.pending[key] = (monotonic(), batch)
+    index.pending.move_to_end(key)
+    while len(index.pending) > PENDING_LIMIT:
+        index.pending.popitem(last=False)
+    prune(monotonic())
+
+
+def forget_task(index, ref):
+    for key in list(index.pending):
+        if key[0] == ref:
+            index.pending.pop(key)
 
 
 def enter(scope):
@@ -71,7 +97,7 @@ def enter(scope):
 
 def invalidate(scope, index):
     if _indices.get(scope) is index:
-        index.pages.clear()
+        index.pages.clear();index.pending.clear()
         index.next_offset=0;index.finished=None;index.failures=0;index.epoch+=1;index.accepted=index.issued
 
 

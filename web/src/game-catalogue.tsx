@@ -2,7 +2,7 @@ import React, { useEffect, useId, useRef, useState } from 'react';
 
 import { GameDetail, stampLabel } from './esde-game-detail';
 type View = 'all' | 'recent' | 'favorites';
-type Game = { id: string; title: string; system: string; playcount: number; play_count: number|null; lastplayed: string; favorite:boolean; has_image: boolean };
+type Game = { id: string; title: string; system: string; playcount: number; play_count: number|null; lastplayed: string; favorite:boolean; has_image: boolean; image_revision?: string };
 type Page = { source: string; state: string; page: number; pages: number; matched: number; systems: string[]; more_systems: boolean; games: Game[] };
 const field = 'rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-slate-100';
 const button = 'focus-ring rounded-lg border border-slate-700 px-3 py-2 text-sm text-slate-200 disabled:opacity-40';
@@ -14,6 +14,7 @@ function validPage(x: Page): boolean {
     && Array.isArray(x.systems) && x.systems.length <= 256 && x.systems.every(s => typeof s === 'string')
     && Array.isArray(x.games) && x.games.length <= 24 && x.games.every(g => g && /^[0-9a-f]{32}$/.test(g.id)
       && typeof g.title === 'string' && typeof g.system === 'string' && typeof g.has_image === 'boolean'
+      && (g.image_revision==null || /^[0-9a-f]{20}$/.test(g.image_revision))
       && typeof g.favorite === 'boolean' && typeof g.lastplayed === 'string' && (g.play_count === null || Number.isSafeInteger(g.play_count))
       && Number.isInteger(g.playcount) && g.playcount >= 0);
 }
@@ -89,7 +90,7 @@ function Catalogue({ id, owner, name, close }: { id: string; owner: string | nul
         {!page.games.length && <p>{page.state === 'empty' ? '游戏库是空的。' : query.view === 'favorites' ? '当前筛选下没有个人收藏。' : query.view === 'recent' ? '没有符合条件的最近游玩记录。' : '没有符合条件的游戏。'}</p>}
         <ul className="grid grid-cols-2 gap-3 sm:grid-cols-4">
           {page.games.map((g, i) => <li key={g.id + ':' + i} className="rounded-lg bg-slate-900 p-2">
-            {g.has_image && <img loading="lazy" alt="" src={'/api/services/' + encodeURIComponent(id) + '/media/' + g.id}
+            {g.has_image && <img loading="lazy" alt="" src={'/api/services/' + encodeURIComponent(id) + '/media/' + g.id + (g.image_revision ? '?v='+g.image_revision : '')}
               className="mb-1 aspect-[4/3] w-full rounded object-contain" />}
             <button type="button" aria-label={'查看游戏详情：'+g.title} className="focus-ring break-words text-left text-sm text-accent"
               onClick={()=>setDetail({id:g.id,source:page.source})}>{g.title}{g.favorite ? ' ★' : ''}</button>

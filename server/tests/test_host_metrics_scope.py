@@ -248,3 +248,26 @@ class Volumes(unittest.TestCase):
             # An unexpected mount on /media is detected before trying one.
             self.assertEqual(opens.call_count,2)
             stats.assert_not_called()
+
+    def test_ntfs3_exact_root_automatic_memory_statfs_and_legacy_guard(self):
+        self.raw=self.raw.replace("8:1 / /media/one rw - ext4","8:1 / /media/one rw - ntfs3").replace("8:17 / /media/two rw - ext4","8:17 / /media/two rw - ntfs3")
+        rows,cache=self.collect()
+        self.assertEqual([r["state"] for r in rows],["fresh","fresh","fresh"])
+        self.assertEqual([r["power"] for r in rows],["unknown"]*3)
+        self.assertEqual(len(cache),3)
+        self.now+=60
+        rows,_=self.collect(cache=cache)
+        self.assertEqual([r["sampled_at"] for r in rows],[self.now]*3)
+        self.raw=self.raw.replace("8:17 / /media/two","8:17 /bound /media/two")
+        self.probe.reset_mock()
+        rows,_=self.collect()
+        self.assertEqual([r["state"] for r in rows],["fresh","fresh","missing"])
+        self.assertEqual([c.args[0] for c in self.probe.call_args_list],["/","/media/one"])
+
+    def test_ntfs3_beneath_hdd_ancestor_never_walked(self):
+        self.raw=self.raw.replace("/media/two rw - ext4","/media/one/sub rw - ntfs3")
+        self.config='{"sub":"/media/one/sub"}'
+        self.identities["/media/one/sub"]=self.identities.pop("/media/two")
+        rows,_=self.collect()
+        self.assertEqual(rows[0]["state"],"missing")
+        self.probe.assert_not_called()

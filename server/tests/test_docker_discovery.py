@@ -75,31 +75,50 @@ class DockerDiscoveryTests(unittest.TestCase):
         self.assertNotIn("compose_projects", result)
 
     def test_stats_keep_basic_rows_when_shared_budget_runs_out(self):
-        rows = [{"Id": str(i), "Names": [f"/container-{i}"], "State": "running",
+        # Real Engine-shaped IDs and a genuine two-read CPU baseline. The
+        # old synthetic precpu system=0 was not a measured delta.
+        from threading import Event
+        rows = [{"Id": f"{i:012x}" + "a"*52, "Names": [f"/container-{i}"], "State": "running",
                  "Labels": {}, "Ports": []} for i in range(docker.STATS_CONTAINERS)]
-        stats = {"cpu_stats": {"cpu_usage": {"total_usage": 5}, "system_cpu_usage": 10, "online_cpus": 1},
-                 "precpu_stats": {"cpu_usage": {"total_usage": 0}, "system_cpu_usage": 0},
+        stats = {"cpu_stats": {"cpu_usage": {"total_usage": 5}, "system_cpu_usage": 110, "online_cpus": 1},
+                 "precpu_stats": {"cpu_usage": {"total_usage": 0}, "system_cpu_usage": 100},
                  "memory_stats": {"usage": 4096}}
         requests = []
+        expired = Event()
+        first = rows[0]["Id"]
+        metric_parse = docker.docker_hints.resource_metrics
         def handler(request):
             requests.append(request)
-            return httpx.Response(200, json=rows if request.url.path == "/containers/json" else stats)
+            if request.url.path == "/containers/json":
+                return httpx.Response(200, json=rows)
+            if first not in request.url.path:
+                # Concurrent responses become available only after the
+                # first timely sample consumed the shared wall-clock budget.
+                if not expired.wait(3):
+                    raise AssertionError("first fixture response never completed")
+            return httpx.Response(200, json=stats)
+        def parse(data):
+            result = metric_parse(data)
+            if data is not None:
+                expired.set()
+            return result
         transport = httpx.MockTransport(handler)
-        now = [0.0]
-        def clock():
-            value = now[0]
-            now[0] += 0.4
-            return value
+        clock = lambda: docker.TIMEOUT + 1 if expired.is_set() else 0.0
         with patch.object(docker.config, "DOCKER_SOCK", "/run/test-docker.sock"), patch.object(
             docker.httpx, "HTTPTransport", return_value=transport
-        ), patch.object(docker, "time", SimpleNamespace(monotonic=clock)):
+        ), patch.object(docker, "time", SimpleNamespace(monotonic=clock, time=lambda: 0.0)), patch.object(
+            docker.docker_hints, "resource_metrics", side_effect=parse
+        ):
             result = docker.read_docker_result()
         stat_requests = [request for request in requests if "/stats" in request.url.path]
         self.assertEqual(result["state"], "healthy")
         self.assertEqual(len(result["containers"]), docker.STATS_CONTAINERS)
-        self.assertLess(len(stat_requests), docker.STATS_CONTAINERS)
-        self.assertIsNotNone(result["containers"][0]["cpu"])
-        self.assertIsNone(result["containers"][-1]["cpu"])
+        self.assertGreaterEqual(len(stat_requests), 1)
+        self.assertLessEqual(len(stat_requests), docker.STATS_BATCH)
+        self.assertTrue(all(req.url.params["one-shot"] == "false" for req in stat_requests))
+        self.assertEqual(result["containers"][0]["cpu"], 50.0)
+        self.assertTrue(all(r["cpu"] is None for r in result["containers"][1:]))
+        self.assertEqual(result["counts"]["containers_total"], docker.STATS_CONTAINERS)
 
     def test_discovery_listing_payload_is_bounded(self):
         huge = b"[]" + b"x" * (docker.MAX_LISTING_BYTES + 1)

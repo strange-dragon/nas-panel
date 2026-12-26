@@ -15,6 +15,7 @@ export type WeatherCardData = {
   high: number | null;
   low: number | null;
   updated: string | null;
+  updated_at?: number;
   forecast: ForecastDay[];
 };
 
@@ -51,6 +52,7 @@ export function readWeatherCard(value: unknown): WeatherCardData | null {
     city: text(value.city), temp: metric(value.temp), cond: condition(value.cond),
     humidity: metric(value.humidity, 0, 100), aqi: metric(value.aqi, 0),
     high: metric(value.high), low: metric(value.low), updated: text(value.updated), forecast,
+    ...(metric(value.updated_at,0,4102444800) != null ? {updated_at: metric(value.updated_at,0,4102444800)!} : {}),
   };
   return weather.forecast.length > 0 || weather.temp !== null || weather.cond !== null
     || weather.humidity !== null || weather.aqi !== null || weather.high !== null || weather.low !== null

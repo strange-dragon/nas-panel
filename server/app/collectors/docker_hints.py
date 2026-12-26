@@ -136,3 +136,65 @@ def address_port(hint, host):
     except ValueError:
         return hint["hostname"]
     return hint["ipv4" if addr.version == 4 else "ipv6"]
+
+
+def resource_metrics(stats):
+    """CPU is a delta across two actual Engine samples; zero is meaningful."""
+    if not isinstance(stats, dict):
+        return None, None
+    cpu = mem = None
+    try:
+        current = stats.get("cpu_stats") or {}
+        previous = stats.get("precpu_stats") or {}
+        cur = current["cpu_usage"]["total_usage"]
+        pre = previous["cpu_usage"]["total_usage"]
+        sys_cur, sys_pre = current["system_cpu_usage"], previous["system_cpu_usage"]
+        cores = current.get("online_cpus") or len(current["cpu_usage"].get("percpu_usage") or [])
+        if all(type(n) is int for n in (cur,pre,sys_cur,sys_pre,cores)) and 0 <= pre <= cur and 0 < sys_pre < sys_cur and 1 <= cores <= 1024:
+            value = (cur-pre)/(sys_cur-sys_pre)*cores*100
+            if 0 <= value <= cores*100:
+                cpu = round(value,1)
+    except (KeyError, AttributeError, TypeError, ValueError, OverflowError):
+        pass
+    try:
+        usage = (stats.get("memory_stats") or {}).get("usage")
+        if type(usage) is int and 0 <= usage <= 2**53:
+            mem = round(usage / 2**20)
+    except (AttributeError, TypeError, OverflowError):
+        pass
+    return cpu, mem
+
+
+def display_port(ports, hint):
+    """An unambiguous *published TCP* port, preferring the identified application.
+
+    Never confuse a qBit BT mapping with its actual WebUI or guess among
+    conflicting bindings. Unknown containers may have one generic mapping.
+    This is display metadata, not proof that the port is reachable or HTTP.
+    """
+    if not isinstance(ports,list):
+        return None
+    if isinstance(hint,dict) and hint.get("needs_address"):
+        return None
+    internal = hint.get("declared_port",PORTS.get(hint.get("adapter"))) if isinstance(hint,dict) else None
+    candidates = {p["host_port"] for p in ports if isinstance(p,dict)
+                  and p.get("protocol")=="tcp" and type(p.get("host_port")) is int
+                  and 1<=p["host_port"]<=65535
+                  and (internal is None or p.get("container_port")==internal)}
+    return next(iter(candidates)) if len(candidates)==1 else None
+
+
+def stats_batch(container_ids, window, limit=8):
+    """Choose one stable bounded group of IDs per sampling window.
+
+    Ordering from Engine changes as containers restart. Sort and deduplicate
+    exact IDs first; with a stable eligible set, each consecutive group of
+    ceil(n/limit) windows covers it once. No cursor file or daemon needed.
+    """
+    valid = sorted({cid for cid in container_ids
+                    if isinstance(cid,str) and re.fullmatch(r"[a-f0-9]{64}",cid)})
+    if not valid or type(window) is not int or type(limit) is not int or not 1<=limit<=8:
+        return []
+    groups=(len(valid)+limit-1)//limit
+    start=(window % groups)*limit
+    return valid[start:start+limit]

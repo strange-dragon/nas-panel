@@ -188,3 +188,40 @@ class LargeIndex(unittest.TestCase):
         self.assertNotIn("counts",found)
         self.assertEqual([g["title"] for g in found["games"]],["Visible"])
         self.assertNotIn(other,str(found))
+
+    def test_visible_cover_add_replace_remove_does_not_parse_xml(self):
+        listing=self.write("fixture","<game><path>./Game.zip</path><name>Cover test</name></game>")
+        first=esde.read_library({},"svc")["games"][0]
+        self.assertFalse(first["has_image"])
+        index=esde._INDEX[self.root]
+        if not index.art.watch.available:
+            self.skipTest("Linux inotify unavailable")
+        cover=self.root/"downloaded_media/fixture/covers/Game.png"
+        with patch.object(esde,"_gamelist",side_effect=AssertionError("artwork must not reparse XML")):
+            cover.parent.mkdir(parents=True)
+            cover.write_bytes(b"\x89PNG\r\n\x1a\n"+"first".encode())
+            created=esde.read_library({},"svc")["games"][0]
+            self.assertTrue(created["has_image"])
+            self.assertRegex(created["image_revision"],r"^[0-9a-f]{20}$")
+            old=created["image_url"]
+            temp=cover.with_suffix(".tmp")
+            temp.write_bytes(b"\x89PNG\r\n\x1a\n"+"replacement".encode())
+            temp.replace(cover)
+            replaced=esde.read_library({},"svc")["games"][0]
+            self.assertNotEqual(replaced["image_url"],old)
+            cover.unlink()
+            self.assertFalse(esde.read_library({},"svc")["games"][0]["has_image"])
+
+    def test_visible_contained_cover_link_tracks_actual_destination(self):
+        self.write("fixture","<game><name>Link</name><image>../../link.png</image></game>")
+        target=self.root/"art/cover.png"
+        target.parent.mkdir()
+        target.write_bytes(b"fixture")
+        (self.root/"link.png").symlink_to(target)
+        first=esde.read_library({},"svc")["games"][0]
+        if not esde._INDEX[self.root].art.watch.available:
+            self.skipTest("Linux inotify unavailable")
+        self.assertTrue(first["has_image"])
+        with patch.object(esde,"_gamelist",side_effect=AssertionError("cover cannot trigger parse")):
+            target.write_bytes(b"changed fixture data")
+            self.assertNotEqual(esde.read_library({},"svc")["games"][0]["image_url"],first["image_url"])
