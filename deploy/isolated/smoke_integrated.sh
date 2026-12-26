@@ -50,8 +50,10 @@ PY
 "${compose[@]}" config --quiet
 started=1
 "${compose[@]}" up -d --build
-proxy_addr="$("${compose[@]}" port nas-panel 443)"
-[[ "$proxy_addr" =~ ^127\.0\.0\.1:([1-9][0-9]{3,4})$ ]] && (( BASH_REMATCH[1] >= 1024 && BASH_REMATCH[1] <= 65535 ))
+refresh_proxy_address() {
+  proxy_addr="$("${compose[@]}" port nas-panel 443)"
+  [[ "$proxy_addr" =~ ^127\.0\.0\.1:([1-9][0-9]{3,4})$ ]] && (( BASH_REMATCH[1] >= 1024 && BASH_REMATCH[1] <= 65535 ))
+}
 wait_ready() {
   for ((i=0;i<60;i++)); do
     if "${compose[@]}" exec -T nas-panel python -m app.integrated_stack health >/dev/null 2>&1; then return 0; fi
@@ -63,16 +65,20 @@ wait_ready() {
 wait_ready
 "${compose[@]}" exec -T nas-panel cat /data/ca.pem >"$tmp/ca.pem"
 chmod 644 "$tmp/ca.pem"
-tls=(curl --silent --show-error --fail --noproxy '*' --cacert "$tmp/ca.pem" --max-time 5
+verify_external_tls() {
+  refresh_proxy_address
+  tls=(curl --silent --show-error --fail --noproxy '*' --cacert "$tmp/ca.pem" --max-time 5
      --connect-to "panel.home.arpa:443:$proxy_addr" --connect-to "auth.home.arpa:443:$proxy_addr")
-"${tls[@]}" https://panel.home.arpa/api/ready >"$tmp/ready.json"
-"${tls[@]}" https://auth.home.arpa/.well-known/openid-configuration >"$tmp/discovery.json"
-python3 - "$tmp" <<'PY'
+  "${tls[@]}" https://panel.home.arpa/api/ready >"$tmp/ready.json"
+  "${tls[@]}" https://auth.home.arpa/.well-known/openid-configuration >"$tmp/discovery.json"
+  python3 - "$tmp" <<'PY'
 import json,sys
 from pathlib import Path
 p=Path(sys.argv[1]);assert json.loads((p/"ready.json").read_text())=={"ok":True}
 assert json.loads((p/"discovery.json").read_text())["issuer"]=="https://auth.home.arpa"
 PY
+}
+verify_external_tls
 [[ "$("${compose[@]}" ps --status running -q | wc -l)" == 1 ]]
 "${compose[@]}" exec -T nas-panel python -c '
 import psutil
@@ -109,6 +115,13 @@ before="$(state_hash)"
 "${compose[@]}" restart nas-panel
 wait_ready
 [[ "$before" == "$(state_hash)" ]]
+# Docker may assign a different ephemeral published port after restart. The
+# browser must use the current mapping, and both TLS origins must be reachable.
+previous_proxy_addr="$proxy_addr"
+verify_external_tls
+if [[ "$previous_proxy_addr" != "$proxy_addr" ]]; then
+  echo 'Disposable host port changed after restart; verified the current mapping.'
+fi
 echo 'One container, three unprivileged service identities, local trusted TLS, restart identity preservation passed.'
 "${compose[@]}" exec -T -u 10002:10002 -e X_AUTHELIA_CONFIG_FILTERS=template nas-panel   /usr/local/bin/authelia storage user totp generate admin --config /data/identity/configuration.yml >"$tmp/totp" 2>/dev/null
 PYTHONPATH="$repo/deploy/isolated" timeout --kill-after=18 150 python3 - "$tmp" "$proxy_addr" <<'PY'
