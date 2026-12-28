@@ -28,6 +28,9 @@ PROXY_CONFIG = Path("/proxy-config")
 CERT = Path("/input/hosts.pem")
 TEMPLATE = Path("/app/integrated/configuration.example.yml")
 STATE = ".integrated-state.json"
+DEFAULT_PASSWORD = "admin"
+CONFIG = "config.json"
+RUNTIME_USERS = Path("/dev/shm/nas-panel/users.yml")
 _DOMAIN = re.compile(r"(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?")
 
 
@@ -116,7 +119,64 @@ def _write(path: Path, content: str | bytes, uid: int) -> None:
         Path(name).unlink(missing_ok=True)
 
 
-def proxy_config(auth_host: str, panel_host: str, *, combined: bool = False, pem_path: str = "/proxy/hosts.pem") -> str:
+def https_port(value: object) -> int:
+    # Authelia is already bound on loopback:9091 in a combined container.
+    if not re.fullmatch(r"[1-9][0-9]{0,4}", str(value)):
+        raise SetupError("Invalid NAS_PANEL_HTTPS_PORT.")
+    port = int(str(value))
+    if port != 443 and (not 1024 <= port <= 65535 or port == 9091):
+        raise SetupError("Use HTTPS port 1024–65535 except 9091, or 443 for legacy deployments.")
+    return port
+
+
+def origin(host: str, port: int) -> str:
+    return f"https://{host}" + ("" if port == 443 else f":{port}")
+
+
+def panel_listener(port: int) -> int:
+    # A wildcard HTTPS listener also occupies the corresponding loopback port.
+    return 8789 if port == 8788 else 8788
+
+
+def installation(auth_host: str, panel_host: str, combined: bool, port: int) -> dict:
+    state = {"version": 1, "auth_host": auth_host, "panel_host": panel_host}
+    if combined:
+        state["combined"] = True
+        if port != 443:  # Keep the original marker intact for existing installations.
+            state["https_port"] = port
+    return state
+
+
+def config_path(panel: Path, combined: bool = True) -> Path:
+    legacy = panel / STATE
+    if not combined:
+        return legacy
+    config = panel.parent / CONFIG
+    if legacy.is_symlink() or config.is_symlink() or (legacy.exists() and config.exists()):
+        raise SetupError("Invalid or conflicting installation configuration.")
+    return legacy if legacy.exists() else config
+
+
+def check_config(path: Path, expected: dict) -> None:
+    state = json.loads(path.read_text())
+    if not isinstance(state, dict):
+        raise SetupError("Invalid installation configuration.")
+    if path.name == CONFIG:
+        users = state.pop("users", {})
+        pending = state.pop("password_change_required", None)
+        if type(pending) is not bool or not isinstance(users, dict) or not isinstance(users.get("admin"), dict):
+            raise SetupError("Restore the original administrator configuration.")
+        if not str(users["admin"].get("password", "")).startswith("$argon2id$"):
+            raise SetupError("Invalid administrator password hash.")
+    if state != expected:
+        raise SetupError("Keep the initialized identity hostnames and HTTPS port. Migration is not automatic.")
+
+
+def proxy_config(auth_host: str, panel_host: str, *, combined: bool = False,
+                 pem_path: str = "/proxy/hosts.pem", port: int = 443) -> str:
+    def hosts(host: str) -> str:
+        return f"{host} {host}:443" if port == 443 else f"{host}:{port}"
+
     # Reuse the proven isolated OIDC-only routing shape. Unknown Host is denied,
     # there is no default backend, and incoming identity headers are discarded.
     configuration = f"""global
@@ -132,9 +192,9 @@ resolvers docker
     nameserver docker_dns 127.0.0.11:53
     hold valid 10s
 frontend https
-    bind :443 ssl crt {pem_path} ssl-min-ver TLSv1.2
-    acl host_auth hdr(host) -i {auth_host} {auth_host}:443
-    acl host_panel hdr(host) -i {panel_host} {panel_host}:443
+    bind :{port} ssl crt {pem_path} ssl-min-ver TLSv1.2
+    acl host_auth hdr(host) -i {hosts(auth_host)}
+    acl host_panel hdr(host) -i {hosts(panel_host)}
     http-request deny unless host_auth or host_panel
     http-request del-header Forwarded
     http-request del-header Remote-User
@@ -143,7 +203,7 @@ frontend https
     http-request del-header Remote-Email
     http-request set-header X-Forwarded-For %[src]
     http-request set-header X-Forwarded-Proto https
-    http-request set-header X-Forwarded-Port 443
+    http-request set-header X-Forwarded-Port {port}
     http-request set-header X-Forwarded-Host %[req.hdr(Host)]
     http-request set-header X-Forwarded-Method %[method]
     use_backend identity if host_auth
@@ -156,12 +216,16 @@ backend panel
     if combined:
         configuration = configuration.replace("resolvers docker\n    nameserver docker_dns 127.0.0.11:53\n    hold valid 10s\n", "")
         configuration = configuration.replace("authelia:9091 resolvers docker init-addr libc,none", "127.0.0.1:9091")
-        configuration = configuration.replace("nas-panel:8788 resolvers docker init-addr libc,none", "127.0.0.1:8788")
+        configuration = configuration.replace("nas-panel:8788 resolvers docker init-addr libc,none", f"127.0.0.1:{panel_listener(port)}")
     return configuration
 
 
 def initialize(auth: Path, panel: Path, proxy: Path, cert: Path, template: Path,
-               auth_host: str, panel_host: str, password: str, email: str, *, combined: bool = False) -> bool:
+               auth_host: str, panel_host: str, password: str, email: str, *, combined: bool = False,
+               port: int = 443) -> bool:
+    port = https_port(port)
+    if not combined and port != 443:
+        raise SetupError("Custom ports require the integrated container.")
     auth_host, panel_host = domain(auth_host), domain(panel_host)
     if auth_host == panel_host:
         raise SetupError("The two HTTPS hostnames must be distinct.")
@@ -169,30 +233,42 @@ def initialize(auth: Path, panel: Path, proxy: Path, cert: Path, template: Path,
     for path in (auth, panel, proxy):
         if path.is_symlink() or not path.is_dir():
             raise SetupError("Dedicated Docker volumes are required.")
-    marker = panel / STATE
-    expected = {"version": 1, "auth_host": auth_host, "panel_host": panel_host}
-    if combined:
-        expected["combined"] = True
+    marker = config_path(panel, combined)
+    expected = installation(auth_host, panel_host, combined, port)
     if marker.is_symlink():
         raise SetupError("Invalid initialization marker.")
     if marker.exists():
-        required = [auth / "configuration.yml", auth / "users_database.yml",
-                    panel / "panel.json", proxy / "haproxy.cfg"]
+        check_config(marker, expected)
+        required = [auth / "configuration.yml", panel / "panel.json", proxy / "haproxy.cfg"]
+        if marker.name == STATE:
+            required.append(auth / "users_database.yml")
         required += [auth / "secrets" / name for name in ("oidc_hmac_secret", "storage_encryption_key",
                      "reset_password_jwt_secret", "oidc_private_key.pem", "nas_panel_client_secret.hash")]
-        if json.loads(marker.read_text()) != expected or not all(p.is_file() and not p.is_symlink() for p in required):
-            raise SetupError("Prior initialization is incomplete or the domains changed. Restore the original volumes/configuration; no data was replaced.")
+        if not all(p.is_file() and not p.is_symlink() for p in required):
+            raise SetupError("Prior initialization is incomplete or the HTTPS endpoints changed. Restore the original configuration.")
         # Certificate rotation is the only automatic update.
         _write(proxy / "hosts.pem", pem, PROXY_UID)
         return False
     if any(any(p.iterdir()) for p in (auth, panel, proxy)):
         raise SetupError("Dedicated volumes are not empty. Refusing to overwrite existing or partially initialized identity data.")
-    if len(password) < 16 or len(password.encode()) > 128 or not password.strip() or password.isspace():
+    # The public bootstrap password never grants a Panel session. New installs
+    # require a second factor and password replacement before issuing one.
+    initial = combined and not password
+    if combined:
+        email = email or f"admin@{auth_host}"
+    if initial:
+        password = DEFAULT_PASSWORD
+    elif len(password) < 16 or len(password.encode()) > 128 or not password.strip():
         raise SetupError("Set a unique initial administrator password of at least 16 characters (max 128 bytes).")
     if not re.fullmatch(r"[^\s@]+@[^\s@]+\.[^\s@]+", email) or len(email) > 254:
         raise SetupError("Set a valid initial administrator email address.")
-    text = template.read_text().replace("auth.example.com", auth_host).replace("panel.example.com", panel_host)
+    # Only URLs carry a port. Cookie and access-control domains remain plain DNS names.
+    text = template.read_text().replace("'auth.example.com'", f"'{auth_host}'")
+    text = text.replace("'https://auth.example.com'", f"'{origin(auth_host, port)}'")
+    text = text.replace("'https://panel.example.com/api/auth/callback'",
+                        f"'{origin(panel_host, port)}/api/auth/callback'")
     if combined:
+        text = text.replace("/config/users_database.yml", str(RUNTIME_USERS))
         text = text.replace("tcp://:9091/", "tcp://127.0.0.1:9091/").replace("/config/", str(auth) + "/")
     key = rsa.generate_private_key(public_exponent=65537, key_size=3072)
     client_secret = secrets.token_hex(36)
@@ -211,24 +287,28 @@ def initialize(auth: Path, panel: Path, proxy: Path, cert: Path, template: Path,
     }.items():
         _write(secrets_dir / name, value, AUTH_UID)
     _write(auth / "configuration.yml", text, AUTH_UID)
-    _write(auth / "users_database.yml", json.dumps({"users": {"admin": {
+    users = {"admin": {
         "disabled": False, "displayname": "NAS Administrator", "password": admin_digest,
-        "email": email, "groups": ["nas-admins"]}}}) + "\n", AUTH_UID)
+        "email": email, "groups": ["nas-admins"]}}
+    if combined:
+        expected.update(users=users, password_change_required=initial)
+    else:
+        _write(auth / "users_database.yml", json.dumps({"users": users}) + "\n", AUTH_UID)
     _write(panel / "panel.json", json.dumps({
-        "OIDC_ISSUER_URL": f"https://{auth_host}",
+        "OIDC_ISSUER_URL": origin(auth_host, port),
         "OIDC_CLIENT_ID": "nas-panel",
         "OIDC_CLIENT_SECRET": client_secret,
-        "OIDC_REDIRECT_URI": f"https://{panel_host}/api/auth/callback",
+        "OIDC_REDIRECT_URI": origin(panel_host, port) + "/api/auth/callback",
         "OIDC_ADMIN_GROUPS": "nas-admins",
         "SESSION_SECRET": secrets.token_hex(32),
         "SERVICE_ENCRYPTION_KEY": secrets.token_hex(32),
         "OIDC_ALLOWED_ALGORITHMS": "RS256",
         "AUTHELIA_COOKIE_DOMAIN": auth_host,
     }) + "\n", PANEL_UID)
-    _write(proxy / "haproxy.cfg", proxy_config(auth_host, panel_host, combined=combined,
+    _write(proxy / "haproxy.cfg", proxy_config(auth_host, panel_host, combined=combined, port=port,
            pem_path=str(proxy / "hosts.pem") if combined else "/proxy/hosts.pem"), PROXY_UID)
     _write(proxy / "hosts.pem", pem, PROXY_UID)
-    _write(marker, json.dumps(expected), PANEL_UID)
+    _write(marker, json.dumps(expected, indent=2) + "\n", 0 if combined else PANEL_UID)
     return True
 
 

@@ -10,7 +10,7 @@ RUN npm run build
 FROM python:3.12-slim-bookworm AS panel-source
 WORKDIR /source
 COPY server/app ./app
-RUN rm ./app/integrated_bootstrap.py ./app/integrated_stack.py
+RUN rm ./app/integrated_bootstrap.py ./app/integrated_stack.py ./app/integrated_first_login.py
 
 FROM python:3.12-slim-bookworm AS panel-runtime
 ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1
@@ -48,7 +48,7 @@ RUN apt-get update \
     && useradd --system --uid 10003 --gid 10003 --no-create-home gateway \
     && mkdir /data && ln -s /data/panel /app/server/data
 COPY --from=panel-source /source/app ./app
-COPY server/app/integrated_bootstrap.py server/app/integrated_stack.py ./app/
+COPY server/app/integrated_bootstrap.py server/app/integrated_stack.py server/app/integrated_first_login.py ./app/
 COPY --from=web-build /build/web/dist /app/web/dist
 COPY deploy/authelia/configuration.example.yml /app/integrated/configuration.example.yml
 COPY --from=authelia-binary /app/authelia /usr/local/bin/authelia
@@ -57,7 +57,7 @@ COPY --from=haproxy-binary /usr/local/sbin/haproxy /usr/local/sbin/haproxy
 RUN /usr/local/bin/authelia --version && /usr/local/sbin/haproxy -v
 LABEL org.opencontainers.image.variant="integrated"
 USER 0:0
-EXPOSE 443
+EXPOSE 8788
 HEALTHCHECK --interval=15s --timeout=7s --start-period=40s --retries=3 \
     CMD ["python", "-m", "app.integrated_stack", "health"]
 CMD ["python", "-m", "app.integrated_stack", "run"]

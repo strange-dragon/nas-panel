@@ -237,6 +237,9 @@ async def auth_callback(request: Request):
             request.query_params.get("state", ""),
             request.cookies.get(auth.FLOW_COOKIE),
         )
+        first_login = getattr(request.app.state, "first_login", None)
+        if first_login is not None:
+            return first_login.begin(user)
         token = auth.create_session(user, id_token, verified_bridge_identity=bridge_identity)
     except auth.AuthError:
         response = RedirectResponse("/?auth_error=login_failed", status_code=303)

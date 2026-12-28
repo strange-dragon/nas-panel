@@ -5,7 +5,9 @@ import datetime as dt
 import json
 import os
 from pathlib import Path
+import re
 import signal
+import socket
 import ssl
 import stat
 import subprocess
@@ -14,7 +16,8 @@ import time
 from urllib.request import HTTPSHandler, ProxyHandler, build_opener
 
 from cryptography import x509
-from cryptography.exceptions import InvalidSignature
+from cryptography.exceptions import InvalidKey, InvalidSignature
+from cryptography.hazmat.primitives.kdf.argon2 import Argon2id
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import rsa
 from cryptography.x509.oid import ExtendedKeyUsageOID, NameOID
@@ -27,6 +30,7 @@ SYSTEM_CA = Path("/etc/ssl/certs/ca-certificates.crt")
 AUTH_BIN = "/usr/local/bin/authelia"
 PROXY_BIN = "/usr/local/sbin/haproxy"
 CHILDREN = (boot.AUTH_UID, boot.PANEL_UID, boot.PROXY_UID)
+RESTART_AFTER_SETUP = 2
 
 
 def _pem_key(key):
@@ -129,12 +133,19 @@ def prepare(data: Path = DATA, template: Path = TEMPLATE, system_ca: Path = SYST
     for path,uid in ((auth,boot.AUTH_UID),(panel_config,boot.PANEL_UID),
                      (proxy,boot.PROXY_UID),(panel_data,boot.PANEL_UID)):
         _persistent_dir(path,uid)
-    marker=panel_config/boot.STATE
+    marker = boot.config_path(panel_config)
     if marker.is_symlink(): raise boot.SetupError("Invalid initialization marker.")
     initialized=marker.exists()
-    expected={"version":1,"auth_host":auth_host,"panel_host":panel_host,"combined":True}
-    if initialized and json.loads(marker.read_text())!=expected:
-        raise boot.SetupError("Keep the initialized identity hostnames and data; migration is not automatic.")
+    # Old Compose files and markers have no port. Preserve their original
+    # issuer because an account ID is scoped to the exact OIDC issuer URL.
+    saved_port = 8788
+    if initialized:
+        previous = json.loads(marker.read_text())
+        saved_port = boot.https_port(previous.get("https_port", 443)) if isinstance(previous, dict) else 443
+        boot.check_config(marker, boot.installation(auth_host, panel_host, True, saved_port))
+    port = boot.https_port(os.getenv("NAS_PANEL_HTTPS_PORT", str(saved_port)))
+    if initialized and port != saved_port:
+        raise boot.SetupError(f"Keep HTTPS port {saved_port} for this installation. Changing the OIDC issuer requires an identity migration.")
     mode=os.getenv("TLS_MODE","local").lower()
     if mode=="local":
         cert,root=local_certificate(data,(auth_host,panel_host),initialized=initialized)
@@ -153,7 +164,7 @@ def prepare(data: Path = DATA, template: Path = TEMPLATE, system_ca: Path = SYST
                 raise boot.SetupError("External CA bundle must contain public CA certificates.") from exc
     else: raise boot.SetupError("TLS_MODE must be local or external.")
     created=boot.initialize(auth,panel_config,proxy,cert,template,auth_host,panel_host,
-                            os.getenv("INITIAL_ADMIN_PASSWORD",""),os.getenv("INITIAL_ADMIN_EMAIL",""),combined=True)
+                            os.getenv("INITIAL_ADMIN_PASSWORD",""),os.getenv("INITIAL_ADMIN_EMAIL",""),combined=True,port=port)
     # Build a specific TLS trust bundle for this installation while preserving public roots.
     bundle=panel_config/"ca-bundle.pem"
     boot._write(bundle,system_ca.read_bytes()+b"\n"+root,boot.PANEL_UID)
@@ -163,6 +174,8 @@ def prepare(data: Path = DATA, template: Path = TEMPLATE, system_ca: Path = SYST
 
 def child_spec(paths):
     auth,panel_config,proxy,panel_data=paths
+    state = json.loads(boot.config_path(panel_config).read_text())
+    port = boot.https_port(state.get("https_port", 443))
     env=dict(os.environ)
     for k in ("INITIAL_ADMIN_PASSWORD","INITIAL_ADMIN_EMAIL"):
         env.pop(k,None)
@@ -174,7 +187,7 @@ def child_spec(paths):
     return [
         (boot.AUTH_UID,[AUTH_BIN,"--config",str(auth/"configuration.yml")],auth_env,auth),
         (boot.PANEL_UID,[sys.executable,"-m","uvicorn","app.main:app","--host","127.0.0.1",
-                         "--port","8788","--forwarded-allow-ips",""],panel_env,Path("/app/server")),
+                         "--port",str(boot.panel_listener(port)),"--forwarded-allow-ips",""],panel_env,Path("/app/server")),
         (boot.PROXY_UID,[PROXY_BIN,"-W","-db","-f",str(proxy/"haproxy.cfg")],proxy_env,proxy),
     ]
 
@@ -200,6 +213,47 @@ def _inventory_groups(env: dict[str, str]) -> list[int]:
     return [gid]
 
 
+def _is_default(encoded: bytes) -> bool:
+    if not re.fullmatch(rb"\$argon2id\$v=19\$m=65536,t=3,p=4\$[A-Za-z0-9+/]{22}\$[A-Za-z0-9+/]{43}", encoded):
+        raise boot.SetupError("Unexpected initial password hash.")
+    digest = encoded.decode("ascii")
+    try:
+        Argon2id.verify_phc_encoded(boot.DEFAULT_PASSWORD.encode(), digest)
+    except InvalidKey:
+        return False
+    return True
+
+
+def _runtime_identity(panel_config: Path) -> bool:
+    """Authelia reads a private projection on the container's memory filesystem."""
+    path = boot.config_path(panel_config)
+    if path.name == boot.STATE:
+        return False  # Preserve existing installations and their identity provider.
+    state = json.loads(path.read_text())
+    _persistent_dir(boot.RUNTIME_USERS.parent, boot.AUTH_UID)
+    boot._write(boot.RUNTIME_USERS, json.dumps({"users": state["users"]}) + "\n", boot.AUTH_UID)
+    if not state["password_change_required"] and _is_default(state["users"]["admin"]["password"].encode("ascii")):
+        # A manual flag edit cannot unlock an account still using the default.
+        state["password_change_required"] = True
+        boot._write(path, json.dumps(state, indent=2) + "\n", 0)
+    return state["password_change_required"]
+
+
+def _replace_default(panel_config: Path, encoded: bytes) -> None:
+    """Accept exactly one bounded password hash, never a path or a user record."""
+    path = boot.config_path(panel_config)
+    state = json.loads(path.read_text())
+    if path.name != boot.CONFIG or state.get("password_change_required") is not True:
+        raise boot.SetupError("No first login is pending.")
+    if _is_default(encoded):
+        raise boot.SetupError("The default password cannot be reused.")
+    digest = encoded.decode("ascii")
+    # Commit the hash and the gate in one atomic write. No standalone marker.
+    state["users"]["admin"]["password"] = digest
+    state["password_change_required"] = False
+    boot._write(path, json.dumps(state, indent=2) + "\n", 0)
+
+
 def supervise(paths) -> int:
     children=[]
     stopping=False
@@ -213,19 +267,48 @@ def supervise(paths) -> int:
     signal.signal(signal.SIGTERM,stop)
     signal.signal(signal.SIGINT,stop)
     status=0
+    receiver = sender = None
+    if _runtime_identity(paths[1]):
+        receiver, sender = socket.socketpair(type=socket.SOCK_SEQPACKET)
+        receiver.setblocking(False)
     try:
         for uid,cmd,env,cwd in child_spec(paths):
             # Kernel clears elevated capabilities across the non-root exec. No
             # privileged application processes share the supervisor's identity.
             groups = _inventory_groups(env) if uid == boot.PANEL_UID else []
-            children.append(subprocess.Popen(cmd,env=env,cwd=cwd,user=uid,group=uid,
+            inherited = ()
+            if sender is not None and uid == boot.PANEL_UID:
+                inherited = (sender.fileno(),)
+                env["NAS_PANEL_FIRST_LOGIN_FD"] = str(sender.fileno())
+                cmd[cmd.index("app.main:app")] = "app.integrated_first_login:create_app"
+                cmd.append("--factory")
+            children.append(subprocess.Popen(cmd,env=env,cwd=cwd,user=uid,group=uid,pass_fds=inherited,
                                               extra_groups=groups,start_new_session=True,umask=0o077))
+        if sender is not None:
+            sender.close()
         while not stopping:
             if any(p.poll() is not None for p in children):
                 status=1
                 break
+            if receiver is not None:
+                try:
+                    digest = receiver.recv(256)
+                except BlockingIOError:
+                    pass
+                else:
+                    _replace_default(paths[1], digest)
+                    receiver.send(b"ok")
+                    # Let the HTTP response finish before replacing temporary
+                    # workers and discarding the initial identity session.
+                    time.sleep(1)
+                    status = RESTART_AFTER_SETUP if not stopping else 0
+                    break
             time.sleep(0.25)
     finally:
+        if sender is not None:
+            sender.close()
+        if receiver is not None:
+            receiver.close()
         signal_groups(signal.SIGTERM)
         deadline=time.monotonic()+10
         while any(p.poll() is None for p in children) and time.monotonic()<deadline:
@@ -237,13 +320,16 @@ def supervise(paths) -> int:
 
 def check(data: Path = DATA) -> int:
     try:
-        state=json.loads((data/"panel-config"/boot.STATE).read_text())
+        state=json.loads(boot.config_path(data / "panel-config").read_text())
+        port = boot.https_port(state.get("https_port", 443))
+        panel = boot.origin(state["panel_host"], port)
+        issuer = boot.origin(state["auth_host"], port)
         ctx=ssl.create_default_context(cafile=str(data/"panel-config"/"ca-bundle.pem"))
         opener=build_opener(ProxyHandler({}),HTTPSHandler(context=ctx))
-        with opener.open(f"https://{state['panel_host']}/api/ready",timeout=2) as r:
+        with opener.open(panel + "/api/ready",timeout=2) as r:
             if json.load(r).get("ok") is not True:return 1
-        with opener.open(f"https://{state['auth_host']}/.well-known/openid-configuration",timeout=2) as r:
-            return 0 if json.load(r).get("issuer")==f"https://{state['auth_host']}" else 1
+        with opener.open(issuer + "/.well-known/openid-configuration",timeout=2) as r:
+            return 0 if json.load(r).get("issuer")==issuer else 1
     except Exception: return 1
 
 
@@ -258,7 +344,10 @@ def main():
         proxy=paths[2]
         subprocess.run([PROXY_BIN,"-c","-f",str(proxy/"haproxy.cfg")],check=True,
                        user=boot.PROXY_UID,group=boot.PROXY_UID,extra_groups=[],stdout=subprocess.DEVNULL)
-        sys.exit(supervise(paths))
+        result = supervise(paths)
+        if result == RESTART_AFTER_SETUP:
+            result = supervise(paths)
+        sys.exit(result)
     except boot.SetupError as exc:
         print(str(exc),file=sys.stderr);sys.exit(1)
     except (OSError,ValueError,TypeError,KeyError,subprocess.SubprocessError):

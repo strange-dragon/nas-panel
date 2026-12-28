@@ -3,20 +3,16 @@ services:
     image: ghcr.io/strange-dragon/nas-panel:latest
     restart: unless-stopped
     ports:
-      - "443:443"
+      - "8788:8788"
     volumes:
       - ./data:/data
     environment:
       AUTH_HOST: &auth_host "auth.home.arpa"
       PANEL_HOST: &panel_host "panel.home.arpa"
-      INITIAL_ADMIN_EMAIL: ""
-      INITIAL_ADMIN_PASSWORD: ""  # Compose: use $$ for a literal $
       TLS_MODE: "local"          # local or external
     extra_hosts:
       *auth_host : 127.0.0.1
       *panel_host : 127.0.0.1
-    sysctls:
-      net.ipv4.ip_unprivileged_port_start: "443"
     security_opt:
       - no-new-privileges:true
     cap_drop: [ALL]

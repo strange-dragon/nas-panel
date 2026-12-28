@@ -394,7 +394,7 @@ if (location.origin === arguments[0]) {
     const b = document.querySelector('#openid-consent-accept');
     if (b && !b.disabled && b.getClientRects().length) return 'consent';
 }
-return location.origin === arguments[1] && location.pathname === '/api/auth/me' ? 'complete' : false;
+return location.origin === arguments[1] && location.pathname === arguments[2] ? 'complete' : false;
 """
 
 
@@ -566,7 +566,7 @@ def verify_logout(driver, role):
         raise SmokeError(LOGOUT_FAILURES.get(step, "Panel logout request"))
 
 
-def verify_login(driver, password, key, role, *, progress=None, fixture_identity=None):
+def verify_login(driver, password, key, role, *, progress=None, fixture_identity=None, first_login=False):
     progress = progress or SmokeProgress()
     username, group = fixture_identity if fixture_identity is not None else FIXTURES[role]
     # Test both exact origins with full browser TLS verification before secrets.
@@ -598,10 +598,21 @@ def verify_login(driver, password, key, role, *, progress=None, fixture_identity
     if now % 30 > 27:
         time.sleep(30 - now % 30 + 0.25)
     driver.enter_otp(totp_code(key, int(time.time())))
-    step = wait_for(driver, CONSENT_OR_COMPLETED, [AUTH, PANEL], "Authelia consent or callback", 15)
+    target = "/api/auth/callback" if first_login else "/api/auth/me"
+    step = wait_for(driver, CONSENT_OR_COMPLETED, [AUTH, PANEL, target], "Authelia consent or callback", 15)
     if step == "consent":
         driver.send("#openid-consent-accept")
     progress.passed()
+    if first_login:
+        progress.start("Initial login without a Panel session")
+        wait_for(driver, ELEMENT_IS, [PANEL, ['input[name="password"]', 'input[name="confirm"]']], "initial password form", 15)
+        if driver.script("""
+            const done = arguments[arguments.length-1];
+            fetch('/api/auth/me', {cache:'no-store'}).then(r=>r.json()).then(me=>done(me.authenticated===false)).catch(()=>done(false));
+        """, asynchronous=True) is not True:
+            raise SmokeError("unexpected Panel session before password replacement")
+        progress.passed()
+        return
     progress.start("OIDC callback identity")
     wait_for(driver, PANEL_IDENTITY, [PANEL, username, role, group], "OIDC callback and Panel identity", 15)
     progress.passed()

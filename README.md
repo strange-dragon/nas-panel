@@ -13,6 +13,8 @@ NAS Panel 是家庭 NAS 的统一入口。首页展示资源趋势、存储、�
 | [整合版](#整合版) | 家庭内网，单容器内置 Authelia、HAProxy 和面板 | `latest` | 项目下的 `./data` 目录 |
 | [纯净版](#纯净版) | 已有 OIDC 身份提供商和 HTTPS 反向代理 | `clear-latest` | Compose 数据卷 `nas-panel-data` |
 
+两个版本默认都使用 `8788:8788`，同一台 NAS 选一个部署即可。整合版直接提供 HTTPS，纯净版提供 HTTP，由已有反向代理处理 HTTPS。
+
 **Dockge** 中新建一个堆栈，复制所选版本的完整 YAML，填好参数后部署即可。使用命令行时，把所选示例单独保存到新的项目目录，命名为 `compose.yaml`。下文命令均在这个目录中运行。
 
 > 如果直接使用仓库文件，根目录的 [compose.yaml](compose.yaml) 是纯净版。整合版请使用 [compose.integrated.yaml](compose.integrated.yaml)，并在启动、更新和诊断时都指定 `-f compose.integrated.yaml`，例如 `docker compose -f compose.integrated.yaml up -d`。
@@ -20,8 +22,8 @@ NAS Panel 是家庭 NAS 的统一入口。首页展示资源趋势、存储、�
 ## 整合版
 
 1. 在内网 DNS 将 `panel.home.arpa` 和 `auth.home.arpa` 指向 NAS 的局域网地址。可换成自己的两个域名，需在首次启动前确定。已有数据不会自动迁移到新域名。
-2. 确认 NAS 的 443 端口可用。内网使用无需开放公网端口。
-3. 填写有效的管理员邮箱和初始密码。密码至少 16 个字符，最多 128 字节。Compose 中用 `$$` 表示一个字面量 `$`。
+2. 确认 NAS 的 `8788` 端口可用。两个域名共用这个端口，`PANEL_HOST` 和 `AUTH_HOST` 只填域名。内网使用无需开放公网端口。
+3. 直接部署下面的配置。首次启动自动创建管理员，Compose 无需填写账号、密码或邮箱。
 
 ```yaml
 services:
@@ -29,20 +31,16 @@ services:
     image: ghcr.io/strange-dragon/nas-panel:latest
     restart: unless-stopped
     ports:
-      - "443:443"
+      - "8788:8788"
     volumes:
       - ./data:/data
     environment:
       AUTH_HOST: &auth_host "auth.home.arpa"
       PANEL_HOST: &panel_host "panel.home.arpa"
-      INITIAL_ADMIN_EMAIL: ""
-      INITIAL_ADMIN_PASSWORD: ""  # Compose: use $$ for a literal $
       TLS_MODE: "local"          # local or external
     extra_hosts:
       *auth_host : 127.0.0.1
       *panel_host : 127.0.0.1
-    sysctls:
-      net.ipv4.ip_unprivileged_port_start: "443"
     security_opt:
       - no-new-privileges:true
     cap_drop: [ALL]
@@ -55,19 +53,25 @@ services:
 docker compose up -d
 ```
 
-默认使用本地证书。将堆栈目录中生成的 **`./data/ca.pem` 公共证书** 导入访问设备的受信任证书库。打开 [面板首页](https://panel.home.arpa)，使用用户名 `admin` 和初始密码登录。使用自定义域名时请替换访问地址。
+### 首次登录
 
-首次登录成功后，可清空 `INITIAL_ADMIN_PASSWORD` 并重新部署。该变量仅供初始化，后续修改不会重置现有密码。注册双重认证时，可在可信终端查看通知。
+1. 将堆栈目录里的 `./data/ca.pem` 公共证书导入访问设备的受信任证书库。
+2. 打开 [https://panel.home.arpa:8788](https://panel.home.arpa:8788)，页面会跳转至 `https://auth.home.arpa:8788`。使用自定义域名时保留端口号。**默认用户名和初始密码均为 `admin`**。
+3. 按提示绑定验证器并完成双重认证。注册时的通知只保存在 NAS 上，可以在堆栈目录运行下面的命令查看。
 
-```bash
-docker compose exec nas-panel cat /data/identity/notification.txt
-```
+   ```bash
+   sudo cat ./data/identity/notification.txt
+   ```
+
+4. 设置新密码并再次输入确认，至少 16 个字符、最多 128 字节。**修改成功前无法进入面板**。保存后登录服务会自动重启，等待几秒再用新密码登录。
+
+首次设置请在可信内网完成。新安装的整合版将账号、密码哈希和首次改密状态保存在 `./data/config.json`，只有 root 可读写。请备份整个 `./data` 目录，不要公开配置文件。更新镜像或重启不会重置账号。
 
 <details>
 <summary>已有证书或使用 Nginx 反向代理</summary>
 
 - 将 `TLS_MODE` 设为 `external`，把覆盖两个域名的证书链与私钥合并放在 `./data/certs/hosts.pem`。若使用私有 CA，将公共 CA 证书放在 `./data/certs/ca.pem`。
-- 同机 Nginx 可将容器端口映射改为 `127.0.0.1:8443:443`。两个域名对外仍用标准 HTTPS 443，代理到容器的 HTTPS 入口，保留原始 Host，传递对应的 TLS 服务器名，并为面板的 `/api/ws` 启用 WebSocket 转发。
+- 同机 Nginx 可在 NAS 的局域网地址监听 `8788`，将容器映射改为 `127.0.0.1:8788:8788`，通过 HTTPS 转发到回环地址。两个域名均需保留含端口的原始 Host（`$http_host`），传递对应的 TLS 服务器名，并为面板的 `/api/ws` 启用 WebSocket 转发。
 
 </details>
 
@@ -142,6 +146,8 @@ docker compose up -d
 
 更新前备份当前版本的持久化数据和 Compose 配置。整合版需保留完整的 `./data` 目录，纯净版需保留数据卷和密钥。两个版本使用不同的数据目录，直接切换镜像标签不会迁移数据。
 
+> **如果整合版已在 `443` 初始化，请保留原 Compose 和端口，只更新镜像。** 面板使用登录服务的地址识别账号，直接换用新版端口映射会导致原登录地址不可用。此时恢复原配置即可，无需删除数据。旧实例继续使用原账号、原密码与原用户库，可从旧 Compose 中移除初始邮箱和密码。
+
 Dockge 中更新当前堆栈，或在原项目目录执行以下命令。
 
 ```bash
@@ -151,7 +157,7 @@ docker compose up -d
 
 | 现象 | 先检查 |
 | --- | --- |
-| 容器反复重启 | 运行 `docker compose logs --tail=80 nas-panel`，核对端口、初始参数、证书与原有域名。 |
+| 容器反复重启 | 运行 `docker compose logs --tail=80 nas-panel`，核对端口、数据目录、证书与原有域名。 |
 | 能打开页面，登录跳转失败 | 检查访问设备能否解析并信任两个 HTTPS 域名。纯净版另核对回调地址和组声明。 |
 | 登录正常，卡片没有数据 | 在服务中心确认关联、可见范围和凭据。Docker 清单和宿主快照还要检查文件权限及刷新时间。 |
 

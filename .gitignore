@@ -27,6 +27,7 @@ work/.cache/
 
 
 # Runtime identity/session databases and Authelia secrets/config
+/data/
 server/data/auth.sqlite3
 server/data/auth.sqlite3-*
 server/data/users/
