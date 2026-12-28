@@ -26,7 +26,6 @@ class StackTest(unittest.TestCase):
                        "INITIAL_ADMIN_EMAIL":"admin@example.test","INITIAL_ADMIN_PASSWORD":"Fixture-only-0123456789",
                        "TLS_MODE":"local"},clear=False)
         self.env.start();self.addCleanup(self.env.stop)
-        os.environ.pop("NAS_PANEL_HTTPS_PORT", None)
         self.owner=patch.object(boot,"_own")
         self.owner.start();self.addCleanup(self.owner.stop)
         runtime = patch.object(boot, "RUNTIME_USERS", self.data.parent / "shm" / "users.yml")
@@ -142,40 +141,22 @@ class StackTest(unittest.TestCase):
             stack.prepare(self.data, TEMPLATE, self.ca)
         self.assertFalse(target.exists())
 
-    def test_legacy_stack_keeps_issuer_and_rejects_silent_account_change(self):
-        os.environ["NAS_PANEL_HTTPS_PORT"] = "443"
-        paths = stack.prepare(self.data, TEMPLATE, self.ca)
-        auth, panel, proxy, _ = paths
-        # Recreate the pre-upgrade layout, which used a dedicated Authelia database.
-        config = self.data / boot.CONFIG
-        previous = json.loads(config.read_text())
-        (auth / "users_database.yml").write_text(json.dumps({"users": previous.pop("users")}))
-        previous.pop("password_change_required")
-        (panel / boot.STATE).write_text(json.dumps(previous))
-        config.unlink()
-        self.assertFalse(stack._runtime_identity(panel))
-        self.assertNotIn("https_port", json.loads((panel / boot.STATE).read_text()))
-        self.assertIn("bind :443 ssl", (proxy / "haproxy.cfg").read_text())
-        self.assertIn("server nas-panel 127.0.0.1:8788 check", (proxy / "haproxy.cfg").read_text())
+    def test_stale_environment_cannot_change_port_or_skip_first_login(self):
+        with patch.dict(os.environ, {"NAS_PANEL_HTTPS_PORT": "443"}):
+            auth, panel, proxy, _ = stack.prepare(self.data, TEMPLATE, self.ca)
+        self.assertIn("bind :8788 ssl", (proxy / "haproxy.cfg").read_text())
+        self.assertIn("https://auth.home.arpa:8788", (auth / "configuration.yml").read_text())
         settings = json.loads((panel / "panel.json").read_text())
-        self.assertEqual(settings["OIDC_ISSUER_URL"], "https://auth.home.arpa")
-        self.assertEqual(settings["OIDC_REDIRECT_URI"], "https://panel.home.arpa/api/auth/callback")
-        files = [panel / boot.STATE, panel / "panel.json", auth / "configuration.yml",
-                 auth / "users_database.yml", proxy / "haproxy.cfg", self.data / "ca.pem"]
-        original = [file.read_bytes() for file in files]
-        del os.environ["NAS_PANEL_HTTPS_PORT"]
-        os.environ["INITIAL_ADMIN_PASSWORD"] = ""
-        stack.prepare(self.data, TEMPLATE, self.ca)
-        self.assertEqual(stack.child_spec(paths)[1][1][-3], "8788")
-        os.environ["NAS_PANEL_HTTPS_PORT"] = "8788"
-        with self.assertRaisesRegex(boot.SetupError, "Keep HTTPS port 443"):
-            stack.prepare(self.data, TEMPLATE, self.ca)
-        self.assertEqual([file.read_bytes() for file in files], original)
+        self.assertEqual(settings["OIDC_REDIRECT_URI"], "https://panel.home.arpa:8788/api/auth/callback")
+        state = json.loads((self.data / boot.CONFIG).read_text())
+        self.assertEqual(state["https_port"], 8788)
+        self.assertIs(state["password_change_required"], True)
+        self.assertEqual(state["users"]["admin"]["email"], "admin@auth.home.arpa")
+        Argon2id.verify_phc_encoded(b"admin", state["users"]["admin"]["password"])
 
     def test_health_follows_actual_issuer_and_rejects_wrong_port(self):
         import io
         from unittest.mock import MagicMock
-        os.environ["NAS_PANEL_HTTPS_PORT"] = "8788"
         stack.prepare(self.data, TEMPLATE, self.ca)
         opener = MagicMock()
         with patch.object(stack, "build_opener", return_value=opener), patch.object(stack.ssl, "create_default_context"):
@@ -186,12 +167,22 @@ class StackTest(unittest.TestCase):
                     "https://panel.home.arpa:8788/api/ready",
                     "https://auth.home.arpa:8788/.well-known/openid-configuration"])
 
-    def test_invalid_or_reserved_port_does_not_initialize(self):
-        for port in ("", "-1", "0", "80", "9091", "65536", "8788:8788", "8788\n"):
-            with self.subTest(port=port), self.assertRaises(boot.SetupError):
-                os.environ["NAS_PANEL_HTTPS_PORT"] = port
-                stack.prepare(self.data, TEMPLATE, self.ca)
-        self.assertFalse((self.data / boot.CONFIG).exists())
+    def test_missing_or_mismatched_public_port_cannot_redirect_health_or_login(self):
+        stack.prepare(self.data, TEMPLATE, self.ca)
+        config = self.data / boot.CONFIG
+        state = json.loads(config.read_text())
+        for invalid in (None, 443, 9091):
+            with self.subTest(port=invalid), patch.object(stack, "build_opener") as opener:
+                if invalid is None:
+                    state.pop("https_port")
+                else:
+                    state["https_port"] = invalid
+                config.write_text(json.dumps(state))
+                with self.assertRaises(boot.SetupError):
+                    stack.prepare(self.data, TEMPLATE, self.ca)
+                self.assertEqual(stack.check(self.data), 1)
+                opener.assert_not_called()
+                self.assertEqual(state, json.loads(config.read_text()))
 
     def test_refuse_domain_change(self):
         stack.prepare(self.data,TEMPLATE,self.ca)

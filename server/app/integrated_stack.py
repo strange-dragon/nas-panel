@@ -134,18 +134,9 @@ def prepare(data: Path = DATA, template: Path = TEMPLATE, system_ca: Path = SYST
                      (proxy,boot.PROXY_UID),(panel_data,boot.PANEL_UID)):
         _persistent_dir(path,uid)
     marker = boot.config_path(panel_config)
-    if marker.is_symlink(): raise boot.SetupError("Invalid initialization marker.")
-    initialized=marker.exists()
-    # Old Compose files and markers have no port. Preserve their original
-    # issuer because an account ID is scoped to the exact OIDC issuer URL.
-    saved_port = 8788
+    initialized = marker.exists()
     if initialized:
-        previous = json.loads(marker.read_text())
-        saved_port = boot.https_port(previous.get("https_port", 443)) if isinstance(previous, dict) else 443
-        boot.check_config(marker, boot.installation(auth_host, panel_host, True, saved_port))
-    port = boot.https_port(os.getenv("NAS_PANEL_HTTPS_PORT", str(saved_port)))
-    if initialized and port != saved_port:
-        raise boot.SetupError(f"Keep HTTPS port {saved_port} for this installation. Changing the OIDC issuer requires an identity migration.")
+        boot.check_config(marker, boot.installation(auth_host, panel_host, combined=True))
     mode=os.getenv("TLS_MODE","local").lower()
     if mode=="local":
         cert,root=local_certificate(data,(auth_host,panel_host),initialized=initialized)
@@ -163,8 +154,7 @@ def prepare(data: Path = DATA, template: Path = TEMPLATE, system_ca: Path = SYST
             except (ValueError,x509.ExtensionNotFound) as exc:
                 raise boot.SetupError("External CA bundle must contain public CA certificates.") from exc
     else: raise boot.SetupError("TLS_MODE must be local or external.")
-    created=boot.initialize(auth,panel_config,proxy,cert,template,auth_host,panel_host,
-                            os.getenv("INITIAL_ADMIN_PASSWORD",""),os.getenv("INITIAL_ADMIN_EMAIL",""),combined=True,port=port)
+    created = boot.initialize(auth, panel_config, proxy, cert, template, auth_host, panel_host, combined=True)
     # Build a specific TLS trust bundle for this installation while preserving public roots.
     bundle=panel_config/"ca-bundle.pem"
     boot._write(bundle,system_ca.read_bytes()+b"\n"+root,boot.PANEL_UID)
@@ -174,8 +164,6 @@ def prepare(data: Path = DATA, template: Path = TEMPLATE, system_ca: Path = SYST
 
 def child_spec(paths):
     auth,panel_config,proxy,panel_data=paths
-    state = json.loads(boot.config_path(panel_config).read_text())
-    port = boot.https_port(state.get("https_port", 443))
     env=dict(os.environ)
     for k in ("INITIAL_ADMIN_PASSWORD","INITIAL_ADMIN_EMAIL"):
         env.pop(k,None)
@@ -187,7 +175,7 @@ def child_spec(paths):
     return [
         (boot.AUTH_UID,[AUTH_BIN,"--config",str(auth/"configuration.yml")],auth_env,auth),
         (boot.PANEL_UID,[sys.executable,"-m","uvicorn","app.main:app","--host","127.0.0.1",
-                         "--port",str(boot.panel_listener(port)),"--forwarded-allow-ips",""],panel_env,Path("/app/server")),
+                         "--port",str(boot.PANEL_LOOPBACK_PORT),"--forwarded-allow-ips",""],panel_env,Path("/app/server")),
         (boot.PROXY_UID,[PROXY_BIN,"-W","-db","-f",str(proxy/"haproxy.cfg")],proxy_env,proxy),
     ]
 
@@ -227,8 +215,6 @@ def _is_default(encoded: bytes) -> bool:
 def _runtime_identity(panel_config: Path) -> bool:
     """Authelia reads a private projection on the container's memory filesystem."""
     path = boot.config_path(panel_config)
-    if path.name == boot.STATE:
-        return False  # Preserve existing installations and their identity provider.
     state = json.loads(path.read_text())
     _persistent_dir(boot.RUNTIME_USERS.parent, boot.AUTH_UID)
     boot._write(boot.RUNTIME_USERS, json.dumps({"users": state["users"]}) + "\n", boot.AUTH_UID)
@@ -243,7 +229,7 @@ def _replace_default(panel_config: Path, encoded: bytes) -> None:
     """Accept exactly one bounded password hash, never a path or a user record."""
     path = boot.config_path(panel_config)
     state = json.loads(path.read_text())
-    if path.name != boot.CONFIG or state.get("password_change_required") is not True:
+    if state.get("password_change_required") is not True:
         raise boot.SetupError("No first login is pending.")
     if _is_default(encoded):
         raise boot.SetupError("The default password cannot be reused.")
@@ -321,9 +307,10 @@ def supervise(paths) -> int:
 def check(data: Path = DATA) -> int:
     try:
         state=json.loads(boot.config_path(data / "panel-config").read_text())
-        port = boot.https_port(state.get("https_port", 443))
-        panel = boot.origin(state["panel_host"], port)
-        issuer = boot.origin(state["auth_host"], port)
+        if state.get("https_port") != boot.PUBLIC_PORT:
+            return 1
+        panel = boot.origin(state["panel_host"])
+        issuer = boot.origin(state["auth_host"])
         ctx=ssl.create_default_context(cafile=str(data/"panel-config"/"ca-bundle.pem"))
         opener=build_opener(ProxyHandler({}),HTTPSHandler(context=ctx))
         with opener.open(panel + "/api/ready",timeout=2) as r:
