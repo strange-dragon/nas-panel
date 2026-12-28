@@ -20,11 +20,11 @@ sudo systemctl enable --now nas-panel-inventory.timer
 getent group nas-panel-inventory | cut -d: -f3
 ```
 
-2. 把上一步最后输出的数字填入 Compose 管理界面 堆栈环境变量 `NAS_PANEL_INVENTORY_GID`，把下面设置**合并进现有 panel 服务**（保留原有 environment 和 volumes），重新部署 Panel。只读挂**目录**，不要单独挂 JSON 文件；原子替换后 Panel 才能看到新样本。不要添加 Docker socket 挂载。
+2. 在 Compose 管理界面将堆栈环境变量 `NAS_PANEL_INVENTORY_GID` 设为上一步输出的组编号。把下面的设置**合并进现有服务**并重新部署，保留原服务名和已有的 `environment`、`volumes` 项。请只读挂载整个清单目录，这样面板才能读到原子替换后的新文件。不要挂载 Docker socket。
 
 ```yaml
 services:
-  panel:
+  nas-panel:
     environment:
       DOCKER_SNAPSHOT_FILE: /run/nas-panel-inventory/inventory.json
       DOCKER_SOCK: 'none'
@@ -38,6 +38,8 @@ services:
         bind:
           create_host_path: false
 ```
+
+整合版启动时只为 Panel 子进程保留这里明确授予的清单组。请沿用示例中的容器内目录和文件名，目录必须以只读方式挂载，目录属组需与 `group_add` 中的数字一致，组和其他用户不能有写权限。不要使用 GID 0 或容器内部服务的 10001–10003。更改目录权限、挂载或组后重新创建容器。Authelia 和 HAProxy 不继承清单组。
 
 3. Docker 已启动时，通常 5 秒后有第一份清单，之后每次结束约 60 秒刷新。用 `systemctl list-timers nas-panel-inventory.timer` 和 `stat /run/nas-panel-inventory/inventory.json` 核对刷新，无需打印清单。Docker 停止、不可读或响应失败时不伪造空清单；上次成功样本保留，超过 180 秒由 Panel 判为过期。目录放在 /run（重启清空），由 tmpfiles 在系统启动时预建，oneshot 结束不删目录。Docker 停止时不请求启动它；本模板不添加 Docker unit 启动依赖，也不唤醒休眠机器补采。
 

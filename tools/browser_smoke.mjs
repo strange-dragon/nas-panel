@@ -114,7 +114,21 @@ async function checkCardGrid(browser, origin) {
       await page.evaluate(settleLayout);
       const actual = await page.evaluate(() => {
         const main = document.querySelector('main');
+        // Check the actual unconfigured cards and their occupied grid geometry
+        // independently. A text sample uses the same card wrappers, spans and CSS.
+        const workspace = main.querySelector('.nas-workspace');
+        const filled = workspace.cloneNode(true);
+        filled.setAttribute('aria-hidden', 'true');
+        filled.inert = true;
+        for (const card of filled.querySelectorAll('[data-group-id^="grid-"]')) {
+          card.lastElementChild.textContent = 'Fixture content';
+        }
+        workspace.after(filled);
+        const heights = Object.fromEntries([...filled.querySelectorAll('[data-group-id^="grid-"]')].map(card =>
+          [card.dataset.groupId, card.getBoundingClientRect().height]));
+        filled.remove();
         return {
+          heights,
           overflow: Math.max(main.scrollWidth - main.clientWidth, document.documentElement.scrollWidth - innerWidth),
           cards: Array.from(main.querySelectorAll('[data-group-id^="grid-"]'), card => {
             const zone = card.closest('[data-dropzone]');
@@ -122,6 +136,7 @@ async function checkCardGrid(browser, origin) {
             const style = getComputedStyle(zone);
             return { id: card.dataset.groupId, zone: zone.dataset.dropzone,
               rows: Number(card.dataset.rows), tier: card.dataset.size, tabIndex: card.tabIndex,
+              empty: Boolean(card.querySelector('.nas-empty')), radius: parseFloat(getComputedStyle(card).borderTopLeftRadius),
               rect: { x: rect.x, y: rect.y, width: rect.width, height: rect.height },
               tracks: style.gridTemplateColumns.trim().split(/\s+/u).length, gap: parseFloat(style.columnGap),
               zoneWidth: zone.getBoundingClientRect().width };
@@ -140,11 +155,17 @@ async function checkCardGrid(browser, origin) {
         assert.equal(card.zone, fixture.zone, item);
         assert.equal(card.rows, rows, item);
         assert.equal(card.tracks, tracks, item);
-        assert.equal(card.gap, 20, item);
-        const expectedWidth = ((card.zoneWidth - (tracks - 1) * 20) / tracks) * visibleSpan + (visibleSpan - 1) * 20;
+        assert.equal(card.gap, 16, item);
+        assert.equal(card.radius, 16, item);
+        const expectedWidth = ((card.zoneWidth - (tracks - 1) * card.gap) / tracks) * visibleSpan + (visibleSpan - 1) * card.gap;
         assert.ok(Math.abs(card.rect.width - expectedWidth) <= 1, `${item}: measured ${card.rect.width}px vs ${expectedWidth}px`);
         if (width >= 1024) {
-          assert.ok(Math.abs(card.rect.height - (rows * 300 + (rows - 1) * 20)) <= 1, `${item}: height ${card.rect.height}px`);
+          const nominal = rows * 300 + (rows - 1) * card.gap;
+          assert.ok(Math.abs(actual.heights[card.id] - nominal) <= 1, `${item}: occupied ${actual.heights[card.id]}px`);
+          assert.ok(card.rect.height <= nominal + 1, `${item}: empty height ${card.rect.height}px`);
+          if (fixture.id === '4x4') {
+            assert.ok(card.empty && card.rect.height < 300, `${item}: unconfigured gallery should collapse`);
+          }
         }
         assert.ok(card.rect.height > 0, item);
         assert.equal(card.tier, tierAt(card.rect.width), `${item}: tier for ${card.rect.width}px border box`);

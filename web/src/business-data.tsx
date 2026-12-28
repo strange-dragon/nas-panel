@@ -38,7 +38,7 @@ export function BusinessScope({ view, children }: { view: string; children: Reac
   const selected = resolveInstance(instances, preferred);
   const business = ['media', 'music', 'games'].includes(view) && CONFIG.live.mode !== 'mock';
   return <Selection.Provider value={{view, id: selected?.id || null, choices}}>
-    {business && <div className="mb-5 flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-slate-800 bg-slate-900/50 px-4 py-3">
+    {business && <div className="mb-4 flex flex-wrap items-center justify-between gap-3 text-sm">
       {instances.length > 0 ? <>
         <label className="flex min-w-0 items-center gap-2 text-xs text-slate-400">
           <span className="shrink-0">服务实例</span>
@@ -55,7 +55,7 @@ export function BusinessScope({ view, children }: { view: string; children: Reac
         </label>
         {selected?.url && <a href={selected.url} target="_blank" rel="noopener noreferrer" className="focus-ring text-xs text-accent">打开服务</a>}
         {!selected && <span role="status" className="text-xs text-amber-300">{preferred ? '之前选择的服务已不可用。请选择其他实例，不会自动切换。' : '请选择当前有权访问的服务实例。'}</span>}
-      </> : <span className="text-xs text-slate-400">{preferred ? '之前选择的服务已不可用，当前账号没有其他可选实例。' : '还没有当前账号可用的此类服务。'}<a href="#services" className="ml-2 text-accent">服务中心</a></span>}
+      </> : <span className="text-xs text-slate-400">{root === undefined ? '正在读取可用服务…' : preferred ? '之前选择的服务已不可用，当前账号没有其他可选实例。' : '还没有当前账号可用的此类服务。'}<a href="#services" className="ml-2 text-accent">服务中心</a></span>}
     </div>}
     {children}
   </Selection.Provider>;

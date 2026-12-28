@@ -124,16 +124,16 @@ function useInput(handlers: InputHandlers = {}, enabled = true) {
     );
 
     const onKey = (e) => {
-      if (e.metaKey || e.ctrlKey || e.altKey) return;   // 系统快捷键不拦
+      if (e.isComposing || e.keyCode === 229 || e.metaKey || e.ctrlKey || e.altKey) return;   // 系统快捷键不拦
       if (e.defaultPrevented) return;                   // 命令面板等已自行处理
       const byCode = CODE[e.keyCode];
       const intent = KEY[e.key] || byCode;
       if (!intent) return;
 
-      // 文本域内除了「返回」一律放行原生编辑行为
-      if (inText(e.target)) {
-        if (intent !== 'back') return;
-      }
+      // Backspace edits text. Native selects and sliders own their arrow keys.
+      if (inText(e.target) && (intent !== 'back' || e.key === 'Backspace')) return;
+      if (e.target instanceof HTMLSelectElement || (e.target instanceof HTMLInputElement &&
+          ['range', 'radio'].includes(e.target.type))) return;
       if (intent === 'enter' && e.repeat) return;       // 长按不连点
 
       if (byCode) setInputMode('remote'); else setInputMode('key');

@@ -2,20 +2,44 @@
 @tailwind components;
 @tailwind utilities;
 
-:root { --accent:#22d3ee; --accent-soft:rgba(34,211,238,.12); --accent-line:rgba(34,211,238,.35); }
+:root {
+    color-scheme: dark;
+    --accent-rgb: 112 223 189;
+    --accent: rgb(var(--accent-rgb));
+    --accent-soft: rgb(var(--accent-rgb) / .1);
+    --accent-line: rgb(var(--accent-rgb) / .35);
+  }
   html, body, #root { height: 100%; margin: 0; }
-  html, body { overflow-x: clip; }
+  #root { height: 100dvh; }
   body {
-    background: #0a0f18;
-    color: #e2e8f0;
-    font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'PingFang SC', 'Microsoft YaHei', sans-serif;
+    background: #101417;
+    color: #e0e6eb;
+    font-family: system-ui, -apple-system, BlinkMacSystemFont, 'PingFang SC', 'Microsoft YaHei', sans-serif;
+    font-variant-numeric: tabular-nums;
     -webkit-font-smoothing: antialiased;
   }
-  body::before {
-    content: ''; position: fixed; inset: 0; pointer-events: none; z-index: 0;
-    background:
-      radial-gradient(58% 42% at 18% 0%, rgba(34,211,238,.06), transparent 70%),
-      radial-gradient(45% 38% at 92% 8%, rgba(99,102,241,.05), transparent 70%);
+  button, a, summary { touch-action: manipulation; }
+  :where(button, a, summary, input, select, textarea):focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 2px;
+  }
+  .nas-tab[aria-current]::before, .nas-nav-item[aria-current]::before {
+    content: ''; position: absolute; border-radius: 2px; background: currentColor;
+  }
+  .nas-tab[aria-current]::before { top: 0; width: 24px; height: 3px; background: var(--accent); }
+  .nas-nav-item[aria-current]::before { left: 0; width: 3px; height: 20px; }
+  .nas-workspace, .nas-workspace > [data-dropzone] { gap: var(--grid-gap); }
+  .nas-workspace > [data-dropzone]:empty { display: none; }
+  .nas-card-header { padding: var(--card-pad) var(--card-pad) 0; }
+  .nas-card { min-width: 0; }
+  .nas-card:focus-within { border-color: var(--accent-line); }
+  .nas-card .nas-tile:focus-visible { outline-offset: -2px; }
+  .nas-card .nas-empty { overflow-wrap: anywhere; }
+  .nas-card-header + .p-4:has(> .nas-empty) { padding-top: 0; }
+  .nas-empty > svg { align-self: flex-start; }
+  @media (max-width: 1023px) {
+    .nas-poster-grid > * { min-height: 10rem; }
+    .nas-poster-grid > .col-span-full { min-height: 0; }
   }
   ::selection { background: var(--accent-soft); color: #ecfeff; }
   .scroll-thin::-webkit-scrollbar { width: 6px; height: 6px; }
@@ -30,21 +54,20 @@
   body[data-input-mode="pad"] .focus-ring:focus {
     outline: 2px solid var(--accent);
     outline-offset: 2px;
-    box-shadow: 0 0 0 6px rgba(34, 211, 238, .14);
+    box-shadow: 0 0 0 6px rgb(var(--accent-rgb) / .14);
   }
   /* 电视上离得远，焦点再放大一圈 */
   @media (min-width: 1600px) {
     body[data-input-mode="remote"] .focus-ring:focus,
-    body[data-input-mode="pad"] .focus-ring:focus { outline-width: 3px; box-shadow: 0 0 0 9px rgba(34, 211, 238, .16); }
+    body[data-input-mode="pad"] .focus-ring:focus { outline-width: 3px; box-shadow: 0 0 0 9px rgb(var(--accent-rgb) / .16); }
   }
-  .hair-t { background: linear-gradient(to bottom, rgba(255,255,255,.035), transparent); }
   /* ---- 拖拽排序 ---- */
   img { -webkit-user-drag: none; }
   [data-group-id] { -webkit-touch-callout: none; }
   body.nas-dragging, body.nas-dragging * { cursor: grabbing !important; user-select: none !important; }
   .nas-slot {
-    border: 2px dashed rgba(34,211,238,.30); background: rgba(34,211,238,.04);
-    border-radius: 1.5rem;
+    border: 2px dashed rgb(var(--accent-rgb) / .30); background: rgb(var(--accent-rgb) / .04);
+    border-radius: var(--card-radius);
   }
   .nas-slot > .nas-card { visibility: hidden; pointer-events: none; }
   .nas-ghost {
@@ -52,16 +75,16 @@
     will-change: transform; transition: none;
   }
   .nas-ghost > section {
-    box-shadow: 0 30px 70px -18px rgba(0,0,0,.85), 0 0 0 1px rgba(34,211,238,.35);
+    box-shadow: 0 12px 30px -12px rgba(0,0,0,.4), 0 0 0 1px var(--accent-line);
   }
   /* 目标落点指示线：画在「插到它前面 / 后面」那张卡上 */
   .nas-drop-before, .nas-drop-after { position: relative; }
   .nas-drop-before::before, .nas-drop-after::after {
     content: ''; position: absolute; left: 2px; right: 2px; height: 2px; border-radius: 2px;
-    background: var(--accent); box-shadow: 0 0 10px rgba(34,211,238,.75); z-index: 5;
+    background: var(--accent); z-index: 5;
   }
-  .nas-drop-before::before { top: -11px; }
-  .nas-drop-after::after { bottom: -11px; }
+  .nas-drop-before::before { top: -9px; }
+  .nas-drop-after::after { bottom: -9px; }
   /* 搬运模式：被搬的卡片用虚线环，和普通焦点环区分开 */
   body[data-carry] .focus-ring:focus { outline: 2px dashed var(--accent) !important; outline-offset: 4px; }
 
@@ -73,22 +96,22 @@
     pointer-events: none; opacity: 0; transition: opacity .16s ease;
   }
   .nas-dragbar-up {
-    top: 0; border-top: 1px solid rgba(34,211,238,.22);
-    background: linear-gradient(to bottom, rgba(34,211,238,.20), rgba(34,211,238,0));
+    top: 0; border-top: 1px solid rgb(var(--accent-rgb) / .22);
+    background: linear-gradient(to bottom, rgb(var(--accent-rgb) / .20), rgb(var(--accent-rgb) / 0));
   }
   .nas-dragbar-down {
-    bottom: 0; border-bottom: 1px solid rgba(34,211,238,.22);
-    background: linear-gradient(to top, rgba(34,211,238,.20), rgba(34,211,238,0));
+    bottom: 0; border-bottom: 1px solid rgb(var(--accent-rgb) / .22);
+    background: linear-gradient(to top, rgb(var(--accent-rgb) / .20), rgb(var(--accent-rgb) / 0));
   }
   body.nas-dragging .nas-dragbar { opacity: 1; }
   body.nas-dragging .nas-dragbar.is-off { opacity: .16; }   /* 已经到头，再顶也没用 */
   .nas-dragbar-pill {
     position: absolute; left: 50%; transform: translateX(-50%);
-    display: flex; align-items: center; gap: 6px; padding: 4px 11px;
-    border-radius: 999px; font-size: 11px; letter-spacing: .03em;
+    display: flex; align-items: center; gap: 8px; padding: 4px 12px;
+    border-radius: 6px; font-size: 11px; letter-spacing: .03em;
     color: var(--accent); background: rgba(8,15,24,.88);
-    border: 1px solid rgba(34,211,238,.34);
-    box-shadow: 0 8px 22px -10px rgba(34,211,238,.7);
+    border: 1px solid rgb(var(--accent-rgb) / .34);
+
   }
   .nas-dragbar-up .nas-dragbar-pill { top: 7px; }
   .nas-dragbar-down .nas-dragbar-pill { bottom: 7px; }
@@ -109,20 +132,15 @@
      阈值是「内容需要多宽」而不是「占了几轨」：1440 视口下整行≈772、
      1920 下≈1092，都落进 xl；570 的半行在 1440 是 lg、在 1920 也是 lg。
      ========================================================================== */
-  /* ---- 统一的卡片高度 ------------------------------------------------
-     桌面端所有卡同一高度（--card-h），行与行之间就不会出现高低参差，
-     网格线也永远是齐的。内容比框高的卡（容器列表、活动流）在卡内滚动，
-     不外溢、不撑高整行；手机上不锁高，单列本来就该按内容长。 */
   :root {
-    /* ---- 卡片尺寸规范（改这里就等于改全局） ---- */
-    --card-h: 300px;        /* 一行的高度，也是 1×N 卡的高度 */
-    --card-pad: 1.25rem;    /* 卡片四周内边距 20px */
-    --card-radius: 1.5rem;  /* 圆角 24px = rounded-3xl */
+    --card-h: 300px;
+    --card-pad: 1rem;
+    --card-radius: 1rem;
     --card-border: 1px;     /* 描边 */
     --head-h: 1.5rem;       /* 标题行高 24px */
     --head-gap: 1rem;       /* 标题与内容之间 16px */
-    --grid-gap: 1.25rem;    /* 卡片之间的间距 20px */
-    --head-block: calc(var(--card-pad) + var(--head-h) + var(--head-gap)); /* 标题区总高 60px */
+    --grid-gap: 1rem;
+    --head-block: calc(var(--card-pad) + var(--head-h) + var(--head-gap)); /* 标题区总高 56px */
 
     /* ---- 内容间距规范（四级，逐级递减，不再出现随手数） ----
        块与块 16 > 条与条 12 > 行与行 8 > 标签与值 4。
@@ -147,7 +165,7 @@
     /* 卡片是 flex 子项，flex-basis 会盖掉 height，所以两处一起写 */
     .nas-card { flex: none; height: var(--card-h); }
     /* 行跨度：高度 = 行数 × 300 + 行间距 ×（行数−1）。
-       和旁边叠起来的两张 1 行卡（300 + 20 + 300）严丝合缝，网格线不会错位。 */
+       和旁边叠起来的两张 1 行卡（300 + 16 + 300）严丝合缝，网格线不会错位。 */
     .nas-card[data-rows="2"] { height: calc(var(--card-h) * 2 + var(--grid-gap)); }
     .nas-card[data-rows="3"] { height: calc(var(--card-h) * 3 + var(--grid-gap) * 2); }
     .nas-card[data-rows="4"] { height: calc(var(--card-h) * 4 + var(--grid-gap) * 3); }
@@ -155,6 +173,14 @@
     .nas-card.is-auto { flex: none; height: auto; }
     /* 框内不滚动：内容按「能放几条」裁剪，溢出即是设计问题 */
     .nas-card > div:last-child { overflow: hidden; }
+    /* 空白内容按实际高度收起，保留用户设置，编辑和恢复数据时仍按原规格显示。 */
+    .nas-workspace .nas-card:not(.nas-editing):has(> div > div > .nas-empty, > div > .nas-player-scroll > div > .nas-empty):not(:has(.nas-svc-grid > *)) {
+      height: auto;
+      flex: 1 0 auto;
+    }
+    .nas-card.nas-editing { height: auto; min-height: var(--card-h); }
+    .nas-card.nas-editing[data-rows="2"] { min-height: calc(2 * var(--card-h) + var(--grid-gap)); }
+    .nas-card.nas-editing[data-rows="4"] { min-height: calc(4 * var(--card-h) + 3 * var(--grid-gap)); }
     /* 通栏状态条按内容走，不被同行的卡拉高 */
     div:has(> .nas-card.is-auto) { align-self: start; grid-row: span 1; }
   }
@@ -182,14 +208,24 @@
   .nas-only-r2 { display: none !important; }
   .nas-card:is([data-rows="2"], [data-rows="3"], [data-rows="4"]) .nas-only-r2 { display: block !important; }
 
-  /* 宽表格（Docker / 资源监控）：sm 收成单列，行内次要列收起，异常仍靠颜色兜底 */
-  .nas-card[data-size="sm"] .nas-split { grid-template-columns: minmax(0, 1fr) !important; row-gap: 1.25rem; }
+  .nas-card[data-size="sm"] .nas-split { grid-template-columns: minmax(0, 1fr) !important; row-gap: var(--gap-block); }
   .nas-card[data-size="sm"] .nas-split > * { border-left-width: 0 !important; padding-left: 0 !important; padding-right: 0 !important; }
-  .nas-card[data-size="sm"] .nas-row-head { display: none !important; }
-  .nas-card[data-size="sm"] .nas-row { grid-template-columns: minmax(0, 1fr) auto 3rem !important; column-gap: .75rem !important; }
-  .nas-card[data-size="sm"] .nas-row .nas-wide { display: none !important; }
-  .nas-card[data-size="sm"] .nas-row .nas-compact { display: block !important; }
-  .nas-card[data-size="sm"] .nas-row .nas-state { display: none !important; }
+
+  /* Docker 用卡片本身的宽度切换列。窄屏保留文字状态，表头与每行共用同一组列。 */
+  .nas-row-head, .nas-row {
+    display: grid; grid-template-columns: minmax(0, 1fr) 5rem 4rem 5rem 3rem;
+    align-items: center; column-gap: var(--gap-item); min-height: 36px;
+  }
+  .nas-row-head { border-bottom: 1px solid var(--rule); }
+  .nas-compact { display: none; }
+  .nas-card:is([data-size="sm"],[data-size="md"]) .nas-row-head,
+  .nas-card:is([data-size="sm"],[data-size="md"]) .nas-wide { display: none; }
+  .nas-card:is([data-size="sm"],[data-size="md"]) .nas-row {
+    grid-template-columns: minmax(0, 1fr) auto auto; column-gap: var(--gap-line); min-height: 44px;
+  }
+  .nas-card:is([data-size="sm"],[data-size="md"]) .nas-compact { display: block; }
+  .nas-card[data-size="sm"] .nas-compact { display: none; }
+  .nas-card[data-size="sm"] .nas-row { grid-template-columns: minmax(0, 1fr) auto; }
 
   /* ---- 图块网格（游戏库 / 最近添加 / 专辑）：容量 = 列 × 行 ----
      列数跟着「卡片宽度档位」走，行数跟着「卡片行跨度」走；锁高时多出来的
@@ -241,23 +277,23 @@
   .nas-card:is([data-size="md"], [data-size="lg"], [data-size="xl"]) .nas-w {
     display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.05fr);
     grid-template-rows: minmax(0, 1fr) auto;   /* 上面一块吃掉余高，预报贴底，不在中间留一道沟 */
-    column-gap: 1.4rem; row-gap: var(--gap-block); align-content: stretch;
+    column-gap: var(--gap-block); row-gap: var(--gap-block); align-content: stretch;
   }
   .nas-card:is([data-size="md"], [data-size="lg"], [data-size="xl"]) .nas-w-main { align-self: center; }
   .nas-card:is([data-size="md"], [data-size="lg"], [data-size="xl"]) .nas-w-metrics {
-    margin-top: 0; padding-left: 1.4rem; border-left: 1px solid var(--rule);
+    margin-top: 0; padding-left: var(--gap-block); border-left: 1px solid var(--rule);
     display: flex; align-items: center;
   }
   .nas-card:is([data-size="md"], [data-size="lg"], [data-size="xl"]) .nas-w-metrics > .nas-metrics {
     width: 100%; margin-top: 0 !important;
-    grid-template-columns: repeat(2, minmax(0, 1fr)) !important; gap: var(--gap-line) 1.25rem;
+    grid-template-columns: repeat(2, minmax(0, 1fr)) !important; gap: var(--gap-line) var(--gap-block);
   }
   .nas-card:is([data-size="md"], [data-size="lg"], [data-size="xl"]) .nas-w-fc { grid-column: 1 / -1; }
   /* 整行：三天 → 一整周，横排七列 */
   .nas-card[data-size="xl"] .nas-w-week { grid-template-columns: repeat(7, minmax(0, 1fr)); }
   .nas-card[data-size="xl"] .nas-w-week > .nas-w-day:nth-child(n+4) { display: block; }
   .nas-card[data-size="xl"] .nas-w-week-cap {
-    display: block; margin-bottom: var(--gap-item); font-size: 10px; letter-spacing: .16em; color: #64748b;
+    display: block; margin-bottom: var(--gap-item); font-size: 10px; letter-spacing: .16em; color: #a1b0ba;
   }
 
   /* ---- 紫微：sm 星象独占 + 宜忌并排 → md/lg 三栏 → xl 换详细解读 ---- */
@@ -266,7 +302,7 @@
   .nas-z-brief > .z-cell:first-child { padding-left: 0; }
   .nas-z-brief > .z-cell:last-child { padding-right: 0; }
   .nas-z-brief > .z-cell + .z-cell { border-left: 1px solid rgba(120, 53, 15, .35); }
-  .z-cap { font-family: ui-serif, Georgia, serif; font-size: 10px; letter-spacing: .2em; color: rgba(180, 83, 9, .8); }
+  .z-cap { font-family: ui-serif, Georgia, serif; font-size: 10px; letter-spacing: .2em; color: #e7ba7b; }
   .nas-z-list { display: flex; flex-wrap: wrap; justify-content: center; gap: .1rem .7rem; }
   /* API 强制的局限声明：窄档跨满整行、只露一行，悬浮看全文；xl 档随 brief 隐藏（detail 内另有完整行） */
   .nas-z-limit {
@@ -275,7 +311,7 @@
     overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
   }
   .nas-z-detail { display: none; }
-  .z-dim-k { display: block; font-family: ui-serif, Georgia, serif; font-size: 10px; letter-spacing: .18em; color: rgba(180, 83, 9, .72); }
+  .z-dim-k { display: block; font-family: ui-serif, Georgia, serif; font-size: 10px; letter-spacing: .18em; color: #e7ba7b; }
   .z-dim-v { display: block; margin-top: .15rem; font-family: ui-serif, Georgia, serif; font-size: 11px; line-height: 1.75; color: rgba(226, 232, 240, .6); }
   .z-t-good { color: rgba(52, 211, 153, .85); }
   .z-t-warn { color: rgba(251, 191, 36, .85); }
@@ -297,52 +333,26 @@
   .nas-card[data-size="xl"] .z-read { display: flex; flex-direction: column; padding-left: 1.5rem; }
   .nas-card[data-size="xl"] .nas-z-dims { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .55rem 1.1rem; }
 
-  /* 紫微：生辰配置入口 + 弹层（琥珀语义，与卡片同语汇） */
-  .nas-z-set {
-    display: inline-flex; align-items: center; justify-content: center;
-    width: 22px; height: 22px; border-radius: 6px;
-    color: rgba(180, 83, 9, .7); transition: background .15s, color .15s;
-  }
-  .nas-z-set:hover { background: rgba(120, 53, 15, .3); color: rgb(251, 191, 36); }
-  .nas-z-birth { text-align: left; text-decoration: underline; text-underline-offset: 3px; }
-  .nas-birth-mask {
-    position: fixed; inset: 0; z-index: 120;
-    display: flex; align-items: center; justify-content: center;
-    padding: 1rem; background: rgba(2, 6, 12, .78); backdrop-filter: blur(6px);
-  }
-  .nas-birth-box { width: min(100%, 420px); max-height: 88vh; overflow-y: auto; }
-  .nas-birth-input {
-    border: 1px solid rgba(120, 53, 15, .45); background: rgba(15, 23, 42, .9);
-    padding: .55rem .75rem; color: rgba(253, 230, 200, .92);
-    font-family: ui-serif, Georgia, serif; font-size: 13px;
-    color-scheme: dark; outline: none;
-  }
-  .nas-birth-input:focus { border-color: rgba(245, 158, 11, .75); }
-
   /* 服务分组可包含 64 个服务：所有行真实存在，由卡片内部滚动。 */
   .nas-svc-grid { grid-auto-rows: min-content; align-content: start; }
 
-  /* 资源监控：只有整行才多开一栏「内存 / 存储」。
-     3 轨（~570）拆三栏每栏不到 190，标题会折行，不如保持两栏。 */
-  .nas-card[data-size="xl"] .nas-split-3 { grid-template-columns: repeat(3, minmax(0, 1fr)) !important; }
-
-  @keyframes nas-pop { 0% { box-shadow: 0 0 0 0 rgba(34,211,238,.55); } 100% { box-shadow: 0 0 0 16px rgba(34,211,238,0); } }
+  @keyframes nas-pop { from { border-color: var(--accent); } }
   .nas-moved > section { animation: nas-pop .7s ease-out both; }
-  @keyframes rise { from { opacity: 0; transform: translateY(10px); } to { opacity: 1; transform: none; } }
-  .rise { animation: rise .42s cubic-bezier(.16,1,.3,1) both; }
+  @keyframes rise { from { opacity: 0; transform: translateY(4px); } to { opacity: 1; transform: none; } }
+  .rise { animation: rise .18s ease-out; }
   @keyframes fade { from { opacity: 0; } to { opacity: 1; } }
   .fade { animation: fade .16s ease-out both; }
   @media (prefers-reduced-motion: reduce) {
-    .rise, .fade { animation: none !important; }
+    .rise, .fade, .nas-moved > section { animation: none !important; }
     * { transition-duration: .01ms !important; }
   }
   #boot { position: fixed; inset: 0; display: flex; align-items: center; justify-content: center; color: var(--accent); font-size: 12px; letter-spacing: .22em; background: #0a0f18; z-index: 99; }
 
-/* 生辰配置弹层：必须在 media 外，移动端同样可用（上方同名规则在 min-width:1024px 块内） */
+/* 生辰配置弹层 */
 .nas-z-set {
   display: inline-flex; align-items: center; justify-content: center;
   width: 22px; height: 22px; border-radius: 6px;
-  color: rgba(180, 83, 9, .7); transition: background .15s, color .15s;
+  color: #e7ba7b; transition: background .15s, color .15s;
 }
 .nas-z-set:hover { background: rgba(120, 53, 15, .3); color: rgb(251, 191, 36); }
 .nas-z-birth { text-align: left; text-decoration: underline; text-underline-offset: 3px; }
@@ -359,3 +369,56 @@
   color-scheme: dark; outline: none;
 }
 .nas-birth-input:focus { border-color: rgba(245, 158, 11, .75); }
+
+/* 首屏主机指标按卡片宽度换行，未知读数不绘制零值进度条。 */
+.nas-overview { display: grid; align-items: center; gap: 16px; padding: 16px; }
+.nas-readings { display: grid; gap: 16px; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.nas-readings > :last-child {
+  grid-column: 1 / -1; display: flex; flex-wrap: wrap; gap: 8px;
+  align-items: center; padding-top: 8px; border-top: 1px solid var(--rule);
+}
+.nas-readings > :last-child > :last-child { margin-left: auto; }
+.nas-card:is([data-size="lg"], [data-size="xl"]) .nas-readings {
+  grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 0;
+}
+.nas-card:is([data-size="lg"], [data-size="xl"]) .nas-readings > div {
+  grid-column: auto; display: block; padding: 0 12px; border-top: none;
+}
+.nas-card:is([data-size="lg"], [data-size="xl"]) .nas-readings > div + div { border-left: 1px solid var(--rule); }
+.nas-card[data-size="xl"] .nas-overview { grid-template-columns: minmax(180px, 1fr) minmax(0, 4fr); padding: 24px; }
+.nas-card[data-size="xl"] .nas-readings > div { border-left: 1px solid var(--rule); padding-inline: clamp(12px, 1.5vw, 32px); }
+.nas-card[data-size="xl"] .nas-readings > div:last-child { padding-right: 0; }
+.nas-history, .nas-alerts { container-type: inline-size; }
+.nas-charts { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 24px; min-height: 0; flex: 1; }
+.nas-card:is([data-size="sm"],[data-size="md"]) .nas-charts { grid-template-columns: 1fr; gap: 12px; }
+.nas-plot { background: repeating-linear-gradient(to bottom, var(--rule) 0 1px, transparent 1px 33.33%); }
+/* 1 轨也能操作三个时间范围。窄卡保留采样来源，两条曲线共用时间轴。 */
+@container (max-width: 280px) {
+  .nas-range { display: grid; grid-template-columns: repeat(3, minmax(0,1fr)); width: 100%; }
+  .nas-range button { padding-inline: 4px; }
+  .nas-sample-count, .nas-sample-time, .nas-peak, .nas-charts > :first-child .nas-axis { display: none; }
+  .nas-plot { margin-block: 4px; min-height: 36px; }
+  .nas-alerts > ul > li { display: grid; grid-template-columns: 16px minmax(0,1fr); }
+  .nas-alerts > ul > li > button { grid-column: 2; justify-self: start; }
+}
+@container (max-width: 220px) {
+  .nas-chart-summary { display: none; }
+  .nas-axis { justify-content: center; }
+  .nas-axis > :first-child, .nas-axis > :last-child { display: none; }
+}
+.nas-range [aria-pressed="true"] { text-decoration: underline; text-underline-offset: 4px; text-decoration-color: var(--accent); }
+@media (max-width: 1023px) {
+  .nas-plot { min-height: 72px; }
+  .nas-charts, .nas-history { flex: auto; }
+}
+@media (min-width: 1024px) {
+  .nas-workspace .nas-card:not(.nas-editing):has(.nas-alerts, .nas-clock, .nas-history, .nas-storage):not(:has(.nas-charts)) { height: auto; }
+  .nas-workspace .nas-card:not(.nas-editing):has(.nas-history :is([role="alert"],[role="status"])) { min-height: fit-content; }
+  .nas-card:is([data-size="sm"], [data-size="md"]) .nas-history { gap: 8px; }
+  .nas-card:is([data-size="sm"], [data-size="md"]) .nas-charts { gap: 8px; }
+  .nas-card:is([data-size="sm"], [data-size="md"]) .nas-plot { margin-block: 4px; }
+  .nas-card:is([data-size="sm"], [data-size="md"]) .nas-charts > :first-child .nas-axis { display: none; }
+  @container (max-width: 370px) {
+    .nas-sample-count, .nas-sample-time { display: none; }
+  }
+}

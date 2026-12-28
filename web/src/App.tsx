@@ -9,7 +9,6 @@ import { useLayout } from './layout';
 import { useDragSort, PanelCtx, SortCtx, DragBar, H_NEIGHBOR } from './sort';
 import { useInputMode, useInput } from './input';
 import { Icon } from './primitives';
-import { ServiceCenter } from './services';
 import { BrowserBridgeLaunchPage } from './browser-bridge-launch';
 import { LayoutStatus, SettingsPage } from './settings';
 import { navigatePanel, panelView } from './panel-navigation';
@@ -19,18 +18,30 @@ import {
   Sidebar, MobileHeader, BottomNav, CommandPalette, AddCardDialog, HelpOverlay, Workspace,
 } from './shell';
 
+// The service registry and administrative forms are only needed on this route.
+const ServiceCenter = React.lazy(() => import('./services')
+  .then(module => ({ default: module.ServiceCenter }))
+  .catch(() => ({ default: () => (
+    <section role="alert" className="space-y-3">
+      <h1 className="text-xl font-semibold">服务中心</h1>
+      <p className="text-sm text-slate-300">暂时无法加载服务中心。请检查网络，或刷新页面获取最新版本。</p>
+      <button type="button" className="focus-ring rounded-lg bg-accent px-4 py-2 text-sm text-slate-950"
+        onClick={() => window.location.reload()}>刷新页面</button>
+    </section>
+  ) })));
+
 const MoveHint = ({ name, onDone, onCancel }) => (
   <div className="pointer-events-none fixed inset-x-0 bottom-20 z-40 flex justify-center px-4 lg:bottom-5">
-    <div className="fade pointer-events-auto flex max-w-full items-center gap-2 rounded-2xl border border-accent/40 bg-[#0d1420]/95 px-3 py-2 shadow-2xl shadow-black/60 backdrop-blur">
+    <div data-move-hint className="fade pointer-events-auto flex max-w-full items-center gap-2 rounded-2xl border border-accent/40 bg-slate-900 px-3 py-2 shadow-lg">
       <Icon name="move" className="h-4 w-4 shrink-0 text-accent" />
       <span className="min-w-0 truncate text-[12px] text-slate-300">
         移动 <span className="font-medium text-slate-100">{name}</span>
         <span className="ml-1.5 hidden text-[11px] text-slate-500 sm:inline">方向键调整 · ⏎ 放下 · Esc 取消</span>
       </span>
       <button type="button" onClick={onDone}
-        className="focus-ring ml-1 h-7 shrink-0 rounded-lg bg-accent px-2.5 text-[11px] font-medium text-slate-950 hover:bg-accent/85">放下</button>
+        className="focus-ring ml-1 h-9 shrink-0 rounded-lg bg-accent px-3 text-xs font-medium text-slate-950 hover:bg-accent/85">放下</button>
       <button type="button" onClick={onCancel}
-        className="focus-ring h-7 shrink-0 rounded-lg px-2 text-[11px] text-slate-400 transition-colors hover:bg-slate-800 hover:text-slate-200">取消</button>
+        className="focus-ring h-9 shrink-0 rounded-lg px-2 text-xs text-slate-400 transition-colors hover:bg-slate-800 hover:text-slate-200">取消</button>
     </div>
   </div>
 );
@@ -39,6 +50,13 @@ type CarryState = { id: string; view: string; name: string; target: { zone: Grou
 
 const PanelApp = ({ user, onLogout, suspended }: { user: PanelUser; onLogout: () => Promise<void>; suspended: boolean }) => {
   const [view, setViewState] = useState(() => panelView(window.location.hash));
+  const mainRef = useRef<HTMLElement>(null);
+  useLayoutEffect(() => {
+    if (mainRef.current) mainRef.current.scrollTop = 0;
+    const name = CONFIG.nav.find(n => n.id === view)?.name;
+    document.title = name ? name + ' · ' + CONFIG.meta.name : CONFIG.meta.name;
+    return () => { document.title = CONFIG.meta.name; };
+  }, [view]);
   const [registrationRequested, setRegistrationRequested] = useState(false);
   const [search, setSearch] = useState(false);
   const [edit, setEdit] = useState(false);
@@ -143,7 +161,7 @@ const PanelApp = ({ user, onLogout, suspended }: { user: PanelUser; onLogout: ()
   // 搬运时点空白处 = 放下（保留位置）
   useEffect(() => {
     if (!carry) return;
-    const onDown = (e) => { if (!e.target.closest('[data-group-id]')) endCarry(true); };
+    const onDown = (e) => { if (!e.target.closest('[data-group-id], [data-move-hint]')) endCarry(true); };
     window.addEventListener('pointerdown', onDown, true);
     return () => window.removeEventListener('pointerdown', onDown, true);
   }, [carry]);
@@ -187,10 +205,10 @@ const PanelApp = ({ user, onLogout, suspended }: { user: PanelUser; onLogout: ()
       if (help) { setHelp(false); return; }
       if (edit) { setEdit(false); }
     },
-    onSearch: () => { if (!layoutDialogOpen) setSearch((v) => !v); },
-    onHelp: () => { if (!layoutDialogOpen) setHelp((v) => !v); },
+    onSearch: () => { if (!help && !layoutDialogOpen) setSearch((v) => !v); },
+    onHelp: () => { if (!search && !layoutDialogOpen) setHelp((v) => !v); },
     onPage: (d) => {
-      if (layoutDialogOpen || carryRef.current) return;
+      if (search || help || layoutDialogOpen || carryRef.current) return;
       const i = CONFIG.nav.findIndex((n) => n.id === view);
       const next = CONFIG.nav[(i + d + CONFIG.nav.length) % CONFIG.nav.length];
       if (next) setView(next.id);
@@ -200,11 +218,12 @@ const PanelApp = ({ user, onLogout, suspended }: { user: PanelUser; onLogout: ()
   useLayoutEffect(() => {
     if (suspended) return;
     const onKey = (e) => {
+      if (e.isComposing || e.keyCode === 229 || e.defaultPrevented || (!search && document.querySelector('dialog[open], [role="dialog"]'))) return;
       if (!layoutDialogOpen && (e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') { e.preventDefault(); setSearch((v) => !v); }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [layoutDialogOpen, suspended]);
+  }, [layoutDialogOpen, suspended, search]);
 
   const ctx = useMemo(() => ({
     ...layout,
@@ -248,11 +267,11 @@ const PanelApp = ({ user, onLogout, suspended }: { user: PanelUser; onLogout: ()
           <MobileHeader onSearch={() => setSearch(true)} mode={mode}
             editing={edit} onEdit={layoutView ? () => setEdit((v) => !v) : undefined} user={user} onView={setView} view={view} />
           <div className="relative flex min-h-0 flex-1 flex-col">
-            <main className="flex-1 overflow-y-auto scroll-thin px-4 pb-14 pt-4 lg:px-6 lg:pb-8 lg:pt-6">
+            <main ref={mainRef} className="min-h-0 flex-1 overflow-y-auto scroll-thin p-4 lg:p-6">
               <div className="mx-auto w-full max-w-[1680px] 3xl:max-w-[1960px]">
 
                 {edit && layoutView && (
-                  <div className="sticky top-0 z-30 mb-4 flex flex-wrap items-center gap-x-3 gap-y-2 rounded-2xl border border-accent/25 bg-[#0d1420]/95 px-4 py-2.5 backdrop-blur">
+                  <div className="sticky top-0 z-30 mb-4 flex flex-wrap items-center gap-x-3 gap-y-2 rounded-2xl border border-accent/25 bg-slate-900/95 px-4 py-3 backdrop-blur">
                     <Icon name="edit" className="h-4 w-4 shrink-0 text-accent" />
                     <span className="text-[12px] font-medium text-slate-200">编辑模式</span>
                     <LayoutStatus sync={layout.sync} retrySync={layout.retrySync} loadServerLayout={layout.loadServerLayout} />
@@ -274,8 +293,12 @@ const PanelApp = ({ user, onLogout, suspended }: { user: PanelUser; onLogout: ()
                   </div>
                 )}
 
-                {view === 'services' ? <ServiceCenter user={user} registrationRequested={registrationRequested}
-                  onRegistrationOpened={() => setRegistrationRequested(false)} /> : view === 'settings' ?
+                {view === 'services' ? (
+                  <React.Suspense fallback={<p role="status" className="text-sm text-slate-400">正在加载服务中心…</p>}>
+                    <ServiceCenter user={user} registrationRequested={registrationRequested}
+                      onRegistrationOpened={() => setRegistrationRequested(false)} />
+                  </React.Suspense>
+                ) : view === 'settings' ?
                   <SettingsPage user={user} onServices={() => setView('services')}
                     onLogout={onLogout} previewImport={layout.previewImport} applyImport={layout.applyImport} onExport={exportConfig} onReset={resetConfig} isDefault={layout.isDefault}
                     sync={layout.sync} retrySync={layout.retrySync} loadServerLayout={layout.loadServerLayout} />
@@ -305,9 +328,9 @@ const PanelApp = ({ user, onLogout, suspended }: { user: PanelUser; onLogout: ()
 
 
 const AuthScreen = ({ children }) => (
-  <main className="flex min-h-screen items-center justify-center bg-[#0a0f18] px-5 py-10 text-slate-100">
-    <div className="w-full max-w-md rounded-3xl border border-slate-800 bg-slate-900/80 p-7 shadow-2xl shadow-black/40">
-      <div className="mb-7 flex items-center gap-3">
+  <main className="flex min-h-screen items-center justify-center bg-slate-950 px-4 py-8 text-slate-100">
+    <div className="w-full max-w-md rounded-3xl border border-slate-800 bg-slate-900/80 p-6 shadow-lg">
+      <div className="mb-6 flex items-center gap-3">
         <span className="grid h-11 w-11 place-items-center rounded-2xl bg-accent/10 text-accent">
           <Icon name="server" className="h-6 w-6" />
         </span>
@@ -359,8 +382,8 @@ const App = () => {
         <div className="mt-4 rounded-xl border border-amber-500/30 bg-amber-500/10 p-3">
           <div className="text-sm font-medium text-amber-200">尚未配置 OIDC 身份认证</div>
           <p className="mt-1 text-xs leading-5 text-amber-100/70">
-            管理员：使用 Compose 部署时，在 Panel 所在的项目检查环境变量或 env_file；源码运行则检查 server/.env。
-            配齐 OIDC_ISSUER_URL、OIDC_CLIENT_ID、OIDC_CLIENT_SECRET、OIDC_REDIRECT_URI、PANEL_PUBLIC_ORIGIN、OIDC_ADMIN_GROUPS 和 SESSION_SECRET 后，重启 Panel，再点下方按钮。保存服务账号或 Token 前，还需要配置 SERVICE_ENCRYPTION_KEY。
+            Compose 部署请检查面板项目的环境变量，源码部署请检查 server/.env。
+            请按 README 填写纯净版的 OIDC 参数与两项密钥，再重启面板。整合版请检查首次初始化日志。
           </p>
           {auth.configurationError && (
             <p className="mt-2 break-words font-mono text-[10px] leading-5 text-amber-100/60">
@@ -406,7 +429,7 @@ const App = () => {
   // Keep same-account edits mounted but invisible and inaccessible until the
   // server verifies the session. A different user mounts a fresh workspace.
   return <>
-    <div hidden={suspended} aria-hidden={suspended || undefined} style={suspended ? { display: 'none' } : undefined}>
+    <div className="h-full" hidden={suspended} aria-hidden={suspended || undefined} style={suspended ? { display: 'none' } : undefined}>
       <LiveOwnerContext.Provider value={suspended ? null : auth.user.id}>
         <PanelApp key={auth.user.id} user={auth.user} onLogout={auth.logout} suspended={suspended} />
       </LiveOwnerContext.Provider>

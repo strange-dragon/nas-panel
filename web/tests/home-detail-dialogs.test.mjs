@@ -21,7 +21,13 @@ test('home cards expose only returned Docker entries and never fake an alert act
  assert.match(render(AlertDetailsCard,{sample:undefined}),/等待告警数据/);
  assert.match(render(AlertDetailsCard,{sample:[]}),/没有待处理项/);
  const all=Array.from({length:6},(_,i)=>({id:String(i),key:'系统',title:'Fixture alert '+i,tone:'warn',act:'升级'}));
- const alerts=render(AlertDetailsCard,{sample:all});
+ const incomplete={storage:{state:'stale'},updates:{state:'unavailable'}};
+ const partial=render(AlertDetailsCard,{sample:[],sources:incomplete});
+ assert.match(partial,/存储采样已过期、更新检查暂不可用/);
+ assert.doesNotMatch(partial,/没有待处理项/);
+ assert.match(render(AlertDetailsCard,{sample:[],sources:{storage:{state:'restricted'},updates:{state:'disabled'}}}),/没有待处理项/);
+ const alerts=render(AlertDetailsCard,{sample:all,sources:incomplete});
+ assert.match(alerts,/部分项目尚未核实/);
  assert.match(alerts,/处理建议/);
  assert.match(alerts,/查看全部 6 项/);
  assert.doesNotMatch(alerts,/Fixture alert 5|>升级</);

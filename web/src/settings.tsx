@@ -1,7 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import type { PanelUser } from './auth';
 import { AdminAudit } from './admin-audit';
-import { Icon } from './primitives';
 import { useLiveStatus } from './store';
 import type { useLayout } from './layout';
 import { LocalBindingRevocation } from './local-binding-revocation';
@@ -37,8 +36,8 @@ type Props = LayoutStatusProps & Pick<ReturnType<typeof useLayout>, 'previewImpo
   user: PanelUser; onServices: () => void; onLogout: () => Promise<void>;
   onExport: () => void; onReset: () => void; isDefault: boolean;
 };
-const card = 'rounded-2xl border border-slate-800 bg-slate-900/55 p-5';
-const action = 'focus-ring rounded-xl border border-slate-700 px-3 py-2 text-xs text-slate-300 hover:bg-slate-800 disabled:opacity-40';
+const card = 'rounded-2xl border border-slate-800 bg-slate-900 p-4';
+const action = 'focus-ring rounded-lg border border-slate-700 px-3 py-2 text-xs text-slate-300 hover:bg-slate-800 disabled:opacity-40';
 
 type RuntimeValues = {
   METRICS_HISTORY_ENABLE: boolean;
@@ -207,12 +206,10 @@ export function SettingsPage({ user, onServices, onLogout, onExport, onReset, is
     try { await onLogout(); } catch (e) { setError(e instanceof Error ? e.message : '退出失败'); }
     finally { setBusy(false); }
   };
-  return <section className="mx-auto max-w-[1320px] space-y-5">
-    <h1 className="flex items-center gap-2 text-xl font-semibold text-slate-100">
-      <span className="grid h-9 w-9 place-items-center rounded-xl bg-accent/10 text-accent"><Icon name="settings" className="h-5 w-5" /></span>系统设置
-    </h1>
+  return <section className="mx-auto max-w-[1320px] space-y-4">
+    <h1 className="text-xl font-semibold tracking-tight text-slate-100">系统设置</h1>
     {error && <p role="alert" className="rounded-xl bg-rose-500/10 p-3 text-xs text-rose-200">{error}</p>}
-    <div className="grid gap-3 lg:grid-cols-2">
+    <div className="grid gap-4 lg:grid-cols-2">
       <article className={card}>
         <h2 className="text-sm font-semibold text-slate-100">我的账号</h2>
         <div className="my-4 flex items-center gap-3">

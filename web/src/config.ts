@@ -3,9 +3,6 @@ import type { Config, PanelData } from './types';
 const CONFIG: Config = {
   meta: {
     name: 'NAS Panel',
-    host: 'DS923+',
-    user: 'Admin',
-    accent: '#22d3ee',
   },
 
   // 数据通道：mock=内置演示数据并每秒抖动（可离线看效果）
@@ -34,16 +31,16 @@ const CONFIG: Config = {
   // zone: full=跨全宽 / primary=主列 / side=侧列
   groups: [
     { id: 'system',   view: 'home',  name: '系统状态', zone: 'full',    kind: 'widget', widget: 'statusbar', span: 4, rows: 1 },
-    { id: 'clock', view: 'home', name: '日期与时钟', zone: 'side', rows: 1, kind: 'widget', widget: 'localClock' },
+    { id: 'monitor',  view: 'home',  name: '资源监控', zone: 'primary', span: 4, rows: 1, kind: 'widget', widget: 'resource' },
+    { id: 'docker',   view: 'home',  name: 'Docker 服务', zone: 'primary', span: 2, rows: 1, kind: 'widget', widget: 'docker', action: { label: '查看全部' } },
+    { id: 'download', view: 'home',  name: '下载入库', zone: 'primary', span: 2, rows: 1, kind: 'widget', widget: 'transfer' },
+    { id: 'storage',  view: 'home',  name: '存储池',   zone: 'primary', span: 2,    rows: 1, kind: 'widget', widget: 'storage' },
+    { id: 'activity', view: 'home',  name: '最近活动', zone: 'primary', span: 2,    rows: 1, kind: 'widget', widget: 'activity' },
     { id: 'weather',  view: 'home',  name: '天气',     zone: 'primary', span: 2, rows: 1, kind: 'widget', widget: 'weather' },
     { id: 'ziwei',    view: 'home',  name: '紫微斗数', zone: 'primary', span: 2, rows: 1, kind: 'widget', widget: 'ziwei' },
-    { id: 'monitor',  view: 'home',  name: '资源监控', zone: 'primary', span: 4, rows: 1, kind: 'widget', widget: 'resource' },
-    { id: 'docker',   view: 'home',  name: 'Docker 服务', zone: 'primary', span: 3, rows: 1, kind: 'widget', widget: 'docker', action: { label: '查看全部' } },
-    { id: 'download', view: 'home',  name: '下载入库', zone: 'primary', span: 2, rows: 1, kind: 'widget', widget: 'transfer' },
-    { id: 'alerts',   view: 'home',  name: '待处理',   zone: 'side',    rows: 1, kind: 'widget', widget: 'alerts', action: { label: '全部' } },
-    { id: 'activity', view: 'home',  name: '最近活动', zone: 'side',    rows: 1, kind: 'widget', widget: 'activity' },
-    { id: 'storage',  view: 'home',  name: '存储池',   zone: 'side',    rows: 1, kind: 'widget', widget: 'storage' },
     { id: 'apps',     view: 'home',  name: '常用入口', zone: 'side',    rows: 1, kind: 'services' },
+    { id: 'alerts',   view: 'home',  name: '待处理',   zone: 'side',    rows: 1, kind: 'widget', widget: 'alerts', action: { label: '全部' } },
+    { id: 'clock', view: 'home', name: '日期与时钟', zone: 'side', rows: 1, kind: 'widget', widget: 'localClock' },
 
     { id: 'carousel', view: 'media', name: '推荐',     zone: 'primary', span: 4, rows: 1, kind: 'widget', widget: 'carousel' },
     { id: 'posters',  view: 'media', name: '最近添加', zone: 'primary', span: 4, rows: 4, kind: 'widget', widget: 'posters' },

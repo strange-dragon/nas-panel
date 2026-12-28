@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useId, useLayoutEffect, useRef, useMemo, memo } from 'react';
 import { CONFIG } from './config';
-import { useLive } from './store';
+import { useLive, useLiveStatus } from './store';
 import { ServiceGroupPicker } from './service-group-picker';
 import { WIDGET_META, ICON_PICKER, ZONES } from './meta';
 import { spanCapped, rowsCapped, spanMaxOf, rowsMaxOf, spanOf, rowsOf, SPAN_CLS, ROWS_CLS } from './layout';
@@ -14,45 +14,54 @@ import {
 } from './business-data';
 import type { Group } from './types';
 
-const Sidebar = ({ view, onView, onSearch, mode, onEdit, editing, inputMode, onHelp, user, onLogout }) => (
-  <aside className="relative z-10 hidden w-56 shrink-0 flex-col border-r border-slate-800/70 px-3 py-5 lg:flex">
-    <div className="flex items-center gap-2.5 px-2">
-      <span className="grid h-8 w-8 place-items-center rounded-xl bg-accent/10 text-accent">
-        <Icon name="server" className="h-[18px] w-[18px]" />
-      </span>
-      <span className="truncate text-[15px] font-semibold text-slate-100">{CONFIG.meta.name}</span>
-      {mode === 'mock' && <span className="ml-auto font-mono text-[9px] tracking-wider text-slate-600">DEMO</span>}
-    </div>
+const Brand = () => (
+  <span className="flex min-w-0 items-center gap-3">
+    <svg aria-hidden="true" width="32" height="32" viewBox="0 0 32 32" className="shrink-0 text-accent">
+      <rect width="32" height="32" rx="8" fill="currentColor" />
+      <path d="M7 10h18M7 16h12M7 22h18" stroke="#101417" strokeWidth="3" />
+      <circle cx="24" cy="16" r="2" fill="#101417" />
+    </svg>
+    <span className="truncate text-base font-semibold tracking-tight text-slate-100">{CONFIG.meta.name}</span>
+  </span>
+);
 
-    <nav className="mt-7 space-y-1">
+const Sidebar = ({ view, onView, onSearch, mode, onEdit, editing, inputMode, onHelp, user, onLogout }) => (
+  <aside className="scroll-thin relative z-10 hidden w-56 shrink-0 flex-col overflow-y-auto border-r border-slate-800 px-4 py-6 lg:flex">
+    <div className="flex items-center gap-2 px-2">
+      <Brand />
+      {mode === 'mock' && <span className="text-xs text-amber-300">演示</span>}
+    </div>
+    <button type="button" onClick={onSearch} aria-label="搜索服务" aria-haspopup="dialog" aria-keyshortcuts="Control+K Meta+K"
+      className="focus-ring mt-8 flex h-10 shrink-0 items-center gap-2 rounded-lg border border-slate-700 bg-slate-900 px-3 text-[13px] text-slate-400 transition-colors hover:bg-slate-800">
+      <Icon name="search" className="h-4 w-4" />
+      搜索服务
+      <kbd className="ml-auto text-xs text-slate-500">{typeof navigator !== 'undefined' && /Mac|iPhone|iPad/.test(navigator.platform) ? '⌘ K' : 'Ctrl K'}</kbd>
+    </button>
+    <nav aria-label="主导航" className="my-6 space-y-1">
       {CONFIG.nav.map((n) => {
         const on = n.id === view;
+        const heading = n.id === 'home' ? '工作区' : n.id === 'services' ? '管理' : null;
         return (
-          <button key={n.id} type="button" onClick={() => onView(n.id)} aria-current={on ? 'page' : undefined}
-            className={`focus-ring flex w-full items-center gap-3 rounded-xl px-3 py-2.5 text-left text-[13px] transition-colors
-              ${on ? 'bg-slate-800/70 text-slate-100' : 'text-slate-400 hover:bg-slate-800/40 hover:text-slate-200'}`}>
-            <Icon name={n.icon} className={`h-[18px] w-[18px] ${on ? 'text-accent' : ''}`} strokeWidth={1.9} />
-            <span className="truncate">{n.name}</span>
-          </button>
+          <React.Fragment key={n.id}>
+            {heading && <div className={'pb-1 pl-2 text-xs text-slate-500 ' + (n.id === 'home' ? '' : 'pt-6')}>{heading}</div>}
+            <button type="button" onClick={() => onView(n.id)} aria-current={on ? 'page' : undefined}
+              className={`nas-nav-item focus-ring relative flex h-11 w-full items-center gap-3 rounded-lg pl-4 pr-3 text-left text-sm transition-colors
+                ${on ? 'bg-accent/10 font-medium text-accent' : 'text-slate-300 hover:bg-slate-800/60 hover:text-slate-100'}`}>
+              <Icon name={n.icon} className="h-[18px] w-[18px]" />
+              <span className="truncate">{n.name}</span>
+            </button>
+          </React.Fragment>
         );
       })}
     </nav>
-
-    <button type="button" onClick={onSearch}
-      className="focus-ring mt-6 flex items-center gap-2 rounded-xl border border-slate-800 px-3 py-2 text-[12px] text-slate-500 transition-colors hover:border-slate-700 hover:text-slate-300">
-      <Icon name="search" className="h-3.5 w-3.5" />
-      <span>搜索服务</span>
-      <kbd className="ml-auto rounded border border-slate-700 px-1 font-mono text-[10px] text-slate-500">⌘K</kbd>
-    </button>
-
-    {onEdit && <button type="button" onClick={onEdit}
-      className={`focus-ring mt-2 flex items-center gap-2 rounded-xl px-3 py-2 text-[12px] transition-colors
-        ${editing ? 'accent-soft text-accent' : 'text-slate-500 hover:bg-slate-800/40 hover:text-slate-300'}`}>
-      <Icon name="edit" className="h-3.5 w-3.5" />
+    {onEdit && <button type="button" onClick={onEdit} aria-pressed={editing}
+      className={`focus-ring mb-4 flex min-h-10 items-center gap-3 rounded-lg px-4 text-[13px] transition-colors
+        ${editing ? 'accent-soft text-accent' : 'text-slate-400 hover:bg-slate-800/60 hover:text-slate-100'}`}>
+      <Icon name={editing ? 'check' : 'edit'} className="h-4 w-4" />
       <span>{editing ? '退出编辑' : '编辑面板'}</span>
     </button>}
 
-    <div className="mt-auto">
+    <div className="mt-auto border-t border-slate-800 pt-3">
       <button type="button" onClick={onHelp} title="操作方式与快捷键"
         className="focus-ring mb-1 flex w-full items-center gap-2 rounded-xl px-3 py-2 text-[11px] text-slate-500 transition-colors hover:bg-slate-800/40 hover:text-slate-300">
         <Icon name={INPUT_MODE_ICON[inputMode] || 'mouse'} className="h-3.5 w-3.5" />
@@ -65,7 +74,7 @@ const Sidebar = ({ view, onView, onSearch, mode, onEdit, editing, inputMode, onH
         </span>
         <span className="min-w-0 flex-1">
           <span className="block truncate text-[12px] text-slate-300">{user?.name || user?.username}</span>
-          <span className="block text-[10px] text-slate-500">{user?.role === 'admin' ? '管理员' : '家庭成员'}</span>
+          <span className="block text-xs text-slate-500">{user?.role === 'admin' ? '管理员' : '家庭成员'}</span>
         </span>
         <button type="button" onClick={() => { void onLogout().catch((error) => window.alert(error.message)); }} title="退出登录" aria-label="退出登录"
           className="focus-ring shrink-0 rounded-lg px-2 py-1.5 text-[11px] text-slate-500 transition-colors hover:bg-slate-800 hover:text-slate-200">
@@ -77,20 +86,17 @@ const Sidebar = ({ view, onView, onSearch, mode, onEdit, editing, inputMode, onH
 );
 
 const MobileHeader = ({ onSearch, mode, onEdit, editing, user, onView, view }) => (
-  <header className="sticky top-0 z-20 flex items-center gap-3 border-b border-slate-800/70 bg-[#0a0f18]/90 px-4 py-3 backdrop-blur-md lg:hidden">
-    <span className="grid h-8 w-8 place-items-center rounded-xl bg-accent/10 text-accent">
-      <Icon name="server" className="h-[18px] w-[18px]" />
-    </span>
-    <span className="truncate text-[14px] font-semibold text-slate-100">{CONFIG.meta.name}</span>
-    {mode === 'mock' && <span className="font-mono text-[9px] tracking-wider text-slate-600">DEMO</span>}
+  <header className="z-20 flex shrink-0 items-center gap-2 border-b border-slate-800 bg-slate-950 px-4 py-2 lg:hidden">
+    <Brand />
+    {mode === 'mock' && <span className="text-xs text-amber-300">演示</span>}
     <div className="ml-auto flex items-center gap-2">
       {onEdit && <button type="button" onClick={onEdit} aria-label={editing ? '退出编辑' : '编辑面板'}
-        className={`focus-ring grid h-9 w-9 place-items-center rounded-xl border transition-colors ${
+        className={`focus-ring grid h-10 w-10 place-items-center rounded-lg transition-colors ${
           editing ? 'border-accent/50 bg-accent/10 text-accent' : 'border-slate-800 text-slate-400'}`}>
         <Icon name={editing ? 'check' : 'edit'} className="h-4 w-4" />
       </button>}
-      <button type="button" onClick={onSearch} aria-label="搜索服务"
-        className="focus-ring grid h-9 w-9 place-items-center rounded-xl border border-slate-800 text-slate-400">
+      <button type="button" onClick={onSearch} aria-label="搜索服务" aria-haspopup="dialog"
+        className="focus-ring grid h-10 w-10 place-items-center rounded-lg text-slate-300">
         <Icon name="search" className="h-4 w-4" />
       </button>
       <button type="button" onClick={() => onView('settings')} aria-label={'系统设置：' + (user?.name || user?.username || '')}
@@ -103,15 +109,15 @@ const MobileHeader = ({ onSearch, mode, onEdit, editing, user, onView, view }) =
 );
 
 const BottomNav = ({ view, onView }) => (
-  <nav aria-label="主导航" className="relative z-20 shrink-0 border-t border-slate-800/80 bg-[#0a0f18]/95 pb-[env(safe-area-inset-bottom)] backdrop-blur-md lg:hidden">
+  <nav aria-label="主导航" className="relative z-20 shrink-0 border-t border-slate-800/80 bg-slate-950 pb-[env(safe-area-inset-bottom)] lg:hidden">
     <ul className="grid grid-cols-5">
       {CONFIG.nav.filter(n => n.id !== 'settings').map((n) => {
         const on = n.id === view;
         return (
           <li key={n.id}>
             <button type="button" onClick={() => onView(n.id)} aria-current={on ? 'page' : undefined}
-              className="focus-ring flex w-full flex-col items-center gap-1 py-2.5 text-[10px]">
-              <Icon name={n.icon} className={`h-[19px] w-[19px] ${on ? 'text-accent' : 'text-slate-500'}`} strokeWidth={1.9} />
+              className="nas-tab focus-ring relative flex w-full flex-col items-center gap-1 py-2 text-xs">
+              <Icon name={n.icon} className={`h-5 w-5 ${on ? 'text-accent' : 'text-slate-500'}`} strokeWidth={1.9} />
               <span className={on ? 'text-slate-200' : 'text-slate-500'}>{n.name}</span>
             </button>
           </li>
@@ -122,80 +128,101 @@ const BottomNav = ({ view, onView }) => (
 );
 
 const CommandPalette = ({ open, onClose, onView }) => {
-  const panel = usePanel();
   const [q, setQ] = useState('');
   const [idx, setIdx] = useState(0);
-  const inputRef = useRef(null);
+  const dialog = useRef<HTMLDialogElement>(null);
+  const input = useRef<HTMLInputElement>(null);
+  const list = useRef<HTMLUListElement>(null);
+  const listId = useId();
   const liveServices = useLive('services');
-
   const results = useMemo(() => {
+    if (!open) return [];
     const kw = q.trim().toLowerCase();
     const svc = (liveServices || (CONFIG.live.mode === 'mock' ? CONFIG.services : []))
-      .filter((s) => s.url && (!kw || s.name.toLowerCase().includes(kw)))
-      .map((s) => ({ kind: 'service', id: s.id, label: s.name, sub: s.url, icon: s.icon, url: s.url }));
-    const nav = CONFIG.nav
-      .filter((n) => !kw || n.name.includes(q.trim()))
-      .map((n) => ({ kind: 'view', id: n.id, label: n.name, sub: '切换页面', icon: n.icon }));
-    return [...nav, ...svc].slice(0, 12);
-  }, [q, liveServices]);
-
-  useEffect(() => { if (open) { setQ(''); setIdx(0); setTimeout(() => inputRef.current && inputRef.current.focus(), 20); } }, [open]);
-  useEffect(() => { setIdx(0); }, [q]);
-
+      .filter(s => s.url && (!kw || s.name.toLowerCase().includes(kw) || s.adapter_id?.toLowerCase().includes(kw)))
+      .map(s => ({ id: 'service-' + s.id, label: s.name, sub: s.url, icon: s.icon, url: s.url }));
+    const pages = CONFIG.nav.filter(n => !kw || n.name.includes(kw))
+      .map(n => ({ id: n.id, label: n.name, sub: '切换页面', icon: n.icon, url: '' }));
+    return [...pages, ...svc].slice(0, 12);
+  }, [q, liveServices, open]);
+  const selected = Math.max(0, Math.min(idx, results.length - 1));
+  useLayoutEffect(() => {
+    if (!open) return;
+    const node = dialog.current;
+    const previous = document.activeElement;
+    setQ('');
+    setIdx(0);
+    node.showModal();
+    input.current?.focus({ preventScroll: true });
+    return () => {
+      node.close();
+      if (previous instanceof HTMLElement && previous.isConnected) previous.focus({ preventScroll: true });
+    };
+  }, [open]);
+  useLayoutEffect(() => {
+    list.current?.children[selected]?.scrollIntoView({ block: 'nearest' });
+  }, [selected, q, open]);
   if (!open) return null;
-
-  const run = (r) => {
+  const run = (r: typeof results[number]) => {
     if (!r) return;
-    if (r.kind === 'view') onView(r.id);
-    else window.open(r.url, '_blank', 'noopener');
+    if (r.url) window.open(r.url, '_blank', 'noopener,noreferrer');
+    else onView(r.id);
     onClose();
   };
-
   return (
-    <div className="fade fixed inset-0 z-50 flex items-start justify-center bg-[#0a0f18]/70 px-4 pt-[12vh] backdrop-blur-sm" onClick={onClose}>
-      <div className="w-full max-w-lg overflow-hidden rounded-2xl border border-slate-700/80 bg-slate-900 shadow-2xl shadow-black/60"
-           onClick={(e) => e.stopPropagation()} role="dialog" aria-modal="true" aria-label="搜索服务">
-        <div className="flex items-center gap-2.5 border-b border-slate-800 px-4">
-          <Icon name="search" className="h-4 w-4 text-slate-500" />
-          <input ref={inputRef} value={q} onChange={(e) => setQ(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key === 'Escape') onClose();
-              if (e.key === 'ArrowDown') { e.preventDefault(); setIdx((i) => Math.min(i + 1, results.length - 1)); }
-              if (e.key === 'ArrowUp') { e.preventDefault(); setIdx((i) => Math.max(i - 1, 0)); }
-              if (e.key === 'Enter') { e.preventDefault(); run(results[idx]); }
-            }}
-            placeholder="搜索服务或页面…"
-            className="h-12 w-full bg-transparent text-[13px] text-slate-100 outline-none placeholder:text-slate-600" />
-          <kbd className="rounded border border-slate-700 px-1 font-mono text-[10px] text-slate-500">ESC</kbd>
-        </div>
-        <ul className="max-h-[min(58vh,26rem)] overflow-y-auto scroll-thin p-1.5">
-          {results.length === 0 && <li className="px-3 py-6 text-center text-[12px] text-slate-500">没有匹配的服务</li>}
-          {results.map((r, i) => (
-            <li key={`${r.kind}-${r.id}`}>
-              <button type="button" onMouseEnter={() => setIdx(i)} onClick={() => run(r)}
-                className={`focus-ring flex w-full items-center gap-3 rounded-lg px-3 py-2.5 text-left ${i === idx ? 'bg-slate-800' : ''}`}>
-                <Icon name={r.icon} className="h-4 w-4 shrink-0 text-slate-400" strokeWidth={1.9} />
-                <span className="min-w-0 flex-1">
-                  <span className="block truncate text-[13px] text-slate-200">{r.label}</span>
-                  <span className="block truncate font-mono text-[10px] text-slate-500">{r.sub}</span>
-                </span>
-                {r.kind === 'service' && <Icon name="external" className="h-3.5 w-3.5 text-slate-600" />}
-              </button>
-            </li>
-          ))}
-        </ul>
+    <dialog ref={dialog} role="dialog" aria-modal="true" aria-label="搜索服务"
+      onCancel={e => { e.preventDefault(); onClose(); }}
+      onClick={e => { if (e.target === e.currentTarget) onClose(); }}
+      onKeyDown={e => {
+        if (e.nativeEvent.isComposing || e.keyCode === 229) { e.stopPropagation(); return; }
+        if (e.key === 'Escape') { e.preventDefault(); onClose(); }
+        if (!e.ctrlKey && !e.metaKey) e.stopPropagation();
+      }}
+      className="fade fixed inset-0 m-auto mt-[10dvh] w-[min(calc(100%-2rem),32rem)] overflow-hidden rounded-2xl border border-slate-700 bg-slate-900 text-slate-100 shadow-2xl backdrop:bg-black/60">
+      <div className="flex items-center gap-3 border-b border-slate-800 px-4">
+        <Icon name="search" className="h-4 w-4 text-slate-400" />
+        <input ref={input} role="combobox" aria-label="搜索服务或页面" aria-controls={listId}
+          aria-expanded="true" aria-autocomplete="list" autoComplete="off"
+          aria-activedescendant={results.length ? listId + '-' + selected : undefined}
+          value={q} onChange={e => { setQ(e.target.value); setIdx(0); }}
+          onKeyDown={e => {
+            if (e.nativeEvent.isComposing || e.keyCode === 229) return;
+            if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+              e.preventDefault();
+              setIdx(Math.max(0, Math.min(results.length - 1, selected + (e.key === 'ArrowDown' ? 1 : -1))));
+            }
+            if (e.key === 'Enter') { e.preventDefault(); run(results[selected]); }
+          }}
+          placeholder="搜索服务或页面…"
+          className="h-14 min-w-0 flex-1 bg-transparent text-base outline-none placeholder:text-slate-500" />
+        <button type="button" onClick={onClose} aria-label="关闭搜索" className="focus-ring grid h-9 w-9 place-items-center rounded-lg text-slate-400 hover:bg-slate-800">
+          <Icon name="x" className="h-4 w-4" />
+        </button>
       </div>
-    </div>
+      <ul id={listId} ref={list} role="listbox" aria-label="搜索结果" className="scroll-thin max-h-[min(58dvh,26rem)] overflow-y-auto p-2">
+        {results.map((r, i) => (
+          <li key={r.id} id={listId + '-' + i} role="option" aria-selected={i === selected}
+            onPointerMove={() => setIdx(i)} onMouseDown={e => e.preventDefault()} onClick={() => run(r)}
+            className={'flex cursor-pointer items-center gap-3 rounded-lg px-3 py-3 text-sm ' + (i === selected ? 'bg-slate-800 text-accent' : 'text-slate-300')}>
+            <Icon name={r.icon} className="h-4 w-4 shrink-0" />
+            <span className="min-w-0 flex-1 truncate">{r.label}</span>
+            <span className="max-w-[45%] truncate text-xs text-slate-500">{r.sub}</span>
+            <Icon name={r.url ? 'external' : 'chevronRight'} className="h-4 w-4 shrink-0" />
+          </li>
+        ))}
+      </ul>
+      {!results.length && <p role="status" className="px-4 pb-6 pt-2 text-center text-sm text-slate-400">没有匹配的服务或页面</p>}
+    </dialog>
   );
 };
 
 const EditIconBtn = ({ icon, label, onClick, disabled = false, danger = false }: { icon: string; label: string; onClick: React.MouseEventHandler<HTMLButtonElement>; disabled?: boolean; danger?: boolean }) => (
   <button type="button" title={label} aria-label={label} onClick={onClick} disabled={disabled}
-    className={`focus-ring grid h-6 w-6 place-items-center rounded-md border border-slate-700/70 bg-slate-900/80 transition-colors
+    className={`focus-ring grid h-9 min-w-0 place-items-center rounded-lg transition-colors
       ${disabled ? 'cursor-not-allowed text-slate-700' : danger
-        ? 'text-slate-400 hover:border-rose-500/60 hover:text-rose-400'
-        : 'text-slate-400 hover:border-slate-600 hover:text-slate-200'}`}>
-    <Icon name={icon} className="h-3 w-3" strokeWidth={2.2} />
+        ? 'text-slate-400 hover:bg-rose-500/10 hover:text-rose-400'
+        : 'text-slate-400 hover:bg-slate-800 hover:text-slate-200'}`}>
+    <Icon name={icon} className="h-4 w-4" />
   </button>
 );
 
@@ -208,29 +235,22 @@ const SIZE_GRID = [
 ];
 const SizePicker = ({ span = 1, rows = 1, spanMax = 4, rowsMax = 4, onChange }) => (
   <div role="group" aria-label="卡片尺寸"
-    className="flex items-center gap-1.5 rounded-lg bg-slate-950/55 p-1 ring-1 ring-inset ring-slate-800">
-    <div className="grid grid-cols-4 gap-[2px]">
-      {SIZE_GRID.flat().map((size, i) => {
-        if (!size) return <span key={i} />;
-        const [r, c] = size;
-        const over = r > rowsMax || c > spanMax;
-        const on = r === rows && c === span;
-        return (
-          <button key={`${r}-${c}`} type="button" disabled={over}
-            onClick={() => { if (!over) onChange({ rows: r, span: c }); }}
-            aria-pressed={on} aria-disabled={over || undefined}
-            title={over ? `内容上限 ${rowsMax} 行 × ${spanMax} 轨` : `${r} 行 × ${c} 轨`}
-            aria-label={`${r} 行 ${c} 轨`}
-            className={`focus-ring grid h-[15px] w-[26px] place-items-center rounded-[3px] font-mono text-[8px] leading-none transition-colors ${
-              over ? 'cursor-not-allowed bg-slate-800/40 text-slate-700'
-                : on ? 'bg-accent/20 text-accent ring-1 ring-accent/50'
-                : 'bg-slate-700/60 text-slate-400 hover:bg-slate-600 hover:text-slate-100'}`}>
-            {r}×{c}
-          </button>
-        );
-      })}
-    </div>
-    <span className="font-mono text-[10px] tabular-nums text-slate-400">{rows}×{span}</span>
+    className="flex min-w-0 max-w-full flex-wrap items-center gap-1 rounded-lg bg-slate-950/60 p-1">
+    {SIZE_GRID.flat().map(size => {
+      if (!size) return null;
+      const [r, c] = size;
+      if (r > rowsMax || c > spanMax) return null;
+      const on = r === rows && c === span;
+      return (
+        <button key={`${r}-${c}`} type="button" onClick={() => onChange({ rows: r, span: c })}
+          aria-pressed={on} title={`${r} 行 × ${c} 轨`} aria-label={`${r} 行 ${c} 轨`}
+          className={`focus-ring grid h-8 min-w-9 place-items-center rounded px-1 text-xs tabular-nums transition-colors ${
+            on ? 'bg-slate-700 font-semibold text-slate-100 underline decoration-accent underline-offset-4'
+              : 'text-slate-400 hover:bg-slate-800 hover:text-slate-100'}`}>
+          {r}×{c}
+        </button>
+      );
+    })}
   </div>
 );
 
@@ -272,9 +292,9 @@ const GroupEditBar = ({ group, index, total }) => {
   const clipped = wantC > capC || wantR > capR;
   const widgetCapability = widgetServiceCapability(group);
   return (
-    <div className="flex flex-wrap items-center gap-x-2 gap-y-1.5 border-b border-dashed border-slate-700/50 px-3 py-1.5">
-      <span className="flex min-w-0 flex-1 items-center gap-1.5 truncate font-mono text-[10px] text-slate-500">
-        <span className="truncate">{(WIDGET_META[group.widget] && WIDGET_META[group.widget].label) || group.kind}</span>
+    <div className="flex flex-wrap items-center gap-2 border-b border-slate-800 px-3 py-2">
+      <span className="flex min-w-0 flex-auto flex-wrap items-center gap-1 text-xs text-slate-400">
+        <span className="truncate">{WIDGET_META[group.widget]?.label || (group.kind === 'services' ? '服务分组' : group.name)}</span>
         {rail && <span className="shrink-0 text-slate-600">· 窄栏</span>}
         {clipped && (
           <span className="shrink-0 rounded bg-amber-500/10 px-1 text-amber-500/80" title="超出的行列已让给后面的卡片">
@@ -282,15 +302,15 @@ const GroupEditBar = ({ group, index, total }) => {
           </span>
         )}
       </span>
-      <div className="flex shrink-0 items-center gap-1">
-        <SizePicker span={rail ? 1 : shownC} rows={shownR} spanMax={rail ? 1 : capC} rowsMax={capR}
-          onChange={({ span, rows }) => panel.patchGroup(group.id, rail ? { rows } : { span, rows })} />
+      <div className="ml-auto grid w-36 max-w-full grid-cols-4 items-center">
         <EditIconBtn icon="edit" label="重命名"
           onClick={(event) => panel.openRename(group, event.currentTarget)} />
         <EditIconBtn icon="arrowUp" label="上移" disabled={index === 0} onClick={() => panel.moveGroup(group.id, -1)} />
         <EditIconBtn icon="arrowDown" label="下移" disabled={index === total - 1} onClick={() => panel.moveGroup(group.id, 1)} />
         <EditIconBtn icon="trash" label="删除卡片" danger onClick={() => panel.removeGroup(group.id)} />
       </div>
+      <SizePicker span={rail ? 1 : shownC} rows={shownR} spanMax={rail ? 1 : capC} rowsMax={capR}
+        onChange={({ span, rows }) => panel.patchGroup(group.id, rail ? { rows } : { span, rows })} />
       {CONFIG.live.mode !== 'mock' && widgetCapability && <WidgetSourceEditor group={group} capability={widgetCapability} />}
     </div>
   );
@@ -300,7 +320,7 @@ const AddCardTile = ({ zone, label = '添加卡片', span }: { zone: string; lab
   const panel = usePanel();
   return (
     <button type="button" onClick={(event) => panel.openAdd(zone, event.currentTarget)}
-      className={`focus-ring flex w-full items-center justify-center gap-2 rounded-3xl border border-dashed border-slate-700/70 px-5 py-6 text-[13px] text-slate-500 transition-colors hover:border-accent/50 hover:bg-slate-900/50 hover:text-slate-200 ${span === 'full' ? 'sm:col-span-2 lg:col-span-4' : ''}`}>
+      className={`focus-ring flex w-full items-center justify-center gap-2 rounded-2xl border border-dashed border-slate-700/70 px-4 py-6 text-[13px] text-slate-500 transition-colors hover:border-accent/50 hover:bg-slate-900/50 hover:text-slate-200 ${span === 'full' ? 'sm:col-span-2 lg:col-span-4' : ''}`}>
       <Icon name="plus" className="h-4 w-4" />{label}
     </button>
   );
@@ -318,7 +338,7 @@ const Group = ({ group, index, total }) => {
   const Comp = WIDGETS[group.kind === 'services' ? 'services' : group.widget];
   if (!Comp) {
     return (
-      <Panel className="p-5">
+      <Panel className="p-4">
         <GroupHead title={group.name} />
         <Empty title="未注册的 widget" desc={`配置里引用了 ${group.widget}，但 WIDGETS 里没有这个类型。`} hint={`NAS.registerWidget('${group.widget}', Comp)`} />
       </Panel>
@@ -329,17 +349,17 @@ const Group = ({ group, index, total }) => {
   const tint = TINTS[(group.tint || (meta && meta.tint))] || '';
   const bare = group.widget === 'statusbar' || !!group.bare || !!(meta && meta.bare);
   return (
-    <Panel className={`${editing ? 'ring-1 ring-accent/20' : ''} ${tint} ${meta && meta.autoHeight ? 'is-auto' : ''}`}
+    <Panel className={`${editing ? 'nas-editing ring-1 ring-accent/20' : ''} ${tint} ${meta && meta.autoHeight ? 'is-auto' : ''}`}
       auto={!!(meta && meta.autoHeight)} focusable label={group.name} rows={rowsCapped(group)}
       groupId={group.id} zone={group.zone} moving={!!panel && panel.carryId === group.id}>
       {editing && <GroupEditBar group={group} index={index} total={total} />}
       {!bare && (
-        <div className={`px-5 pt-5 ${group.kind === 'services' ? 'mb-3' : ''}`}>
-          <GroupHead title={group.name} action={group.widget === 'activity' || (CONFIG.live.mode !== 'mock' && ['gameLibrary','docker','alerts','albums'].includes(group.widget)) ? undefined : group.action} />
+        <div className="nas-card-header">
+          <GroupHead icon={group.kind === 'services' ? 'grid' : meta?.icon} title={group.name} action={group.widget === 'activity' || (CONFIG.live.mode !== 'mock' && ['gameLibrary','docker','alerts','albums'].includes(group.widget)) ? undefined : group.action} />
         </div>
       )}
       {group.widget === 'musicPlayer' && CONFIG.live.mode !== 'mock'
-        ? <div className="min-h-0 min-w-0 flex-1 lg:overflow-y-auto lg:overscroll-contain scroll-thin"><Comp group={group} /></div>
+        ? <div className="nas-player-scroll min-h-0 min-w-0 flex-1 lg:overflow-y-auto lg:overscroll-contain scroll-thin"><Comp group={group} /></div>
         : <Comp group={group} />}
     </Panel>
   );
@@ -369,6 +389,24 @@ const CardWrap = ({ group, index, total, zone }) => {
   );
 };
 
+function WorkspaceHeading({view}: {view: string}) {
+  const {phase, mode, lastUpdated} = useLiveStatus();
+  const title = view === 'home' ? 'NAS 概览' : CONFIG.nav.find(item => item.id === view)?.name;
+  const live = phase === 'live' && lastUpdated != null;
+  const status = {idle: '待连接', connecting: '连接中', live: '等待数据', retrying: '正在重连',
+    paused: '已暂停', offline: '网络离线'}[phase];
+  return <header className="mb-4 flex flex-wrap items-center justify-between gap-2">
+    <h1 className="text-xl font-semibold tracking-tight text-slate-100">{title}</h1>
+    <a href="#settings" aria-label="查看连接与认证" className="focus-ring flex items-center gap-2 rounded-md py-1 text-xs text-slate-400 hover:text-slate-100">
+      <Icon name={live ? 'radio' : 'alert'} className={'h-4 w-4 ' + (live ? 'text-accent' : 'text-amber-300')} />
+      {live ? mode === 'mock' ? '演示数据' : mode === 'ws' ? '实时更新' : '轮询更新' : status}
+      {lastUpdated != null && <time dateTime={new Date(lastUpdated).toISOString()}>
+        {live ? '' : '上次 '}{new Date(lastUpdated).toLocaleTimeString('zh-CN', {hour12:false})}
+      </time>}
+    </a>
+  </header>;
+}
+
 const Workspace = ({ view }) => {
   const panel = usePanel();
   const all = panel ? panel.groups : CONFIG.groups;
@@ -379,10 +417,10 @@ const Workspace = ({ view }) => {
   const editing = !!(panel && panel.edit);
 
   return (
-    <BusinessScope view={view}><div className="grid grid-cols-1 gap-5 xl:grid-cols-3">
+    <><WorkspaceHeading view={view} /><BusinessScope view={view}><div className="nas-workspace grid grid-cols-1 xl:grid-cols-3">
       {!groups.length && !editing && (
         <div className="xl:col-span-3">
-          <Panel className="p-5">
+          <Panel className="p-4">
             <Empty icon="grid" title="这一页还没有卡片"
               desc="点侧栏（移动端在顶部）的编辑按钮，往主列或侧列添加第一张卡片。"
               hint="编辑面板 → 添加卡片" />
@@ -390,21 +428,21 @@ const Workspace = ({ view }) => {
         </div>
       )}
 
-      <div className="grid grid-cols-1 content-start gap-5 self-start sm:grid-cols-2 lg:grid-cols-4 xl:col-span-3" data-dropzone="full">
+      <div className="grid grid-cols-1 content-start self-start sm:grid-cols-2 lg:grid-cols-4 xl:col-span-3" data-dropzone="full">
         {full.map((g, i) => <CardWrap key={g.id} group={g} index={i} total={full.length} zone="full" />)}
         {editing && !full.length && <AddCardTile zone="full" label="添加整行卡片" span="full" />}
       </div>
 
-      <div className="grid grid-cols-1 content-start gap-5 self-start sm:grid-cols-2 lg:grid-cols-4 xl:col-span-2" data-dropzone="primary">
+      <div className="grid grid-cols-1 content-start self-start sm:grid-cols-2 lg:grid-cols-4 xl:col-span-2" data-dropzone="primary">
         {primary.map((g, i) => <CardWrap key={g.id} group={g} index={i} total={primary.length} zone="primary" />)}
         {editing && <AddCardTile zone="primary" span="full" />}
       </div>
 
-      <div className="grid grid-cols-1 content-start gap-5 self-start" data-dropzone="side">
+      <div className="grid grid-cols-1 content-start self-start" data-dropzone="side">
         {side.map((g, i) => <CardWrap key={g.id} group={g} index={i} total={side.length} zone="side" />)}
         {editing && <AddCardTile zone="side" />}
       </div>
-    </div></BusinessScope>
+    </div></BusinessScope></>
   );
 };
 
@@ -575,7 +613,7 @@ const AddCardDialog = ({ state, fallbackFocus, onClose }: AddCardDialogProps) =>
                   {ICON_PICKER.map((n) => (
                     <button key={n} type="button" onClick={() => setSvc({ ...svc, icon: n })} title={n}
                       className={`focus-ring grid h-8 place-items-center rounded-lg border transition-colors ${
-                        svc.icon === n ? 'border-accent/70 bg-accent/10 text-accent' : 'border-slate-700/70 text-slate-400 hover:border-slate-600 hover:text-slate-200'}`}>
+                        svc.icon === n ? 'border-accent/70 bg-accent/10 text-accent' : 'border-slate-700/70 text-slate-400 hover:bg-slate-800 hover:text-slate-200'}`}>
                       <Icon name={n} className="h-4 w-4" strokeWidth={1.8} />
                     </button>
                   ))}
@@ -710,7 +748,7 @@ const HELP_ROWS = [
     ['Enter / 空格', '激活；焦点在卡片上则进入搬运'],
     ['搬运时方向键', '区内挪一格，到头再跨列'],
     ['Esc / Backspace', '取消搬运、关闭浮层、退出编辑'],
-    ['⌘K 或 /', '搜索服务'],
+    ['Ctrl / ⌘ + K 或 /', '搜索服务'],
     ['?', '打开这份说明'],
     ['Tab', '按 DOM 顺序跳转（原生长按）'],
   ] },

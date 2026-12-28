@@ -1,6 +1,11 @@
 import React, { useState, useEffect, useRef, useMemo, useLayoutEffect, memo } from 'react';
 
 const ICON_PATHS = {
+  boxes: ['<rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><path d="M14 17.5h7M17.5 14v7"/>'],
+  'refresh-cw': ['<path d="M20 4v6h-6M4 20v-6h6M20 10a8 8 0 0 0-14-3M4 14a8 8 0 0 0 14 3"/>'],
+  'key-round': ['<circle cx="16" cy="8" r="5"/><path d="M12.5 11.5 3 21m3-3 2 2m1-5 2 2"/>'],
+  'chart-no-axes-column': ['<path d="M5 20v-8M12 20V4m7 16V9"/>'],
+  ram: ['<rect x="2" y="6" width="20" height="11" rx="2"/><path d="M6 10v3m4-3v3m4-3v3m4-3v3M6 17v2m4-2v2m4-2v2m4-2v2"/>'],
   home:        ['<path d="m3 9 9-7 9 7v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/>','<polyline points="9 22 9 12 15 12 15 22"/>'],
   film:        ['<rect x="2" y="2" width="20" height="20" rx="2.18"/>','<line x1="7" y1="2" x2="7" y2="22"/>','<line x1="17" y1="2" x2="17" y2="22"/>','<line x1="2" y1="12" x2="22" y2="12"/>'],
   gamepad:     ['<line x1="6" y1="12" x2="10" y2="12"/>','<line x1="8" y1="10" x2="8" y2="14"/>','<line x1="15" y1="13" x2="15.01" y2="13"/>','<line x1="18" y1="11" x2="18.01" y2="11"/>','<rect x="2" y="6" width="20" height="12" rx="6"/>'],
@@ -55,7 +60,7 @@ const ICON_PATHS = {
   text:        ['<line x1="21" y1="6" x2="3" y2="6"/>','<line x1="15" y1="12" x2="3" y2="12"/>','<line x1="17" y1="18" x2="3" y2="18"/>'],
 };
 
-const Icon = memo(function Icon({ name, className = 'w-5 h-5', strokeWidth = 2 }: { name: string; className?: string; strokeWidth?: number }) {
+const Icon = memo(function Icon({ name, className = 'w-5 h-5', strokeWidth = 1.8 }: { name: string; className?: string; strokeWidth?: number }) {
   const paths = Object.prototype.hasOwnProperty.call(ICON_PATHS, name) ? ICON_PATHS[name] : ICON_PATHS.box;
   return (
     <svg className={className} viewBox="0 0 24 24" fill="none" stroke="currentColor"
@@ -106,9 +111,8 @@ const Panel = ({ className = '', children, focusable, label, groupId, zone, movi
       data-rows={auto ? 1 : rows}
       style={auto ? { height: 'auto', flex: 'none' } : undefined}
       data-group-id={groupId || undefined} data-zone={zone} data-moving={moving ? '1' : undefined}
-      className={`nas-card focus-ring relative flex min-h-0 flex-col overflow-hidden rounded-3xl border bg-slate-900/70 ${
+      className={`nas-card focus-ring relative flex min-h-0 flex-col overflow-hidden rounded-3xl border bg-slate-900 ${
         moving ? 'border-accent/60' : 'border-slate-800/90'} ${className}`}>
-      <div className="pointer-events-none absolute inset-x-0 top-0 h-24 hair-t" />
       <div className="relative flex min-h-0 flex-1 flex-col">{children}</div>
     </section>
   );
@@ -120,19 +124,17 @@ type TileProps = {
 };
 
 const Tile = ({ href = '#', onClick, className = '', children, label, inert }: TileProps) => {
-  const base = `group flex min-w-0 items-center gap-2.5 rounded-2xl border border-slate-800/80 bg-slate-900/60
-                px-3 py-3 text-left transition duration-300 ease-out ${className}`;
+  const base = `nas-tile group flex min-w-0 items-center gap-2 rounded-lg p-2 text-left transition-colors ${className}`;
   // 编辑态下不跳转，避免误点离开面板
   if (inert) return <div className={base}>{children}</div>;
-  const interactiveClass = `focus-ring ${base} hover:-translate-y-0.5 hover:border-slate-700 hover:bg-slate-800/60
-                  hover:shadow-lg hover:shadow-cyan-950/40`;
+  const interactiveClass = `focus-ring ${base} hover:bg-slate-800`;
   return onClick
     ? <button type="button" onClick={onClick} aria-label={label} className={interactiveClass}>{children}</button>
     : <a href={href} target={href.startsWith('http') ? '_blank' : undefined}
         rel="noopener noreferrer" aria-label={label} className={interactiveClass}>{children}</a>;
 };
 
-// 标题区固定 --head-h（24px）+ 下方 16px 间距，卡片高度才能按「标题 60 + 内容」算准
+// 标题区固定 --head-h（24px）+ 下方 16px 间距，卡片高度才能按「标题 56 + 内容」算准
 const GroupHead = ({ icon, title, action, meta }: {
   icon?: string; title: React.ReactNode; action?: { label: React.ReactNode; href?: string }; meta?: React.ReactNode;
 }) => (
@@ -177,15 +179,15 @@ const Stat = ({ label, value, unit, sub, tone = 'text-slate-100' }) => (
 );
 
 const Chip = ({ children, tone = 'ok' }) => (
-  <span className={`rounded-full px-2 py-0.5 text-[10px] font-medium ${
-    tone === 'ok' ? 'bg-emerald-500/12 text-emerald-300'
-    : tone === 'warn' ? 'bg-amber-500/12 text-amber-300'
-    : tone === 'danger' ? 'bg-rose-500/12 text-rose-300'
+  <span className={`shrink-0 rounded-md px-2 py-1 text-xs font-medium ${
+    tone === 'ok' ? 'bg-emerald-500/10 text-emerald-300'
+    : tone === 'warn' ? 'bg-amber-500/10 text-amber-300'
+    : tone === 'danger' ? 'bg-rose-500/10 text-rose-300'
     : 'bg-slate-700/40 text-slate-300'}`}>{children}</span>
 );
 
 const Spark = memo(function Spark({ values = [], color = 'var(--accent)', height = 56, label }: { values?: number[]; color?: string; height?: number | string; label?: string }) {
-  const gid = `sg-${label || 'x'}`;
+  const gid = React.useId();
   // viewBox 宽高必须等于实际渲染宽高：否则 preserveAspectRatio="none" 会把曲线
   // 按「容器宽 / 100」横向抻长（2K 下 13 倍），波峰被压平、图形变形。
   // 这里让 1 坐标 = 1px，横竖都是 1:1；ResizeObserver 同步实际尺寸。
@@ -233,15 +235,17 @@ const Spark = memo(function Spark({ values = [], color = 'var(--accent)', height
 });
 
 const Empty = ({ icon = 'box', title, desc, hint }: { icon?: string; title: React.ReactNode; desc: React.ReactNode; hint?: React.ReactNode }) => (
-  <div className="flex flex-col items-center justify-center px-6 py-10 text-center">
-    <Icon name={icon} className="h-8 w-8 text-slate-600" strokeWidth={1.5} />
-    <div className="mt-3 text-sm font-medium text-slate-300">{title}</div>
-    <p className="mt-1 max-w-xs text-[12px] leading-relaxed text-slate-500">{desc}</p>
-    {hint && (
-      <code className="mt-4 max-w-full overflow-x-auto rounded-lg border border-slate-800 bg-slate-950/60 px-2.5 py-1.5 font-mono text-[11px] text-slate-400">
-        {hint}
-      </code>
-    )}
+  <div className="nas-empty flex min-w-0 items-center gap-3 py-3 text-left">
+    <Icon name={icon} className="h-5 w-5 shrink-0 text-slate-500" />
+    <div className="min-w-0">
+      <div className="text-sm text-slate-200">{title}</div>
+      {desc && <div className="mt-1 text-xs leading-5 text-slate-500">{desc}</div>}
+      {hint && (
+        <code className="mt-2 block max-w-full overflow-x-auto rounded-lg border border-slate-800 bg-slate-950/60 px-3 py-2 font-mono text-xs text-slate-400">
+          {hint}
+        </code>
+      )}
+    </div>
   </div>
 );
 

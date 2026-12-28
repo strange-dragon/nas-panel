@@ -92,15 +92,47 @@ class StackTest(unittest.TestCase):
         self.assertIn(ca,(panel/"ca-bundle.pem").read_bytes())
         self.assertEqual((proxy/"hosts.pem").read_bytes(),(p/"hosts.pem").read_bytes())
 
+    def test_inventory_only_retains_the_granted_read_only_directory_group(self):
+        from types import SimpleNamespace
+        docker = {"DOCKER_SNAPSHOT_FILE": "/run/nas-panel-inventory/inventory.json"}
+        host = {"HOST_METRICS_FILE": "/run/nas-panel-inventory/host-metrics.json"}
+        directory = SimpleNamespace(st_gid=815, st_mode=0o040750)
+        mount = SimpleNamespace(f_flag=os.ST_RDONLY)
+        with patch.object(Path, "lstat", return_value=directory) as lookup, \
+             patch.object(os, "getgroups", return_value=[0, 815, 916]) as granted, \
+             patch.object(os, "statvfs", return_value=mount):
+            for env in ({}, {"DOCKER_SNAPSHOT_FILE": "/elsewhere/inventory.json"}):
+                self.assertEqual(stack._inventory_groups(env), [])
+            lookup.assert_not_called()
+            for env in (docker, host, docker | host):
+                self.assertEqual(stack._inventory_groups(env), [815])
+            for gid in (0, *stack.CHILDREN, 817):
+                directory.st_gid = gid
+                granted.return_value = [0, *stack.CHILDREN, 815]
+                self.assertEqual(stack._inventory_groups(docker), [])
+            directory.st_gid = 815
+            for mode in (0o120777, 0o100640, 0o040770, 0o040752):
+                directory.st_mode = mode
+                self.assertEqual(stack._inventory_groups(docker), [])
+            directory.st_mode = 0o040750
+            mount.f_flag = 0
+            self.assertEqual(stack._inventory_groups(docker), [])
+            lookup.side_effect = FileNotFoundError
+            self.assertEqual(stack._inventory_groups(host), [])
+
     def test_supervisor_child_failure_exits_nonzero_and_signals_peers(self):
         from unittest.mock import MagicMock
         paths=stack.prepare(self.data,TEMPLATE,self.ca)
         processes=[MagicMock(),MagicMock(),MagicMock()]
         for i,p in enumerate(processes):p.pid=20000+i;p.poll.return_value=0
         with patch.object(stack.subprocess,"Popen",side_effect=processes) as launch, \
+             patch.object(stack, "_inventory_groups", return_value=[815]) as groups, \
              patch.object(stack.signal,"signal"), patch.object(stack.os,"killpg") as kill:
             self.assertEqual(stack.supervise(paths),1)
         self.assertEqual({v.kwargs["user"] for v in launch.call_args_list},{10001,10002,10003})
+        groups.assert_called_once()
+        self.assertEqual({v.kwargs["user"]: v.kwargs["extra_groups"] for v in launch.call_args_list},
+                         {boot.PANEL_UID: [815], boot.AUTH_UID: [], boot.PROXY_UID: []})
         self.assertEqual({v.args[0] for v in kill.call_args_list},{20000,20001,20002})
 
 

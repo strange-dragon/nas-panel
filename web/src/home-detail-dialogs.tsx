@@ -1,7 +1,8 @@
+import { sourceMessage, type PanelSourceMeta } from './source-status';
 import React, { useEffect, useRef, useState } from 'react';
 import { dockcgEntry } from './service-view';
 import { capacityText, storagePercentOf, volumeStatus, volumeEvidenceTime } from './storage-data';
-import { Empty } from './primitives';
+import { Empty, Icon } from './primitives';
 import { fetchJson, object } from './service-api';
 
 type DockerRow = {id: string; name: string; state: string; cpu?: number | null; mem?: number | null; port?: number | null};
@@ -18,7 +19,7 @@ function Dialog({ title, close, children }: {title: string; close: () => void; c
   const ref = useRef<HTMLDialogElement>(null);
   useEffect(() => { const d = ref.current; d?.showModal(); return () => {if (d?.open) d.close()}; }, []);
   return <dialog ref={ref} aria-label={title} onCancel={e => {e.preventDefault(); close()}} onKeyDown={e => e.stopPropagation()}
-    className="m-auto max-h-[80vh] w-[min(92vw,44rem)] overflow-y-auto rounded-2xl border border-slate-700 bg-slate-900 p-5 text-sm text-slate-300 backdrop:bg-black/60">
+    className="m-auto max-h-[80vh] w-[min(92vw,44rem)] overflow-y-auto rounded-2xl border border-slate-700 bg-slate-900 p-4 text-sm text-slate-300 backdrop:bg-black/60">
     <header className="mb-4 flex items-center justify-between gap-2">
       <h2 className="font-semibold text-slate-100">{title}</h2>
       <button type="button" autoFocus onClick={close} className="focus-ring rounded px-2 py-1 text-accent">关闭</button>
@@ -111,17 +112,27 @@ function advice(alert: Alert) {
   if (alert.key === '系统') return '此提示来自面板运行环境的本地软件包索引，不能代表其他 NAS 主机。请在对应系统管理器确认索引和升级计划；面板不会自动升级。';
   return '请根据当前告警核对对应服务。面板不会执行未经确认的修改。';
 }
-export function AlertDetailsCard({sample, services, updates, editing = false}: {sample?: Alert[] | null; services?: any[]; updates?: any; editing?: boolean}) {
+export function AlertDetailsCard({sample, services, updates, sources, editing = false}: {sources?: Partial<Record<'storage'|'updates', PanelSourceMeta>>; sample?: Alert[] | null; services?: any[]; updates?: any; editing?: boolean}) {
   const [opened, setOpened] = useState<string | null>(null);
   useEffect(() => { if (editing || !Array.isArray(sample) || !sample.length || (opened && opened !== '__all__' && !sample.some(a=>a.id===opened))) setOpened(null); }, [editing, sample, opened]);
-  if (!Array.isArray(sample)) return <div className="px-5 pb-5"><Empty title="等待告警数据" desc="数据未加载，不能确认是否存在待处理项。" hint={null}/></div>;
-  if (!sample.length) return <div className="px-5 pb-5 py-3 text-sm text-emerald-400">当前已核实项目没有待处理项</div>;
+  if (!Array.isArray(sample)) return <div className="px-4 pb-4"><Empty title="等待告警数据" desc="数据未加载，不能确认是否存在待处理项。" hint={null}/></div>;
+  const incomplete = (['storage', 'updates'] as const).map(key => {
+    const source = sources?.[key];
+    if (source?.state !== 'stale' && source?.state !== 'unavailable') return null;
+    return sourceMessage(source, key === 'storage' ? '存储' : '更新检查');
+  }).filter(Boolean).join('、');
+  if (!sample.length && incomplete) return <div className="nas-alerts flex items-start gap-2 px-4 pb-4 text-[13px] text-slate-300">
+    <Icon name="alert" className="h-4 w-4 shrink-0 text-amber-300" />{incomplete}，部分项目尚未核实
+  </div>;
+  if (!sample.length) return <div className="nas-alerts flex items-center gap-2 px-4 pb-4 text-[13px] text-slate-300"><Icon name="checkCircle" className="h-4 w-4 shrink-0 text-accent" />当前已核实项目没有待处理项</div>;
   const detail = sample.find(a=>a.id===opened);
   const all = opened==='__all__';
   const manager = dockcgEntry(services ?? []);
-  return <div className="min-h-0 flex-1 px-5 pb-5">
-    <ul className="space-y-2">{sample.slice(0,4).map(a=><li key={a.id} className="flex items-start justify-between gap-2 text-xs">
-      <span className={a.tone==='warn'?'text-amber-300':'text-slate-300'}>{a.title}</span>
+  return <div className="nas-alerts min-h-0 flex-1 px-4 pb-4">
+    {incomplete && <p className="mb-3 text-xs text-amber-300">{incomplete}，部分项目尚未核实</p>}
+    <ul className="space-y-3">{sample.slice(0,4).map(a=><li key={a.id} className="flex items-start justify-between gap-2 text-xs">
+      <Icon name={a.tone==='warn'?'alert':'activity'} className="h-4 w-4 shrink-0 text-amber-300" />
+      <span className="line-clamp-2 min-w-0 flex-1 break-words text-slate-200" title={a.title}>{a.title}</span>
       {!editing && <button type="button" aria-haspopup="dialog" onClick={()=>setOpened(a.id)} className="focus-ring shrink-0 text-accent">处理建议</button>}
     </li>)}</ul>
     {!editing && sample.length>4 && <button type="button" aria-haspopup="dialog" onClick={()=>setOpened('__all__')} className="focus-ring mt-3 text-xs text-accent">查看全部 {sample.length} 项</button>}

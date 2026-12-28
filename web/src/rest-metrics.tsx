@@ -30,7 +30,7 @@ export function RestMetricsContent({ data, pinned }: { data: { state: string; na
     return <Empty title="指标暂不可用" desc={message} hint={null} />;
   }
   if (!rows.length) return <Empty title="没有可展示的指标" desc="在服务中心配置 JSON 字段映射。" hint={null} />;
-  return <div className="px-5 pb-5">
+  return <div className="px-4 pb-4">
     <p className="mb-3 truncate text-xs text-slate-400">{data.name}</p>
     <dl className="grid grid-cols-[repeat(auto-fit,minmax(8rem,1fr))] gap-2">
       {rows.map(([key, value]) => <div key={key} className="min-w-0 rounded-xl bg-slate-800/40 p-3">

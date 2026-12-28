@@ -7,8 +7,8 @@ const WIDGET_META = {
   storage:   { label: '存储池',     icon: 'harddrive', desc: '按卷显示容量与阈值告警',            name: '存储池',   dataKey: 'storage',   zones: ['primary', 'side'], spanMax: 3, rowsMax: 1 },
   activity:  { label: '最近活动',   icon: 'clock',     desc: '当前账号的服务采集状态变化',          name: '最近活动', dataKey: 'activity',  zones: ['primary', 'side'], spanMax: 2, rowsMax: 1 },
 
-  weather:   { label: '天气',       icon: 'cloud',     desc: '温度、湿度与空气质量',              name: '天气',     dataKey: 'weather',   zones: ['primary', 'side'], spanMax: 3, rowsMax: 1, tint: 'indigo' },
-  ziwei:     { label: '紫微斗数',   icon: 'star',      desc: '今日星象与宜忌',                    name: '紫微斗数', dataKey: 'ziwei',     zones: ['primary', 'side'], spanMax: 3, rowsMax: 1, bare: true, tint: 'amber' },
+  weather:   { label: '天气',       icon: 'cloud',     desc: '温度、湿度与空气质量',              name: '天气',     dataKey: 'weather',   zones: ['primary', 'side'], spanMax: 3, rowsMax: 1 },
+  ziwei:     { label: '紫微斗数',   icon: 'star',      desc: '今日星象与宜忌',                    name: '紫微斗数', dataKey: 'ziwei',     zones: ['primary', 'side'], spanMax: 3, rowsMax: 1, bare: true },
   restMetrics: { label: '通用服务指标', icon: 'activity', desc: '显示已关联 REST 服务的自定义字段', name: '通用服务指标', dataKey: 'rest', zones: ['primary', 'side', 'full'], spanMax: 4, rowsMax: 2 },
   alerts:    { label: '待处理',     icon: 'alert',     desc: '只写「要人做什么」的告警清单',      name: '待处理',   dataKey: 'alerts',    zones: ['primary', 'side'], spanMax: 2, rowsMax: 1 },
 
@@ -17,7 +17,7 @@ const WIDGET_META = {
   posters:   { label: '最近添加',   icon: 'image',     desc: '竖版海报网格',                      name: '最近添加', dataKey: 'media',     zones: ['primary', 'side'], spanMax: 4, rowsMax: 4 },
 
   gameHero:   { label: '最近在玩',  icon: 'gamepad',   desc: '大图、时长与启动按钮',              name: '最近在玩', dataKey: 'games',     zones: ['primary', 'full'], spanMax: 4, rowsMax: 2, bare: true },
-  gamePick:   { label: '每日推荐',  icon: 'star',      desc: '一句话推荐加封面',                  name: '每日推荐', dataKey: 'games',     zones: ['primary', 'side'], spanMax: 2, rowsMax: 1, tint: 'purple' },
+  gamePick:   { label: '每日推荐',  icon: 'star',      desc: '一句话推荐加封面',                  name: '每日推荐', dataKey: 'games',     zones: ['primary', 'side'], spanMax: 2, rowsMax: 1 },
   gameLibrary:{ label: '游戏库',    icon: 'grid',      desc: '封面网格，宽屏最多 6 列',           name: '游戏库',   dataKey: 'games',     zones: ['primary', 'full'], spanMax: 4, rowsMax: 4 },
 
   musicPlayer:{ label: '正在播放',  icon: 'music',     desc: '封面、进度、播放控制与音量',        name: '正在播放', dataKey: 'music',     zones: ['primary', 'full'], spanMax: 4, rowsMax: 2, bare: true },

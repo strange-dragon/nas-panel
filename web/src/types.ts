@@ -42,7 +42,7 @@ export interface Service {
 }
 
 export interface Config {
-  meta: { name: string; host: string; user: string; accent: string };
+  meta: { name: string };
   live: LiveConfig;
   nav: NavItem[];
   groups: Group[];

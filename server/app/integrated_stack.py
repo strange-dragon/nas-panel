@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 import signal
 import ssl
+import stat
 import subprocess
 import sys
 import time
@@ -178,6 +179,27 @@ def child_spec(paths):
     ]
 
 
+def _inventory_groups(env: dict[str, str]) -> list[int]:
+    """Pass only the explicitly granted group of the optional read-only inventory."""
+    directory = Path("/run/nas-panel-inventory")
+    if not any(env.get(key, "").strip() == str(directory / name) for key, name in (
+        ("DOCKER_SNAPSHOT_FILE", "inventory.json"),
+        ("HOST_METRICS_FILE", "host-metrics.json"),
+    )):
+        return []
+    try:
+        # The first sample may arrive after startup. Check the mount itself.
+        info = directory.lstat()
+        gid = info.st_gid
+        if (not stat.S_ISDIR(info.st_mode) or info.st_mode & 0o022
+                or gid == 0 or gid in CHILDREN or gid not in os.getgroups()
+                or not (os.statvfs(directory).f_flag & os.ST_RDONLY)):
+            return []
+    except OSError:
+        return []
+    return [gid]
+
+
 def supervise(paths) -> int:
     children=[]
     stopping=False
@@ -195,8 +217,9 @@ def supervise(paths) -> int:
         for uid,cmd,env,cwd in child_spec(paths):
             # Kernel clears elevated capabilities across the non-root exec. No
             # privileged application processes share the supervisor's identity.
+            groups = _inventory_groups(env) if uid == boot.PANEL_UID else []
             children.append(subprocess.Popen(cmd,env=env,cwd=cwd,user=uid,group=uid,
-                                              extra_groups=[],start_new_session=True,umask=0o077))
+                                              extra_groups=groups,start_new_session=True,umask=0o077))
         while not stopping:
             if any(p.poll() is not None for p in children):
                 status=1

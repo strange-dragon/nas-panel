@@ -19,8 +19,8 @@ export function LocalClock() {
     return () => { clearTimeout(timer); document.removeEventListener('visibilitychange',update); };
   }, []);
   const value = formatPanelClock(now);
-  return <div className="px-5 pb-5"><time dateTime={now.toISOString()} className="block">
-    <span className="block font-mono text-4xl font-semibold tabular-nums text-slate-100">{value.time}</span>
+  return <div className="nas-clock px-4 pb-4"><time dateTime={now.toISOString()} className="block">
+    <span className="block font-mono text-4xl font-medium tabular-nums text-slate-100">{value.time}</span>
     <span className="mt-2 block text-sm text-slate-300">{value.day}</span>
   </time><span className="text-[11px] text-slate-500">当前设备时间</span></div>;
 }

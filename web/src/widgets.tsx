@@ -3,7 +3,7 @@ import {MusicControlPanel} from './music-control';
 import {NativeDeviceStatus} from './native-device';
 import {TrackProgress, LiveLyrics, MusicLibraryBrowser} from './live-music';
 import React, { useContext, useState, useEffect, useRef, useMemo, memo } from 'react';
-import { LiveOwnerContext, useLive, useMode } from './store';
+import { LiveOwnerContext, useLive, useMode, useLiveStatus } from './store';
 import { sourceMessage } from './source-status';
 import type { PanelSourceMeta } from './source-status';
 import { summaryHint, summaryPercent, summaryRate } from './public-summary';
@@ -39,6 +39,7 @@ import type { Group } from './types';
 
 const StatusBar = () => {
   const sys = useLive('system') || {};
+  const { phase } = useLiveStatus();
   const metricsState = useLive('sourceStatus')?.system;
   const ram = sys.ram || {}, st = sys.storage || {}, net = sys.net || {};
   const storageSummary = sys.storage_summary;
@@ -54,76 +55,68 @@ const StatusBar = () => {
     : transfers.state === 'not_configured' ? '无已授权下载实例'
     : transfers.active === null ? '下载数据暂不可用' : '活动任务';
   const publicSummary = Boolean(sys.public_summary);
-  if (sys.restricted && !publicSummary) return <div className="p-5"><Empty title="系统详细指标仅管理员可见" desc="你仍可以查看已授权的服务。" hint={null} /></div>;
+  if (sys.restricted && !publicSummary) return <div className="p-4"><Empty title="系统详细指标仅管理员可见" desc="你仍可以查看已授权的服务。" hint={null} /></div>;
 
   const ramPercent = typeof ram.percent === 'number'
     ? ram.percent
     : ram.total ? Math.round((ram.used / ram.total) * 100) : null;
   const cells = publicSummary ? [
-    { icon: 'cpu', label: 'CPU', value: sys.cpu ?? '--', unit: '%', sub: '当前使用率', pct: sys.cpu || 0 },
-    { icon: 'cpu', label: 'RAM', value: ramPercent ?? '--', unit: '%', sub: '当前使用率', pct: ramPercent || 0 },
-    { icon: 'server', label: '状态', value: sys.online === false ? '离线' : '在线', unit: '', sub: `运行 ${sys.uptime || '--'}`, pct: sys.online === false ? 0 : 100 },
-    { icon: 'harddrive', label: ['partial','cached'].includes(storageSummary?.state) ? '已知容量' : '存储', value: storagePercent ?? '--', unit: storagePercent === null ? '' : '%', sub: summaryHint(storageSummary, '已用容量'), pct: storagePercent ?? 0, tone: 'warn' },
-    { icon: 'globe', label: '网络', value: downRate ?? '--', unit: downRate === null ? '' : 'MB/s', sub: downRate === null ? summaryHint(networkSummary, '网络吞吐') : `↑ ${upRate ?? '--'} MB/s`, pct: 0 },
+    { icon: 'cpu', label: 'CPU', value: sys.cpu ?? '--', unit: '%', sub: '当前使用率' },
+    { icon: 'ram', label: '内存', value: ramPercent ?? '--', unit: '%', sub: '当前使用率' },
+    { icon: 'server', label: '状态', value: sys.online === true ? '在线' : sys.online === false ? '离线' : '--', unit: '', sub: `运行 ${sys.uptime || '--'}` },
+    { icon: 'harddrive', label: ['partial','cached'].includes(storageSummary?.state) ? '已知容量' : '存储', value: storagePercent ?? '--', unit: storagePercent === null ? '' : '%', sub: summaryHint(storageSummary, '已用容量') },
+    { icon: 'globe', label: '网络', value: downRate ?? '--', unit: downRate === null ? '' : 'MB/s', sub: downRate === null ? summaryHint(networkSummary, '网络吞吐') : `↑ ${upRate ?? '--'} MB/s` },
   ] : [
-    { icon: 'cpu',       label: 'CPU',  value: sys.cpu ?? '--', unit: '%', sub: `${sys.cores || '--'} 核 ${sys.temp ?? '--'}°C`, pct: sys.cpu || 0 },
-    { icon: 'cpu',       label: 'RAM',  value: ramPercent ?? '--', unit: '%', sub: `${ram.used ?? '--'} / ${ram.total ?? '--'} GB`, pct: ramPercent || 0 },
-    { icon: 'harddrive', label: st.aggregate_state === 'partial' ? '已知卷' : st.aggregate_state === 'cached' ? '存储（含缓存）' : '存储', value: storagePercentOf(st) ?? '--', unit: '%', sub: capacityText(st), pct: storagePercentOf(st) ?? 0, tone: 'warn' },
-    { icon: 'globe',     label: '网络', value: net.down ?? '--', unit: 'MB/s', sub: `↑ ${net.up ?? '--'} MB/s`,
-      pct: Math.min(100, ((net.down || 0) / (sys.netCap || CONFIG.live.netCap || 125)) * 100) },
-    { icon: 'activity',  label: '任务', value: taskValue, unit: '', sub: taskHint,
-      pct: transfers.active === null || transfers.state === 'partial' ? 0 : Math.min(100, transfers.active * 20) },
+    { icon: 'cpu',       label: 'CPU',  value: sys.cpu ?? '--', unit: '%', sub: [sys.cores && sys.cores + ' 核', sys.temp != null && sys.temp + '°C'].filter(Boolean).join(' · ') || '暂无采样' },
+    { icon: 'ram',       label: '内存',  value: ramPercent ?? '--', unit: '%', sub: ram.total ? `${ram.used ?? '—'} / ${ram.total} GB` : '暂无采样' },
+    { icon: 'harddrive', label: st.aggregate_state === 'partial' ? '已知卷' : st.aggregate_state === 'cached' ? '存储（含缓存）' : '存储', value: storagePercentOf(st) ?? '--', unit: '%', sub: storagePercentOf(st) == null ? '容量未采集' : capacityText(st) },
+    { icon: 'globe',     label: '网络', value: net.down ?? '--', unit: 'MB/s', sub: net.up == null ? '上传未采集' : `↑ ${net.up} MB/s` },
+    { icon: 'activity',  label: '任务', value: taskValue, unit: '', sub: taskHint },
   ];
 
   // Public member summaries are intentionally safe, so do not label the whole system restricted.
-  const notice = publicSummary ? null : sourceMessage(metricsState, '');
-  const badge = notice || (sys.online === true ? 'Online' : sys.online === false ? 'Offline' : '暂无采样');
+  const notice = phase !== 'live' ? '等待更新' : publicSummary ? null : sourceMessage(metricsState, '');
+  const badge = notice || (sys.online === true ? '在线' : sys.online === false ? '离线' : '暂无采样');
   const tone = notice ? (metricsState?.state === 'stale' ? 'warn' : 'neutral')
     : sys.online === true ? 'ok' : sys.online === false ? 'danger' : 'neutral';
 
-  // 外层已有卡片壳（Group 渲染的 Panel），这里只给内边距，不要再套一层
-  return (
-    <div className="p-4">
-      <div className="flex flex-col gap-4 lg:flex-row lg:items-center">
-        <div className="flex items-center gap-3 lg:w-56 lg:shrink-0">
-          <div className="grid h-10 w-10 shrink-0 place-items-center rounded-2xl bg-slate-800/70 text-accent">
-            <Icon name="server" className="h-5 w-5" />
-          </div>
-          <div className="min-w-0">
-            <div className="flex items-center gap-2">
-              <span className="truncate text-sm font-semibold text-slate-100">{sys.measurement_scope === 'host_snapshot' ? '宿主机快照' : sys.measurement_scope === 'panel_runtime' ? '面板运行环境' : 'NAS Status'}</span>
-              <Chip tone={tone}>{badge}</Chip>
-            </div>
-            <div className="mt-0.5 truncate font-mono text-[11px] text-slate-500">
-              {sys.measurement_scope === 'host_snapshot' ? '采集于 ' + new Date(sys.sampled_at * 1000).toLocaleTimeString() : sys.host_snapshot_unavailable ? '宿主快照不可用，显示面板环境' : (sys.host || '—') + ' · uptime ' + (sys.uptime || '--')}
-            </div>
-          </div>
-        </div>
+  const scope = sys.measurement_scope === 'host_snapshot' ? '宿主机快照'
+    : sys.measurement_scope === 'panel_runtime' ? '面板运行环境' : '系统状态';
+  const details = sys.host_snapshot_unavailable ? '宿主快照不可用，显示面板环境'
+    : sys.measurement_scope === 'host_snapshot' && sys.sampled_at
+      ? '采集于 ' + new Date(sys.sampled_at * 1000).toLocaleTimeString('zh-CN')
+      : [sys.host, sys.uptime && '运行 ' + sys.uptime].filter(Boolean).join(' · ');
 
-        <div className="grid flex-1 grid-cols-2 gap-x-4 gap-y-3 sm:grid-cols-3 lg:grid-cols-5">
-          {cells.map((c) => (
-            <div key={c.label} className="min-w-0">
-              <div className="flex items-center gap-1.5 text-[11px] text-slate-500">
-                <Icon name={c.icon} className="h-3.5 w-3.5" strokeWidth={2} />
-                <span>{c.label}</span>
-              </div>
-              <div className="mt-1 truncate font-mono text-[17px] leading-none text-slate-100">
-                {c.value}<span className="ml-0.5 text-[11px] text-slate-500">{c.unit}</span>
-              </div>
-              <div className="mt-1.5 truncate font-mono text-[10px] text-slate-500">{c.sub}</div>
-              <Bar value={c.pct} tone={c.tone || 'accent'} className="mt-1.5 h-[3px]" />
-            </div>
-          ))}
+  return (
+    <div className="nas-overview">
+      <div className="min-w-0">
+        <div className="flex flex-wrap items-center gap-2">
+          <Icon name="server" className="h-4 w-4 text-accent" />
+          <h2 className="text-[15px] font-semibold text-slate-100">{scope}</h2>
+          <Chip tone={tone}>{badge}</Chip>
         </div>
+        {details && <p className="mt-2 break-words text-xs leading-5 text-slate-400">{details}</p>}
       </div>
+      <dl className="nas-readings">
+        {cells.map(c => <div key={c.label} className="min-w-0">
+          <dt className="flex items-center gap-2 text-xs text-slate-400">
+            <Icon name={c.icon} className="h-4 w-4 shrink-0" />{c.label}
+          </dt>
+          <dd className="my-1 flex flex-wrap items-baseline gap-1 text-[22px] font-medium leading-7 text-slate-100">
+            {c.value === '--' ? '—' : c.value}
+            {c.unit && c.value !== '--' && <span className="text-xs font-normal text-slate-400">{c.unit}</span>}
+          </dd>
+          <dd className="text-xs text-slate-400">{c.sub}</dd>
+        </div>)}
+      </dl>
     </div>
   );
 };
 
 const ResourceRangeButtons = ({ range, setRange }: { range: ResourceRange; setRange: (value: ResourceRange) => void }) => (
-  <div className="flex items-center gap-1" role="group" aria-label="资源历史范围">
+  <div className="nas-range flex shrink-0 items-center gap-1 rounded-xl bg-slate-950/70 p-1" role="group" aria-label="资源历史范围">
     {RESOURCE_RANGES.map((r) => <button key={r} type="button" aria-pressed={range === r} onClick={() => setRange(r)}
-      className={'focus-ring rounded-md px-2 py-1 text-[11px] transition-colors ' + (range === r ? 'bg-accent/10 font-medium text-accent' : 'text-slate-500 hover:text-slate-300')}>{r}</button>)}
+      className={'focus-ring rounded-md px-3 py-1 text-xs transition-colors ' + (range === r ? 'bg-slate-700 font-semibold text-slate-100' : 'text-slate-500 hover:text-slate-300')}>{r}</button>)}
   </div>
 );
 const ResourcePanel = ({ group }) => {
@@ -152,23 +145,60 @@ const ResourcePanel = ({ group }) => {
       setHistoryState('error');
     }, () => {}, 60_000); // Keep the last same-range sample during a hidden-page pause.
   }, [mock, range, sys.restricted, owner]);
-  if (sys.restricted) return <div className="p-5"><Empty title="仅管理员可查看资源指标" desc={null} hint={null} /></div>;
-  const ram = sys.ram || {}, st = sys.storage || {};
+  if (sys.restricted) return <div className="p-4"><Empty title="仅管理员可查看资源指标" desc={null} hint={null} /></div>;
   const current = owner && history?.owner === owner && history.value.window === range ? history.value : null;
-  const cpu = mock ? (m.cpu || []) : (current?.bins.cpu || []); const net = mock ? (m.net || []) : (current?.bins.net || []);
-  const avg = (a: number[]) => a.length ? Math.round(a.reduce((x, y) => x + y, 0) / a.length) : 0;
-  const peak = (a: number[]) => a.length ? Math.round(Math.max(...a)) : 0;
-  const ramPct = typeof ram.percent === 'number' ? ram.percent : ram.total ? Math.round((ram.used / ram.total) * 100) : 0; const stPct = storagePercentOf(st) ?? 0;
-  const historyMessage = historyState === 'loading' ? '正在读取资源历史…' : historyState === 'forbidden' ? '资源历史仅管理员可查看。' : historyState === 'error' ? '资源历史暂时不可用，请稍后重试。' : current?.enabled === false ? '后台资源历史已关闭，只展示已保留的采样。' : historyState === 'empty' ? '该范围还没有采样。启用后约一分钟可见首个有效样本。' : null;
-  return <div className="flex min-h-0 flex-1 flex-col px-5 pb-5">
-    <div className="mb-1 flex shrink-0 items-center justify-between gap-3"><ResourceRangeButtons range={range} setRange={setRange} />{!mock && <span aria-live="polite" className="text-[10px] text-slate-600">{current?.sampleCount ? current.sampleCount + ' 个分钟样本 · 空白为缺测' : ''}</span>}</div>
-    {!mock && <div className="text-[10px] text-slate-500">历史曲线：{current?.scope === 'host_snapshot' ? '宿主机快照' : current ? '面板运行环境' : '等待来源'} · 当前内存与存储：{sys.measurement_scope === 'host_snapshot' ? '宿主机快照' : '面板可见资源'}</div>}
-    {current?.capturedAt != null && <div className="text-right text-[10px] text-slate-500">最近采样 {new Date(current.capturedAt * 1000).toLocaleString()}</div>}
-    {current?.storageState === 'memory_only' && <div role="status" className="text-xs text-amber-400">历史存储暂不可用；新样本仅保留在内存中。</div>}
-    {historyMessage && <div role={historyState === 'error' ? 'alert' : 'status'} className="mb-3 rounded-lg border border-slate-800 bg-slate-950/30 px-3 py-2 text-[11px] text-slate-500">{historyMessage}</div>}
-    <div className="nas-split nas-split-3 grid min-h-0 flex-1 grid-cols-1 gap-5 sm:grid-cols-2 sm:gap-0 sm:divide-x sm:divide-slate-800/70">
-      {[{ key: 'cpu', label: 'CPU 使用率', color: 'var(--accent)', data: cpu, suffix: '%' }, { key: 'net', label: '网络下载速率', color: '#34d399', data: net, suffix: ' MB/s' }].map((s, i) => <div key={s.key} className={'flex min-h-0 flex-col ' + (i === 0 ? 'sm:pr-5' : 'sm:pl-5')}><div className="flex shrink-0 items-baseline justify-between gap-3"><span className="text-[13px] text-slate-300">{s.label}</span><span className="font-mono text-[10px] text-slate-500">{mock ? (s.data.length ? '均 ' + avg(s.data) + s.suffix + ' · 峰 ' + peak(s.data) + s.suffix : '暂无采样') : current?.stats[s.key]?.avg != null ? '均 ' + current.stats[s.key].avg + s.suffix + ' · 峰 ' + current.stats[s.key].peak + s.suffix : '暂无采样'}</span></div><div className="-mx-1 mt-2 min-h-0 flex-1">{mock ? <Spark values={s.data} color={s.color} label={s.key} height="100%" /> : <HistoryChart values={s.data} color={s.color} />}</div>{!mock && <div className="flex justify-between text-[10px] text-slate-500"><span>{{'1H':'1 小时前','24H':'24 小时前','7D':'7 天前'}[range]}</span><span>现在</span></div>}</div>)}
-      <div className="nas-only-xl flex min-h-0 flex-col justify-center sm:pl-5"><div className="flex items-baseline justify-between gap-3"><span className="text-[13px] text-slate-300">内存 / 存储</span><span className="font-mono text-[10px] text-slate-500">{sys.cores || '--'} 核 · {sys.temp ?? '--'}°C</span></div><div className="mt-3 space-y-3">{[{ k: 'RAM', p: ramPct, txt: `${ram.used ?? '--'} / ${ram.total ?? '--'} GB`, tone: 'accent' }, { k: '存储', p: stPct, txt: capacityText(st), tone: 'warn' }].map((x) => <div key={x.k}><div className="flex items-baseline justify-between font-mono text-[10px] text-slate-500"><span>{x.k}</span><span>{x.txt}</span></div><Bar value={x.p} tone={x.tone} className="mt-1.5 h-1" /></div>)}</div></div>
+  const cpu = mock ? (m.cpu || []) : (current?.bins.cpu || []);
+  const net = mock ? (m.net || []) : (current?.bins.net || []);
+  const avg = (a: number[]) => Math.round(a.reduce((x, y) => x + y, 0) / a.length);
+  const peak = (a: number[]) => Math.round(Math.max(...a));
+  const historyMessage = historyState === 'loading' ? '正在读取资源历史…' : historyState === 'forbidden' ? '资源历史仅管理员可查看。' : historyState === 'error' ? '资源历史暂时不可用，请稍后重试。' : current?.enabled === false ? '后台资源历史已关闭，只展示已保留的采样。' : historyState === 'empty' ? '此时段暂无采样，启用后约一分钟可见首个样本。' : null;
+  const series = [
+    {key: 'cpu', label: 'CPU 使用率', color: 'var(--accent)', data: cpu, suffix: '%'},
+    {key: 'net', label: '网络下载速率', color: '#efbf79', data: net, suffix: ' MB/s'},
+  ] as const;
+  const hasHistory = mock || Boolean(current?.sampleCount);
+  const historyScope = current?.scope === 'host_snapshot' ? '宿主机快照' : '面板运行环境';
+  return <div className="nas-history flex min-h-0 flex-1 flex-col gap-3 px-4 pb-4">
+    <div className="flex shrink-0 flex-wrap items-center justify-between gap-2">
+      <ResourceRangeButtons range={range} setRange={setRange} />
+      {current && <span className="text-xs text-slate-400">
+        {historyScope}{hasHistory && <span className="nas-sample-count"> · {current.sampleCount} 个分钟样本</span>}
+        {current.capturedAt != null && <time className="nas-sample-time ml-2" title={new Date(current.capturedAt * 1000).toLocaleString()}>
+          {new Date(current.capturedAt * 1000).toLocaleTimeString('zh-CN')}
+        </time>}
+      </span>}
+    </div>
+    {current?.storageState === 'memory_only' && <div role="status" className="text-xs text-amber-300">历史存储暂不可用，新样本仅保留在内存中。</div>}
+    {historyMessage && <div role={historyState === 'error' ? 'alert' : 'status'} className="text-[13px] leading-5 text-slate-400">{historyMessage}</div>}
+    {!hasHistory && !historyMessage && <span className="text-xs text-slate-500">暂无采样</span>}
+    {hasHistory && <div className="nas-charts">
+      {series.map(s => {
+        const stats = current?.stats[s.key];
+        const mean = mock && s.data.length ? avg(s.data) : stats?.avg;
+        const high = mock && s.data.length ? peak(s.data) : stats?.peak;
+        return <div key={s.key} className="flex min-h-0 flex-col">
+          <div className="flex flex-wrap items-baseline justify-between gap-x-2 gap-y-1"
+            title={mean == null ? '暂无采样' : '均值 ' + mean + s.suffix + (high == null ? '' : ' · 峰值 ' + high + s.suffix)}>
+            <span className="text-[13px] text-slate-200">{s.label}</span>
+            <span className={mean == null ? 'text-xs text-slate-400' : 'nas-chart-summary text-xs text-slate-400'}>
+              {mean == null ? '暂无采样' : '均 ' + mean + s.suffix}
+              {mean != null && high != null && <span className="nas-peak"> · 峰 {high}{s.suffix}</span>}
+            </span>
+          </div>
+          <div className="nas-plot my-2 min-h-0 flex-1">{mock
+            ? <Spark values={s.data} color={s.color} label={s.key} height="100%" />
+            : <HistoryChart values={s.data} color={s.color} />}</div>
+          {!mock && <div className="nas-axis flex justify-between text-xs text-slate-500">
+            <span>{{'1H':'1 小时前','24H':'24 小时前','7D':'7 天前'}[range]}</span>
+            <span>空白为缺测</span><span>现在</span>
+          </div>}
+        </div>;
+      })}
+    </div>}
+    <div className="nas-only-xl flex flex-wrap justify-between gap-2 border-t border-slate-800 pt-2 text-xs text-slate-400">
+      <span>{sys.measurement_scope === 'host_snapshot' ? '宿主机快照' : '面板可见资源'}</span>
+      <span>内存　{sys.ram?.total ? `${sys.ram.used ?? '—'} / ${sys.ram.total} GB` : '暂无采样'}</span>
+      <span>存储　{sys.storage ? capacityText(sys.storage) : '暂无采样'}</span>
     </div>
   </div>;
 };
@@ -182,7 +212,7 @@ const WeatherPanel = ({ group }: { group?: Group }) => {
 
 export function WeatherCard({ raw, source }: { raw: unknown; source?: PanelSourceMeta | null }) {
   const w = readWeatherCard(raw);
-  if (!w) return <div className="p-5"><Empty title={sourceMessage(source, '天气') || '没有天气数据'} desc={null} hint={null} /></div>;
+  if (!w) return <div className="p-4"><Empty icon="cloud" title={sourceMessage(source, '天气') || '没有天气数据'} desc={null} hint={null} /></div>;
   // 预报是可选的：后端不给就只剩「当前」两栏，卡片不会留一块空框
   const fc = w.forecast;
   // sm 档的容量只够一个「当前温度 + 湿度/AQI」；最高最低在预报里每天都写着，留到 md 再出
@@ -191,7 +221,7 @@ export function WeatherCard({ raw, source }: { raw: unknown; source?: PanelSourc
     ['最高', formatWeatherMetric(w.high, '°'), 'nas-only-md'], ['最低', formatWeatherMetric(w.low, '°'), 'nas-only-md'],
   ];
   return (
-    <div className={`nas-w flex-1 px-5 pb-5 ${fc.length ? 'has-fc' : ''}`}>
+    <div className={`nas-w flex-1 px-4 pb-4 ${fc.length ? 'has-fc' : ''}`}>
       {/* 主区：城市、当前温度、更新时间 */}
       <div className="nas-w-main">
         <div className="flex items-center justify-between gap-3">
@@ -212,7 +242,7 @@ export function WeatherCard({ raw, source }: { raw: unknown; source?: PanelSourc
         <div className="nas-metrics grid grid-cols-2 gap-x-3 gap-y-3">
           {metrics.map(([k, v, cls]) => (
             <div key={k} className={`min-w-0 ${cls}`}>
-              <div className="text-[10px] text-slate-500">{k}</div>
+              <div className="text-xs text-slate-500">{k}</div>
               <div className="mt-0.5 truncate font-mono text-[13px] text-slate-300">{v}</div>
             </div>
           ))}
@@ -226,7 +256,7 @@ export function WeatherCard({ raw, source }: { raw: unknown; source?: PanelSourc
           <div className="nas-w-week">
             {fc.map((d) => (
               <div key={d.day} className="nas-w-day">
-                <div className="text-[10px] text-slate-500">{d.day}</div>
+                <div className="text-xs text-slate-500">{d.day}</div>
                 <div className="mt-1 truncate text-[11px] text-slate-300">{d.cond ?? '—'}</div>
                 <div className="mt-1 truncate font-mono text-[11px] text-slate-200">
                   {formatWeatherMetric(d.hi, '°')}<span className="text-slate-600"> / {formatWeatherMetric(d.lo, '°')}</span>
@@ -369,8 +399,8 @@ export function ZiweiAvailability({ state, onConfigure }: { state?: unknown; onC
     : state === 'profile_required' ? '填写我的生辰后查看排盘'
     : state === 'unavailable' ? '紫微排盘暂不可用' : '等待紫微数据';
   const canConfigure = onConfigure && (state === 'provider_required' || state === 'profile_required' || state === 'unavailable');
-  return <div className="p-5">
-    <Empty title={title} desc={state === 'disabled' ? '接入后才需要填写个人资料。' : null} hint={null} />
+  return <div className="p-4">
+    <Empty icon="star" title={title} desc={state === 'disabled' ? '接入后才需要填写个人资料。' : null} hint={null} />
     {canConfigure && <button type="button" onClick={onConfigure}
       className="focus-ring mt-2 rounded-lg px-2 py-1 text-xs text-accent hover:underline">设置我的生辰</button>}
   </div>;
@@ -414,7 +444,7 @@ const ZiweiAccountPanel = ({ group, owner }: { group?: Group; owner: string | nu
   const configured = detail && detail.configured;
 
   return (
-    <div className="flex flex-1 flex-col p-5">
+    <div className="flex flex-1 flex-col p-4">
       <div className="flex items-center justify-between gap-3 border-b border-amber-900/30 pb-2.5">
         <div className="flex items-center gap-2">
           <span className="font-serif text-[15px] font-bold tracking-[0.18em] text-amber-500/90">紫微斗数</span>
@@ -528,7 +558,8 @@ const AlertsPanel = ({ group }) => {
   const services = useLive('services');
   const updates = useLive('updates');
   const panel = usePanel();
-  return <AlertDetailsCard sample={list} services={services} updates={updates} editing={!!panel?.edit}/>;
+  const sources = useLive('sourceStatus');
+  return <AlertDetailsCard sources={sources} sample={list} services={services} updates={updates} editing={!!panel?.edit}/>;
 };
 
 const StoragePanel = ({ group }) => {
@@ -537,17 +568,18 @@ const StoragePanel = ({ group }) => {
   const storageState = useLive('sourceStatus')?.storage;
   const system = useLive('system');
   const notice = dataKey === 'storage' && sourceMessage(storageState, '存储');
-  if (notice) return <div className="p-5"><Empty title={notice} desc={null} hint={null} /></div>;
-  if (system?.restricted) return <div className="p-5"><Empty title="存储卷详情仅管理员可见" desc={null} hint={null}/></div>;
+  if (notice) return <div className="p-4"><Empty title={notice} desc={null} hint={null} /></div>;
+  if (system?.restricted) return <div className="p-4"><Empty title="存储卷详情仅管理员可见" desc={null} hint={null}/></div>;
   const pools = d.pools || [];
   return (
-    <div className="flex min-h-0 flex-1 flex-col px-5 pb-5">
+    <div className="nas-storage flex min-h-0 flex-1 flex-col gap-4 px-4 pb-4">
       <div className="space-y-4">
+      {pools.length === 0 && <Empty title="暂无存储卷数据" desc={null} hint={null} />}
       {pools.slice(0, STORAGE_POOLS).map((p) => {
         const pct = storagePercentOf(p);
         return (
           <div key={p.id}>
-            <div className="flex items-baseline justify-between gap-3">
+            <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1">
               <span className="flex min-w-0 items-center gap-2 text-[13px] text-slate-200">
                 <span className="truncate" title={volumeEvidenceTime(p)}>{p.name}</span>
                 {p.warn && <Chip tone="warn">接近阈值</Chip>}
@@ -556,7 +588,7 @@ const StoragePanel = ({ group }) => {
                 {capacityText(p)}
               </span>
             </div>
-            {volumeStatus(p) && <div className="truncate text-[10px] text-slate-500" title={volumeEvidenceTime(p)}>{volumeStatus(p)}</div>}
+            {volumeStatus(p) && <div className="truncate text-xs text-slate-500" title={volumeEvidenceTime(p)}>{volumeStatus(p)}</div>}
             {pct!==null && <Bar value={pct} tone={p.warn ? 'warn' : 'accent'} className="mt-2 h-[5px]" />}
           </div>
         );
@@ -574,10 +606,10 @@ const ActivityPanel = () => <ActivityCard list={useLive('activity')} />;
 
 export const ActivityCard = ({ list }) => {
   if (!Array.isArray(list) || !list.length) {
-    return <div className="px-5 pb-5"><Empty icon="clock" title="暂无活动记录" desc="连接支持活动记录的服务后，这里会显示最近变化。" /></div>;
+    return <div className="px-4 pb-4"><Empty icon="clock" title="暂无活动记录" desc="连接支持活动记录的服务后，这里会显示最近变化。" /></div>;
   }
   return (
-    <ol className="flex min-h-0 flex-1 flex-col px-5 pb-5">
+    <ol className="flex min-h-0 flex-1 flex-col px-4 pb-4">
       {list.slice(0, ACT_ROWS).map((a, i) => (
         <li key={a.id} className="relative flex flex-1 gap-3 pb-2 last:pb-0">
           {i < Math.min(list.length, ACT_ROWS) - 1 && <span className="absolute left-[3px] top-3 bottom-0 w-px bg-slate-800" />}
@@ -586,7 +618,7 @@ export const ActivityCard = ({ list }) => {
             : a.tone === 'info' ? 'bg-sky-400' : 'bg-slate-600'}`} />
           <div className="min-w-0 flex-1">
             <div className="truncate text-[13px] text-slate-200">{a.title}</div>
-            <div className="mt-0.5 flex items-center gap-2 font-mono text-[10px] text-slate-500">
+            <div className="mt-0.5 flex items-center gap-2 font-mono text-xs text-slate-500">
               <span>{typeof a.at === "number" && Number.isFinite(a.at) && a.at>=0 && a.at<=4102444800 ? new Date(a.at*1000).toLocaleString("zh-CN", {month:"2-digit",day:"2-digit",hour:"2-digit",minute:"2-digit",hour12:false}) : a.time}</span>
               {a.meta && <span className="truncate">{a.meta}</span>}
             </div>
@@ -633,13 +665,13 @@ export function DockerCard({ sample, services, editing = false, mock = false }: 
       : sources.length && sources.every(s => s.data_state === 'disabled') ? 'Docker 状态采集未启用'
       : mock || sources.every(complete) ? '当前没有容器' : 'Docker 数据暂不可用';
     return (
-      <div className="p-5">
+      <div className="p-4">
         <Empty title={title} desc={manageLink || "可在服务中心检查连接或关联已有实例。"} hint={null} />
       </div>
     );
   }
   return (
-    <div className="p-5 pt-4">
+    <div className="px-4 pb-4">
       <div className="mb-1 flex items-baseline justify-between gap-2 text-[11px] text-slate-500">
         <span>{partial ? '部分容器数据 · ' : ''}已返回 {rows.length} 个，其中 {running} 个运行</span>
         <div className="flex shrink-0 flex-wrap items-center justify-end gap-2">
@@ -647,7 +679,7 @@ export function DockerCard({ sample, services, editing = false, mock = false }: 
           {(rows.length > DOCKER_ROWS || (!mock && Boolean(owner))) && <DockerListButton rows={rows} partial={partial} editing={editing} owner={mock ? null : owner} sourceIds={[...measured].sort()} />}
         </div>
       </div>
-      <div className="nas-row-head hidden grid-cols-[minmax(0,1fr)_5rem_4rem_5rem_3rem] items-center gap-4 border-b border-slate-800/80 py-2 text-[11px] font-medium text-slate-500 sm:grid">
+      <div className="nas-row-head text-xs text-slate-400">
         <span>服务</span><span className="text-right">端口</span>
         <span className="text-right">CPU</span><span className="text-right">内存</span>
         <span className="text-right">状态</span>
@@ -659,17 +691,17 @@ export function DockerCard({ sample, services, editing = false, mock = false }: 
           const mem = r.mem == null ? '—' : r.mem >= 1024 ? `${(r.mem / 1024).toFixed(1)} GB` : `${r.mem} MB`;
           return (
             <div key={r.id}
-              className="nas-row grid grid-cols-[minmax(0,1fr)_auto_3rem] items-center gap-3 py-2 transition-colors sm:grid-cols-[minmax(0,1fr)_5rem_4rem_5rem_3rem] sm:gap-4 sm:rounded-lg sm:px-2 sm:hover:bg-slate-800/40">
+              className="nas-row">
               <span className="flex min-w-0 items-center gap-2 text-[13px] text-slate-200">
                 <Icon name="box" className={`h-3.5 w-3.5 shrink-0 ${bad ? 'text-rose-400' : 'text-slate-500'}`} />
                 <span className="truncate">{r.name}</span>
               </span>
-              <span className="nas-wide hidden w-16 text-right font-mono text-[11px] text-slate-500 sm:block">{r.port == null ? '—' : `:${r.port}`}</span>
-              <span className="nas-compact text-right font-mono text-[11px] text-slate-500 sm:hidden">{cpu} · {mem}</span>
-              <span className="nas-wide hidden text-right font-mono text-[11px] text-slate-300 sm:block">{cpu}</span>
-              <span className="nas-wide hidden text-right font-mono text-[11px] text-slate-300 sm:block">{mem}</span>
+              <span className="nas-wide text-right text-xs text-slate-400">{r.port == null ? '—' : `:${r.port}`}</span>
+              <span className="nas-compact text-right text-xs text-slate-400">{cpu} · {mem}</span>
+              <span className="nas-wide text-right text-xs text-slate-300">{cpu}</span>
+              <span className="nas-wide text-right text-xs text-slate-300">{mem}</span>
               <span className={`nas-state text-right text-[11px] ${bad ? 'text-rose-400' : 'text-emerald-400'}`}>
-                {bad ? '异常' : '运行'}
+                {bad ? r.state === 'stopped' ? '已停止' : '异常' : '运行'}
               </span>
             </div>
           );
@@ -685,7 +717,7 @@ function TransferHistory({ client }) {
     return <li key={task.id}>
       <div className="flex items-baseline justify-between gap-2">
         <span className="min-w-0 truncate text-[12px] text-slate-300" title={task.name}>{task.name}</span>
-        <span className="flex shrink-0 items-center gap-2 font-mono text-[10px] text-slate-500">
+        <span className="flex shrink-0 items-center gap-2 font-mono text-xs text-slate-500">
           {label && <span>{label}</span>}<span>{task.progress}%</span>
         </span>
       </div>
@@ -727,26 +759,26 @@ export function TransferCard({ sample, services, mock = false, pin = '' }) {
     const desc = credentialsMissing ? '请在服务中心检查缺少的服务凭据。'
       : state === 'partial' ? (active===null?'本轮无法确认完整统计。':'已确认统计的实例没有活动任务。')
       : state === 'not_configured' ? '关联已有支持的下载服务后显示任务进度。' : null;
-    return <div className="px-5 pb-5"><Empty title={title} desc={desc} hint={null} />{browse}</div>;
+    return <div className="px-4 pb-4"><Empty icon="download" title={title} desc={desc} hint={null} />{browse}</div>;
   }
 
   return (
-    <div className="flex min-h-0 flex-1 flex-col px-5 pb-5">
+    <div className="flex min-h-0 flex-1 flex-col px-4 pb-4">
       {/* 标题归 GroupHead，这里只放派生出来的汇总，避免同屏出现两次「下载入库」 */}
       <div className="mb-4 flex flex-wrap items-center justify-end gap-x-3 gap-y-1 font-mono text-[11px] text-slate-500">
         {state === 'partial' && <span className="text-amber-300">部分下载数据暂不可用</span>}
         <span>{active===null?'活动任务数暂缺':(state === 'partial' ? '已采集 ' : '')+active+' 进行中'}{hasRows ? ` · ${clients.some(c => c.statistics_state === 'partial') ? '至少 ' : ''}${clients.reduce((n, c) => n + Math.max(c.items.length, c.total_count ?? 0), 0)} 条记录` : ''}</span>
         {download !== null && <span>↓ {fmtSpeed(download)}</span>}
       </div>
-      <div className={`nas-split grid min-h-0 flex-1 auto-rows-max grid-cols-1 gap-5 overflow-y-auto overscroll-contain scroll-thin ${clients.length > 1 ? "sm:grid-cols-2 sm:gap-0 sm:divide-x sm:divide-slate-800/70" : ""}`}>
+      <div className={`nas-split grid min-h-0 flex-1 auto-rows-max grid-cols-1 gap-4 overflow-y-auto overscroll-contain scroll-thin ${clients.length > 1 ? "sm:grid-cols-2 sm:gap-0 sm:divide-x sm:divide-slate-800/70" : ""}`}>
         {clients.map((c, i) => (
           <div key={c.id} className={`flex min-h-0 min-w-0 flex-col ${clients.length > 1 ? (i === 0 ? 'sm:pr-5' : 'sm:pl-5') : ''}`}>
             <div className="mb-3 flex items-center justify-between">
               <span className="flex items-center gap-2 text-[12px] font-medium text-slate-300">
                 <span className={`h-1.5 w-1.5 rounded-full ${c.tone === 'ok' ? 'bg-emerald-400' : 'bg-sky-400'}`} />
-                {c.name}{c.scope === 'shared_instance' && <span className="text-[10px] text-slate-500">共享</span>}
+                {c.name}{c.scope === 'shared_instance' && <span className="text-xs text-slate-500">共享</span>}
               </span>
-              <span className="font-mono text-[10px] text-slate-500">{activeTransferCount(c)??'统计暂缺'}</span>
+              <span className="font-mono text-xs text-slate-500">{activeTransferCount(c)??'统计暂缺'}</span>
             </div>
             <TransferHistory client={c} />
           </div>
@@ -766,7 +798,7 @@ const ServiceGrid = ({ group }) => {
   const editing = !!(panel && panel.edit);
 
   return (
-    <div className="min-h-0 flex-1 overflow-y-auto scroll-thin px-5 pb-5" tabIndex={0} aria-label="服务分组入口">
+    <div className="min-h-0 flex-1 overflow-y-auto scroll-thin px-4 pb-4" tabIndex={0} aria-label="服务分组入口">
       {/* auto-fill：窄容器自然退化为单列列表，宽容器自动多列，不用为每个分组单独调列数 */}
       {manual && editing && <details className="mb-3 text-xs text-accent"><summary>编辑分组服务</summary>
         <ServiceGroupPicker visible={live ?? (CONFIG.live.mode === 'mock' ? CONFIG.services : undefined)}
@@ -775,17 +807,16 @@ const ServiceGrid = ({ group }) => {
       </details>}
       {!items.length && <Empty title={manual ? '分组中暂无可显示的服务' : '没有已授权的服务'}
         desc={manual ? '编辑分组可选择当前账号已获授权的服务。' : '在服务中心关联已有服务后自动显示。'} hint={null} />}
-      <div className="nas-svc-grid grid grid-cols-[repeat(auto-fill,minmax(9rem,1fr))] gap-2.5">
+      <div className="nas-svc-grid grid grid-cols-[repeat(auto-fill,minmax(min(100%,8rem),1fr))] gap-2">
         {items.map((s) => (
           <div key={s.id} className="relative min-w-0">
             <Tile href={s.url || "#services"} label={s.name} inert={editing}>
-              <span className={`grid h-8 w-8 shrink-0 place-items-center rounded-xl ${
-                s.status === 'down' ? 'bg-rose-500/10 text-rose-300' : s.status === 'auth' ? 'bg-amber-500/10 text-amber-300' : 'bg-slate-800/80 text-slate-300'}`}>
+              <span className="grid h-6 w-6 shrink-0 place-items-center text-slate-300">
                 <Icon name={s.icon} className="h-4 w-4" strokeWidth={1.8} />
               </span>
               <span className="min-w-0 flex-1">
                 <span className="block truncate text-[12px] leading-tight text-slate-200">{s.favorite ? "★ " : ""}{s.name}</span>
-                <span className={`mt-0.5 block truncate text-[10px] leading-tight ${s.status === 'down' ? 'text-rose-400' : s.status === 'auth' ? 'text-amber-300' : 'text-slate-500'}`}>
+                <span className={`mt-1 block truncate text-xs leading-tight ${s.status === 'down' ? 'text-rose-400' : s.status === 'auth' ? 'text-amber-300' : 'text-slate-500'}`}>
                   {serviceStatusLabel(s.status, s.data_state)}
                 </span>
               </span>
@@ -823,6 +854,15 @@ const MediaPartialNotice = ({ state, className = '' }: { state?: string; classNa
     ? <p role="status" className={`text-xs text-amber-300 ${className}`}>部分媒体库数据无法读取</p>
     : null;
 
+// The same tile can receive new artwork on a later snapshot.
+function Artwork({src, ...props}: React.ImgHTMLAttributes<HTMLImageElement>) {
+  const [failed, setFailed] = useState<string | null>(null);
+  if (!src || src === failed) return <span className="absolute inset-0 grid place-items-center text-slate-400">
+    <Icon name="image" className="h-6 w-6" /><span className="sr-only">封面不可用</span>
+  </span>;
+  return <img {...props} key={src} src={src} onError={() => setFailed(src)} />;
+}
+
 const FeaturedCarousel = ({ group }) => {
   const { data: d, pinned } = useBoundWidgetData(group?.dataKey || 'media', group);
   const owner = useContext(LiveOwnerContext);
@@ -840,7 +880,7 @@ const FeaturedCarousel = ({ group }) => {
     return () => clearTimeout(t);
   }, [i, paused, items.length]);
 
-  if (!items.length) return <div className="p-5">
+  if (!items.length) return <div className="p-4">
     <Empty title={!d ? (pinned ? WIDGET_SOURCE_UNAVAILABLE : businessEmpty(d, '尚无推荐来源')) : recommendationMessage(feed.state)}
       desc="推荐来自当前 Jellyfin 账号；最近添加的影片在下方单独展示。" />
     {d && !mock && feed.state === 'unavailable' && <button type="button" className="focus-ring rounded text-xs text-accent"
@@ -856,13 +896,13 @@ const FeaturedCarousel = ({ group }) => {
       {items.map((it, k) => (
         <div key={it.id}
           className={`absolute inset-0 transition-opacity duration-700 ${k === activeIndex ? 'z-10 opacity-100' : 'pointer-events-none z-0 opacity-0'}`}>
-          {it.img && <img loading="lazy" src={it.img} alt={it.title} className="absolute inset-0 h-full w-full object-cover" />}
+          {it.img && <Artwork loading="lazy" src={it.img} alt={it.title} className="absolute inset-0 h-full w-full object-cover" />}
           <div className="absolute inset-0 bg-gradient-to-r from-[#0a0f18] via-[#0a0f18]/75 to-transparent" />
           <div className="absolute inset-0 bg-gradient-to-t from-[#0a0f18] via-transparent to-transparent" />
         </div>
       ))}
 
-      <div className="relative z-20 flex h-full max-w-2xl flex-col justify-end p-5 md:p-8">
+      <div className="relative z-20 flex h-full max-w-2xl flex-col justify-end p-4 md:p-8">
         <span className="inline-flex w-max items-center gap-1.5 rounded-md border border-accent/25 bg-accent/10 px-2.5 py-1 text-[10px] font-bold uppercase tracking-widest text-accent backdrop-blur-sm">
           <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-accent" />{cur.tag}
         </span>
@@ -914,11 +954,11 @@ export const ContinueWatchingCard = ({ data: d, pinned = false }) => {
   const c = d?.continue || completed;
   if (!c) {
     const title = pinned && !d ? WIDGET_SOURCE_UNAVAILABLE : businessEmpty(d, '没有播放记录', d?.continue_state === 'ready' ? d?.played_state ?? 'ready' : d?.continue_state);
-    return <div className="p-5"><Empty title={title} desc="显示此服务账号的继续观看记录。" /></div>;
+    return <div className="p-4"><Empty title={title} desc="显示此服务账号的继续观看记录。" /></div>;
   }
   return (
     <><JellyfinItemLink library={d} item={c} label={d?.continue ? `在 Jellyfin 中打开 ${c.title} 的续播入口` : `查看最近已看：${c.title}`} className="focus-ring group relative block min-h-[210px] overflow-hidden bg-slate-800">
-      {c.img && <img src={c.img} alt={c.title}
+      {c.img && <Artwork src={c.img} alt={c.title}
         className="absolute inset-0 h-full w-full object-cover opacity-55 transition duration-500 group-hover:scale-[1.03] group-hover:opacity-70" />}
       <div className="absolute inset-0 bg-gradient-to-t from-slate-950 via-slate-950/25 to-transparent" />
       <span className="absolute left-4 top-4 rounded-md bg-black/45 px-2 py-1 text-[10px] font-bold uppercase tracking-widest text-slate-200 backdrop-blur">
@@ -948,16 +988,16 @@ const RecentPosters = ({ group }) => {
   const items = (d && d.recent) || [];
   if (!items.length) {
     const title = pinned && !d ? WIDGET_SOURCE_UNAVAILABLE : businessEmpty(d, '没有最近入库内容', d?.recent_state);
-    return <div className="p-5"><Empty title={title} desc="仅显示当前实例授权片库。" hint={null} /></div>;
+    return <div className="p-4"><Empty title={title} desc="仅显示当前实例授权片库。" hint={null} /></div>;
   }
   return (
-    <div className="nas-poster-grid min-h-0 flex-1 px-5 pb-5">
+    <div className="nas-poster-grid min-h-0 flex-1 px-4 pb-4">
       <MediaPartialNotice state={d?.recent_state ?? d?.state} className="col-span-full px-1" />
       {items.map((item, k) => {
         const row = typeof item === 'string' ? {id: k, title: '海报 ' + (k + 1), img: item} : item;
         return <JellyfinItemLink key={row.id} library={d} item={row} label={`查看影片详情：${row.title}`}
           className="focus-ring relative block min-h-0 overflow-hidden rounded-lg bg-slate-800">
-          {row.img && <img src={row.img} alt={row.title} loading="lazy" className="absolute inset-0 h-full w-full object-cover opacity-80" />}
+          {row.img && <Artwork src={row.img} alt={row.title} loading="lazy" className="absolute inset-0 h-full w-full object-cover opacity-80" />}
           <span className="absolute inset-x-0 bottom-0 bg-slate-950/80 p-2 text-xs text-slate-200 truncate">{row.title}</span>
         </JellyfinItemLink>;
       })}
@@ -973,10 +1013,10 @@ const GamePartialNotice = ({ state, grid = false }: { state?: string; grid?: boo
 const GameHero = ({ group }) => {
   const { data: d, pinned } = useBoundWidgetData(group?.dataKey || 'games', group);
   const h = d && d.hero;
-  if (!h) return <div className="p-5"><Empty title={pinned && !d ? WIDGET_SOURCE_UNAVAILABLE : businessEmpty(d, "没有最近游玩记录")} desc="等待 ES-DE 将最近游玩记录保存到 gamelist；远程挂载可能延迟同步。" /></div>;
+  if (!h) return <div className="p-4"><Empty title={pinned && !d ? WIDGET_SOURCE_UNAVAILABLE : businessEmpty(d, "没有最近游玩记录")} desc="等待 ES-DE 将最近游玩记录保存到 gamelist；远程挂载可能延迟同步。" /></div>;
   return (
     <div className="relative h-full min-h-[300px] overflow-hidden lg:min-h-0">
-      {h.img && <img src={h.img} alt={h.title} className="absolute inset-0 h-full w-full object-cover opacity-70" />}
+      {h.img && <Artwork src={h.img} alt={h.title} className="absolute inset-0 h-full w-full object-cover opacity-70" />}
       <div className="absolute inset-0 bg-gradient-to-r from-slate-950 via-slate-950/80 to-transparent" />
       <div className="relative flex h-full flex-col justify-end p-6">
         <span className="text-[10px] font-bold uppercase tracking-wider text-accent">最近游玩</span>
@@ -997,9 +1037,9 @@ const GameHero = ({ group }) => {
 const GamePick = ({ group }) => {
   const { data: d, pinned } = useBoundWidgetData(group?.dataKey || 'games', group);
   const p = d && d.pick;
-  if (!p) return <div className="p-5"><Empty title={pinned && !d ? WIDGET_SOURCE_UNAVAILABLE : businessEmpty(d, "没有推荐")} desc="每天从当前游戏库稳定选取一款。" /></div>;
+  if (!p) return <div className="p-4"><Empty title={pinned && !d ? WIDGET_SOURCE_UNAVAILABLE : businessEmpty(d, "没有推荐")} desc="每天从当前游戏库稳定选取一款。" /></div>;
   return (
-    <div className="flex min-h-0 flex-1 flex-col justify-between p-5">
+    <div className="flex min-h-0 flex-1 flex-col justify-between p-4">
       <div>
         <span className="mb-1 block text-[10px] font-bold uppercase tracking-wider text-purple-300">Daily Pick</span>
         <h3 className="text-[19px] font-bold text-white">{p.title}</h3>
@@ -1007,7 +1047,7 @@ const GamePick = ({ group }) => {
         <p className="mt-1.5 line-clamp-3 text-[12px] leading-relaxed text-slate-400">{p.desc}</p>
       </div>
       <div className="relative mt-4 h-28 overflow-hidden rounded-xl">
-        {p.img && <img src={p.img} alt={p.title} className="h-full w-full object-cover opacity-75" />}
+        {p.img && <Artwork src={p.img} alt={p.title} className="h-full w-full object-cover opacity-75" />}
         <div className="absolute inset-0 grid place-items-center bg-black/20">
           <Icon name="gamepad" className="h-7 w-7 text-white/80" />
         </div>
@@ -1020,16 +1060,16 @@ const GameLibrary = ({ group }) => {
   const { data: d, pinned } = useBoundWidgetData(group?.dataKey || 'games', group);
   const owner = useContext(LiveOwnerContext);
   const list = (d && d.library) || [];
-  if (!list.length) return <div className="p-5"><Empty title={pinned && !d ? WIDGET_SOURCE_UNAVAILABLE : businessEmpty(d, "游戏库是空的")} desc="接入 ES-DE 的 gamelist.xml 后自动填充。" /></div>;
+  if (!list.length) return <div className="p-4"><Empty title={pinned && !d ? WIDGET_SOURCE_UNAVAILABLE : businessEmpty(d, "游戏库是空的")} desc="接入 ES-DE 的 gamelist.xml 后自动填充。" /></div>;
   return (<>
     {d?.id && CONFIG.live.mode !== 'mock' && <GameCatalogueButton key={JSON.stringify([owner, d.id])} owner={owner} id={d.id} name={d.name} />}
-    <div className="nas-poster-grid min-h-0 flex-1 px-5 pb-5">
+    <div className="nas-poster-grid min-h-0 flex-1 px-4 pb-4">
       <GamePartialNotice state={d?.state} grid />
       {list.map((g) => (
         <div key={g.id}
-          className="focus-ring group flex min-h-0 flex-col rounded-2xl border border-slate-800/80 bg-slate-900/50 p-2 transition duration-300 hover:-translate-y-1 hover:border-slate-700 hover:shadow-lg hover:shadow-purple-950/30">
+          className="flex min-h-0 flex-col">
           <span className="relative block min-h-0 flex-1 overflow-hidden rounded-xl bg-slate-800">
-            {g.img ? <img src={g.img} alt={g.title}
+            {g.img ? <Artwork src={g.img} alt={g.title}
               className="absolute inset-0 h-full w-full object-cover opacity-80 transition-opacity group-hover:opacity-100" /> : <span className="absolute inset-0 grid place-items-center text-xs text-slate-500">无封面</span>}
           </span>
           <span className="mt-2 block shrink-0 truncate px-1 text-[12px] text-slate-200">{g.title}</span>
@@ -1070,23 +1110,22 @@ const MusicPlayer = ({ group }) => {
         d?.now_state === 'ready' ? 'ready' : undefined)} desc="仅展示能够确认属于此账号的会话。" hint={null} />}
     {n?.timing && <TrackProgress timing={n.timing} playing={n.playing===true}/>}
 </>;
-    return <div className="flex flex-1 flex-col justify-center gap-4 p-5">
+    return <div className="flex flex-1 flex-col justify-center gap-4 p-4">
       {d?.adapter_id === 'webmusic'?<MusicControlPanel id={d.id} revision={d.revision}
         library={<MusicLibraryBrowser id={d.id} revision={d.revision} state={d.state}/>}>{track}</MusicControlPanel>:track}
       {d?.url && <a href={d.url} target="_blank" rel="noopener noreferrer" className="focus-ring w-max rounded-xl bg-accent px-4 py-2 text-xs font-semibold text-slate-950">打开音乐服务</a>}
     </div>;
   }
-  if (!n) return <div className="p-5"><Empty title="没有正在播放" desc="接 YesPlayMusic 或 mpd 后，这里放当前曲目。" /></div>;
+  if (!n) return <div className="p-4"><Empty title="没有正在播放" desc="接 YesPlayMusic 或 mpd 后，这里放当前曲目。" /></div>;
 
   const btn = 'focus-ring grid place-items-center rounded-full text-slate-300 transition-colors hover:bg-slate-800/70 hover:text-white';
 
   return (
-    <div className="relative flex min-h-0 flex-1 flex-col gap-5 bg-gradient-to-br from-slate-800/30 to-transparent p-5 sm:flex-row sm:gap-7 sm:p-6">
-      <div className="pointer-events-none absolute -left-24 -top-24 h-72 w-72 rounded-full bg-accent/10 blur-3xl" />
+    <div className="relative flex min-h-0 flex-1 flex-col gap-4 p-4 sm:flex-row sm:gap-6 sm:p-6">
 
       <div className="relative mx-auto shrink-0 sm:mx-0">
         <img src={n.cover} alt={n.album}
-          className="h-44 w-44 rounded-2xl object-cover shadow-2xl shadow-black/60 ring-1 ring-white/10 sm:h-52 sm:w-52 2xl:h-60 2xl:w-60" />
+          className="h-44 w-44 rounded-xl object-cover shadow-lg ring-1 ring-white/10 sm:h-52 sm:w-52 2xl:h-60 2xl:w-60" />
       </div>
 
       <div className="relative flex min-w-0 flex-1 flex-col justify-between gap-4">
@@ -1121,7 +1160,7 @@ const MusicPlayer = ({ group }) => {
             <div className="absolute top-1/2 h-3 w-3 -translate-y-1/2 rounded-full bg-white shadow-md ring-2 ring-accent/40"
               style={{ left: `calc(${n.progress}% - 6px)` }} />
           </div>
-          <div className="mt-1.5 flex justify-between font-mono text-[10px] text-slate-500">
+          <div className="mt-1.5 flex justify-between font-mono text-xs text-slate-500">
             <span>{n.elapsed}</span><span>{n.duration}</span>
           </div>
         </div>
@@ -1143,7 +1182,7 @@ const MusicPlayer = ({ group }) => {
             <input type="range" min="0" max="100" value={vol} aria-label="音量"
               onChange={(e) => setVol(Number(e.target.value))}
               className="focus-ring h-1 w-24 cursor-pointer accent-cyan-400" />
-            <span className="w-6 shrink-0 text-right font-mono text-[10px] text-slate-500">{vol}</span>
+            <span className="w-6 shrink-0 text-right font-mono text-xs text-slate-500">{vol}</span>
           </div>
         </div>
       </div>
@@ -1159,7 +1198,7 @@ const MusicQueue = ({ group }) => {
   const [tab, onTabChange] = useState<MusicSection>('queue');
   const source=useMusicSource(data?.id,data?.revision);
   if (data?.adapter_id==='webmusic' && source.native) return <SourceNotice/>;
-  if (pinned && !data) return <div className="p-5"><Empty title={WIDGET_SOURCE_UNAVAILABLE} desc="请重新绑定音乐服务。" hint={null}/></div>;
+  if (pinned && !data) return <div className="p-4"><Empty title={WIDGET_SOURCE_UNAVAILABLE} desc="请重新绑定音乐服务。" hint={null}/></div>;
   return <MusicQueueView data={data} tab={tab} onTabChange={onTabChange} live={CONFIG.live.mode !== 'mock'} />;
 };
 
@@ -1173,7 +1212,7 @@ export const MusicQueueView = ({ data: d, tab, onTabChange, live }: {
   const sectionState = tab === 'queue' ? d?.queue_state : d?.lyrics_state;
   const ready = !live || sectionState === 'ready';
 
-  if (live && !d) return <div className="p-5"><Empty title="没有已授权或已配置的音乐服务"
+  if (live && !d) return <div className="p-4"><Empty title="没有已授权或已配置的音乐服务"
     desc="请在服务中心关联一个音乐服务。" hint={null} /></div>;
 
   const formatDuration = (value) => {
@@ -1187,7 +1226,7 @@ export const MusicQueueView = ({ data: d, tab, onTabChange, live }: {
   const lyricTranslation = (line) => line && typeof line === 'object' && typeof line.translation === 'string' ? line.translation : '';
 
   return (
-    <div className="flex min-h-[320px] flex-1 flex-col p-5 lg:min-h-0">
+    <div className="flex min-h-[320px] flex-1 flex-col p-4 lg:min-h-0">
       <div className="mb-3 flex items-center gap-2">
         <div className="flex items-center gap-1 rounded-xl bg-slate-800/60 p-1">
           {MUSIC_SECTIONS.map(([k, l, ic]) => (
@@ -1198,7 +1237,7 @@ export const MusicQueueView = ({ data: d, tab, onTabChange, live }: {
             </button>
           ))}
         </div>
-        <span className="ml-auto font-mono text-[10px] text-slate-500">
+        <span className="ml-auto font-mono text-xs text-slate-500">
           {!ready ? sectionState === 'manifest_only' ? '不支持' : '不可用'
             : tab === 'queue' ? (typeof d?.queue_total === 'number' && d.queue_total > songs.length ? `${songs.length}/${d.queue_total} 首（当前预览）` : `${songs.length} 首`) : `${d?.lyrics_total??lyrics.length} 行`}
         </span>
@@ -1271,22 +1310,22 @@ const MusicOutput = ({ group }) => {
   const owner=useContext(LiveOwnerContext);
   if (d?.adapter_id==='webmusic' && source.native){
     if(source.stale||!owner||typeof d.revision!=='number')return <SourceNotice/>;
-    return <div className="p-5"><NativeDeviceStatus key={JSON.stringify([owner,d.id,d.revision])}
+    return <div className="p-4"><NativeDeviceStatus key={JSON.stringify([owner,d.id,d.revision])}
       id={d.id} rev={d.revision} owner={owner}/></div>;
   }
-  if (pinned && !d) return <div className="p-5"><Empty title={WIDGET_SOURCE_UNAVAILABLE} desc="请重新绑定音乐服务。" hint={null}/></div>;
+  if (pinned && !d) return <div className="p-4"><Empty title={WIDGET_SOURCE_UNAVAILABLE} desc="请重新绑定音乐服务。" hint={null}/></div>;
   const o = (d && d.output) || null;
-  if (!o) return <div className="p-5"><Empty title={d?.adapter_id==='webmusic'?'在播放器中查看活动客户端':'当前集成不提供输出设备数据'} desc="此处不推测实际声卡或音箱。" /></div>;
+  if (!o) return <div className="p-4"><Empty title={d?.adapter_id==='webmusic'?'在播放器中查看活动客户端':'当前集成不提供输出设备数据'} desc="此处不推测实际声卡或音箱。" /></div>;
   return (
-    <div className="p-5">
+    <div className="p-4">
       <div className="truncate text-[13px] text-slate-200">{o.device}</div>
-      <div className="mt-1 truncate font-mono text-[10px] text-slate-500">{o.path}</div>
+      <div className="mt-1 truncate font-mono text-xs text-slate-500">{o.path}</div>
       <div className="mt-3 flex items-center gap-2">
         <Icon name="volume" className="h-4 w-4 shrink-0 text-slate-500" />
         <div className="h-1 flex-1 rounded-full bg-slate-700">
           <div className="h-full rounded-full bg-slate-300" style={{ width: `${o.volume}%` }} />
         </div>
-        <span className="w-6 shrink-0 text-right font-mono text-[10px] text-slate-500">{o.volume}</span>
+        <span className="w-6 shrink-0 text-right font-mono text-xs text-slate-500">{o.volume}</span>
       </div>
     </div>
   );
@@ -1299,11 +1338,11 @@ const AlbumRow = ({ group }) => {
   const list = (d && d.albums) || [];
   // Keep existing default layouts correct without rewriting custom layouts.
   if (CONFIG.live.mode !== 'mock' && d?.adapter_id === 'webmusic' && group.id === 'mu-albums' && group.name === '最近播放') {
-    return <div className="min-h-0 flex-1 overflow-y-auto scroll-thin px-5 pb-5"><MusicLibraryBrowser id={d.id} revision={d.revision} state={d.state} initialShelf="recent"/></div>;
+    return <div className="min-h-0 flex-1 overflow-y-auto scroll-thin px-4 pb-4"><MusicLibraryBrowser id={d.id} revision={d.revision} state={d.state} initialShelf="recent"/></div>;
   }
-  if (!list.length) return <div className="p-5"><Empty title={pinned && !d ? WIDGET_SOURCE_UNAVAILABLE : businessEmpty(d, "没有专辑", d?.albums_state)} desc="当前服务账号的最近专辑。" /></div>;
+  if (!list.length) return <div className="p-4"><Empty title={pinned && !d ? WIDGET_SOURCE_UNAVAILABLE : businessEmpty(d, "没有专辑", d?.albums_state)} desc="当前服务账号的最近专辑。" /></div>;
   return (
-    <div className="nas-poster-grid min-h-0 flex-1 px-5 pb-5">
+    <div className="nas-poster-grid min-h-0 flex-1 px-4 pb-4">
       {d?.albums_state === 'partial' && <p role="status" className="col-span-full text-xs text-amber-300">部分专辑数据无法读取</p>}
       {list.map((a) => (
         <a key={a.id} href={d?.url || "#services"} target={d?.url ? "_blank" : undefined} rel="noopener noreferrer" className="focus-ring group flex min-h-0 min-w-0 flex-col">
@@ -1311,7 +1350,7 @@ const AlbumRow = ({ group }) => {
             <AlbumCover preview={CONFIG.live.mode === 'mock'} key={a.img} image={a.img} title={a.title} instanceId={d?.id} />
           </span>
           <span className="mt-1.5 block shrink-0 truncate text-[11px] text-slate-200">{a.title}</span>
-          <span className="block shrink-0 truncate text-[10px] text-slate-500">{a.artist}</span>
+          <span className="block shrink-0 truncate text-xs text-slate-500">{a.artist}</span>
         </a>
       ))}
     </div>
@@ -1323,8 +1362,8 @@ const MusicLibraryCard = ({group}) => {
   const source=useMusicSource(d?.id,d?.revision);
   if (d?.adapter_id==='webmusic' && source.native) return <SourceNotice/>;
   if (CONFIG.live.mode === 'mock') return <AlbumRow group={group}/>;
-  if (!d) return <div className="p-5"><Empty title={pinned ? WIDGET_SOURCE_UNAVAILABLE : '请选择音乐服务'} desc="显示当前账号的音乐记录。" hint={null}/></div>;
-  if (d.adapter_id === 'webmusic') return <div className="min-h-0 flex-1 overflow-y-auto scroll-thin px-5 pb-5"><MusicLibraryBrowser id={d.id} revision={d.revision} state={d.state} initialShelf="recent"/>{!['ready','healthy'].includes(d.state)&&<Empty title={businessEmpty(d,'音乐库暂不可用')} desc="请检查个人凭据与上游音乐页面状态。" hint={null}/>}</div>;
+  if (!d) return <div className="p-4"><Empty title={pinned ? WIDGET_SOURCE_UNAVAILABLE : '请选择音乐服务'} desc="显示当前账号的音乐记录。" hint={null}/></div>;
+  if (d.adapter_id === 'webmusic') return <div className="min-h-0 flex-1 overflow-y-auto scroll-thin px-4 pb-4"><MusicLibraryBrowser id={d.id} revision={d.revision} state={d.state} initialShelf="recent"/>{!['ready','healthy'].includes(d.state)&&<Empty title={businessEmpty(d,'音乐库暂不可用')} desc="请检查个人凭据与上游音乐页面状态。" hint={null}/>}</div>;
   return <><p className="px-5 pb-2 text-xs text-slate-400">此服务提供最近专辑，而非逐首播放记录。</p><AlbumRow group={group}/></>;
 };
 

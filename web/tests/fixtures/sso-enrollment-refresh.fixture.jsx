@@ -47,7 +47,10 @@ async function run(){
   await wait(()=>gets>n&&button('申请重新接入'),'read-only recheck of host decision');
   if(writes)throw Error('host review recheck submitted a mutation');
   (await wait(()=>button('申请重新接入'),'closed candidate')).click();if(writes)throw Error('cancelled reentry submitted');
-  document.querySelector('label input:not([disabled])').click();
+  const family=[...document.querySelectorAll('section[aria-label="应用单点登录接入"] label')]
+    .find(label=>label.textContent.trim()==='family')?.querySelector('input[type="checkbox"]:enabled');
+  if(!family)throw Error('missing optional family group');
+  family.click();
   confirmed=true;(await wait(()=>button('申请重新接入'),'reenrollment')).click();
   await wait(()=>writes===1&&document.body.innerText.includes('等待宿主处理'),'queued state');
   if(href()!==direct)throw Error('202 receipt advertised a grant');

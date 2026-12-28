@@ -643,6 +643,7 @@ const ServiceCenterAccount = ({ user, registrationRequested, onRegistrationOpene
   const addServiceTrigger = useRef<HTMLButtonElement>(null);
   const [editingRecord, setEditingRecord] = useState<ServiceRecord | null>(null);
   const [editingId, setEditingId] = useState<string | null>(null);
+  const filterInput = useRef<HTMLInputElement>(null);
   const [form, setForm] = useState<ServiceForm>(emptyForm);
   const [restMappingText, setRestMappingText] = useState('{}');
   const [discovery, setDiscovery] = useState<(DiscoveryResult & { requestedUrl: string }) | null>(null);
@@ -987,59 +988,51 @@ const ServiceCenterAccount = ({ user, registrationRequested, onRegistrationOpene
     <section className="mx-auto w-full max-w-[1320px] space-y-6">
       <header className="flex flex-wrap items-end justify-between gap-4">
         <div>
-          <div className="flex items-center gap-2">
-            <span className="grid h-9 w-9 place-items-center rounded-xl bg-accent/10 text-accent">
-              <Icon name="boxes" className="h-5 w-5" />
-            </span>
-            <h1 className="text-xl font-semibold text-slate-100">服务中心</h1>
-          </div>
-          <p className="mt-2 max-w-2xl text-[12px] leading-6 text-slate-500">
-            集中管理 NAS 上的 Web 服务入口。服务可见范围由服务器端校验，不依赖浏览器隐藏。
+          <h1 className="text-xl font-semibold tracking-tight text-slate-100">服务中心</h1>
+          <p className="mt-2 text-[13px] leading-5 text-slate-400">
+            {isAdmin ? '关联已有服务，设置访问权限和登录方式。' : '打开已授权的服务，管理收藏和个人凭据。'}
           </p>
         </div>
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           <button type="button" onClick={() => void load()} disabled={loading}
-            className="focus-ring flex h-9 items-center gap-2 rounded-xl border border-slate-700 px-3 text-[12px] text-slate-300 hover:bg-slate-800 disabled:opacity-50">
-            <Icon name="refresh-cw" className="h-3.5 w-3.5" />刷新
+            className="focus-ring flex h-9 items-center gap-2 rounded-lg border border-slate-700 px-3 text-[12px] text-slate-300 hover:bg-slate-800 disabled:opacity-50">
+            <Icon name="refresh-cw" className="h-4 w-4" />刷新
           </button>
           {isAdmin && services.length > 0 && <button type="button" onClick={() => document.getElementById('docker-inventory')?.focus()}
-            className="focus-ring rounded-xl border border-slate-700 px-3 py-2 text-[12px] text-slate-300">发现 Docker</button>}
+            className="focus-ring rounded-lg border border-slate-700 px-3 py-2 text-[12px] text-slate-300">发现 Docker</button>}
           {isAdmin && (
             <button ref={addServiceTrigger} type="button" onClick={openCreate}
-              className="focus-ring flex h-9 items-center gap-2 rounded-xl bg-accent px-3.5 text-[12px] font-semibold text-slate-950 hover:bg-accent/85">
-              <Icon name="plus" className="h-3.5 w-3.5" />添加服务
+              className="focus-ring flex h-9 items-center gap-2 rounded-lg bg-accent px-3 text-[12px] font-semibold text-slate-950 hover:bg-accent/85">
+              <Icon name="plus" className="h-4 w-4" />添加服务
             </button>
           )}
         </div>
       </header>
 
-      {isAdmin && <SsoEnrollment key={user.id} userId={user.id} open={enrollmentOpen} onToggle={()=>setEnrollmentOpen(v=>!v)} onRegistryChanged={load}/>}
-      {shouldRenderDockerInventory(isAdmin) && <>
-        <DockerInventory key="docker-inventory" userId={user.id} onLink={openDockerLink} />
-        <DockerAssociationPanel userId={user.id} onChanged={() => void load()} />
-      </>}
-
-      {error && <div role="alert" className="rounded-xl border border-rose-500/25 bg-rose-500/10 px-4 py-3 text-[12px] text-rose-200">{error}</div>}
+      {error && <div role="alert" className="rounded-lg border border-rose-500/25 bg-rose-500/10 px-4 py-3 text-[12px] text-rose-200">{error}</div>}
 
       <div className="flex flex-wrap items-center gap-2">
-        <label className="flex min-w-[180px] flex-1 items-center gap-2 rounded-xl border border-slate-700 bg-slate-950/40 px-3">
+        <label className="flex h-10 min-w-0 basis-full items-center sm:flex-1 focus-within:border-accent gap-2 rounded-lg border border-slate-700 bg-slate-950/40 px-3">
           <Icon name="search" className="h-4 w-4 text-slate-500" />
-          <input aria-label="搜索服务" value={query} onChange={e => setQuery(e.target.value)}
-            placeholder="搜索名称或类型" className="h-10 min-w-0 flex-1 bg-transparent text-sm text-slate-100 outline-none" />
+          <input ref={filterInput} aria-label="搜索服务" value={query} onChange={e => setQuery(e.target.value)}
+            placeholder="搜索名称或类型" className="h-9 min-w-0 flex-1 bg-transparent text-sm text-slate-100 outline-none" />
         </label>
         <select aria-label="服务分类" value={category} onChange={e => setCategory(e.target.value)}
-          className="h-10 rounded-xl border border-slate-700 bg-slate-900 px-3 text-xs text-slate-200">
+          className="h-10 max-w-full rounded-lg border border-slate-700 bg-slate-900 px-3 text-xs text-slate-200">
           <option value="">全部分类</option>
           {categories.map(group => <option key={group} value={group}>{categoryLabels[group] || group}</option>)}
           {category && !categories.includes(category) && <option value={category}>{categoryLabels[category] || category}</option>}
         </select>
         <button type="button" aria-pressed={favoritesOnly} onClick={() => setFavoritesOnly(value => !value)}
-          className={'focus-ring flex h-10 items-center gap-2 rounded-xl border px-3 text-xs ' + (favoritesOnly ? 'border-accent/50 bg-accent/10 text-accent' : 'border-slate-700 text-slate-300')}>
-          <Icon name="star" className="h-4 w-4" />收藏 ({services.filter(item => item.favorite).length})
+          className={'focus-ring flex h-10 items-center gap-2 rounded-lg border px-3 text-xs ' + (favoritesOnly ? 'border-accent/50 bg-accent/10 text-accent' : 'border-slate-700 text-slate-300')}>
+          <Icon name="star" className={favoritesOnly ? "h-4 w-4 fill-current" : "h-4 w-4"} />收藏 ({services.filter(item => item.favorite).length})
         </button>
+        {(query || category || favoritesOnly) && <button type="button"
+          onClick={() => { setQuery(''); setCategory(''); setFavoritesOnly(false); filterInput.current?.focus(); }}
+          className="focus-ring rounded-lg px-2 py-2 text-xs text-accent hover:underline">清除筛选</button>}
         <span className="text-xs text-slate-500" aria-live="polite">{filteredServices.length} / {services.length} 项</span>
       </div>
-      {hiddenCreated && <div className="flex flex-wrap items-center gap-2 rounded-xl border border-slate-700 p-3 text-xs text-slate-200">
+      {hiddenCreated && <div className="flex flex-wrap items-center gap-2 rounded-lg border border-slate-700 p-3 text-xs text-slate-200">
         <p role="status">已添加「{hiddenCreated.name}」，但当前筛选不显示它。</p>
         <button type="button" className="focus-ring rounded-lg px-2 py-1 text-accent" onClick={() => {
           setQuery(''); setCategory(''); setFavoritesOnly(false); setCreatedServiceId(null);
@@ -1048,41 +1041,41 @@ const ServiceCenterAccount = ({ user, registrationRequested, onRegistrationOpene
       </div>}
       <h2 id="registered-service-list" tabIndex={-1} className="sr-only">已关联服务</h2>
       {loading ? (
-        <div className="rounded-2xl border border-slate-800 bg-slate-900/50 px-5 py-12 text-center text-[12px] text-slate-500">正在读取服务…</div>
+        <div className="rounded-2xl border border-slate-800 bg-slate-900/50 px-4 py-12 text-center text-[12px] text-slate-500">正在读取服务…</div>
       ) : registryFailed ? <p role="status" className="text-sm text-slate-400">无法确认服务列表，旧入口已隐藏。请点击刷新重试。</p> : filteredServices.length ? (
-        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-3">
+        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-3">
           {filteredServices.map((service) => {
             const integration = integrationMap.get(service.adapter_id);
             const manualHealth = serviceManualHealth(service.health);
             const collectionHealth = serviceCollectionHealth(service.health);
             const cardAuth = serviceCardAuth(service, integration);
             return (
-              <article key={service.id} className="rounded-2xl border border-slate-800 bg-slate-900/55 p-4 transition-colors hover:border-slate-700">
+              <article key={service.id} className="rounded-2xl border border-slate-800 bg-slate-900 p-4 transition-colors hover:border-slate-700">
                 <div className="flex items-start gap-3">
-                  <span className="grid h-10 w-10 shrink-0 place-items-center rounded-xl bg-slate-800 text-slate-200">
+                  <span className="grid h-6 w-6 shrink-0 place-items-center text-slate-300">
                     <Icon name={service.icon || 'box'} className="h-5 w-5" />
                   </span>
                   <div className="min-w-0 flex-1">
                     {service.url ? (
                       <a href={service.url} target="_blank" rel="noopener noreferrer"
-                        className="block truncate text-[14px] font-semibold text-slate-100 hover:text-accent">{service.name}</a>
+                        className="block truncate text-[15px] font-semibold text-slate-100 hover:text-accent">{service.name}</a>
                     ) : (
-                      <div className="block truncate text-[14px] font-semibold text-slate-100">{service.name}</div>
+                      <div className="block truncate text-[15px] font-semibold text-slate-100">{service.name}</div>
                     )}
-                    <div className="mt-1 truncate font-mono text-[10px] text-slate-500">{service.url || (service.adapter_id === 'es-de' ? 'ES-DE 本地游戏库' : service.adapter_id === 'docker' ? 'NAS Docker' : '无浏览器入口')}</div>
-                    <div className="mt-2 flex flex-wrap items-center gap-1.5">
-                      <span className={'rounded-full border px-2 py-0.5 text-[10px] ' + (cardAuth.credentialConfigured ? 'border-sky-500/20 bg-sky-500/10 text-sky-300' : 'border-slate-700 text-slate-600')}>{cardAuth.collection}</span>
-                      <span className="rounded-full border border-slate-700 bg-slate-800/70 px-2 py-0.5 text-[10px] text-slate-400">{manualHealth.label}</span>
-                      {collectionHealth && <span className="rounded-full border border-cyan-500/20 bg-cyan-500/10 px-2 py-0.5 text-[10px] text-cyan-300">{collectionHealth.label}</span>}
-                      <span className="rounded-full border border-slate-700/80 px-2 py-0.5 text-[10px] text-slate-500">{integration?.name || service.adapter_id}</span>
+                    <div className="mt-1 truncate font-mono text-xs text-slate-500">{service.url || (service.adapter_id === 'es-de' ? 'ES-DE 本地游戏库' : service.adapter_id === 'docker' ? 'NAS Docker' : '无浏览器入口')}</div>
+                    <div className="mt-3 flex flex-wrap items-center gap-x-3 gap-y-2 text-xs text-slate-300">
+                      <span className="rounded-md bg-slate-800 px-2 py-1">{manualHealth.label}</span>
+                      {collectionHealth && <span>{collectionHealth.label}</span>}
+                      <span>{cardAuth.collection}</span>
+                      <span className="text-slate-400">{integration?.name || service.adapter_id}</span>
                     </div>
-                    {integration && <p className="mt-2 text-[10px] leading-5 text-slate-500">
+                    {integration && <p className="mt-2 text-xs leading-5 text-slate-500">
                       {integration.implementation === 'manifest-only' ? '集成模板' : '已提供集成'} · {integration.default_widgets.length ? '数据组件 ' + integration.default_widgets.length + ' 种' : '链接及状态'}
                     </p>}
-                    {isAdmin && <details className="mt-1 text-[10px] text-slate-500"><summary>Docker 关联标识</summary>
+                    {isAdmin && <details className="mt-1 text-xs text-slate-500"><summary>Docker 关联标识</summary>
                       <code className="select-all break-all">nas-panel.service-id={service.id}</code>
                     </details>}
-                    <p className="mt-1 text-[10px] leading-5 text-slate-500">
+                    <p className="mt-1 text-xs leading-5 text-slate-500">
                       {service.browser_bridge===true?'已启用自动登录入口；绑定按面板账号管理':cardAuth.browser}
                       {cardAuth.supported.length ? ' · 适配器支持 ' + cardAuth.supported.join(' / ') : ''}
                     </p>
@@ -1091,7 +1084,7 @@ const ServiceCenterAccount = ({ user, registrationRequested, onRegistrationOpene
                     title={service.favorite ? '取消收藏' : '收藏服务'} aria-label={(service.favorite ? '取消收藏 ' : '收藏 ') + service.name}
                     onClick={() => void toggleFavorite(service)}
                     className={'focus-ring grid h-8 w-8 shrink-0 place-items-center rounded-lg hover:bg-slate-800 disabled:opacity-50 ' + (service.favorite ? 'text-amber-300' : 'text-slate-500')}>
-                    <Icon name="star" className="h-4 w-4" />
+                    <Icon name="star" className={service.favorite ? "h-4 w-4 fill-current" : "h-4 w-4"} />
                   </button>
                 </div>
                 {isAdmin && <button type="button" onClick={event => {
@@ -1099,7 +1092,7 @@ const ServiceCenterAccount = ({ user, registrationRequested, onRegistrationOpene
                   setSetupService(service);
                 }} className="focus-ring mt-2 text-xs text-accent hover:underline">配置向导</button>}
                 <div className="mt-4 space-y-3 border-t border-slate-800 pt-3">
-                  <div className="min-w-0 text-[10px] text-slate-600">
+                  <div className="min-w-0 text-xs text-slate-400">
                     <div>{isAdmin ? visibilityLabel(service.visibility) : '已授权服务'}</div>
                     {manualHealth.checkedAt && (
                       <div>检查时间 · <time dateTime={manualHealth.checkedAt.toISOString()}>{manualHealth.checkedAt.toLocaleString()}</time></div>
@@ -1130,15 +1123,21 @@ const ServiceCenterAccount = ({ user, registrationRequested, onRegistrationOpene
           })}
         </div>
       ) : (
-        <div className="rounded-2xl border border-dashed border-slate-700 bg-slate-900/30 px-5 py-16 text-center">
-          <Icon name="boxes" className="mx-auto h-8 w-8 text-slate-600" />
+        <div className="rounded-2xl border border-dashed border-slate-700 bg-slate-900/30 px-4 py-8 text-center">
+          <Icon name="boxes" className="mx-auto h-8 w-8 text-slate-400" />
           <h2 className="mt-3 text-[14px] font-medium text-slate-300">{services.length ? '没有匹配的服务' : '暂时没有可见服务'}</h2>
-          <p className="mt-1 text-[12px] text-slate-500">{services.length ? '试试其他分类、搜索词或取消收藏筛选。' : isAdmin ? '添加第一个服务入口，或先探测 NAS 上的现有服务。' : '管理员尚未向当前账号授权任何服务。'}</p>
+          <p className="mt-1 text-[12px] text-slate-500">{services.length ? '试试其他分类、搜索词或取消收藏筛选。' : isAdmin ? '点击「添加服务」，或在下方从 Docker 清单关联服务。' : '管理员尚未向当前账号授权任何服务。'}</p>
         </div>
       )}
 
+      {isAdmin && <SsoEnrollment key={'enrollment-' + user.id} userId={user.id} open={enrollmentOpen} onToggle={()=>setEnrollmentOpen(v=>!v)} onRegistryChanged={load}/>}
+      {shouldRenderDockerInventory(isAdmin) && <>
+        <DockerInventory key="docker-inventory" userId={user.id} onLink={openDockerLink} />
+        <DockerAssociationPanel userId={user.id} onChanged={() => void load()} />
+      </>}
+
       {isAdmin && <ManagedRouteCleanup key={'route-cleanup-' + user.id} userId={user.id} services={services} />}
-      {isAdmin && <BatchProvisionPreview key={user.id} userId={user.id} services={services}
+      {isAdmin && <BatchProvisionPreview key={'batch-' + user.id} userId={user.id} services={services}
         allowedModes={service => singleRouteModes(service.adapter_id, integrationMap.get(service.adapter_id)?.auth?.modes || [],service.visibility)}
         renderPreview={preview => <ProvisionFragments preview={preview} />} onRefresh={() => void load()} />}
 
